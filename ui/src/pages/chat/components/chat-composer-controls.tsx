@@ -32,7 +32,7 @@ const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
 
-type ChatRunControlsProps = ReturnType<typeof createChatComposerContext>["runControlsProps"];
+export type ChatRunControlsProps = ReturnType<typeof createChatComposerContext>["runControlsProps"];
 
 export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   const menuId = createUniqueId();

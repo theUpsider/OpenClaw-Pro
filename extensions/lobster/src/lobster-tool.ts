@@ -14,37 +14,63 @@ import {
   type LobsterRunnerParams,
 } from "./lobster-runner.js";
 
-const LobsterParameters = Type.Object({
-  action: Type.Enum(["run", "resume"], { type: "string" }),
-  pipeline: Type.Optional(Type.String()),
-  argsJson: Type.Optional(Type.String()),
-  token: Type.Optional(Type.String()),
-  approvalId: Type.Optional(Type.String()),
-  approve: Type.Optional(Type.Boolean()),
-  responseJson: Type.Optional(
-    Type.String({
-      description: "User's answer as JSON for an input checkpoint. Use instead of approve.",
-    }),
-  ),
-  cancel: Type.Optional(Type.Literal(true)),
-  cwd: Type.Optional(
-    Type.String({
-      description:
-        "Relative working directory (optional). Must stay within the gateway working directory.",
-    }),
-  ),
-  timeoutMs: optionalPositiveIntegerSchema(),
-  maxStdoutBytes: optionalPositiveIntegerSchema(),
-});
+/**
+ * Bound evaluator for the `decision.evaluate` bridge. The host supplies its live
+ * `DecisionRuntimeV1` in-process; an absent runtime fails closed as `unavailable` rather
+ * than guessing a route.
+ */
+function resolveDecisionEvaluator(api: OpenClawPluginApi): DecisionEvaluator {
+  const decisions = api.runtime?.decisions;
+  if (decisions && typeof decisions.evaluate === "function") {
+    return (batch, options) => decisions.evaluate(batch, options);
+  }
+  return async () => ({ status: "unavailable", reason: "disabled" });
+}
 
-export function createLobsterTool() {
-  const runner = createEmbeddedLobsterRunner();
+export function createLobsterTool(api: OpenClawPluginApi, toolContext?: OpenClawPluginToolContext) {
+  // The bridge refuses to guess an owner: an empty agent id makes the command throw.
+  const boundAgentId = typeof toolContext?.agentId === "string" ? toolContext.agentId.trim() : "";
+  const runner = createEmbeddedLobsterRunner({
+    // Rebuilt per run from the loaded core, so no invocation retains another's registry.
+    createRegistry: () => {
+      const core = loadedLobsterCore();
+      if (typeof core.createDefaultRegistry !== "function") {
+        throw new Error("lobster core runtime is missing createDefaultRegistry");
+      }
+      return createLobsterRegistry(core.createDefaultRegistry(), {
+        evaluate: resolveDecisionEvaluator(api),
+        agentId: boundAgentId,
+        purpose: "lobster.decision_bridge",
+      });
+    },
+  });
   return {
     name: "lobster",
     label: "Lobster Workflow",
     description:
       "Run Lobster workflows with resumable approvals and structured input. For needs_input, ask the user the returned prompt, then resume with their answer as responseJson matching responseSchema. For approvals, resume with approve. Use cancel: true to cancel a checkpoint.",
-    parameters: LobsterParameters,
+    parameters: Type.Object({
+      action: Type.Enum(["run", "resume"], { type: "string" }),
+      pipeline: Type.Optional(Type.String()),
+      argsJson: Type.Optional(Type.String()),
+      token: Type.Optional(Type.String()),
+      approvalId: Type.Optional(Type.String()),
+      approve: Type.Optional(Type.Boolean()),
+      responseJson: Type.Optional(
+        Type.String({
+          description: "User's answer as JSON for an input checkpoint. Use instead of approve.",
+        }),
+      ),
+      cancel: Type.Optional(Type.Literal(true)),
+      cwd: Type.Optional(
+        Type.String({
+          description:
+            "Relative working directory (optional). Must stay within the gateway working directory.",
+        }),
+      ),
+      timeoutMs: optionalPositiveIntegerSchema(),
+      maxStdoutBytes: optionalPositiveIntegerSchema(),
+    }),
     async execute(_id: string, params: Record<string, unknown>) {
       const action = typeof params.action === "string" ? params.action.trim() : "";
       if (!action) {
@@ -57,6 +83,10 @@ export function createLobsterTool() {
       const cwd = resolveLobsterCwd(params.cwd);
       const timeoutMs = readPositiveIntegerParam(params, "timeoutMs") ?? 20_000;
       const maxStdoutBytes = readPositiveIntegerParam(params, "maxStdoutBytes") ?? 512_000;
+
+      if (api.runtime?.version && api.logger?.debug) {
+        api.logger.debug(`lobster plugin runtime=${api.runtime.version}`);
+      }
 
       const runnerParams: LobsterRunnerParams = {
         action,

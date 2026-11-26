@@ -240,6 +240,7 @@ async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime
   // provides it at runtime, so it is a used direct dependency.
   const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
   const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  loadedCoreModule = runtime;
   if (profile !== "embedded-aot") {
     return runtime;
   }
@@ -252,11 +253,21 @@ async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime
   };
 }
 
-export function createEmbeddedLobsterRunner() {
+export function createEmbeddedLobsterRunner(options?: {
+  loadRuntime?: () => Promise<EmbeddedToolRuntime>;
+  /**
+   * Builds the command registry for one run. Called per `run()` invocation, inside the
+   * call, so a provider never retains another invocation's authority. Returning undefined
+   * keeps the core default registry.
+   */
+  createRegistry?: () => LobsterRegistry | undefined;
+}) {
+  const loadRuntime = options?.loadRuntime ?? loadEmbeddedToolRuntimeFromPackage;
+  const createRegistry = options?.createRegistry;
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
   return {
     async run(params: LobsterRunnerParams) {
-      runtimePromise ??= loadEmbeddedToolRuntimeFromPackage();
+      runtimePromise ??= loadRuntime();
       const runtime = await runtimePromise;
       // Evaluate the provider here, after the core module is loaded but before any work.
       const registry = createRegistry?.();

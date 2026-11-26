@@ -5,12 +5,7 @@ import {
 } from "../../../../src/infra/session-cost-usage-totals.js";
 import { t } from "../../i18n/index.ts";
 import { registerUsageEnglish } from "../../i18n/locales/en-usage.ts";
-import {
-  createMsFormatter,
-  formatCompactTokenCount,
-  formatUsd,
-  formatTimeMs,
-} from "../../lib/format.ts";
+import { createMsFormatter, formatCompactTokenCount, formatTimeMs, formatUsd } from "../../lib/format.ts";
 import type { UsageTotals } from "./types.ts";
 
 registerUsageEnglish();
@@ -29,14 +24,26 @@ function charsToTokens(chars: number): number {
   return Math.round(chars / CHARS_PER_TOKEN);
 }
 
-function formatUsageTokens(n: number): string {
-  return formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false });
+/** A turn that ended before final usage leaves a known subtotal: show it as a lower bound. */
+function atLeast(value: string, report?: UsageTotals["usageReport"]): string {
+  return report?.state === "unavailable" ? t("usage.common.atLeast", { value }) : value;
+}
+
+function formatUsageTokens(n: number, report?: UsageTotals["usageReport"]): string {
+  return atLeast(
+    formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false }),
+    report,
+  );
 }
 
 // Usage charts choose fixed precision from the surrounding scale; the shared
 // adaptive cost formatter would change labels as values cross its thresholds.
-function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
-  return formatUsd(n, decimals);
+function formatUsageCost(
+  n: number,
+  decimals: 2 | 4 | 6 = 2,
+  report?: UsageTotals["usageReport"],
+): string {
+  return atLeast(formatUsd(n, decimals), report);
 }
 
 // Usage with no known price is unpriced, never free; a genuine zero stays $0.00.
@@ -46,10 +53,10 @@ function formatHeadlineCost(totals: UsageTotals): string {
     : formatUsageCost(totals.totalCost);
 }
 
-export function formatAnalysisCost(value: number): string {
+export function formatAnalysisCost(value: number, report?: UsageTotals["usageReport"]): string {
   const magnitude = Math.abs(value);
   const decimals = magnitude === 0 || magnitude >= 0.01 ? 2 : magnitude >= 0.0001 ? 4 : 6;
-  return formatUsageCost(value, decimals);
+  return formatUsageCost(value, decimals, report);
 }
 
 function formatHourLabel(hour: number): string {
