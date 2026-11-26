@@ -122,6 +122,87 @@ export function createControlUiComponents(options: {
     };
   }
 
+  // Fork-union mounts: the SDK's ControlUiComponents also exposes the host dictation,
+  // composer model/thinking, composer send-action and markdown slots. These were restored
+  // in the fork and are required by the merged ControlUiComponents interface; the fork's
+  // simpler element-assignment mount keeps them consistent with the retained fork host
+  // components (control-ui-dictation/composer-session-controls/composer-send-action/markdown).
+  function mount<P, E extends HTMLElement>(
+    container: HTMLElement,
+    initial: P,
+    load: () => Promise<E>,
+    apply: (element: E, props: P, current: () => ApplicationContext) => void,
+    listen?: (element: E, props: () => P) => () => void,
+    observe?: (context: ApplicationContext, refresh: () => void) => () => void,
+  ): ControlUiComponentHandle<P> {
+    options.current();
+    options.signal.throwIfAborted();
+    let props = initial;
+    let element: E | undefined;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    let unlisten: (() => void) | undefined;
+    const current = () => {
+      if (!active) {
+        throw new Error("This plugin component has been disposed.");
+      }
+      options.signal.throwIfAborted();
+      return options.current();
+    };
+    const refresh = () => {
+      if (element && active) {
+        apply(element, props, current);
+      }
+    };
+    const dispose = () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      options.signal.removeEventListener("abort", dispose);
+      unsubscribe?.();
+      unlisten?.();
+      element?.remove();
+    };
+    options.signal.addEventListener("abort", dispose, { once: true });
+    void load()
+      .then((loaded) => {
+        // Imports can finish after navigation or reload. The retired mount must
+        // never reconnect a dialog, provider lease, or event callback.
+        if (!active || options.signal.aborted) {
+          return;
+        }
+        current();
+        element = loaded;
+        unlisten = listen?.(element, () => {
+          current();
+          return props;
+        });
+        refresh();
+        container.append(element);
+        const context = current();
+        const stops = [context.gateway.subscribe(refresh), context.agents.subscribe(refresh)];
+        if (observe) {
+          stops.push(observe(context, refresh));
+        }
+        unsubscribe = () => stops.forEach((stop) => stop());
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          dispose();
+          options.onError(error);
+        }
+      });
+    return {
+      update(next) {
+        current();
+        props = next;
+        refresh();
+      },
+      dispose,
+    };
+  }
+
   return {
     resolveAppearanceColor(value) {
       options.current();
@@ -291,5 +372,109 @@ export function createControlUiComponents(options: {
       undefined,
       (context) => [context.gateway],
     ),
+    mountDictationControl: (container, props) =>
+      mount(
+        container,
+        props,
+        async () => {
+          await import("./control-ui-dictation.tsx");
+          return document.createElement("openclaw-plugin-dictation-control");
+        },
+        (element, next, current) => {
+          const context = current();
+          const snapshot = context.gateway.snapshot;
+          element.client = snapshot.client;
+          element.connected = snapshot.phase === "connected";
+          element.inputDeviceId = context.theme.settings.realtimeTalkInputDeviceId;
+          element.enabled = next.enabled;
+          element.disabledReason = next.disabledReason;
+          element.accessibleLabel = next.accessibleLabel;
+          element.onStart = () => {
+            current();
+            next.onStart?.();
+          };
+          element.onTranscript = (text) => {
+            current();
+            next.onTranscript(text);
+          };
+          element.onError = (message) => {
+            current();
+            next.onError(message);
+          };
+          element.onStateChange = (state) => {
+            current();
+            next.onStateChange?.(state);
+          };
+        },
+        undefined,
+        (context, refresh) => context.theme.subscribe(refresh),
+      ),
+    mountComposerSessionControls: (container, props) =>
+      mount(
+        container,
+        props,
+        async () => {
+          await import("./control-ui-composer-session-controls.tsx");
+          return document.createElement("openclaw-plugin-composer-session-controls");
+        },
+        (element, next, current) => {
+          element.context = current();
+          // Host publications re-resolve the catalog, access and defaults.
+          element.revision = {};
+          element.sessionKey = next.sessionKey;
+          element.agentId = next.agentId;
+          element.disabledReason = next.disabledReason;
+          element.onError = (message) => {
+            current();
+            next.onError?.(message);
+          };
+        },
+        undefined,
+        (context, refresh) => context.sessions.subscribe(refresh),
+      ),
+    mountComposerSendAction: (container, props) =>
+      mount(
+        container,
+        props,
+        async () => {
+          await import("./control-ui-composer-send-action.tsx");
+          return document.createElement("openclaw-plugin-composer-send-action");
+        },
+        (element, next, current) => {
+          element.context = current();
+          element.revision = {};
+          element.sessionKey = next.sessionKey;
+          element.agentId = next.agentId;
+          element.draft = next.draft;
+          element.sending = next.sending ?? false;
+          element.disabledReason = next.disabledReason;
+          element.describedBy = next.describedBy;
+          element.onSend = (followUpMode) => {
+            current();
+            next.onSend(followUpMode);
+          };
+        },
+        undefined,
+        (context, refresh) => {
+          const stops = [
+            context.sessions.subscribe(refresh),
+            context.theme.subscribe(refresh),
+            context.runtimeConfig.subscribe(refresh),
+          ];
+          return () => stops.forEach((stop) => stop());
+        },
+      ),
+    mountMarkdown: (container, props) =>
+      mount(
+        container,
+        props,
+        async () => {
+          await import("./control-ui-markdown.tsx");
+          return document.createElement("openclaw-plugin-markdown");
+        },
+        (element, next) => {
+          element.props = next;
+        },
+      ),
   };
 }
