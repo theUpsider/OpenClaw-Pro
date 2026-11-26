@@ -56,13 +56,13 @@ export type OpenClawPluginToolOptions = Pick<
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
+  | "workContext"
 > & {
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
   /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
   runtimePluginToolOwnerId?: string;
 };
-  | "workContext"
 
 export function resolveOpenClawPluginToolInputs(params: {
   options?: OpenClawPluginToolOptions;

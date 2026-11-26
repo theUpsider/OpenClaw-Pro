@@ -2,22 +2,29 @@ import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/
 import type {
   FollowupRun,
   ReplyOperation,
-  ReplyOperationRunState,
+  ReplyOperationRunState as UpstreamReplyOperationRunState,
   ReplyPreRunRejectionCode,
 } from "../../sessions/session-controller.contracts.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
-export type {
-  ReplyOperationRunState,
-  ReplyPreRunRejectionCode,
-} from "../../sessions/session-controller.contracts.js";
+
+export type { ReplyPreRunRejectionCode } from "../../sessions/session-controller.contracts.js";
+
+/**
+ * Fork extension of the contract type: the reply gate can record that this turn needs no visible
+ * reply while the run itself continues, and the dispatch owner can re-derive its delivery policy.
+ */
+export type ReplyOperationRunState = UpstreamReplyOperationRunState & {
+  /**
    * Per-turn fact: the reply gate judged that no visible reply is needed. The turn still runs;
    * only automatic source delivery is suppressed. It lives apart from `suppressDelivery` so the
    * gate verdict stays attributable; `resolveSourceReplyVisibilityPolicy` folds it into
    * `suppressDelivery` additively, never clearing sendPolicy or message_tool_only suppression.
+   */
   visibleReplySuppression?: "reply-gate";
   /** Dispatch owner hook that re-derives its delivery policy when the fact is set mid-turn. */
   onVisibleReplySuppression?: () => void;
+};
 
 // Carries this invocation's admission decision through reply option spreads so
 // cleanup never infers it from whichever operation is active later.

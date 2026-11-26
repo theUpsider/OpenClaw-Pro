@@ -369,6 +369,7 @@ export async function spawnSubagentDirect(
       childSystemPrompt,
       runTimeoutSeconds,
       lightContext: params.lightContext === true,
+      messageToolEnabled: admission.childSessionPatch?.subagentMessageToolEnabled === true,
       requesterOrigin,
       currentMessagingTarget: ctx.currentMessagingTarget,
       currentChannelId: ctx.currentChannelId,
@@ -380,7 +381,6 @@ export async function spawnSubagentDirect(
       swarmMaxConcurrent: swarmConfig.maxConcurrent,
     });
     const { childLaunch, progressOrigin, spawnedMetadata } = launchContext;
-        messageToolEnabled: admission.childSessionPatch?.subagentMessageToolEnabled === true,
     const recordRequesterParticipation = await recordSubagentSessionSetup({
       cfg,
       childEntry,
