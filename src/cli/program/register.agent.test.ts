@@ -119,6 +119,29 @@ describe("agent command registration", () => {
     expect(agent).not.toHaveBeenCalled();
   });
 
+  // Fork coverage: the leaf `exec` pass-through must carry the skill-exposure receipt flag
+  // and its own `--timeout` default, and must never route through the gateway agent command.
+  it.each([
+    {
+      args: "agent --timeout 30 exec fix --timeout 120".split(" "),
+      timeout: "120",
+      receipt: false,
+    },
+    {
+      args: "agent exec fix --json --skill-exposure-receipt".split(" "),
+      timeout: "600",
+      receipt: true,
+    },
+  ])("resolves parent and leaf exec options for $args", async ({ args, timeout, receipt }) => {
+    await runCli(args);
+    expect(exec).toHaveBeenCalledWith(
+      "fix",
+      expect.objectContaining({ timeout, skillExposureReceipt: receipt }),
+      runtime,
+    );
+    expect(agent).not.toHaveBeenCalled();
+  });
+
   it("selects agent creation posture", async () => {
     const options = { name: "beta", bind: ["telegram", "discord:acct"], nonInteractive: true };
     await runCli(

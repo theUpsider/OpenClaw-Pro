@@ -501,9 +501,14 @@ function* createOpenClawToolsSteps(
     workspaceDir: spawnWorkspaceDir,
   };
   const tools: AnyAgentTool[] = [
-    ...createInstalledSkillTools(options?.installedSkills ?? [], {
-      modelContextWindowTokens: options?.modelContextWindowTokens,
-    }),
+    ...createInstalledSkillTools(
+      options?.installedSkills ?? [],
+      {
+        modelContextWindowTokens: options?.modelContextWindowTokens,
+        // Fork wiring: the host opt-in opts into content-free native instruction-read exposure facts.
+        runId: options?.trackSkillExposure ? options.runId : undefined,
+      },
+    ),
     createDashboardTool({
       agentSessionKey:
         scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,

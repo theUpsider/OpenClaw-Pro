@@ -106,6 +106,7 @@ it.each([false, true])("uses Code Mode skill access only when admitted (%s)", (a
     expect(prompt).toContain("skills.search(query)");
     expect(prompt).not.toContain("read exact <location> with `read`");
   } else {
+    // No admitted Code Mode reader: the catalog and both hints stay out.
     expect(prompt).not.toMatch(
       /## Skills|<available_skills>|read exact <location>|skills\.(read|search)\(/,
     );

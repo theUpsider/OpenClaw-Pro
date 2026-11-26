@@ -10,6 +10,7 @@ import {
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
 import {
+  bindSkillInstructionRead,
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
   type SkillInstructionResult,
@@ -85,12 +86,20 @@ export function formatSkillInstructionsForModel(
 
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number },
+  /**
+   * Either an options object (`modelContextWindowTokens`) or, for the legacy opt-in call form,
+   * a host `runId` string that enables content-free native instruction-read exposure facts.
+   */
+  options?: { modelContextWindowTokens?: number; runId?: string } | string | undefined,
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
   }
-  const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
+  const { modelContextWindowTokens, runId } =
+    typeof options === "string"
+      ? { modelContextWindowTokens: undefined, runId: options }
+      : { modelContextWindowTokens: options?.modelContextWindowTokens, runId: options?.runId };
+  const budget = resolveToolResultBudget(modelContextWindowTokens);
   let readCallable = false;
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
@@ -153,6 +162,8 @@ export function createInstalledSkillTools(
             budget,
             readCallable,
           );
+          // Opted-in native reads mint a content-free exposure fact for the run's receipt.
+          bindSkillInstructionRead(instructions, text, runId, id);
           // Details keep the complete document for Code Mode values; only model text pages.
           const result = {
             content: [{ type: "text" as const, text }],
