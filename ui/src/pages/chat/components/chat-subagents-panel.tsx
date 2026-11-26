@@ -53,6 +53,48 @@ type Props = SessionPanelProps & {
 export type ChatSubagentsPanel = SolidBridgeElement<Props>;
 let panelSequence = 0;
 
+function SubagentFactChips(props: { facts: SubagentFacts }) {
+  const fact = (label: string, value: string | undefined) =>
+    t("chat.subagentsPanel.fact", { label, value: value ?? t("chat.subagentsPanel.unknown") });
+  const modelFact = () => fact(t("sessionsView.model"), formatSubagentModel(props.facts));
+  const thinkingFact = () => fact(t("sessionsView.thinking"), props.facts.thinking);
+  return (
+    <div class="chat-subagents__facts" role="group" aria-label={t("chat.subagentsPanel.facts")}>
+      {props.facts.agentId ? (
+        <span class="chip chat-subagents__fact">
+          <openclaw-agent-row-chip prop:agentId={props.facts.agentId} />
+        </span>
+      ) : (
+        <span class="chip chat-subagents__fact chat-subagents__fact--unknown">
+          {fact(t("chat.subagentsPanel.agent"), undefined)}
+        </span>
+      )}
+      <span
+        class={["chip chat-subagents__fact", !props.facts.model && "chat-subagents__fact--unknown"]}
+        data-fact="model"
+        title={modelFact()}
+      >
+        {props.facts.model ?? modelFact()}
+      </span>
+      <span
+        class={[
+          "chip chat-subagents__fact",
+          !props.facts.thinking && "chat-subagents__fact--unknown",
+        ]}
+        data-fact="thinking"
+        title={thinkingFact()}
+      >
+        {thinkingFact()}
+      </span>
+      {props.facts.badge && (
+        <span class="chip chat-subagents__fact" data-fact={props.facts.badge.kind}>
+          {t(props.facts.badge.labelKey)}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export const ChatSubagentsPanel = defineSolidBridge<Props>(
   "openclaw-chat-subagents-panel",
   (props, host) => {
@@ -359,53 +401,6 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                         >
                           {t("common.retry")}
                         </button>
-                        {active() && row().session.activeRunIds?.length === 1 && (
-                          <button
-                            class="chat-subagents__stop"
-                            type="button"
-                            aria-label={stopLabel()}
-                            title={stopTitle()}
-                            disabled={row().stopping || !row().canStop}
-                            onClick={() => void data().stop(row())}
-                          >
-                            <Icon name="square" />
-                          </button>
-                        )}
-                      </div>
-                      <SubagentFactChips facts={row().facts} />
-                      <div class="chat-subagents__metadata">
-                        <span class="chat-subagents__work">
-                          {row().callCount !== undefined && (
-                            <span class="chat-subagents__calls">
-                              {t(
-                                !row().callCount?.exact
-                                  ? "chat.subagentsPanel.callsAtLeast"
-                                  : row().callCount?.count === 1
-                                    ? "chat.subagentsPanel.callsOne"
-                                    : "chat.subagentsPanel.callsMany",
-                                { count: String(row().callCount?.count) },
-                              )}
-                            </span>
-                          )}
-                          {row().callCount !== undefined && activity() && (
-                            <span aria-hidden="true">·</span>
-                          )}
-                          {activity() && (
-                            <span class="chat-subagents__activity" title={activity()}>
-                              {activity()}
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          class="chat-subagents__elapsed"
-                          title={t(
-                            active()
-                              ? "chat.subagentsPanel.elapsed"
-                              : "chat.subagentsPanel.duration",
-                          )}
-                        >
-                          {renderElapsed(row())}
-                        </span>
                       </div>
                     )}
                     <ChatSubagentsNative
@@ -531,6 +526,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                                 </button>
                               )}
                             </div>
+                            <SubagentFactChips facts={row().facts} />
                             <div class="chat-subagents__metadata">
                               <span class="chat-subagents__work">
                                 {row().callCount !== undefined && (
