@@ -1,6 +1,6 @@
 // Runs the type checker (tsrs; tsgo where tsrs ships no binary) through local resource
 // policy and sparse-checkout guards.
-import type { ChildProcess, StdioOptions } from "node:child_process";
+import { spawnSync, type ChildProcess, type StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
