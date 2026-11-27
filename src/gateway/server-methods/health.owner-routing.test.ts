@@ -13,7 +13,7 @@ import { recordStartupMigrationWarnings } from "../../infra/state-migrations.mes
 import {
   recordStartupRecoveryStoreResult,
   recordStartupRecoveryTombstone,
-} from "../../agents/main-session-recovery/main-session-restart-recovery-diagnostics.js";
+} from "../../status/startup-recovery-warning.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,

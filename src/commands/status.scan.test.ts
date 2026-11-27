@@ -290,7 +290,12 @@ describe("status scans", () => {
       diagnostics: ["secret warning"],
     });
     mocks.callGateway.mockImplementation(async ({ method }: { method: string }) =>
-      method === "status" ? {} : { channelAccounts: {} },
+      method === "status"
+        ? {
+            startupRecoveryWarning: "Startup session recovery is incomplete.",
+            startupRecoveryTombstoneWarning: "Restart recovery will not resume 1 main session(s).",
+          }
+        : { channelAccounts: {} },
     );
     mocks.collectChannelStatusIssues.mockReturnValue([{ channel: "quietchat", message: "boom" }]);
     const result = await collectStatusScanOverview({
@@ -325,5 +330,12 @@ describe("status scans", () => {
       includeSetupFallbackPlugins: true,
       liveChannelStatus: { channelAccounts: {} },
     });
+    // Recovery diagnostics are Gateway-process state; the CLI must carry them over.
+    expect(result.runtimeDegradation?.startupRecoveryWarning).toBe(
+      "Startup session recovery is incomplete.",
+    );
+    expect(result.runtimeDegradation?.startupRecoveryTombstoneWarning).toBe(
+      "Restart recovery will not resume 1 main session(s).",
+    );
   });
 });
