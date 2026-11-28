@@ -10,7 +10,11 @@ import { spawnWithInheritedOomScore } from "../linux-oom-score.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
+import {
+  awaitSettledWithinGrace,
+  createStallTolerantGrace,
+  GRACEFUL_CANCEL_TIMEOUT_MS,
+} from "./cancellation-policy.js";
 import {
   hasLiveOwnedProcessGroupMembers,
   killOwnedProcessGroupMembers,
@@ -149,10 +153,13 @@ export function runServiceChildGroupAnchor(): void {
         reason,
         ...(descendantsReaped ? { descendantsReaped: true } : {}),
       });
-      const acknowledged = await Promise.race([
+      // Stall-tolerant receipt join (see cancellation-policy.ts): a late timer
+      // is credited back instead of consumed, so only genuine peer inactivity
+      // inside a running loop may retire this anchor without a receipt.
+      const acknowledged = await awaitSettledWithinGrace(
+        createStallTolerantGrace({ deadline }),
         retirementReady.promise,
-        delay(Math.max(0, deadline - Date.now())).then(() => false),
-      ]);
+      );
       finish(acknowledged ? 0 : 1);
       return;
     }
@@ -167,8 +174,13 @@ export function runServiceChildGroupAnchor(): void {
     // crossing cancellation cannot destroy the host's unread closing receipt.
     const requiresAcknowledgement = start.acknowledgeClosing === true;
     closingSequence = requiresAcknowledgement ? sequence + 1 : undefined;
-    const remainingMs = deadline - Date.now();
-    if (remainingMs > 0) {
+    // The deadline is a stall tolerance, not a latency budget: a late timer is
+    // credited back (cancellation-policy.ts), so a blocked event loop can no
+    // longer consume the window and retire this anchor without a receipt. A
+    // request that arrives after the stall still counts, because the window
+    // resumes from the moment control returns. hardKill always wins.
+    const grace = createStallTolerantGrace({ deadline });
+    if (grace.remaining() > 0) {
       void send({ type: "closing", reason }).then(
         () => {
           // --no-restart can retain an old host across replacement of these workers.
@@ -180,12 +192,8 @@ export function runServiceChildGroupAnchor(): void {
         () => retirementReady.resolve(false),
       );
     }
-    if (
-      remainingMs <= 0 ||
-      !(await Promise.race([retirementReady.promise, delay(remainingMs).then(() => false)])) ||
-      Date.now() >= deadline ||
-      hardKill
-    ) {
+    const settled = await awaitSettledWithinGrace(grace, retirementReady.promise);
+    if (hardKill || !settled) {
       process.kill(0, "SIGKILL");
       return;
     }
