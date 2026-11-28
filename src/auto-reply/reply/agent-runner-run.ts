@@ -462,6 +462,20 @@ export async function runReplyAgent(
       trace: traceAgentPhase,
       onCompactionNotice: async (phase, text) => await directCompactionNotice?.(phase, text),
     });
+    if (preparation.kind === "deferred") {
+      // An automatic Goal wake met a transient gate. This lane does not own the
+      // queued item (that is the queue drain's custody), so release this attempt
+      // without an execution; the queue's own drain retries the retained item.
+      if (preparation.operation && preparation.operation !== callerOwnedReplyOperation) {
+        preparation.operation.complete();
+      }
+      if (replyOperationRunState) {
+        replyOperationRunState.admission = { status: "skipped", reason: "active-run" };
+      }
+      preparationResources.stopBlockReply?.();
+      typing.cleanup();
+      return undefined;
+    }
     if (preparation.kind === "skipped") {
       if (preparation.operation && preparation.operation !== callerOwnedReplyOperation) {
         preparation.operation.complete();

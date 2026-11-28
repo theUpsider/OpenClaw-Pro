@@ -33,7 +33,7 @@ import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueGoalContinuation, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
-import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
+import { isFollowupRunAborted, FollowupRunDeferredError, type QueuedFollowupReplyBatch } from "./queue/types.js";
 import {
   prepareReplyAgentTurn,
   type AdmittedFollowupTurn,
@@ -163,6 +163,19 @@ export function createFollowupRunner(
       });
       deliveryPending ||= delivery.kind === "pending";
     };
+    /**
+     * Delivers the one-time stop notice for a refused automatic Goal wake. No turn
+     * was admitted, so this uses the session-notice route the stalled-turn notice
+     * already relies on; a missing dispatcher is reported rather than swallowed.
+     */
+    const deliverGoalWakeNotice = async (text: string): Promise<void> => {
+      const dispatcher = defaults.opts?.onBlockReply;
+      if (!dispatcher) {
+        defaultRuntime.error?.("followup queue: goal wake-suppressed notice had no delivery route");
+        return;
+      }
+      await dispatcher({ text });
+    };
     const endDeliveryCorrelations = (queued.deliveryCorrelations ?? [])
       .map((correlation) => correlation.begin())
       .filter((end) => typeof end === "function");
@@ -195,6 +208,7 @@ export function createFollowupRunner(
         onOperationOwned: (owned) => {
           operation = owned;
         },
+        onGoalNotice: deliverGoalWakeNotice,
         onCompactionNotice: async (phase, text, turn) => {
           await deliverCompactionNotice(
             createCompactionNoticePayload({
@@ -207,6 +221,12 @@ export function createFollowupRunner(
           );
         },
       });
+      if (admission.kind === "deferred") {
+        operation = admission.operation;
+        throw new FollowupRunDeferredError(
+          `Follow-up reply lane is still active (${admission.reason})`,
+        );
+      }
       if (admission.kind === "skipped") {
         operation = admission.operation;
         disposition =

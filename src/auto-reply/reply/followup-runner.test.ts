@@ -15,7 +15,7 @@ import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-paylo
 import type { ReplyPayload } from "../types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
-import type { QueuedFollowupReplyBatch } from "./queue/types.js";
+import { FollowupRunDeferredError, type QueuedFollowupReplyBatch } from "./queue/types.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { createMockTypingController } from "./test-helpers.js";
 
@@ -504,6 +504,37 @@ describe("createFollowupRunner", () => {
         completion: { kind: "aborted", stopReason: "aborted" },
         payloads: [],
       }),
+    );
+  });
+
+  it("turns a transient goal-wake deferral into a restorable queue error", async () => {
+    state.admit.mockResolvedValue({ kind: "deferred", reason: "goal-wake-transient" });
+
+    await expect(createRunner()(createQueuedRun())).rejects.toBeInstanceOf(
+      FollowupRunDeferredError,
+    );
+
+    expect(state.completeLifecycle).not.toHaveBeenCalled();
+    expectTypingComplete();
+  });
+
+  it("delivers the one-time goal wake stop notice through the session dispatch route", async () => {
+    const onBlockReply = vi.fn(async () => {});
+    state.admit.mockImplementation(
+      async (params: { onGoalNotice?: (text: string) => void | Promise<void> }) => {
+        await params.onGoalNotice?.("⚠️ Goal automation stopped: the automatic wake could not run.");
+        return { kind: "skipped", reason: "goal-inactive", operation: turn.operation };
+      },
+    );
+
+    await createRunner({
+      typing,
+      typingMode: "instant",
+      opts: { onBlockReply },
+    })(turn.queued);
+
+    expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: expect.stringContaining("Goal automation stopped") }),
     );
   });
 
