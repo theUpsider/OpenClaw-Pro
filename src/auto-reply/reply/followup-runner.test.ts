@@ -518,6 +518,33 @@ describe("createFollowupRunner", () => {
     expectTypingComplete();
   });
 
+  it("keeps the queued item's claim recoverable for a transient goal-wake deferral", async () => {
+    state.admit.mockResolvedValue({ kind: "deferred", reason: "goal-wake-transient" });
+    // A minimal pre-execution claim: unbound operation, no injection, not yet
+    // adopted — exactly the custody a drained but not-yet-run queued item holds.
+    const queued = createQueuedRun();
+    const claim = {
+      released: false,
+      releaseRequested: false,
+      sources: [queued],
+      inputs: [{ custody: {} }],
+      custody: {},
+      operation: undefined,
+      retryBeforeExecution: false,
+      mailbox: {} as { claim?: unknown },
+    };
+    claim.mailbox.claim = claim;
+    queued.controllerClaim = claim as unknown as NonNullable<FollowupRun["controllerClaim"]>;
+
+    await expect(createRunner()(queued)).rejects.toBeInstanceOf(FollowupRunDeferredError);
+
+    // The refused wake hands the item back for a pre-execution retry: the claim is
+    // marked retryBeforeExecution and its lifecycle is neither consumed nor retired.
+    expect(claim.retryBeforeExecution).toBe(true);
+    expect(state.completeLifecycle).not.toHaveBeenCalled();
+    expectTypingComplete();
+  });
+
   it("delivers the one-time goal wake stop notice through the session dispatch route", async () => {
     const onBlockReply = vi.fn(async () => {});
     state.admit.mockImplementation(
