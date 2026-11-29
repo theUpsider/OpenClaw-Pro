@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   retireSessionControllerInput,
   sessionControllerMailboxes,
 } from "../../sessions/session-controller.mailbox.js";
-import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { enqueueGoalRetriggerOnIncompleteTurn } from "./goal-continuation.js";
+import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue/enqueue.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import type { FollowupRun } from "./queue/types.js";
-import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 
 // mock-isolation: The store read and the budget advance are the only I/O the net
 // needs; the mailbox and queue below are the real production ones.
@@ -23,6 +23,12 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOrig
 vi.mock("../../config/sessions/goals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/goals.js")>()),
   advanceSessionGoalContinuation: (params: unknown) => store.advance(params),
+}));
+// mock-isolation: The net's child gate is answered without restoring the real
+// process registry (which needs a prepared runtime config).
+const children = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
+  listUnsettledRequesterChildren: children,
 }));
 
 installQueueRuntimeErrorSilencer();
@@ -67,7 +73,11 @@ function userTurn(prompt: string): FollowupRun {
 function goalWake(): FollowupRun {
   return {
     ...createQueueTestRun(
-      { prompt: "automatic goal wake", messageId: `wake-${++sequence}`, enqueuedAt: 1_000 + sequence },
+      {
+        prompt: "automatic goal wake",
+        messageId: `wake-${++sequence}`,
+        enqueuedAt: 1_000 + sequence,
+      },
       { agentId: AGENT_ID, sessionKey: key, sessionId },
     ),
     goalContinuation: { sessionId, lifecycleRevision: "revision-1", goalId: "goal-fifo" },
@@ -121,6 +131,7 @@ beforeEach(() => {
   sessionId = `goal-fifo-session-${n}`;
   store.read.mockReset().mockResolvedValue(goalEntry());
   store.advance.mockReset().mockResolvedValue({ status: "advanced" });
+  children.mockReset().mockResolvedValue([]);
 });
 afterEach(async () => {
   for (const mailbox of sessionControllerMailboxes()) {

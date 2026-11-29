@@ -27,7 +27,10 @@ import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation, enqueueGoalRetriggerOnIncompleteTurn } from "./goal-continuation.js";
+import {
+  enqueueGoalContinuation,
+  enqueueGoalRetriggerOnIncompleteTurn,
+} from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
@@ -438,25 +441,6 @@ export async function finalizeReplyAgentRun(
       onNotice: (text) => {
         goalNotice = text;
       },
-    });
-  }
-  // Re-enqueue safety net (see enqueueGoalRetriggerOnIncompleteTurn). The
-  // ordinary block above owns a settled continuation outcome; this one covers a
-  // turn that ended aborted/errored/timed-out/yielded while an active Goal still
-  // owes a next turn, so the loop cannot strand silently. Both are bounded by
-  // queue custody and the same continuation budget, so at most one goal turn is
-  // ever queued for this session.
-  if (context.sessionKey && context.storePath) {
-    await enqueueGoalRetriggerOnIncompleteTurn({
-      base: context.followupRun,
-      result: completedAccounting.runResult,
-      sessionKey: context.sessionKey,
-      storePath: context.storePath,
-      queueKey: context.queueKey,
-      settings: context.resolvedQueue,
-      initialGoalId,
-      operation: context.replyOperation,
-      runFollowup: context.runFollowupTurn,
     });
   }
   // Re-enqueue safety net (see enqueueGoalRetriggerOnIncompleteTurn). The

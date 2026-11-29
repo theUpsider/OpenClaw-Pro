@@ -29,6 +29,7 @@ import { registerAccountingReplacementRaceCases } from "./agent-runner-result-ac
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import * as followupExecution from "./followup-turn-execution.js";
+import * as goalContinuation from "./goal-continuation.js";
 import * as followupAdmission from "./reply-agent-turn-preparation.js";
 import { incrementCompactionCount } from "./session-updates.js";
 import { createMockTypingController } from "./test-helpers.js";
@@ -106,6 +107,31 @@ async function finalizeWithMedia(fixture: Fixture, prepare: () => Promise<unknow
   await finalizeReplyAgentRun(context);
   expect(normalizePayload).toHaveBeenCalled();
 }
+
+// B1 wiring: no other test drives the net through finalizeReplyAgentRun, so the
+// call site itself was untested. Before the fix the net was invoked twice from
+// finalizeReplyAgentRun (a copy-paste duplicate), which double-spent budget in
+// edge cases. Driving finalize once must call the net exactly once.
+it("wires the incomplete-turn goal net exactly once from finalizeReplyAgentRun (B1)", async () => {
+  const fixture = await createFixture();
+  const net = vi
+    .spyOn(goalContinuation, "enqueueGoalRetriggerOnIncompleteTurn")
+    .mockResolvedValue(false);
+  const ordinary = vi.spyOn(goalContinuation, "enqueueGoalContinuation").mockResolvedValue(false);
+  try {
+    await finalizeReplyAgentRun(fixture.context);
+    expect(net).toHaveBeenCalledTimes(1);
+    expect(net).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: fixture.context.sessionKey,
+        storePath: fixture.context.storePath,
+      }),
+    );
+  } finally {
+    net.mockRestore();
+    ordinary.mockRestore();
+  }
+});
 
 it.each(["before-accounting", "during-payload-preparation"] as const)(
   "consolidates only the model switch present %s",

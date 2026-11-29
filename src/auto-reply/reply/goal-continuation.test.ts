@@ -550,6 +550,9 @@ describe("Goal queue custody", () => {
         goalId: identity.goalId,
       });
       expect(queued.prompt).toContain("Advance the active goal");
+      // Exactly one enqueue and exactly one budget spend for one incomplete turn.
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
+      expect(goalMutations.advance).toHaveBeenCalledTimes(1);
       f.operation.complete();
     });
 
@@ -578,8 +581,7 @@ describe("Goal queue custody", () => {
       { change: "Stop-aborted session", mutate: (e: SessionEntry) => (e.abortedLastRun = true) },
       {
         change: "already-attention goal",
-        mutate: (e: SessionEntry) =>
-          (e.goal!.attention = { reason: "continuation-budget", at: 1 }),
+        mutate: (e: SessionEntry) => (e.goal!.attention = { reason: "continuation-budget", at: 1 }),
       },
       {
         change: "exhausted continuation budget",
@@ -605,6 +607,8 @@ describe("Goal queue custody", () => {
       });
       expect(enqueued, change).toBe(false);
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      // A refused re-enqueue must not have spent a budget unit (guards b/e).
+      expect(goalMutations.advance, change).not.toHaveBeenCalled();
       f.operation.complete();
     });
 
@@ -623,6 +627,188 @@ describe("Goal queue custody", () => {
       });
       expect(enqueued).toBe(false);
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(goalMutations.advance).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    // B8: a `sessions_yield` turn always already owns a wake (spawned children or a
+    // background command). Firing the net here races the children and repeats to the
+    // budget. Negative control: removing the `meta.yielded` exclusion turns this red.
+    it("stays silent when the turn yielded and still owns its own wake (B8)", async () => {
+      const f = fixture();
+      // No open children here: the wake is a background command, so only the
+      // yield exclusion can keep the net quiet.
+      children.mockResolvedValue([]);
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "end_turn", yielded: true },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(goalMutations.advance).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    // The children gate is the second half of B8: a non-yielded turn (e.g. an attempt
+    // abort) that still has unsettled requester children must not race them either.
+    // Negative control: removing the children gate turns this red.
+    it("stays silent while requester children are still unsettled (B8)", async () => {
+      const f = fixture();
+      children.mockResolvedValue([{ runId: "goal-child-open" } as unknown as SubagentRunRecord]);
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(goalMutations.advance).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    // B3/M5: a cap or staleness observed at the advance step must not enqueue.
+    it.each(["capped", "stale"] as const)(
+      "stays silent when the budget advance reports %s (B3/M5)",
+      async (status) => {
+        const f = fixture();
+        goalMutations.advance.mockResolvedValue({ status });
+        const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+          base: f.params.base,
+          result: {
+            meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+            payloads: [],
+          } as EmbeddedAgentRunResult,
+          sessionKey: f.params.sessionKey,
+          storePath: f.params.storePath,
+          queueKey: f.params.queueKey,
+          settings: f.params.settings,
+          initialGoalId: identity.goalId,
+          operation: f.operation,
+          runFollowup: f.params.runFollowup,
+        });
+        expect(enqueued).toBe(false);
+        expect(enqueueFollowupRun).not.toHaveBeenCalled();
+        f.operation.complete();
+      },
+    );
+
+    // B6: an incomplete session-event turn (e.g. a background exec completion) must
+    // not hand its occurrence-scoped execution, source delivery or inherited
+    // owner authority to the Goal nudge — the net mirrors the ordinary path's
+    // sanitization. Negative control: dropping the sanitization turns this red.
+    it("sanitizes a session-event source when re-enqueueing (B6)", async () => {
+      const f = fixture();
+      const delivered: boolean[] = [];
+      f.params.base.run.internalEventExecution = {
+        onStarted: () => {},
+        deliver: false,
+      } as unknown as NonNullable<FollowupRun["run"]["internalEventExecution"]>;
+      const disposition = {
+        kind: "deliver" as const,
+        deliver: {
+          createSourceRetry: () => {
+            delivered.push(true);
+            return {};
+          },
+        },
+      };
+      f.params.base.queuedFollowupReplyDisposition =
+        disposition as unknown as FollowupRun["queuedFollowupReplyDisposition"];
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(true);
+      const queued = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
+      // Event execution is detached; the event origin (delivery suppression) stays as data.
+      expect(queued.run.internalEventExecution).toBeUndefined();
+      expect(queued.run.sessionEventOrigin).toEqual({ deliver: false });
+      // Source delivery disposition is reset, not carried into the successor.
+      expect(queued.queuedFollowupReplyDisposition).toBeUndefined();
+      f.operation.complete();
+    });
+
+    // A `drop` disposition must discard the nudge, exactly as the ordinary path.
+    it("stays silent when the source disposition is drop", async () => {
+      const f = fixture();
+      f.params.base.queuedFollowupReplyDisposition = {
+        kind: "drop",
+      } as unknown as FollowupRun["queuedFollowupReplyDisposition"];
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    // B3/M6: a codex-harness session without a matched placement marker is not
+    // current; currentness is checked before the budget is spent, so no unit is
+    // burned and nothing is enqueued. Negative control: removing the currentness
+    // gate turns this red.
+    it("stays silent and spends no budget for a non-current codex-harness goal (B3/M6)", async () => {
+      const f = fixture();
+      vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+        ...entry(),
+        agentHarnessId: "codex",
+      });
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(goalMutations.advance).not.toHaveBeenCalled();
       f.operation.complete();
     });
   });

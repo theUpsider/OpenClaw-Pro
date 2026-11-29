@@ -677,8 +677,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
         });
         assertOperatorCurrent();
         // Placement loss, an aborted turn, a superseded goal, or newer queued
-        // input all discard the wake; the re-enqueue net re-triggers the goal
-        // once the intervening turn ends (see finalizeReplyAgentRun).
+        // input all discard the wake. When the discarded wake's turn ends without
+        // a continuation, the re-enqueue net re-triggers the goal (see
+        // finalizeReplyAgentRun); a placement loss with no intervening turn has no
+        // such turn, so this path can still strand like the base behaviour.
         if (
           !placementCurrent ||
           operation.abortSignal.aborted ||
