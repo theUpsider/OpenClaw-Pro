@@ -228,6 +228,31 @@ it("bounds a refused launch when the waiting anchor never answers its cancel", a
   });
 });
 
+it("reports readiness and ancestry when the linux anchor channel closes before its receipt", async () => {
+  const stub = mockWritableRelay(undefined, "linux");
+  const starting = startRelay().catch((error: unknown) => error);
+  await nextTurn();
+  // Die BEFORE any `ready`: the channel closes EOF with no error and no receipt.
+  stub.control.destroy();
+  stub.lineage.end();
+  stub.disconnectMock();
+  stub.emitExit(1);
+  const error = await starting;
+  const message = (error as Error).message;
+  expect(message).toContain("anchor channel closed without a matching closing receipt");
+  // The pre-readiness death and the runtime facts must reach the caller.
+  expect(message).toContain("readiness=none");
+  expect(message).toContain("childExited=true");
+  expect(message).toContain("exitCode=1");
+  expect(message).toContain("observedError=none");
+  expect(message).toContain("controlEnded=");
+  expect(message).toContain("lineageEnded=");
+  expect(message).toContain("elapsedMs=");
+  expect(message).toContain("treeOwnership=");
+  expect(message).toContain("commandPid=none");
+  expect(message).toMatch(/generation=[0-9a-f-]{36}/);
+});
+
 it("checks input authority after readiness before writing private stdin", async () => {
   const stub = mockWritableRelay();
   const inputWrites = vi.spyOn(stub.child.stdin!, "write");
