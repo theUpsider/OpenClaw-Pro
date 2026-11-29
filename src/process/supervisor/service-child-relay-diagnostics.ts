@@ -215,3 +215,47 @@ export function encodeAnchorExitFrame(
     sequence,
   });
 }
+
+/**
+ * The bare text of a libuv/net transport-close write fault.
+ *
+ * `isTransportCloseError` classifies an error by `code`, but some code paths hand
+ * `loseIdentity` only the message string (`toErrorObject(error, ...).message`,
+ * because `toErrorObject` returns an accepted Error unchanged). A raw
+ * `write EPIPE` from a still-open pipe handle then reaches the wrap site with the
+ * code already discarded. Identity loss is FIRST-WINS, so that bare text replaces
+ * the richer no-receipt diagnosis `finishPosixAuthority` builds a moment later.
+ *
+ * This is the same fact the six control-write sinks classify by code; matching it
+ * by text as well lets the single wrap site in `loseIdentity` refuse the raw text
+ * even when a caller dropped the error object.
+ */
+export function isTransportCloseText(message: string): boolean {
+  const text = message.trim();
+  return (
+    text === "write EPIPE" ||
+    text === "This socket has been ended by the other party" ||
+    text.startsWith("EPIPE:") ||
+    /^write (EPIPE|ECANCELED|ECONNRESET)\b/u.test(text)
+  );
+}
+
+/**
+ * The first channel-error message that still carries a fact.
+ *
+ * The two stream `error` handlers (`control`/`child`) charge their message verbatim,
+ * and `missingReceiptError` prefers them over the rich no-receipt line. A raw
+ * transport-close text there restates the close the diagnosis already names, so it
+ * is skipped; any other message (a real protocol or process failure) still wins.
+ */
+export function firstUsefulChannelError(
+  childError: Error | undefined,
+  controlError: Error | undefined,
+): string | undefined {
+  for (const error of [childError, controlError]) {
+    if (error && !isTransportCloseText(error.message)) {
+      return error.message;
+    }
+  }
+  return undefined;
+}

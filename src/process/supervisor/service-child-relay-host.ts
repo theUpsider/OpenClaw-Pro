@@ -25,6 +25,7 @@ import {
 import {
   captureAnchorStderrReason,
   describeMissingReceipt,
+  firstUsefulChannelError,
   isTransportCloseError,
   routeRelayMessage,
 } from "./service-child-relay-diagnostics.js";
@@ -382,9 +383,12 @@ export async function createServiceChildRelayAdapter(
     }
     // Built lazily: the liveness probe is only meaningful (and only cheap) on the
     // no-receipt failure path, never on a confirmed close.
+    // A raw transport-close text on either stream `error` channel restates the
+    // close the rich no-receipt line already names; it must not preempt it (see
+    // firstUsefulChannelError). The #24/#25 sink guards classify the code on the
+    // write callbacks, but these two fields are a second first-wins input.
     const missingReceiptError = () =>
-      childError?.message ??
-      controlError?.message ??
+      firstUsefulChannelError(childError, controlError) ??
       describeMissingReceipt(
         state,
         childExited,

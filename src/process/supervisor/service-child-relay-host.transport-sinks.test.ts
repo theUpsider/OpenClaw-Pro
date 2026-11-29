@@ -291,3 +291,43 @@ it("still charges a non-transport worker-close failure as identity loss", async 
     expect.stringContaining("worker startup channel could not be closed"),
   );
 });
+
+it("keeps the rich diagnosis when a transport-close text lands on the control channel error", async () => {
+  platformMock = mockProcessPlatform("linux");
+  const anchorPid = 4242;
+  const stub = createWritableRelayChild();
+  Object.defineProperty(stub.child, "pid", { value: anchorPid, configurable: true });
+  mocks.spawn.mockReturnValue(stub.child);
+
+  const { adapter, ready } = await createServiceChildRelayAdapter({
+    command: "synthetic-command",
+    args: [],
+    stdinMode: "pipe-closed",
+    oomScoreWrapperSelected: false,
+  });
+  // The live shape: the local control socket never marks itself destroyed, but its
+  // peer is gone, so Node delivers a bare errno text onto the stream `error` event.
+  // `control.on("error")` stores that message in `controlError`; `missingReceiptError`
+  // then preferred the bare text over the rich line by first-wins.
+  stub.control.emit(
+    "error",
+    Object.assign(new Error("write EPIPE"), { code: "EPIPE", errno: -32, syscall: "write" }),
+  );
+  await death(stub, () => {});
+  const error = await ready.then(
+    () => {
+      throw new Error("Expected startup to fail");
+    },
+    (failure: unknown) => failure as Error,
+  );
+  const cleanup = await adapter.waitForExtinction().then(
+    () => new Error("expected failure"),
+    (failure: unknown) => failure as Error,
+  );
+  // Both the startup rejection and the cleanup outcome must carry the diagnosis,
+  // never only the bare transport text.
+  expect(error.message).not.toContain("identity lost: write EPIPE");
+  expect(cleanup.message).not.toContain("identity lost: write EPIPE");
+  expect(cleanup.message).toContain("anchor channel closed without a matching closing receipt");
+  expect(cleanup.message).toContain(`anchorPid=${anchorPid}`);
+});
