@@ -38,6 +38,11 @@ import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
 
 type AuthorityState = "starting" | "active" | "closing" | "closed" | "identity-lost";
 
+// The anchor writes its final control byte immediately before it exits, so a
+// no-receipt control EOF can precede the child `exit` event by a few ms. Bound
+// how long the failure line waits for that exit; never a pre-readiness deadline.
+const ANCHOR_EXIT_OBSERVATION_MS = 200;
+
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
@@ -313,12 +318,12 @@ export async function createServiceChildRelayAdapter(
     params.abortSignal?.removeEventListener("abort", onConstructionAbort);
   };
 
-  const finishAuthorityClose = (missingReceiptError: string) => {
+  const finishAuthorityClose = (missingReceiptError: () => string) => {
     if (state === "closed" || state === "identity-lost") {
       return;
     }
     if (!closingReceipt) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     state = "closed";
@@ -336,7 +341,18 @@ export async function createServiceChildRelayAdapter(
   };
 
   const finishPosixAuthority = async () => {
-    const missingReceiptError =
+    // A no-receipt control EOF is charged as identity loss the instant it fires,
+    // but the anchor writes its final control byte just before it exits, so that
+    // EOF can precede the child `exit` event by a few ms. Give the exit a bounded
+    // chance to arrive first so the failure line can tell an anchor crash from a
+    // transport split. This only delays the failure line, never a success path or
+    // a pre-readiness deadline.
+    if ((!closingReceipt || !anchorPid) && !childExited) {
+      await Promise.race([relayExit.promise, sleep(ANCHOR_EXIT_OBSERVATION_MS)]);
+    }
+    // Built lazily: the liveness probe is only meaningful (and only cheap) on the
+    // no-receipt failure path, never on a confirmed close.
+    const missingReceiptError = () =>
       childError?.message ??
       controlError?.message ??
       describeMissingReceipt(
@@ -358,7 +374,7 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     if (!closingReceipt || !anchorPid) {
-      loseIdentity(missingReceiptError);
+      loseIdentity(missingReceiptError());
       return;
     }
     if (useLinuxSubreaper && closingReceipt !== "linux-subreaper") {
@@ -561,7 +577,7 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     finishAuthorityClose(
-      childError?.message ?? "Windows service child anchor exited without a closing receipt",
+      () => childError?.message ?? "Windows service child anchor exited without a closing receipt",
     );
   };
   child.once("disconnect", () => {
