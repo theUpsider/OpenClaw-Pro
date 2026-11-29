@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import {
+  encodeServiceChildMessage,
   readServiceChildMessage,
   type ServiceChildAnchorMessage,
 } from "./service-child-protocol.js";
@@ -51,6 +52,7 @@ export function describeMissingReceipt(
   commandPid: number | undefined,
   generation: string,
   constructionStartedAt: number,
+  anchorStderrReason?: string,
 ): string {
   return (
     "anchor channel closed without a matching closing receipt (" +
@@ -84,6 +86,8 @@ export function describeMissingReceipt(
     (commandPid ?? "none") +
     ", generation=" +
     generation +
+    ", anchorStderr=" +
+    (anchorStderrReason === undefined ? "none" : JSON.stringify(anchorStderrReason)) +
     ")"
   );
 }
@@ -128,3 +132,34 @@ export function routeRelayMessage(
 }
 
 export type { AnchorChannelState };
+
+/**
+ * The anchor's last, pre-`ready` word when it exits non-zero.
+ *
+ * The anchor is a detached child-subreaper process: its stdout/stderr are inherited
+ * by the relay host's pipe, but the relay destroys its own duplicate writers, so the
+ * anchor must write this line itself. It reaches the host through the inherited pipe
+ * even when the control channel is already gone — the live shape. Kept here rather
+ * than in the anchor so the capped anchor source stays within its line budget.
+ */
+export function formatAnchorExitLine(code: number, reason: string | undefined): string {
+  return `openclaw: service child group anchor exiting with code ${code} before ready: ${
+    reason ?? "unspecified"
+  }\n`;
+}
+
+/** The best-effort control frame carrying the same reason when that channel is still open. */
+export function encodeAnchorExitFrame(
+  generation: string,
+  sequence: number,
+  code: number,
+  reason: string | undefined,
+): string {
+  return encodeServiceChildMessage({
+    type: "startup-error",
+    anchorPid: process.pid,
+    error: `anchor exited with code ${code} before ready: ${reason ?? "unspecified"}`,
+    generation,
+    sequence,
+  });
+}

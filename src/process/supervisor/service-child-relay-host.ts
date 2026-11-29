@@ -114,6 +114,25 @@ export async function createServiceChildRelayAdapter(
           events.emitError(error, "stderr"),
         )
       : undefined;
+  // A pre-`ready` anchor death leaves `observedError=none`: the anchor's own reason is
+  // not a process error, a control error, or lineage EOF. Capture the anchor's first
+  // stderr line so the no-receipt diagnosis can carry it instead of guessing. Bounded
+  // to one line and only meaningful before readiness; a later line is ordinary command
+  // output and must not be reattributed to the anchor. Skipped when stderr is piped to a
+  // dedicated destination (the consumer there owns the stream).
+  let anchorStderrReason: string | undefined;
+  const ANCHOR_STDERR_CAPTURE_BYTES = 512;
+  if (!params.stderrDestination) {
+    stderrRelay.tap((chunk) => {
+      if (state !== "starting" || anchorStderrReason !== undefined) {
+        return;
+      }
+      const line = chunk.split("\n").find((candidate) => candidate.trim() !== "");
+      if (line !== undefined) {
+        anchorStderrReason = line.trim().slice(0, ANCHOR_STDERR_CAPTURE_BYTES);
+      }
+    });
+  }
   if (!params.terminateOnHostLoss) {
     child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
   }
@@ -378,6 +397,7 @@ export async function createServiceChildRelayAdapter(
         commandPid,
         generation,
         constructionStartedAt,
+        anchorStderrReason,
       );
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {

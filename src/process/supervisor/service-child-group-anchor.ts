@@ -9,7 +9,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score.js";
 import { releaseProcessStdin } from "../release-stdin.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import type { SpawnStdioEntry } from "../spawn-secret-input.js";
 import {
   awaitSettledWithinGrace,
   createStallTolerantGrace,
@@ -26,30 +25,11 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
-import { reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
+import { encodeAnchorExitFrame, formatAnchorExitLine } from "./service-child-relay-diagnostics.js";
+import { commandStdio } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
-
-function commandStdio(start: ServiceChildStart) {
-  const stdio: SpawnStdioEntry[] = [
-    start.stdinMode === "inherit" ? "inherit" : "pipe",
-    "pipe",
-    "pipe",
-  ];
-  if (start.secretFd !== undefined) {
-    setStdioEntry(stdio, start.secretFd, start.secretFd);
-  }
-  const lineageFd = reserveStdioEntry(stdio, start.lineageFd ?? "pipe");
-  const inheritedLineageFds = [
-    lineageFd,
-    ...(start.parentLineageFds ?? []).map((fd) => reserveStdioEntry(stdio, fd)),
-  ];
-  if (start.ownedWorker) {
-    stdio.push("ipc");
-  }
-  return { stdio, lineageFd, inheritedLineageFds };
-}
 
 function delay(ms: number, retainOwner = false): Promise<void> {
   return new Promise((resolve) => {
@@ -110,7 +90,32 @@ export function runServiceChildGroupAnchor(): void {
     });
   };
 
-  const finish = (code: number) => {
+  // A non-zero pre-`ready` anchor exit left `observedError=none` and an empty stderr.
+  // Report the reason on the one channel that survives a control-pipe death — the
+  // inherited stderr pipe the host still reads — plus a best-effort control frame when
+  // that channel is open. Pre-`ready` only: once a command exists the host owns the result.
+  let exitReasonReported = false;
+  const reportAnchorExit = (code: number, reason: string | undefined) => {
+    if (exitReasonReported || command) {
+      return;
+    }
+    exitReasonReported = true;
+    try {
+      process.stderr.write(formatAnchorExitLine(code, reason));
+    } catch {
+      // A detached writer cannot fail an exit that is already decided.
+    }
+    if (!start || !control || control.destroyed || control.writableEnded) {
+      return;
+    }
+    sequence += 1;
+    control.write(encodeAnchorExitFrame(start.generation, sequence, code, reason), () => {});
+  };
+
+  const finish = (code: number, reason?: string) => {
+    if (code !== 0) {
+      reportAnchorExit(code, reason);
+    }
     process.exitCode = code;
     releaseProcessStdin();
     const disconnect = () => {

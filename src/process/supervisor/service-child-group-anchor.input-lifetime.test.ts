@@ -15,8 +15,70 @@ import type {
   ServiceChildControlPayload,
   ServiceChildStart,
 } from "./service-child-protocol.js";
+import { formatAnchorExitLine } from "./service-child-relay-diagnostics.js";
 
 describe.skipIf(process.platform === "win32")("POSIX anchor input lifetime", () => {
+  it("names its own pre-readiness exit on the stderr the host still reads", async () => {
+    // The live failure reported `exitCode=1, exitSignal=none, observedError=none` with
+    // no reason anywhere. The anchor must write its own line: the relay strips its
+    // duplicate writers, so only the anchor can attribute its own death. Spawn the
+    // real anchor and drop the control channel before it ever reports `ready`.
+    const generation = randomUUID();
+    const argv = resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor),
+    );
+    const child = spawn(process.execPath, argv, {
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe", "pipe", "pipe", "ipc"],
+    });
+    const control = child.stdio[3];
+    const lineage = child.stdio[4];
+    if (!(control instanceof Duplex) || !(lineage instanceof Duplex)) {
+      child.kill("SIGKILL");
+      throw new Error("Missing anchor fixture pipes");
+    }
+    let stderr = "";
+    child.stdout?.resume();
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    control.on("error", () => {});
+    lineage.resume();
+    const exited = createDeferredCore<{ code: number | null; signal: NodeJS.Signals | null }>();
+    child.once("exit", (code, signal) => exited.resolve({ code, signal }));
+    child.once("error", exited.reject);
+    try {
+      child.send({
+        type: "prepare",
+        generation,
+        command: process.execPath,
+        args: ["-e", "setInterval(() => {}, 1000)"],
+        env: {},
+        stdinMode: "pipe-closed",
+        controlFd: 3,
+        lineageFd: 4,
+        acknowledgeClosing: true,
+        treeOwnership: "linux-subreaper",
+      } satisfies ServiceChildStart);
+      // Let the anchor admit the start and report `prepared`, then drop the control
+      // channel while it still awaits its launch grant: no `ready` will ever follow.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
+      control.destroy();
+      lineage.destroy();
+      const result = await exited.promise;
+      expect(result.code, stderr).toBe(1);
+      expect(result.signal, stderr).toBeNull();
+      expect(stderr).toContain(formatAnchorExitLine(1, undefined).trim());
+      expect(stderr).toContain("before ready");
+    } finally {
+      child.kill("SIGKILL");
+      control.destroy();
+      lineage.destroy();
+    }
+  });
+
   it.for(["host-loss", "end-before-eof", "end-after-eof", "default-eof"] as const)(
     "%s distinguishes protocol EOF from host loss",
     async (mode, context) => {
