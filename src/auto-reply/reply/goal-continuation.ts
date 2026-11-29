@@ -1,9 +1,12 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { GOAL_VERIFICATION_DEFAULT_MAX_CONTINUATION_TURNS } from "../../config/sessions/goal-verification-config.js";
+import {
+  isGoalContinuationBudgetExhausted,
+  resolveArmedGoalVerification,
+} from "../../config/sessions/goal-verification-gate.js";
 import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
-import { markSessionGoalAttention } from "../../config/sessions/goals.js";
+import { advanceSessionGoalContinuation } from "../../config/sessions/goals.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -31,7 +34,6 @@ import type { GoalContinuation } from "./goal-continuation.types.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { scheduleFollowupDrain } from "./queue/drain.js";
 import {
-  buildAttentionNotice,
   decideGoalTurnEndContinuation,
   type DecideGoalTurnEndParams,
   type GoalTurnEndDecision,
@@ -63,65 +65,6 @@ async function goalTurnEndDecisionBeforeQueue(
 }
 
 export type { GoalContinuation } from "./goal-continuation.types.js";
-
-/**
- * Defer cap for one automatic wake. Past this many transient refusals the wake
- * is not retried again; it stops visibly (attention + notice) instead of
- * spinning while the goal would otherwise stay silently stuck.
- */
-export const GOAL_WAKE_DEFER_LIMIT = 5;
-
-/**
- * Durable, visible stop for an automatic wake that kept being refused while the
- * goal stayed active. Uses the same attention marker and one-time notice as the
- * continuation/attempt caps so the stop is surfaced by `/goal status` and can be
- * resumed, instead of the loop vanishing without a trace.
- *
- * Returns the one-time notice text when this call recorded the marker (the first
- * caller wins), or `undefined` when a marker already existed / the goal moved.
- */
-export async function markGoalWakeSuppressed(params: {
-  sessionKey: string;
-  storePath: string;
-  goalId: string;
-  objective: string;
-  detail?: string;
-  onNotice?: (text: string) => void | Promise<void>;
-}): Promise<string | undefined> {
-  const record = await markSessionGoalAttention({
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
-    goalId: params.goalId,
-    reason: "wake-suppressed",
-    ...(params.detail ? { detail: params.detail } : {}),
-    summary: "goal automation stopped: wake-suppressed",
-  });
-  if (!record.recorded) {
-    return undefined;
-  }
-  const notice = buildAttentionNotice({
-    objective: params.objective,
-    reason: "wake-suppressed",
-    missingPoints: [],
-    verification: undefined,
-    maxContinuationTurns: GOAL_VERIFICATION_DEFAULT_MAX_CONTINUATION_TURNS,
-    ...(params.detail ? { detail: params.detail } : {}),
-  });
-  if (params.onNotice) {
-    try {
-      await params.onNotice(notice);
-    } catch (error) {
-      // The marker is already durable and surfaces through goal status, so a
-      // failed notice is logged rather than allowed to turn the stop into an error.
-      goalVerificationLog.warn("goal wake-suppressed notice could not be delivered", {
-        sessionKey: params.sessionKey,
-        goalId: params.goalId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return notice;
-}
 
 /** Selects supported Codex placement facts; execution still acquires a fresh turn claim. */
 async function resolveCodexGoalPlacement(params: {
@@ -229,6 +172,149 @@ function isGoalContinuationOutcome(result: EmbeddedAgentRunResult): boolean {
   );
 }
 
+/**
+ * Re-enqueue safety net for an active Goal whose turn ended without an automatic
+ * continuation.
+ *
+ * Upstream semantics are that a real user turn displaces a queued automatic
+ * Goal nudge ("Automatic Goal work must not consume the last slot needed by real
+ * input", `enqueue.ts`) and that the turn which displaced it re-triggers the
+ * Goal. Today that re-trigger runs only when the displacing turn ends `ok` and
+ * only through `enqueueGoalContinuation`, so a turn that ends
+ * aborted/errored/timed-out/yielded can end with the Goal neither continued nor
+ * re-armed — the loop strands until a human resumes it.
+ *
+ * This closes that hole by reusing the queue custody path, not by adding a
+ * scheduler. It enqueues at most one ordinary continuation and only when all of
+ * the following hold:
+ *   * the turn produced no continuation outcome (aborted/error/timeout/yielded),
+ *   * no other continuation owner exists for it (a yielded continuation pending
+ *     on children, or a completion-message spawn), so the net never double-runs,
+ *   * the Goal is still active and current for this session (so paused/cleared/
+ *     replaced goals are never resumed),
+ *   * the session is not Stop-aborted (`abortedLastRun`) — that is a deliberate
+ *     user stop and must not be overridden,
+ *   * nothing is already pending or queued for this session (no double enqueue), and
+ *   * the continuation budget is not exhausted (bounded by the same counter the
+ *     coordinator spends).
+ *
+ * A refused re-enqueue is silent, never a stop: the one genuinely
+ * non-recoverable case (an exhausted budget) already stops visibly through
+ * `goalTurnEndDecisionBeforeQueue`.
+ */
+export async function enqueueGoalRetriggerOnIncompleteTurn(params: {
+  base: FollowupRun;
+  result: EmbeddedAgentRunResult;
+  sessionKey: string;
+  storePath: string;
+  queueKey: string;
+  settings: QueueSettings;
+  initialGoalId?: string;
+  operation: ReplyOperation;
+  runFollowup: (run: FollowupRun) => Promise<void>;
+}): Promise<boolean> {
+  // The ordinary completion path above already owns a settled continuation outcome.
+  if (isGoalContinuationOutcome(params.result)) {
+    return false;
+  }
+  const meta = params.result.meta;
+  // A continuation pending on children, or a completion-message spawn, has its
+  // own wake owner; re-enqueueing here would run a second goal turn.
+  if (
+    meta?.continuationPending === true ||
+    hasCompletionMessageSessionSpawn(params.result.acceptedSessionSpawns) ||
+    params.result.didSendDeterministicApprovalPrompt === true
+  ) {
+    return false;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker({
+    storePath: params.storePath,
+    sessionKey: params.sessionKey,
+  });
+  const goal = entry?.goal;
+  if (
+    !entry ||
+    !goal ||
+    goal.status !== "active" ||
+    goal.id !== (params.initialGoalId ?? goal.id) ||
+    entry.abortedLastRun === true ||
+    goal.attention !== undefined
+  ) {
+    return false;
+  }
+  if (
+    isFollowupRunAborted(params.base) ||
+    params.operation.abortSignal.aborted ||
+    hasSessionControllerQueuedWork(
+      params.storePath,
+      [params.sessionKey, entry.sessionId],
+      params.base.run.agentId,
+    )
+  ) {
+    return false;
+  }
+  const { settings } = resolveArmedGoalVerification({
+    cfg: params.base.run.config ?? {},
+    goal,
+  });
+  if (
+    isGoalContinuationBudgetExhausted({
+      goal,
+      maxContinuationTurns: settings.maxContinuationTurns,
+    })
+  ) {
+    return false;
+  }
+  // Spend the same counter the coordinator spends; a cap reached between the
+  // read above and here (a concurrent turn) is honored too and stays silent —
+  // the durable `continuation-budget` attention marker already owns that stop.
+  const advance = await advanceSessionGoalContinuation({
+    sessionKey: params.sessionKey,
+    storePath: params.storePath,
+    goalId: goal.id,
+    maxTurns: settings.maxContinuationTurns,
+  });
+  if (advance.status !== "advanced") {
+    return false;
+  }
+  const continuation: GoalContinuation = {
+    sessionId: entry.sessionId,
+    lifecycleRevision: entry.lifecycleRevision,
+    goalId: goal.id,
+  };
+  if (!isGoalContinuationCurrent(continuation, entry)) {
+    return false;
+  }
+  const transcript = buildTranscriptFollowupRun(params.base, {
+    prompt:
+      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
+    sourceTool: "session_goal_continue",
+    expiredSkillAuthoringMessage:
+      "Skill authoring requires a fresh user request after the previous turn settled.",
+  });
+  const nudge: FollowupRun = {
+    ...transcript,
+    goalContinuation: continuation,
+    prompt: formatSystemTurnPrompt(
+      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
+    ),
+    summaryLine: "goal-continuation",
+    messageId: [
+      "goal-retrigger",
+      continuation.sessionId,
+      continuation.goalId,
+      params.operation.sessionId,
+      params.result.meta?.stopReason ?? params.operation.result?.kind ?? "undecided",
+    ].join(":"),
+    controllerInput: undefined,
+    strandedReplyRetry: undefined,
+    stalledTurnRecovery: undefined,
+  };
+  return enqueueFollowupRun(params.queueKey, nudge, params.settings, "message-id", params.runFollowup, false, {
+    storePath: params.storePath,
+  });
+}
+
 /** Queue custody, not a second scheduler, owns every automatic Goal turn. */
 type GoalContinuationParams = {
   base: FollowupRun;
@@ -271,8 +357,9 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
   }
   // Unsettled requester children are a *transient* gate: the requester's own
   // child-settle wake re-attempts this session once they finish, so refusing the
-  // nudge here is recoverable rather than a silent stop. Admission additionally
-  // defers a nudge that meets children appearing after it was queued.
+  // nudge here is recoverable rather than a silent stop. Admission, which runs
+  // before this, likewise discards a wake that meets children or newer input;
+  // the re-enqueue net (finalizeReplyAgentRun) is what re-triggers the goal.
   const { listUnsettledRequesterChildren } =
     await import("../../agents/subagents/registry/subagent-registry.js");
   const children = await listUnsettledRequesterChildren({

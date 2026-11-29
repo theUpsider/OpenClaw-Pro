@@ -30,7 +30,6 @@ import {
   withAgentDatabaseCloseFence,
 } from "../../state/openclaw-agent-db-resources.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
-import { FollowupRunDeferredError } from "./queue/types.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import {
   createQueueTestRun as createRun,
@@ -466,28 +465,6 @@ it("retires queued followups and callbacks when restart shutdown commits", async
   await nextTurn();
   expect(staleCalls).toHaveLength(0);
   expect(queuedState()?.items).toHaveLength(1);
-});
-
-it("retries a transient goal-wake deferral until its gate clears", async () => {
-  const retried = createDeferred();
-  const attempts: number[] = [];
-  let deferBudget = 2;
-  enqueueFollowupRun(key, createRun({ prompt: "automatic goal wake" }), defaults);
-  scheduleFollowupDrain(key, async (run) => {
-    attempts.push(1);
-    if (deferBudget > 0) {
-      deferBudget -= 1;
-      // Transient refusal: the drain keeps the queued item and reschedules it.
-      rejectQueuePreparation(run, new FollowupRunDeferredError("reply lane busy (goal-wake-transient)"));
-      return;
-    }
-    retried.resolve();
-  });
-  await retried.promise;
-
-  // The wake survived both transient refusals instead of being consumed.
-  expect(attempts).toHaveLength(3);
-  await vi.waitFor(() => expect(getExistingFollowupQueue(key)?.items ?? []).toHaveLength(0));
 });
 
 it.each(["outside the turn", "inside the turn"] as const)(

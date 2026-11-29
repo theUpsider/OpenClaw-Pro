@@ -46,11 +46,8 @@ import {
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
-  GOAL_WAKE_DEFER_LIMIT,
   isGoalContinuationCurrent,
   isGoalContinuationPlacementCurrent,
-  markGoalWakeSuppressed,
-  type GoalContinuation,
 } from "./goal-continuation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
@@ -120,12 +117,6 @@ type PrepareReplyAgentTurnParams<TConfigured> = {
     text: string | undefined,
     turn: AdmittedFollowupTurn,
   ) => Promise<void>;
-  /**
-   * Delivers the one-time "needs attention" notice when an automatic Goal wake is
-   * refused for a non-terminal reason. Absence only loses the visible message;
-   * the durable attention marker still surfaces the stop through goal status.
-   */
-  onGoalNotice?: (text: string) => void | Promise<void>;
 };
 
 type PreparedReplyAgentTurn<TConfigured> =
@@ -134,96 +125,7 @@ type PreparedReplyAgentTurn<TConfigured> =
       kind: "skipped";
       reason: "active-run" | "aborted" | "lifecycle-invalidated" | "goal-inactive";
       operation?: ReplyOperation;
-    }
-  | { kind: "deferred"; reason: "goal-wake-transient"; operation?: ReplyOperation };
-
-type GoalWakeGateDecision = { kind: "current" } | { kind: "skipped" } | { kind: "deferred" };
-
-/**
- * Names the transient blocker an automatic wake met, if any. Queue work and
- * unsettled requester children are both recoverable: the same queue item is
- * retried once the gate clears, so neither may silently consume the wake.
- */
-async function resolveTransientWakeBlocker(params: {
-  run: FollowupRun["run"];
-  replySessionKey: string;
-}): Promise<"pending-queue-work" | "unsettled-children" | undefined> {
-  if (!params.replySessionKey) {
-    return undefined;
-  }
-  if (getFollowupQueueDepth(params.replySessionKey) > 0) {
-    return "pending-queue-work";
-  }
-  const { listUnsettledRequesterChildren } =
-    await import("../../agents/subagents/registry/subagent-registry.js");
-  const children = await listUnsettledRequesterChildren({
-    requesterSessionKey: params.replySessionKey,
-    requesterAgentId: params.run.agentId,
-  });
-  return children.length > 0 ? "unsettled-children" : undefined;
-}
-
-/**
- * Classifies a queued automatic Goal wake against the session it will run in.
- *
- * Terminal refusals (goal replaced/paused/cleared/rotated, aborted turn) stay a
- * silent skip: discarding them is correct, and the goal state owns itself.
- * Non-terminal refusals must never vanish. Transient gates (pending queue work,
- * unsettled requester children) defer within a bounded per-wake budget so the
- * queued item retries once the gate clears; a spent budget — or a wake that
- * cannot run although the goal is still current (placement unavailable) —
- * records the durable `wake-suppressed` attention stop and the one-time notice
- * instead of letting the loop disappear without a trace.
- */
-async function classifyAutomaticGoalWake(params: {
-  goalContinuation: GoalContinuation;
-  run: FollowupRun["run"];
-  replySessionKey: string;
-  storePath?: string;
-  goalEntry: SessionEntry | undefined;
-  placementCurrent: boolean;
-  aborted: boolean;
-  onGoalNotice?: (text: string) => void | Promise<void>;
-}): Promise<GoalWakeGateDecision> {
-  const { goalContinuation } = params;
-  if (params.aborted || !isGoalContinuationCurrent(goalContinuation, params.goalEntry)) {
-    return { kind: "skipped" };
-  }
-  const suppress = async (detail: string): Promise<GoalWakeGateDecision> => {
-    const objective = params.goalEntry?.goal?.objective;
-    if (!objective || !params.storePath || !params.replySessionKey) {
-      return { kind: "skipped" };
-    }
-    // The durable marker and the one-time notice are emitted here through the
-    // caller's visible path; a missing objective/store only loses the notice,
-    // never the queued item.
-    await markGoalWakeSuppressed({
-      sessionKey: params.replySessionKey,
-      storePath: params.storePath,
-      goalId: goalContinuation.goalId,
-      objective,
-      detail,
-      onNotice: params.onGoalNotice,
-    });
-    return { kind: "skipped" };
-  };
-  if (!params.placementCurrent) {
-    return await suppress("placement-unavailable");
-  }
-  const blocker = await resolveTransientWakeBlocker({
-    run: params.run,
-    replySessionKey: params.replySessionKey,
-  });
-  if (!blocker) {
-    return { kind: "current" };
-  }
-  const deferrals = goalContinuation.wakeDeferrals ?? 0;
-  if (deferrals >= GOAL_WAKE_DEFER_LIMIT) {
-    return await suppress(blocker);
-  }
-  goalContinuation.wakeDeferrals = deferrals + 1;
-  return { kind: "deferred" };
-}
+    };
 
 /** Claims and prepares immediate and queued turns through one admission and preflight owner. */
 export function prepareReplyAgentTurn<TConfigured>(
@@ -453,24 +355,14 @@ export async function prepareReplyAgentTurn<TConfigured>(
               })
             : activeEntry;
         assertOperatorCurrent();
-        const wakeDecision = await classifyAutomaticGoalWake({
-          goalContinuation,
-          run,
-          replySessionKey: replySessionKey ?? "",
-          storePath: params.defaults.storePath,
-          goalEntry,
-          placementCurrent: true,
-          aborted: false,
-          onGoalNotice: params.onGoalNotice,
-        });
-        if (wakeDecision.kind === "deferred") {
-          // Transient refusal: the queued item stays for the drain to retry. This
-          // turn never ran, so release presentation (leaving the reply lane for the
-          // retry) instead of settling it, exactly as a retryable deferral does.
-          queuedFollowupAdmitted = false;
-          return { kind: "deferred", reason: "goal-wake-transient", operation } as const;
-        }
-        if (wakeDecision.kind === "skipped") {
+        // A wake whose goal is no longer current, or whose queue still holds
+        // newer user input, is superseded: the input that displaced it owns the
+        // continuation, and the turn that follows the goal turn re-triggers it.
+        // Discard rather than defer; upstream displacement keeps the queue honest.
+        if (
+          !isGoalContinuationCurrent(goalContinuation, goalEntry) ||
+          getFollowupQueueDepth(replySessionKey ?? "") > 0
+        ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
       }
@@ -784,21 +676,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
           requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
         });
         assertOperatorCurrent();
-        const wakeDecision = await classifyAutomaticGoalWake({
-          goalContinuation,
-          run,
-          replySessionKey: replySessionKey ?? "",
-          storePath: params.defaults.storePath,
-          goalEntry: currentEntry,
-          placementCurrent,
-          aborted: operation.abortSignal.aborted,
-          onGoalNotice: params.onGoalNotice,
-        });
-        if (wakeDecision.kind === "deferred") {
-          queuedFollowupAdmitted = false;
-          return { kind: "deferred", reason: "goal-wake-transient", operation } as const;
-        }
-        if (wakeDecision.kind === "skipped") {
+        // Placement loss, an aborted turn, a superseded goal, or newer queued
+        // input all discard the wake; the re-enqueue net re-triggers the goal
+        // once the intervening turn ends (see finalizeReplyAgentRun).
+        if (
+          !placementCurrent ||
+          operation.abortSignal.aborted ||
+          !isGoalContinuationCurrent(goalContinuation, currentEntry) ||
+          getFollowupQueueDepth(replySessionKey ?? "") > 0
+        ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
       }

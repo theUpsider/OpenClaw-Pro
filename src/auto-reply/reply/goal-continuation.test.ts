@@ -48,10 +48,10 @@ import {
 } from "./goal-continuation-return.js";
 import {
   enqueueGoalContinuation,
+  enqueueGoalRetriggerOnIncompleteTurn,
   isGoalContinuationCurrent,
   isGoalContinuationPlacementCurrent,
   createGoalContinuationReturn,
-  markGoalWakeSuppressed,
 } from "./goal-continuation.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -64,8 +64,7 @@ vi.mock("../../agents/embedded-agent-runner/run/attempt.js", () => ({
 const coordinator = vi.hoisted(() => ({ decide: vi.fn() }));
 // mock-isolation: This owner test forces the coordinator's bookkeeping to fail
 // without standing up a session store, decision model, or verifier.
-vi.mock("./goal-verification-coordinator.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./goal-verification-coordinator.js")>()),
+vi.mock("./goal-verification-coordinator.js", () => ({
   decideGoalTurnEndContinuation: coordinator.decide,
 }));
 
@@ -75,11 +74,11 @@ vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
   listUnsettledRequesterChildren: children,
 }));
 
-// mock-isolation: The wake's durable attention write is observed without a session store.
-const goals = vi.hoisted(() => ({ attention: vi.fn() }));
+// mock-isolation: The re-enqueue net's budget spend is observed without a session store.
+const goalMutations = vi.hoisted(() => ({ advance: vi.fn() }));
 vi.mock("../../config/sessions/goals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/goals.js")>()),
-  markSessionGoalAttention: goals.attention,
+  advanceSessionGoalContinuation: goalMutations.advance,
 }));
 
 // mock-isolation: This owner test controls worker publications without opening a database.
@@ -213,6 +212,7 @@ beforeEach(() => {
   vi.mocked(enqueueFollowupRun).mockClear();
   vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
   coordinator.decide.mockReset().mockResolvedValue({ queue: true });
+  goalMutations.advance.mockReset().mockResolvedValue({ status: "advanced" });
 });
 afterEach(async () => {
   for (const mailbox of sessionControllerMailboxes()) {
@@ -522,6 +522,109 @@ describe("Goal queue custody", () => {
     coordinator.decide.mockRejectedValue(new Error("session store closed"));
     expect(await enqueueGoalContinuation(f.params)).toBe(true);
     expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+  });
+
+  describe("re-enqueue safety net for an active goal", () => {
+    it("re-triggers the continuation when the turn ends without one (aborted)", async () => {
+      const f = fixture();
+      const result: EmbeddedAgentRunResult = {
+        meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+        payloads: [],
+      };
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(true);
+      const queued = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
+      expect(queued.goalContinuation).toEqual({
+        sessionId: identity.sessionId,
+        lifecycleRevision: identity.lifecycleRevision,
+        goalId: identity.goalId,
+      });
+      expect(queued.prompt).toContain("Advance the active goal");
+      f.operation.complete();
+    });
+
+    it("does nothing when the ordinary continuation outcome already ran", async () => {
+      const f = fixture();
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: normal,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    it.each([
+      { change: "paused goal", mutate: (e: SessionEntry) => (e.goal!.status = "paused") },
+      { change: "cleared goal", mutate: (e: SessionEntry) => (e.goal = undefined) },
+      { change: "replaced goal", mutate: (e: SessionEntry) => (e.goal!.id = "other-goal") },
+      { change: "Stop-aborted session", mutate: (e: SessionEntry) => (e.abortedLastRun = true) },
+      {
+        change: "already-attention goal",
+        mutate: (e: SessionEntry) =>
+          (e.goal!.attention = { reason: "continuation-budget", at: 1 }),
+      },
+      {
+        change: "exhausted continuation budget",
+        mutate: (e: SessionEntry) => (e.goal!.continuationTurns = 12),
+      },
+    ])("stays silent for $change", async ({ change, mutate }) => {
+      const f = fixture();
+      const current = entry();
+      mutate(current);
+      vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "aborted", aborted: true },
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued, change).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
+
+    it("stays silent when a continuation is pending on children", async () => {
+      const f = fixture();
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: { meta: { durationMs: 1, continuationPending: true } } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      f.operation.complete();
+    });
   });
 });
 
@@ -1005,59 +1108,4 @@ describe("Goal return from committed child custody", () => {
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
     },
   );
-});
-
-describe("Goal wake suppression", () => {
-  beforeEach(() => {
-    goals.attention.mockReset().mockResolvedValue({ recorded: true });
-  });
-
-  it("records the wake-suppressed attention marker and delivers one notice", async () => {
-    const onNotice = vi.fn(async () => {});
-    const notice = await markGoalWakeSuppressed({
-      sessionKey: "agent:main:goal",
-      storePath: "/fixture/sessions.json",
-      goalId: "goal-1",
-      objective: "Finish the checklist",
-      detail: "pending-queue-work",
-      onNotice,
-    });
-    expect(goals.attention).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        reason: "wake-suppressed",
-        detail: "pending-queue-work",
-        goalId: "goal-1",
-      }),
-    );
-    expect(notice).toContain("Goal automation stopped");
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith(notice);
-  });
-
-  it("stays silent when the marker already existed and survives a failed notice", async () => {
-    goals.attention.mockResolvedValue({ recorded: false });
-    const onNotice = vi.fn(async () => {});
-    await expect(
-      markGoalWakeSuppressed({
-        sessionKey: "agent:main:goal",
-        storePath: "/fixture/sessions.json",
-        goalId: "goal-1",
-        objective: "Finish the checklist",
-        onNotice,
-      }),
-    ).resolves.toBeUndefined();
-    expect(onNotice).not.toHaveBeenCalled();
-
-    goals.attention.mockResolvedValue({ recorded: true });
-    await expect(
-      markGoalWakeSuppressed({
-        sessionKey: "agent:main:goal",
-        storePath: "/fixture/sessions.json",
-        goalId: "goal-1",
-        objective: "Finish the checklist",
-        onNotice: async () => {
-          throw new Error("delivery failed");
-        },
-      }),
-    ).resolves.toContain("Goal automation stopped");
-  });
 });

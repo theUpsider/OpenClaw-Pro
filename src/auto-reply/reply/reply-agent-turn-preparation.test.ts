@@ -39,8 +39,6 @@ const state = vi.hoisted(() => ({
   resolveSendPolicy: vi.fn(),
   sendPolicy: "allow" as "allow" | "deny",
   shouldNotifyCompaction: false,
-  unsettledChildren: vi.fn(async (_params: unknown) => [] as unknown[]),
-  attention: vi.fn(async (_params: unknown) => ({ recorded: true })),
 }));
 
 // mock-isolation: Claim selection is independent of the preparation contracts below.
@@ -81,17 +79,6 @@ vi.mock("./queue/enqueue.js", () => ({
   enqueueFollowupRun: vi.fn(),
 }));
 
-// mock-isolation: The wake's transient child gate is supplied without the process registry.
-vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
-  listUnsettledRequesterChildren: (params: unknown) => state.unsettledChildren(params),
-}));
-
-// mock-isolation: The durable attention write is observed without opening a session store.
-vi.mock("../../config/sessions/goals.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/sessions/goals.js")>()),
-  markSessionGoalAttention: (params: unknown) => state.attention(params),
-}));
-
 vi.mock("../../sessions/send-policy.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../sessions/send-policy.js")>()),
   resolveSendPolicy: state.resolveSendPolicy,
@@ -129,8 +116,6 @@ beforeEach(() => {
   state.preflight.mockImplementation(async ({ sessionEntry }) => sessionEntry);
   state.recheckFallbackProbe.mockImplementation(({ run }) => run);
   state.refreshGoal.mockImplementation((context) => context);
-  state.unsettledChildren.mockResolvedValue([]);
-  state.attention.mockResolvedValue({ recorded: true });
 });
 
 function createRun(overrides: Partial<FollowupRun> = {}): FollowupRun {
@@ -408,6 +393,7 @@ it.each([
   "usage_limited",
   "replaced",
   "cleared",
+  "new input",
   "paused during preflight",
 ] as const)("drops an automatic Goal nudge when admission observes %s", async (change) => {
   const original = createActiveGoalEntry();
@@ -418,6 +404,8 @@ it.each([
     current.goal!.id = "replacement";
   } else if (change === "cleared") {
     current.goal = undefined;
+  } else if (change === "new input") {
+    state.queueDepth.mockReturnValue(1);
   } else if (change === "paused during preflight") {
     state.preflight.mockImplementation(async () => {
       current = {
@@ -445,75 +433,6 @@ it.each([
   expect(onQueuedFollowupSettled).toHaveBeenCalledOnce();
   expect(operation.complete).not.toHaveBeenCalled();
   expect(state.preflight).toHaveBeenCalledTimes(change === "paused during preflight" ? 1 : 0);
-  // A terminal refusal is correct discarding; it must never stamp an attention stop.
-  expect(state.attention).not.toHaveBeenCalled();
-});
-
-it("defers a queued automatic Goal wake while the queue still holds work", async () => {
-  const original = createActiveGoalEntry();
-  state.queueDepth.mockReturnValue(1);
-  state.loadEntry.mockReturnValue(original);
-  admit(operation, original);
-  const queued = createRun({ goalContinuation: { sessionId: "queued-session", goalId: "goal" } });
-  const onQueuedFollowupAdmitted = vi.fn(async () => {});
-  const onQueuedFollowupSettled = vi.fn(async () => {});
-
-  const result = await prepare(queued, {
-    sessionEntry: original,
-    storePath: "/fixture/sessions.json",
-    opts: { onQueuedFollowupAdmitted, onQueuedFollowupSettled },
-  });
-
-  expect(result).toMatchObject({ kind: "deferred", reason: "goal-wake-transient", operation });
-  // The reply lane is released for the retry and the transient item is not consumed.
-  expect(onQueuedFollowupAdmitted).toHaveBeenCalledOnce();
-  expect(onQueuedFollowupSettled).not.toHaveBeenCalled();
-  expect(operation.complete).not.toHaveBeenCalled();
-  expect(state.attention).not.toHaveBeenCalled();
-  // Deferral is bounded bookkeeping on the same queued wake.
-  expect(queued.goalContinuation?.wakeDeferrals).toBe(1);
-});
-
-it("defers a queued automatic Goal wake while the requester still awaits children", async () => {
-  const original = createActiveGoalEntry();
-  state.unsettledChildren.mockResolvedValue([{ runId: "child-1" }]);
-  state.loadEntry.mockReturnValue(original);
-  admit(operation, original);
-  const queued = createRun({ goalContinuation: { sessionId: "queued-session", goalId: "goal" } });
-
-  const result = await prepare(queued, {
-    sessionEntry: original,
-    storePath: "/fixture/sessions.json",
-  });
-
-  expect(result).toMatchObject({ kind: "deferred", reason: "goal-wake-transient", operation });
-  expect(state.attention).not.toHaveBeenCalled();
-  expect(queued.goalContinuation?.wakeDeferrals).toBe(1);
-});
-
-it("stops an automatic Goal wake visibly after the bounded defer budget", async () => {
-  const original = createActiveGoalEntry();
-  state.queueDepth.mockReturnValue(1);
-  state.loadEntry.mockReturnValue(original);
-  const queued = createRun({ goalContinuation: { sessionId: "queued-session", goalId: "goal" } });
-  const onGoalNotice = vi.fn(async () => {});
-  let last: Awaited<ReturnType<typeof prepare>> | undefined;
-  // GOAL_WAKE_DEFER_LIMIT (5) transient refusals, then the stop on the next attempt.
-  for (let attempt = 0; attempt <= 5; attempt++) {
-    admit(operation, original);
-    last = await prepare(
-      queued,
-      { sessionEntry: original, storePath: "/fixture/sessions.json" },
-      { onGoalNotice },
-    );
-  }
-  expect(last).toMatchObject({ kind: "skipped", reason: "goal-inactive", operation });
-  expect(state.attention).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ reason: "wake-suppressed", goalId: "goal" }),
-  );
-  expect(onGoalNotice).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("Goal automation stopped"),
-  );
 });
 
 it("preserves the admitted legacy transcript target", async () => {

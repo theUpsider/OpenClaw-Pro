@@ -15,7 +15,7 @@ import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-paylo
 import type { ReplyPayload } from "../types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
-import { FollowupRunDeferredError, type QueuedFollowupReplyBatch } from "./queue/types.js";
+import type { QueuedFollowupReplyBatch } from "./queue/types.js";
 import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { createMockTypingController } from "./test-helpers.js";
 
@@ -504,64 +504,6 @@ describe("createFollowupRunner", () => {
         completion: { kind: "aborted", stopReason: "aborted" },
         payloads: [],
       }),
-    );
-  });
-
-  it("turns a transient goal-wake deferral into a restorable queue error", async () => {
-    state.admit.mockResolvedValue({ kind: "deferred", reason: "goal-wake-transient" });
-
-    await expect(createRunner()(createQueuedRun())).rejects.toBeInstanceOf(
-      FollowupRunDeferredError,
-    );
-
-    expect(state.completeLifecycle).not.toHaveBeenCalled();
-    expectTypingComplete();
-  });
-
-  it("keeps the queued item's claim recoverable for a transient goal-wake deferral", async () => {
-    state.admit.mockResolvedValue({ kind: "deferred", reason: "goal-wake-transient" });
-    // A minimal pre-execution claim: unbound operation, no injection, not yet
-    // adopted — exactly the custody a drained but not-yet-run queued item holds.
-    const queued = createQueuedRun();
-    const claim = {
-      released: false,
-      releaseRequested: false,
-      sources: [queued],
-      inputs: [{ custody: {} }],
-      custody: {},
-      operation: undefined,
-      retryBeforeExecution: false,
-      mailbox: {} as { claim?: unknown },
-    };
-    claim.mailbox.claim = claim;
-    queued.controllerClaim = claim as unknown as NonNullable<FollowupRun["controllerClaim"]>;
-
-    await expect(createRunner()(queued)).rejects.toBeInstanceOf(FollowupRunDeferredError);
-
-    // The refused wake hands the item back for a pre-execution retry: the claim is
-    // marked retryBeforeExecution and its lifecycle is neither consumed nor retired.
-    expect(claim.retryBeforeExecution).toBe(true);
-    expect(state.completeLifecycle).not.toHaveBeenCalled();
-    expectTypingComplete();
-  });
-
-  it("delivers the one-time goal wake stop notice through the session dispatch route", async () => {
-    const onBlockReply = vi.fn(async () => {});
-    state.admit.mockImplementation(
-      async (params: { onGoalNotice?: (text: string) => void | Promise<void> }) => {
-        await params.onGoalNotice?.("⚠️ Goal automation stopped: the automatic wake could not run.");
-        return { kind: "skipped", reason: "goal-inactive", operation: turn.operation };
-      },
-    );
-
-    await createRunner({
-      typing,
-      typingMode: "instant",
-      opts: { onBlockReply },
-    })(turn.queued);
-
-    expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ text: expect.stringContaining("Goal automation stopped") }),
     );
   });
 
