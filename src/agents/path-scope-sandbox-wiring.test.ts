@@ -31,6 +31,8 @@ function remoteBridge() {
     }),
     readDirectory: async () => [],
     readFile: async () => Buffer.from("CONCEALED-BODY"),
+    // Reports every path as an existing file, so only the scope guard can refuse.
+    stat: async () => ({ type: "file", size: 14, mtimeMs: 0 }),
   };
 }
 
