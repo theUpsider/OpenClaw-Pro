@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
+import { extractErrorCode } from "../../infra/errors.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import {
   encodeServiceChildMessage,
@@ -8,6 +9,57 @@ import {
 } from "./service-child-protocol.js";
 
 type AnchorChannelState = "starting" | "active" | "closing" | "closed" | "identity-lost";
+
+const ANCHOR_STDERR_CAPTURE_BYTES = 512;
+
+/**
+ * A control write to an anchor whose peer is already gone fails at the transport,
+ * not at the protocol. Such a failure carries the same fact as a closed channel —
+ * the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
+ * line. Only errno-level close faults are treated this way; anything else stays news.
+ *
+ * Identity loss is FIRST-WINS, so every control-write sink that charges a raw
+ * transport fault verbatim replaces the richer no-receipt diagnosis
+ * `finishPosixAuthority` builds a moment later. All six sinks that feed `loseIdentity`
+ * apply this predicate: the `lineage-closed` notification, `launch` (issued the moment
+ * the anchor reports `prepared`, still pre-`ready`), `startup-error-ack`, `stdin-end`,
+ * cancellation and `worker-close`. The two remaining writes are not sinks: `closing-ack`
+ * stores its failure into `controlError` (which feeds the diagnosis, not first-wins), and
+ * `worker-start` rejects the caller's gate promise without touching identity.
+ *
+ * Kept here rather than in the relay host so its capped source stays within budget,
+ * and so every control-write sink classifies failures identically.
+ */
+export function isTransportCloseError(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
+}
+
+/**
+ * Capture the anchor's first pre-`ready` stderr line for the no-receipt diagnosis.
+ *
+ * A pre-`ready` anchor death leaves `observedError=none`: the anchor's own reason is
+ * not a process error, a control error, or lineage EOF. The captured line is bounded
+ * to one line and only meaningful before readiness; a later line is ordinary command
+ * output and must not be reattributed to the anchor. The caller owns the liveness gate
+ * so a line observed after readiness is never captured.
+ */
+export function captureAnchorStderrReason(
+  stderrRelay: { tap: (listener: (chunk: string) => void) => void },
+  isPreReady: () => boolean,
+): () => string | undefined {
+  let reason: string | undefined;
+  stderrRelay.tap((chunk) => {
+    if (!isPreReady() || reason !== undefined) {
+      return;
+    }
+    const line = chunk.split("\n").find((candidate) => candidate.trim() !== "");
+    if (line !== undefined) {
+      reason = line.trim().slice(0, ANCHOR_STDERR_CAPTURE_BYTES);
+    }
+  });
+  return () => reason;
+}
 
 /**
  * Cheap liveness read for the direct child when its exit was never observed.

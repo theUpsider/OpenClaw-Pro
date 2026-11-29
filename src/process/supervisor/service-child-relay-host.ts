@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
-import { extractErrorCode, toErrorObject } from "../../infra/errors.js";
+import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
@@ -22,7 +22,12 @@ import {
   type ServiceChildAnchorMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
-import { describeMissingReceipt, routeRelayMessage } from "./service-child-relay-diagnostics.js";
+import {
+  captureAnchorStderrReason,
+  describeMissingReceipt,
+  isTransportCloseError,
+  routeRelayMessage,
+} from "./service-child-relay-diagnostics.js";
 import {
   prepareServiceChildRelay,
   type ServiceChildRelayAdapter,
@@ -42,23 +47,6 @@ type AuthorityState = "starting" | "active" | "closing" | "closed" | "identity-l
 // no-receipt control EOF can precede the child `exit` event by a few ms. Bound
 // how long the failure line waits for that exit; never a pre-readiness deadline.
 const ANCHOR_EXIT_OBSERVATION_MS = 200;
-
-// A control write to an anchor whose peer is already gone fails at the transport,
-// not at the protocol. Such a failure carries the same fact as a closed channel —
-// the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
-// line. Only errno-level close faults are treated this way; anything else stays news.
-function isTransportCloseError(error: unknown): boolean {
-  const code = extractErrorCode(error);
-  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
-}
-
-// Identity loss is FIRST-WINS, so any control-write sink that charges a raw transport
-// fault verbatim replaces the richer no-receipt diagnosis `finishPosixAuthority` builds
-// a moment later. The `lineage-closed` notification is only one such sink: the stdin-EOF,
-// startup-error-ack, cancellation and worker-close writes all reject the same way when the
-// anchor peer is already gone (the katalyst transport ends stdin on shutdown, so the
-// `stdin-end` write lands first). A transport-close fault on that channel is not news —
-// the close is the diagnosis; every other failure still is.
 
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
@@ -137,19 +125,9 @@ export async function createServiceChildRelayAdapter(
   // to one line and only meaningful before readiness; a later line is ordinary command
   // output and must not be reattributed to the anchor. Skipped when stderr is piped to a
   // dedicated destination (the consumer there owns the stream).
-  let anchorStderrReason: string | undefined;
-  const ANCHOR_STDERR_CAPTURE_BYTES = 512;
-  if (!params.stderrDestination) {
-    stderrRelay.tap((chunk) => {
-      if (state !== "starting" || anchorStderrReason !== undefined) {
-        return;
-      }
-      const line = chunk.split("\n").find((candidate) => candidate.trim() !== "");
-      if (line !== undefined) {
-        anchorStderrReason = line.trim().slice(0, ANCHOR_STDERR_CAPTURE_BYTES);
-      }
-    });
-  }
+  const anchorStderrReason = params.stderrDestination
+    ? () => undefined
+    : captureAnchorStderrReason(stderrRelay, () => state === "starting");
   if (!params.terminateOnHostLoss) {
     child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
   }
@@ -420,7 +398,7 @@ export async function createServiceChildRelayAdapter(
         commandPid,
         generation,
         constructionStartedAt,
-        anchorStderrReason,
+        anchorStderrReason(),
       );
     retirement.reconcile();
     if (state === "closed" || state === "identity-lost") {
@@ -483,9 +461,12 @@ export async function createServiceChildRelayAdapter(
     }
     inboundSequence = message.sequence;
     if (message.type === "prepared" && state === "starting" && params.initiateSpawn) {
-      void sendControlMessage({ type: "launch" }, params.initiateSpawn).catch((error: unknown) =>
-        loseIdentity(String(error)),
-      );
+      void sendControlMessage({ type: "launch" }, params.initiateSpawn).catch((error: unknown) => {
+        if (isTransportCloseError(error)) {
+          return;
+        }
+        loseIdentity(String(error));
+      });
     } else if (message.type === "ready" && state === "starting") {
       // Ready is not construction-complete: secret delivery can still be
       // blocked. Keep abort protection until the adapter returns.
@@ -789,7 +770,7 @@ export async function createServiceChildRelayAdapter(
       ? () => {
           startGateClosed = true;
           void sendControlMessage({ type: "worker-close" }).catch((error: unknown) => {
-            if (state === "active") {
+            if (state === "active" && !isTransportCloseError(error)) {
               loseIdentity("worker startup channel could not be closed", { cause: error });
             }
           });
