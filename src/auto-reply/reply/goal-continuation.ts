@@ -313,6 +313,14 @@ export async function enqueueGoalRetriggerOnIncompleteTurn(params: {
   ) {
     return false;
   }
+  // A `drop` disposition means the source turn's reply must not be carried into
+  // a successor; the net must discard the nudge rather than resurrect it, exactly
+  // as the ordinary path does. Checked before the budget is spent so a discarded
+  // nudge never burns a continuation unit.
+  const source = params.base.queuedFollowupReplyDisposition;
+  if (source?.kind === "drop") {
+    return false;
+  }
   // Spend the same counter the coordinator spends; a cap reached between the
   // read above and here (a concurrent turn) is honored too and stays silent —
   // the durable `continuation-budget` attention marker already owns that stop.
@@ -325,13 +333,6 @@ export async function enqueueGoalRetriggerOnIncompleteTurn(params: {
     maxTurns: settings.maxContinuationTurns,
   });
   if (advance.status !== "advanced") {
-    return false;
-  }
-  // A `drop` disposition means the source turn's reply must not be carried into
-  // a successor; the net must discard the nudge rather than resurrect it, exactly
-  // as the ordinary path does.
-  const source = params.base.queuedFollowupReplyDisposition;
-  if (source?.kind === "drop") {
     return false;
   }
   const cancellation = new AbortController();
@@ -394,10 +395,20 @@ export async function enqueueGoalRetriggerOnIncompleteTurn(params: {
     { storePath: params.storePath },
   );
   if (enqueued) {
-    // Model completion precedes source delivery; a later terminal handling
-    // failure invalidates this queued candidate before its drain starts.
+    // This net runs precisely when the turn ended *without* a continuation
+    // outcome, so the operation is already terminal when the nudge is queued —
+    // `failed` after `terminalRunFailed` (error/timeout, B9) or null for an ok
+    // turn with non-outcome meta. Copying the ordinary path's "must be completed"
+    // assertion here would abort the nudge we just queued and burn a budget unit
+    // for nothing, leaving failed turns silently spending the Goal's budget.
+    // Invalidate the queued candidate only on a result that supersedes it: an
+    // abort, or a failure that arrived *after* the enqueue. A `completed` result
+    // keeps it, and a failure already present at enqueue is the very case this
+    // net exists for.
+    const resultAtEnqueue = params.operation.result?.kind ?? null;
     runAfterReplyOperationClear(params.operation, () => {
-      if (params.operation.result?.kind !== "completed") {
+      const resultNow = params.operation.result?.kind ?? null;
+      if (resultNow === "aborted" || (resultNow === "failed" && resultAtEnqueue !== "failed")) {
         cancellation.abort();
       }
     });

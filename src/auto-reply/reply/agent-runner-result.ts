@@ -445,10 +445,12 @@ export async function finalizeReplyAgentRun(
   }
   // Re-enqueue safety net (see enqueueGoalRetriggerOnIncompleteTurn). The
   // ordinary block above owns a settled continuation outcome; this one covers a
-  // turn that ended aborted/errored/timed-out/yielded while an active Goal still
-  // owes a next turn, so the loop cannot strand silently. Both are bounded by
-  // queue custody and the same continuation budget, so at most one goal turn is
-  // ever queued for this session.
+  // turn that ended aborted/errored/timed-out while an active Goal still owes a
+  // next turn, so the loop cannot strand silently. A `sessions_yield` turn is
+  // excluded: it already owns a wake (its children or a background command), so
+  // the net stays quiet there. Both paths are bounded by queue custody and the
+  // same continuation budget, so at most one goal turn is ever queued for this
+  // session.
   if (context.sessionKey && context.storePath) {
     await enqueueGoalRetriggerOnIncompleteTurn({
       base: context.followupRun,

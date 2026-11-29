@@ -11,7 +11,7 @@ import { enqueueGoalRetriggerOnIncompleteTurn } from "./goal-continuation.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { enqueueFollowupRun, getFollowupQueueDepth } from "./queue/enqueue.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
-import type { FollowupRun } from "./queue/types.js";
+import { isFollowupRunAborted, type FollowupRun } from "./queue/types.js";
 
 // mock-isolation: The store read and the budget advance are the only I/O the net
 // needs; the mailbox and queue below are the real production ones.
@@ -189,5 +189,41 @@ it("does not double-enqueue while real queue work is still pending", async () =>
     runNet(operation, userRun),
   );
   expect(enqueued).toBe(false);
+  expect(getFollowupQueueDepth(key)).toBe(2);
+});
+
+// B9 (the merge blocker): a failed/timed-out turn marks the operation `failed`
+// *before* the net runs (`agent-runner-fallback-settlement.ts` `terminalRunFailed`).
+// The net runs precisely for that case, so it must NOT copy the ordinary path's
+// "must be `completed`" assertion — otherwise the nudge it just queued is aborted
+// on clear and silently burns a continuation unit. This is on the REAL operation
+// and the REAL queue (no mocked depth). Negative control: restoring the pre-fix
+// cancel-on-clear turns this red.
+//
+// `fail()` before the net ⇒ the nudge survives the operation clear.
+it("keeps a failed-turn nudge queued across the operation clear (B9)", async () => {
+  const operation = newOperation();
+  const userRun = userTurn("failing turn");
+  enqueueFollowupRun(key, userRun, settings, "message-id", undefined, false, {
+    storePath: STORE_PATH,
+  });
+  // The operation is already terminal when the net is reached, as
+  // `terminalRunFailed` does before finalization.
+  operation.fail("run_failed", new Error("provider down"));
+  const enqueued = await withSessionControllerSource(userRun.controllerInput!, () =>
+    runNet(operation, userRun),
+  );
+  expect(enqueued).toBe(true);
+  const nudge = getExistingFollowupQueue(key)?.items.find((item) =>
+    item.prompt.includes("Advance the active goal"),
+  );
+  expect(nudge).toBeDefined();
+  // Live after enqueue…
+  expect(isFollowupRunAborted(nudge!)).toBe(false);
+  // …and still live once the failed operation clears: this is exactly the bug.
+  operation.complete();
+  await operation.ownerSettlement;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(isFollowupRunAborted(nudge!)).toBe(false);
   expect(getFollowupQueueDepth(key)).toBe(2);
 });

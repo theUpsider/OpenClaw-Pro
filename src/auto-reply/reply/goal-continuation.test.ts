@@ -54,7 +54,7 @@ import {
   createGoalContinuationReturn,
 } from "./goal-continuation.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
-import type { FollowupRun } from "./queue/types.js";
+import { isFollowupRunAborted, type FollowupRun } from "./queue/types.js";
 
 // mock-isolation: This unit contract observes the actual built-in context consumer without a provider call.
 vi.mock("../../agents/embedded-agent-runner/run/attempt.js", () => ({
@@ -556,6 +556,39 @@ describe("Goal queue custody", () => {
       f.operation.complete();
     });
 
+    // B9: a failing/timed-out turn marks the operation `failed` *before* the net
+    // runs (`agent-runner-fallback-settlement.ts` `terminalRunFailed`). The net runs
+    // precisely for that case, so copying the ordinary path's "must be `completed`"
+    // assertion would abort the nudge on clear and silently burn a continuation
+    // unit. The nudge must survive. Negative control: the pre-fix check (abort
+    // whenever the result is not `completed`) turns this red.
+    it("keeps the nudge when the turn already failed before the net ran (B9)", async () => {
+      const f = fixture();
+      // The operation is already terminal (`failed`) when the net is reached.
+      f.operation.fail("run_failed", new Error("provider down"));
+      const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
+        base: f.params.base,
+        result: {
+          meta: { durationMs: 1, stopReason: "timeout" },
+          payloads: [],
+        } as EmbeddedAgentRunResult,
+        sessionKey: f.params.sessionKey,
+        storePath: f.params.storePath,
+        queueKey: f.params.queueKey,
+        settings: f.params.settings,
+        initialGoalId: identity.goalId,
+        operation: f.operation,
+        runFollowup: f.params.runFollowup,
+      });
+      expect(enqueued).toBe(true);
+      const queued = vi.mocked(enqueueFollowupRun).mock.calls.at(-1)![1];
+      // Not aborted while the operation is still live…
+      expect(isFollowupRunAborted(queued)).toBe(false);
+      // …and still not aborted once the failed operation clears (this is the bug).
+      f.operation.complete();
+      expect(isFollowupRunAborted(queued)).toBe(false);
+    });
+
     it("does nothing when the ordinary continuation outcome already ran", async () => {
       const f = fixture();
       const enqueued = await enqueueGoalRetriggerOnIncompleteTurn({
@@ -779,6 +812,10 @@ describe("Goal queue custody", () => {
       });
       expect(enqueued).toBe(false);
       expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      // The dropped nudge must not consume a continuation unit (N2): the drop
+      // check runs before the budget is spent. Negative control: moving it back
+      // after the advance turns this red.
+      expect(goalMutations.advance).not.toHaveBeenCalled();
       f.operation.complete();
     });
 
