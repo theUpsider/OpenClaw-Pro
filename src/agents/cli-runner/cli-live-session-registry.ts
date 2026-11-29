@@ -36,13 +36,18 @@ type CliLiveSessionRecord = {
 /**
  * Terminal evidence for one retired owner. A pending child observation, an
  * in-flight cleanup, an absent entry, or a stale record is never proof of a
- * terminal state; only a settled retirement chain is.
+ * terminal state; only a settled retirement chain whose child exit was actually
+ * observed is.
  */
 type RetiredCliSession = {
   cleanupPromise: Promise<void>;
   /** Set once the retired child was observed to exit (waitForExit resolved). */
   childExited: boolean;
-  /** Set once retirement reached a terminal state, success or failure. */
+  /**
+   * Set once retirement reached a terminal state, success or failure — but only
+   * when the child exit was observed first. A rejected `waitForExit()` leaves
+   * this false, so the owner is never released without positive terminal proof.
+   */
   cleanupSettled: boolean;
 };
 
@@ -262,17 +267,15 @@ export function createCliLiveSessionCapability(params: {
       assertActive();
       const retired = retiredSessionCleanup.get(ownerKey);
       if (retired) {
-        // Only a settled retirement releases the owner. While the chain is
-        // pending the previous child would still be running, and a failed
-        // cleanup is terminal: the same owner may retry in this process
-        // instead of staying poisoned until process exit.
-        if (!retired.cleanupSettled) {
+        // Only positive terminal evidence releases the owner: the retired child
+        // exit must have been observed AND the cleanup step must have reached a
+        // terminal state (success, or a failure after that observed exit). A
+        // rejected waitForExit() observes no exit at all, so the owner stays
+        // withheld even though the chain has stopped; the warn below the chain
+        // keeps the reason visible instead of silently re-admitting a process
+        // whose termination was never proven.
+        if (!retired.cleanupSettled || !retired.childExited) {
           throw new Error("Previous CLI live session cleanup has not settled.");
-        }
-        if (!retired.childExited) {
-          cliBackendLog.warn(
-            `cli live session retirement settled without observing child exit: provider=${params.context.backendResolved.id}`,
-          );
         }
         if (retiredSessionCleanup.get(ownerKey) === retired) {
           retiredSessionCleanup.delete(ownerKey);
@@ -358,9 +361,20 @@ export function createCliLiveSessionCapability(params: {
             }
           },
           (error: unknown) => {
-            // A failed retirement is still terminal and releases the owner for
-            // a retry; the reason stays visible through the warn path below.
-            retirement.cleanupSettled = true;
+            if (retirement.childExited) {
+              // The child exit WAS observed; only the artifact cleanup that
+              // follows it failed. That is terminal evidence, so the owner may
+              // retry in-process (the reason stays visible through the warn
+              // path below).
+              retirement.cleanupSettled = true;
+            } else {
+              // waitForExit() rejected: no exit was observed, so there is no
+              // positive terminal evidence and the owner must NOT be released.
+              // Surface the reason here because no register() call can report it.
+              cliBackendLog.warn(
+                `cli live session retirement did not observe child exit: provider=${params.context.backendResolved.id}`,
+              );
+            }
             throw error;
           },
         );

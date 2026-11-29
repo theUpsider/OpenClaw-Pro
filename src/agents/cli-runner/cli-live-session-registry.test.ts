@@ -698,6 +698,29 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("withholds the owner when the retired child exit was never observed", async () => {
+    const warn = vi.spyOn(cliBackendLog, "warn");
+    const cleanup = vi.fn(async () => {});
+    const original = await createOwner({ deferExit: true, cleanup });
+    original.register();
+    const successor = await createOwner({ sessionId: original.sessionId });
+
+    original.capability.remove(original.session);
+    // waitForExit() rejects: the retired child's exit was never observed, so
+    // there is no positive terminal evidence. The chain has stopped, but the
+    // owner must NOT be re-admitted on a non-observation.
+    original.exited.reject(new Error("exit observation lost"));
+
+    // Let the retirement chain settle (its warn is emitted either way).
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(
+      () => successor.register(),
+      "an unobserved child exit must not release the owner",
+    ).toThrow("cleanup has not settled");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not observe child exit"));
+  });
+
   it("releases the owner for an immediate retry after a failed cleanup", async () => {
     const warn = vi.spyOn(cliBackendLog, "warn");
     const failure = new Error("artifact cleanup failed");
