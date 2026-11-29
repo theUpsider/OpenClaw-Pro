@@ -52,6 +52,14 @@ function isTransportCloseError(error: unknown): boolean {
   return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
 }
 
+// Identity loss is FIRST-WINS, so any control-write sink that charges a raw transport
+// fault verbatim replaces the richer no-receipt diagnosis `finishPosixAuthority` builds
+// a moment later. The `lineage-closed` notification is only one such sink: the stdin-EOF,
+// startup-error-ack, cancellation and worker-close writes all reject the same way when the
+// anchor peer is already gone (the katalyst transport ends stdin on shutdown, so the
+// `stdin-end` write lands first). A transport-close fault on that channel is not news —
+// the close is the diagnosis; every other failure still is.
+
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
 ): Promise<ProcessAdapterStartup<ServiceChildRelayAdapter & AwaitedStdoutConsumer>>;
@@ -549,9 +557,12 @@ export async function createServiceChildRelayAdapter(
         loseIdentity(message.error);
       }
       startupErrorAckDelivery = sendControlMessage({ type: "startup-error-ack" });
-      void startupErrorAckDelivery.catch((error: unknown) =>
-        loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message),
-      );
+      void startupErrorAckDelivery.catch((error: unknown) => {
+        if (isTransportCloseError(error)) {
+          return;
+        }
+        loseIdentity(toErrorObject(error, "startup error acknowledgement failed").message);
+      });
     }
   };
 
@@ -663,8 +674,12 @@ export async function createServiceChildRelayAdapter(
       ? () => {
           void sendControlMessage({ type: "stdin-end" }).then(
             () => child.stdin?.end(),
-            (error: unknown) =>
-              loseIdentity(toErrorObject(error, "stdin EOF delivery failed").message),
+            (error: unknown) => {
+              if (isTransportCloseError(error)) {
+                return;
+              }
+              loseIdentity(toErrorObject(error, "stdin EOF delivery failed").message);
+            },
           );
         }
       : undefined,
@@ -712,7 +727,7 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).catch((error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if (state === "active") {
+      if (state === "active" && !isTransportCloseError(error)) {
         loseIdentity(toErrorObject(error, "service child cancellation failed").message);
       }
     });
