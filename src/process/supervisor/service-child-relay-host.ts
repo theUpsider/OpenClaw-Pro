@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Duplex, Readable } from "node:stream";
-import { toErrorObject } from "../../infra/errors.js";
+import { extractErrorCode, toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
@@ -42,6 +42,15 @@ type AuthorityState = "starting" | "active" | "closing" | "closed" | "identity-l
 // no-receipt control EOF can precede the child `exit` event by a few ms. Bound
 // how long the failure line waits for that exit; never a pre-readiness deadline.
 const ANCHOR_EXIT_OBSERVATION_MS = 200;
+
+// A control write to an anchor whose peer is already gone fails at the transport,
+// not at the protocol. Such a failure carries the same fact as a closed channel —
+// the close is the diagnosis — so it must not preempt the pre-ready missing-receipt
+// line. Only errno-level close faults are treated this way; anything else stays news.
+function isTransportCloseError(error: unknown): boolean {
+  const code = extractErrorCode(error);
+  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_IPC_CHANNEL_CLOSED";
+}
 
 export function createServiceChildRelayAdapter(
   params: ServiceChildRelayParams & { stdoutConsumption: "awaited" },
@@ -321,8 +330,14 @@ export async function createServiceChildRelayAdapter(
       // `service child control pipe is closed`. Only a failure on a channel that
       // is still open is news. The Windows Job anchor has no control pipe and
       // keeps its IPC delivery failure authoritative.
+      // A transport-level write failure (the peer anchor is already gone) is not
+      // news either, even when the local socket is not yet marked destroyed: the
+      // close itself is what finishPosixAuthority reports, with the full pre-ready
+      // diagnosis. Charging it (identity loss is first-wins) would replace that
+      // line with the bare errno text (`write EPIPE`) before it can be built.
       const notificationIsAuthoritative =
-        useWindowsJobAnchor || (control !== null && !control.destroyed);
+        useWindowsJobAnchor ||
+        (control !== null && !control.destroyed && !isTransportCloseError(error));
       if ((state === "starting" || state === "active") && notificationIsAuthoritative) {
         loseIdentity(toErrorObject(error, "lineage notification failed").message);
       }
