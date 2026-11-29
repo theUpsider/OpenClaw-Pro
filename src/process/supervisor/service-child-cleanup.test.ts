@@ -9,6 +9,7 @@ import {
   createStallTolerantGrace,
   GRACEFUL_CANCEL_TIMEOUT_MS,
 } from "./cancellation-policy.js";
+import { createServiceChildCleanupDeadline } from "./service-child-cleanup-deadline.js";
 import { encodeServiceChildMessage } from "./service-child-protocol.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
 import type { ProcessExtinctionResult } from "./types.js";
@@ -44,16 +45,84 @@ describe("stall-tolerant grace budget", () => {
     });
     try {
       let credited = false;
-      for (let round = 0; round < 80 && result === undefined; round += 1) {
+      for (let round = 0; round < 80; round += 1) {
         const waitMs = grace.remaining();
         scriptedClock += waitMs + 300;
         const deadlineBefore = grace.deadline;
         await vi.advanceTimersByTimeAsync(waitMs);
         credited ||= grace.deadline !== deadlineBefore;
+        if (result !== undefined) {
+          break;
+        }
       }
       expect(result, "the grace must expire once the stall budget is spent").toBe(false);
       expect(credited, "late fires must be credited before the budget is spent").toBe(true);
       expect(grace.remaining()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "credits the host-side cleanup deadline across a real event-loop stall",
+    async () => {
+      // Prüfpunkt 3: the Gateway (host) path must survive its own stall. The
+      // expiry timer is armed against `performance.now`; blocking this loop
+      // past the window makes it fire late, which the deadline credits back so
+      // the host neither expires without a receipt nor spends the window
+      // inside a stall nobody could observe.
+      const expired = vi.fn();
+      const deadline = createServiceChildCleanupDeadline({
+        enabled: () => true,
+        expire: expired,
+        force: () => {},
+      });
+      deadline.begin();
+      const armedDeadline = deadline.at!;
+      try {
+        // Block this (host) thread past the window; the anchor lives elsewhere.
+        Atomics.wait(
+          new Int32Array(new SharedArrayBuffer(4)),
+          0,
+          0,
+          GRACEFUL_CANCEL_TIMEOUT_MS + 1_200,
+        );
+        // Let the overdue expiry timer fire and be credited.
+        await new Promise<void>((resolve) => {
+          setImmediate(() => resolve());
+        });
+        await new Promise<void>((resolve) => {
+          setImmediate(() => resolve());
+        });
+        expect(expired, "the host must not expire during its own stall").not.toHaveBeenCalled();
+        expect(deadline.at!, "the stalled window must be credited, not consumed").toBeGreaterThan(
+          armedDeadline,
+        );
+      } finally {
+        deadline.clear();
+      }
+    },
+  );
+
+  it("does not credit a silently stalled peer when the local loop is healthy", async () => {
+    // Prüfpunkt 3, mirror case: this loop is NOT stalled (the timer fires on
+    // time), so creditTimer grants nothing and the grace runs out at the
+    // original deadline. A peer that never sends its receipt still loses the
+    // join after one window - the anchor-side residual gap for a peer-only
+    // stall. The host-side deadline test above is its complement.
+    vi.useFakeTimers();
+    const grace = createStallTolerantGrace({ graceMs: GRACEFUL_CANCEL_TIMEOUT_MS });
+    const deadline = grace.deadline;
+    let result: boolean | undefined;
+    void awaitSettledWithinGrace(grace, new Promise<boolean>(() => {})).then((value) => {
+      result = value;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS - 1);
+      expect(result, "the join stays pending inside the window").toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result, "a healthy local loop grants no credit for a stalled peer").toBe(false);
+      expect(grace.deadline, "the deadline must not move without local lateness").toBe(deadline);
     } finally {
       vi.useRealTimers();
     }
