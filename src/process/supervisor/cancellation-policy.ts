@@ -11,6 +11,26 @@ export const GRACEFUL_CANCEL_TIMEOUT_MS = 5_000;
 export const STALL_TOLERANT_MIN_OVERSHOOT_MS = 250;
 
 /**
+ * Hard ceiling on the *extra* wall clock the stall tolerance may grant on top
+ * of the original window, counted in windows. `creditTimer` rewrites
+ * `deadline` on every late fire, so an idle peer combined with a repeatedly
+ * blocked event loop (each round at least `STALL_TOLERANT_MIN_OVERSHOOT_MS`)
+ * would otherwise stretch the handshake without bound - the mirror image of the
+ * defect this policy fixes. Three windows cover the observed 6161 ms Gateway
+ * stall (a single block plus scheduling jitter) with margin, while a peer that
+ * never produces its receipt still expires deterministically once the budget is
+ * spent. A loop that is never late (an idle peer in a running loop) grants
+ * nothing and is unaffected. The granted lateness is cumulative: once the sum
+ * reaches this budget the deadline stops moving and the grace runs out
+ * normally.
+ */
+export const STALL_TOLERANT_MAX_CREDITED_WINDOWS = 3;
+
+/** Default credit budget for the default window, in milliseconds. */
+export const STALL_TOLERANT_MAX_CREDITED_MS =
+  STALL_TOLERANT_MAX_CREDITED_WINDOWS * GRACEFUL_CANCEL_TIMEOUT_MS;
+
+/**
  * The graceful window is a **stall tolerance, not a latency budget**. It exists
  * so a cooperative peer can produce its receipt before the owner escalates; it
  * is not meant to bound steady-state latency. A stalled event loop makes that
@@ -39,7 +59,7 @@ export type StallTolerantGrace = {
    * Account for a timer armed at `armedAt` for `delayMs` that fired at
    * `firedAt`. Returns true when it ran late (the loop was stalled) and the
    * grace was resumed, so the caller must re-arm; false when the window
-   * genuinely expired.
+   * genuinely expired or the cumulative stall budget is spent.
    */
   creditTimer(armedAt: number, delayMs: number, firedAt?: number): boolean;
 };
@@ -51,12 +71,20 @@ export function createStallTolerantGrace(
     now?: () => number;
     /** When false the stall-resume is disabled (e.g. caller-owned budget). */
     resumable?: boolean;
+    /**
+     * Total lateness this grace may grant before it stops resuming. Defaults to
+     * `STALL_TOLERANT_MAX_CREDITED_WINDOWS` full windows of the effective
+     * `graceMs`, so a shortened test window scales with it.
+     */
+    maxCreditedMs?: number;
   } = {},
 ): StallTolerantGrace {
   const now = options.now ?? Date.now;
   const graceMs = options.graceMs ?? GRACEFUL_CANCEL_TIMEOUT_MS;
   const resumable = options.resumable ?? true;
+  const maxCreditedMs = options.maxCreditedMs ?? STALL_TOLERANT_MAX_CREDITED_WINDOWS * graceMs;
   let deadline = options.deadline ?? now() + graceMs;
+  let creditedMs = 0;
   return {
     get deadline() {
       return deadline;
@@ -66,9 +94,17 @@ export function createStallTolerantGrace(
       return Math.max(0, deadline - at);
     },
     creditTimer(armedAt, delayMs, firedAt = now()) {
-      if (!resumable || firedAt - (armedAt + delayMs) < STALL_TOLERANT_MIN_OVERSHOOT_MS) {
+      const latenessMs = firedAt - (armedAt + delayMs);
+      if (!resumable || latenessMs < STALL_TOLERANT_MIN_OVERSHOOT_MS) {
         return false;
       }
+      // Hard ceiling: the granted lateness accumulates, so a repeatedly stalled
+      // loop with an idle peer cannot extend the handshake without bound. The
+      // deadline only advances by the lateness actually granted.
+      if (creditedMs + latenessMs > maxCreditedMs) {
+        return false;
+      }
+      creditedMs += latenessMs;
       // Resume the full remaining window from the resume point; the stalled
       // interval cannot count as peer progress.
       deadline = firedAt + delayMs;
@@ -81,7 +117,9 @@ export function createStallTolerantGrace(
  * Await the `settled` condition until it resolves or the grace genuinely
  * expires. A timer that fires late (the loop was blocked) is credited and the
  * join retried, so only inactivity inside a running loop can expire the
- * window. Returns the settled value; false when the grace expired first.
+ * window - capped by the grace's stall budget (see
+ * `STALL_TOLERANT_MAX_CREDITED_WINDOWS`), after which the window runs out like
+ * any other. Returns the settled value; false when the grace expired first.
  */
 export async function awaitSettledWithinGrace(
   grace: StallTolerantGrace,

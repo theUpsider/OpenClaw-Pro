@@ -1,9 +1,14 @@
 import { Duplex, PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { createStubChild, firstMockArg } from "./adapters/child.test-support.js";
+import {
+  awaitSettledWithinGrace,
+  createStallTolerantGrace,
+  GRACEFUL_CANCEL_TIMEOUT_MS,
+} from "./cancellation-policy.js";
 import { encodeServiceChildMessage } from "./service-child-protocol.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
 import type { ProcessExtinctionResult } from "./types.js";
@@ -15,6 +20,66 @@ vi.mock("../../utils/sleep.js", async (importOriginal) => ({
   sleep: mocks.delay,
 }));
 afterEach(() => vi.restoreAllMocks());
+
+describe("stall-tolerant grace budget", () => {
+  // Red against the unbounded grace: every late fire rewrote the deadline, so
+  // an idle peer plus a repeatedly blocked event loop (here: a scripted clock
+  // that overshoots the armed timer by 300ms each round) kept the handshake
+  // running forever. The cumulative budget makes it expire deterministically.
+  it("caps the total stall credit so repeated stalls cannot extend the window forever", async () => {
+    vi.useFakeTimers();
+    // Scripted clock: fake timers fire on their due instants, so the lateness
+    // (the blocked loop) is injected by advancing this clock past the armed
+    // timer before that timer is allowed to fire. Each round overshoots by
+    // 300 ms >= STALL_TOLERANT_MIN_OVERSHOOT_MS, i.e. a repeated stall.
+    let scriptedClock = 0;
+    const grace = createStallTolerantGrace({
+      graceMs: GRACEFUL_CANCEL_TIMEOUT_MS,
+      now: () => scriptedClock,
+    });
+    let result: boolean | undefined;
+    // A peer that never produces its receipt: the join must still terminate.
+    void awaitSettledWithinGrace(grace, new Promise<boolean>(() => {})).then((value) => {
+      result = value;
+    });
+    try {
+      let credited = false;
+      for (let round = 0; round < 80 && result === undefined; round += 1) {
+        const waitMs = grace.remaining();
+        scriptedClock += waitMs + 300;
+        const deadlineBefore = grace.deadline;
+        await vi.advanceTimersByTimeAsync(waitMs);
+        credited ||= grace.deadline !== deadlineBefore;
+      }
+      expect(result, "the grace must expire once the stall budget is spent").toBe(false);
+      expect(credited, "late fires must be credited before the budget is spent").toBe(true);
+      expect(grace.remaining()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops crediting once the cumulative lateness reaches the budget", () => {
+    let clock = 0;
+    const grace = createStallTolerantGrace({
+      graceMs: GRACEFUL_CANCEL_TIMEOUT_MS,
+      now: () => clock,
+    });
+    const latenessMs = 300;
+    const budgetInRounds = Math.floor((3 * GRACEFUL_CANCEL_TIMEOUT_MS) / latenessMs);
+    for (let round = 0; round < budgetInRounds; round += 1) {
+      const armedAt = clock;
+      clock += GRACEFUL_CANCEL_TIMEOUT_MS + latenessMs;
+      expect(grace.creditTimer(armedAt, GRACEFUL_CANCEL_TIMEOUT_MS)).toBe(true);
+    }
+    const deadlineAtBudget = grace.deadline;
+    const armedAt = clock;
+    clock += GRACEFUL_CANCEL_TIMEOUT_MS + latenessMs;
+    // The next round would exceed the budget: no further credit, deadline frozen.
+    expect(grace.creditTimer(armedAt, GRACEFUL_CANCEL_TIMEOUT_MS)).toBe(false);
+    expect(grace.deadline).toBe(deadlineAtBudget);
+  });
+});
 
 it.skipIf(process.platform === "win32").each([
   { rootObserved: false, fault: "close" },
