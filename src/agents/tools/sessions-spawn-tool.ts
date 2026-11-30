@@ -70,7 +70,7 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
-import { ALLOW_MESSAGING_SCHEMA, readAllowMessaging } from "./sessions-spawn-messaging.js";
+import { readAllowMessaging, withAllowMessagingSchema } from "./sessions-spawn-messaging.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -162,20 +162,15 @@ export function createSessionsSpawnTool(
   });
   const parameters = opts?.workerPlacement
     ? PlacedSessionsSpawnSchema
-    : (() => {
-        const schema = createSessionsSpawnToolSchema({
+    : // Upstream's extracted schema module does not carry the fork's per-child `message` opt-in.
+      withAllowMessagingSchema(
+        createSessionsSpawnToolSchema({
           acpAvailable,
           threadAvailable,
           subagentThreadAvailable: threadAvailability.subagent,
           swarmEnabled: swarmConfig.enabled,
-        });
-        // The factory result is frozen for caching; re-add the fork's per-child
-        // `message` opt-in, which upstream's extracted schema module does not carry.
-        return {
-          ...schema,
-          properties: { ...schema.properties, allowMessaging: ALLOW_MESSAGING_SCHEMA },
-        };
-      })();
+        }),
+      );
   const tool: AnyAgentTool = {
     label: "Sessions",
     name: "sessions_spawn",
