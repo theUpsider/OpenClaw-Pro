@@ -54,6 +54,7 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
     },
     onSubmit: () => undefined,
   });
+  // oxlint-disable-next-line solid/reactivity -- Owner receipts are events; each reads current props.
   const stopStateChanges = control.subscribe(() => {
     // Disposal settles the capture and must not call back into a retired mount.
     if (alive && control.active !== active) {
