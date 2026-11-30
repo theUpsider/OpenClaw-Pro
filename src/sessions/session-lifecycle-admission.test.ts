@@ -13,8 +13,8 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
-import { cancelSessionEffectHandoff as cancelHandoff } from "./session-controller.lifecycle-observation.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../process/gateway-work-admission.test-helpers.js";
+import { cancelSessionEffectHandoff as cancelHandoff } from "./session-controller.lifecycle-observation.js";
 import {
   beginSessionEffect as beginAdmission,
   consumeSessionEffectHandoff as consumeHandoff,
@@ -661,7 +661,7 @@ it("shares lifecycle coordination across duplicate module instances", async () =
 it("admits settled-chain session work and owns it in the session registry", async () => {
   const scope = "store-settled-chain";
   const go = createDeferred();
-  const admitted = createDeferred<Awaited<ReturnType<typeof beginSessionWorkAdmission> | Error>>();
+  const admitted = createDeferred<Awaited<ReturnType<typeof beginAdmission> | Error>>();
   await runWithGatewayRootWorkAdmissionForTest(async () => {
     await runWithGatewayIndependentRootWorkContinuation(async () => {
       // Registered inside the continuation root; the chain keeps its settled
@@ -669,7 +669,7 @@ it("admits settled-chain session work and owns it in the session registry", asyn
       // after the pump root that admitted it settled.
       void go.promise
         .then(() =>
-          beginSessionWorkAdmission({
+          beginAdmission({
             scope,
             identities: ["session-settled-chain"],
             assertAllowed: () => {},
@@ -686,18 +686,18 @@ it("admits settled-chain session work and owns it in the session registry", asyn
   go.resolve();
   const result = await admitted.promise;
   expect(result).not.toBeInstanceOf(Error);
-  const lease = result as Awaited<ReturnType<typeof beginSessionWorkAdmission>>;
+  const lease = result as Awaited<ReturnType<typeof beginAdmission>>;
   try {
     // The session registry is the owning tracker for this span: suspension
     // readiness (sessionAdmissions) sees it even though the chain owns no root.
-    expect(getActiveSessionWorkAdmissionCount()).toBeGreaterThan(0);
+    expect(getSessionControllerWorkCount()).toBeGreaterThan(0);
     const snapshot = createGatewayActiveWorkSnapshot();
     expect(snapshot.counts.sessionAdmissions).toBeGreaterThan(0);
     expect(snapshot.idle).toBe(false);
   } finally {
     lease.release();
   }
-  expect(getActiveSessionWorkAdmissionCount()).toBe(0);
+  expect(getSessionControllerWorkCount()).toBe(0);
 });
 
 it("refuses settled-chain session work while restart drain is active", async () => {
@@ -708,7 +708,7 @@ it("refuses settled-chain session work while restart drain is active", async () 
     await runWithGatewayIndependentRootWorkContinuation(async () => {
       void go.promise.then(() => {
         attempted.resolve(
-          beginSessionWorkAdmission({
+          beginAdmission({
             scope,
             identities: ["session-settled-chain-restart"],
             assertAllowed: () => {},
@@ -721,6 +721,6 @@ it("refuses settled-chain session work while restart drain is active", async () 
 
   go.resolve();
   await expect(attempted.promise).rejects.toBeInstanceOf(GatewayDrainingError);
-  expect(getActiveSessionWorkAdmissionCount()).toBe(0);
+  expect(getSessionControllerWorkCount()).toBe(0);
   expect(getActiveGatewayRootWorkCount()).toBe(0);
 });
