@@ -170,7 +170,8 @@ describe("CLI stream-json output limit", () => {
       async *execute() {
         yield { type: "assistant", message: { id: "msg-1", role: "assistant", content: [tool] } };
         yield { type: "user", message: { role: "user", content: [result] } };
-        for (let i = 0; i < 12; i += 1) {
+        // Derive the padding from the budget so the turn crosses it at the fork's limit too.
+        for (let i = 0; i <= Math.ceil(maxTurnRawChars / padding.padding.length); i += 1) {
           yield padding;
         }
       },
