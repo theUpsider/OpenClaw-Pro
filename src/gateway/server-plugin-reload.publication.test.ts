@@ -11,7 +11,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { isConfigReloadSuperseded } from "./config-reload-plugin-drain.js";
+import { isConfigReloadSuperseded } from "./config-reload-candidates.js";
 import { createPluginReloadRecoveryFixture } from "./server-plugin-reload.recovery.test-support.js";
 
 const mocks = vi.hoisted(() => ({

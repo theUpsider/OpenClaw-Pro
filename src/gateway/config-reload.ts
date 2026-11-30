@@ -41,7 +41,6 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   candidateApplications,
@@ -62,6 +61,7 @@ import {
   resolvePluginInstallReloadMetadata,
   type GatewayReloadPlan,
 } from "./config-reload-plan.js";
+import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import { resolveGatewayReloadSettings } from "./config-reload-settings.js";
 import { refreshConfigReloadSkills } from "./config-reload-skills.js";
 import type {
@@ -225,12 +225,10 @@ export function startGatewayConfigReloader(
   let currentPluginInstallRecords: PluginInstallRecords = {};
   let pluginDrainRetry: AbortController | undefined;
   let deferredPluginApplication:
-    | { snapshot: ConfigFileSnapshot; error: PluginRuntimeApplicationError; pluginInputs?: unknown }
+    | { snapshot: ConfigFileSnapshot; error: PluginRuntimeApplicationError }
     | undefined;
-  const pluginDrain = createConfigPluginDrainTracker({
-    signal: lifecycle.signal,
-    onWorkSettled: () => schedule(),
-  });
+  // Fork: explicit lifecycle requests back off after identical drain failures.
+  const pluginDrain = createConfigPluginDrainTracker();
   const readPluginInstallRecords = opts.readPluginInstallRecords ?? readCurrentInstallRecords;
   const appliedRevision = createConfigAppliedRevisionTracker({
     onConfigApplied: (plan, nextConfig) =>
@@ -655,8 +653,9 @@ export function startGatewayConfigReloader(
     } catch (error) {
       ownership.rollbackRuntimeEnv();
       if (!pluginLifecycle && isDeferredPluginApplication(error)) {
-        deferredPluginApplication = { snapshot: sourceSnapshot, error, pluginInputs };
+        deferredPluginApplication = { snapshot: sourceSnapshot, error };
       }
+      pluginDrain.recordFailure(plan, error, pluginInputs);
       throw error;
     }
     await checkpoint();
