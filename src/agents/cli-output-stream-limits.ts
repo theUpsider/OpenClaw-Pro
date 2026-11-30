@@ -22,10 +22,12 @@ import { readClaudeAttributedSubagentProgressId } from "./cli-output-records.js"
 // JSONL lines hit the line cap near 6 MiB - BEFORE the char cap - which is why
 // raising only the char budget would have changed nothing. 160,000 lines keeps
 // that same ~419-char crossover (64 MiB / 160,000), so the char cap stays the
-// binding guard for realistic line lengths while a flood of tiny frames (which
-// the parser still bounds by count) is capped as before. Incremental
-// partial-message frames are charged against chars but not against the line
-// budget, so a token-delta-heavy turn cannot trip the line cap first.
+// binding guard for realistic line lengths. Since upstream 2026.11.10 the line
+// budget counts only frames that leave more than 1 KiB of their raw line
+// uncharged (see chargeClaudeStreamJsonLine), so recognized partial-message,
+// control and child frames never hit it: a token-delta-heavy turn cannot trip
+// the line cap first, and their fixed per-frame charge bounds tiny-frame floods
+// through the char budget instead.
 //
 // Concurrency context (host `gateway`, 2026-11-21): subagent maxConcurrent=8 per
 // spawning session; ~100-130 MiB per in-flight turn is comfortable against the
@@ -127,8 +129,8 @@ function measureClaudePartialMessage(
     return undefined;
   }
   // The fixed charge bounds tiny delta floods and retained chunk bookkeeping:
-  // the smallest frame costs 36 characters with its newline, so the 8 MiB
-  // budget admits at most 233,016 partial frames. Metadata is not charged: the
+  // the smallest frame costs 36 characters with its newline, so the 64 MiB
+  // budget admits at most 1,864,135 partial frames. Metadata is not charged: the
   // per-field caps allow up to 480 characters of values per frame, so a flood
   // can pass more raw bytes through the parser than the budget counts. Empty
   // deltas, unknown fields, and oversized metadata keep the ordinary raw/frame
@@ -263,10 +265,10 @@ function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | 
 }
 
 // The character budget bounds every frame: discounted frames pay at least 32
-// characters (at most about 254,000 per turn) and other frames their raw length.
+// characters (at most about 2,034,000 per turn at 64 MiB) and other frames their raw length.
 // The frame limit bounds only the JSON the budget does not see: a frame that
 // leaves more than 1 KiB of its raw line uncharged counts toward it, so uncounted
-// frames add at most about 254 MiB of discarded JSON to a turn's parse work.
+// frames add at most about 2 GiB of discarded JSON to a turn's parse work.
 const UNCOUNTED_FRAME_MAX_UNCHARGED_CHARS = 1024;
 
 /** Budget charge for one Claude stream-json line, and whether it counts toward the frame limit. */

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { chargeClaudeStreamJsonLine } from "./cli-output-stream-limits.js";
+import {
+  CLI_STREAM_JSON_OUTPUT_LIMITS,
+  chargeClaudeStreamJsonLine,
+} from "./cli-output-stream-limits.js";
 import { createClaudeParser } from "./cli-output.test-helpers.js";
 
 // Record shapes from Claude Code 2.1.296 stream-json output; ids are synthetic.
@@ -53,6 +56,7 @@ const fullCharge = (record: Record<string, unknown>) => {
 const line = (record: unknown, count = 1) => `${JSON.stringify(record)}\n`.repeat(count);
 const PROGRESS_CHARS = 32 + '{"estimated_tokens":50}'.length;
 const ALLOWANCE = 8 * 1024;
+const { maxTurnRawChars, maxTurnLines } = CLI_STREAM_JSON_OUTPUT_LIMITS;
 
 describe("Claude stream control-frame budgets", () => {
   it.each([
@@ -218,7 +222,7 @@ describe("Claude stream control-frame budgets", () => {
     expect(tools).toEqual(["Read"]);
   });
 
-  it("stops discarded frames at the allowance on the 20,001st line", () => {
+  it("stops discarded frames at the allowance on the line after the frame limit", () => {
     const sig = signature(ALLOWANCE - JSON.stringify(signature(0)).length);
     const padded = messageDelta();
     const usage = { ...(padded.event.usage as object), pad: "" };
@@ -230,13 +234,13 @@ describe("Claude stream control-frame budgets", () => {
     expect(charge(sig)).toEqual({ chars: 32, countsFrame: true });
     expect(charge(padded)).toEqual({ chars: 32, countsFrame: true });
     const parser = createClaudeParser();
-    for (let index = 0; index < 20_000; index += 1) {
+    for (let index = 0; index < maxTurnLines; index += 1) {
       parser.push(index % 2 === 0 ? sigLine : deltaLine);
     }
     expect(parser.getErrorText()).toBeNull();
     parser.push(sigLine);
     expect(parser.getErrorText()).toBe(
-      "CLI JSONL output exceeded 20000 lines; refusing to parse output.",
+      `CLI JSONL output exceeded ${maxTurnLines} lines; refusing to parse output.`,
     );
   });
 
@@ -247,12 +251,13 @@ describe("Claude stream control-frame budgets", () => {
   ])("bounds a flood of %s frames by the character budget", (_name, record, chars) => {
     const parser = createClaudeParser({ onThinkingProgress: () => {} });
     const chunk = line(record);
+    const expectedFrames = Math.floor(maxTurnRawChars / (chars + 1)) + 1;
     let frames = 0;
-    while (!parser.getErrorText() && frames < 300_000) {
+    while (!parser.getErrorText() && frames < expectedFrames + 1_000) {
       parser.push(chunk);
       frames += 1;
     }
-    expect(parser.getErrorText()).toContain("exceeded 8388608 characters");
-    expect(frames).toBe(Math.floor((8 * 1024 * 1024) / (chars + 1)) + 1);
+    expect(parser.getErrorText()).toContain(`exceeded ${maxTurnRawChars} characters`);
+    expect(frames).toBe(expectedFrames);
   });
 });
