@@ -8,7 +8,6 @@ import {
 } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
-import type { WorkboardInlineText } from "./view-inline-properties.tsx";
 import { createWorkboardView, inlineEditor, textButton } from "./view.test-support.ts";
 
 const COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"] as const;
@@ -84,6 +83,7 @@ async function openPalette(params: {
   };
   return {
     state,
+    container,
     client,
     editor,
     popover,
@@ -140,7 +140,13 @@ describe("label editor classification palette", () => {
       slot.click();
     }
     expect(view.palette.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);
-    expect((view.editor.owner as WorkboardInlineText).hasUnsavedChanges).toBe(false);
+    // The draft stayed clean, so the drawer closes without the discard prompt.
+    expectDefined(
+      view.container.querySelector<HTMLButtonElement>(".workboard-detail__close"),
+      ".workboard-detail__close",
+    ).click();
+    expect(view.container.querySelector(".workboard-discard")).toBeNull();
+    expect(view.state.detailCardId).toBeNull();
     expect(view.client.request).not.toHaveBeenCalled();
   });
 
