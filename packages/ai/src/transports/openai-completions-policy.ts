@@ -2,6 +2,13 @@ import type { resolveOpenAIRequestReasoning } from "../providers/openai-request-
 import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import type { OpenAIModeModel } from "./openai-transport-shared.js";
 
+/**
+ * Writes the request's thinking/effort controls and, for direct requests, the provider routing.
+ * Mirrors upstream's inline block in `buildOpenAICompletionsRequest`, plus the fork's numeric
+ * effort contract: a route that declares `compat.numericReasoningEfforts` speaks
+ * `chat_template_kwargs` with a binary `thinking` and a JSON-number `reasoning_effort`, and no
+ * top-level effort field. Every other route keeps upstream's wire shape.
+ */
 export function applyCompletionsReasoningAndRouting(
   params: Record<string, unknown>,
   model: OpenAIModeModel,
@@ -12,13 +19,15 @@ export function applyCompletionsReasoningAndRouting(
   mode: "direct" | "managed",
 ): void {
   const direct = mode === "direct";
-  const nativeEffort = compat.thinkingFormat === "openrouter" ? undefined : reasoning.effort;
-  const enabled = reasoning.thinkingEnabled ?? false;
+  const { effort, thinkingEnabled, thinkingExplicit } = reasoning;
+  const nativeEffort = compat.thinkingFormat === "openrouter" ? undefined : effort;
+  const enabled = thinkingEnabled ?? false;
+  const useBinaryThinking =
+    direct ||
+    (thinkingEnabled === false && (nativeEffort === undefined || !compat.supportsReasoningEffort));
   if (
     model.reasoning &&
-    (!compat.thinkingOffControlUndeclared ||
-      reasoning.thinkingEnabled !== undefined ||
-      !reasoning.thinkingExplicit)
+    (!compat.thinkingOffControlUndeclared || thinkingEnabled === true || !thinkingExplicit)
   ) {
     let allowScalarEffort = true;
     if (Object.keys(compat.numericReasoningEfforts ?? {}).length > 0) {
@@ -42,7 +51,7 @@ export function applyCompletionsReasoningAndRouting(
           : {}),
       };
       delete params.reasoning_effort;
-    } else if (direct && compat.thinkingFormat === "zai") {
+    } else if (useBinaryThinking && compat.thinkingFormat === "zai") {
       params.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen") {
@@ -50,8 +59,8 @@ export function applyCompletionsReasoningAndRouting(
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen-chat-template") {
       const chatTemplateReasoningEffort =
-        enabled && reasoning.thinkingExplicit && model.compat?.supportedReasoningEfforts?.length
-          ? reasoning.effort
+        enabled && thinkingExplicit && model.compat?.supportedReasoningEfforts?.length
+          ? effort
           : undefined;
       params.chat_template_kwargs = {
         enable_thinking: enabled,
@@ -61,7 +70,7 @@ export function applyCompletionsReasoningAndRouting(
       allowScalarEffort = false;
     } else if (
       compat.thinkingFormat === "together" ||
-      (direct && compat.thinkingFormat === "deepseek")
+      (useBinaryThinking && compat.thinkingFormat === "deepseek")
     ) {
       if (compat.thinkingFormat === "deepseek") {
         params.thinking = { type: enabled ? "enabled" : "disabled" };
@@ -81,11 +90,9 @@ export function applyCompletionsReasoningAndRouting(
   if (!direct) {
     return;
   }
-
   if (compat.openRouterRouting) {
     params.provider = compat.openRouterRouting;
   }
-
   if (model.baseUrl.includes("ai-gateway.vercel.sh") && model.compat?.vercelGatewayRouting) {
     const routing = model.compat.vercelGatewayRouting;
     if (routing.only || routing.order) {

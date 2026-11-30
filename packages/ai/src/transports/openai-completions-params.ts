@@ -49,6 +49,7 @@ import {
   isKnownOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
+import { applyCompletionsReasoningAndRouting } from "./openai-completions-policy.js";
 import {
   applyCompletionsReplay,
   COMPLETIONS_REASONING_REPLAY_FIELDS,
@@ -435,7 +436,10 @@ export function buildOpenAICompletionsRequest(
   const thinkingExplicit =
     options?.openclawThinkingExplicit ??
     (options?.reasoningEffort !== undefined || options?.reasoning !== undefined);
-  const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, requestedEffort);
+  const { effort, thinkingEnabled, numericEffort } = resolveOpenAIRequestReasoning(
+    model,
+    requestedEffort,
+  );
   const direct = policy.mode === "direct";
   {
     let effectiveMaxTokens = options?.maxTokens;
@@ -524,70 +528,13 @@ export function buildOpenAICompletionsRequest(
       params.reasoning = { effort };
     }
   }
-  const nativeEffort = compat.thinkingFormat === "openrouter" ? undefined : effort;
-  const enabled = thinkingEnabled ?? false;
-  const useBinaryThinking =
-    direct ||
-    (thinkingEnabled === false && (nativeEffort === undefined || !compat.supportsReasoningEffort));
-  if (
-    model.reasoning &&
-    (!compat.thinkingOffControlUndeclared || thinkingEnabled === true || !thinkingExplicit)
-  ) {
-    let allowScalarEffort = true;
-    if (useBinaryThinking && compat.thinkingFormat === "zai") {
-      params.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
-      allowScalarEffort = false;
-    } else if (compat.thinkingFormat === "qwen") {
-      params.enable_thinking = enabled;
-      allowScalarEffort = false;
-    } else if (compat.thinkingFormat === "qwen-chat-template") {
-      const chatTemplateReasoningEffort =
-        enabled && thinkingExplicit && model.compat?.supportedReasoningEfforts?.length
-          ? effort
-          : undefined;
-      params.chat_template_kwargs = {
-        enable_thinking: enabled,
-        ...(direct ? { preserve_thinking: true } : {}),
-        ...(chatTemplateReasoningEffort ? { reasoning_effort: chatTemplateReasoningEffort } : {}),
-      };
-      allowScalarEffort = false;
-    } else if (
-      compat.thinkingFormat === "together" ||
-      (useBinaryThinking && compat.thinkingFormat === "deepseek")
-    ) {
-      if (compat.thinkingFormat === "deepseek") {
-        params.thinking = { type: enabled ? "enabled" : "disabled" };
-      } else {
-        params.reasoning = { enabled };
-      }
-      allowScalarEffort = enabled;
-    }
-    if (
-      allowScalarEffort &&
-      compat.supportsReasoningEffort &&
-      (direct ? nativeEffort !== undefined : nativeEffort)
-    ) {
-      params.reasoning_effort = nativeEffort;
-    }
-  }
-  if (direct) {
-    if (compat.openRouterRouting) {
-      params.provider = compat.openRouterRouting;
-    }
-    if (model.baseUrl.includes("ai-gateway.vercel.sh") && model.compat?.vercelGatewayRouting) {
-      const routing = model.compat.vercelGatewayRouting;
-      if (routing.only || routing.order) {
-        const gatewayOptions: Record<string, string[]> = {};
-        if (routing.only) {
-          gatewayOptions.only = routing.only;
-        }
-        if (routing.order) {
-          gatewayOptions.order = routing.order;
-        }
-        params.providerOptions = { gateway: gatewayOptions };
-      }
-    }
-  }
+  applyCompletionsReasoningAndRouting(
+    params,
+    model,
+    { effort, thinkingEnabled, numericEffort, thinkingExplicit },
+    compat,
+    policy.mode,
+  );
   if (policy.mode === "managed" && compat.cacheControlFormat === "anthropic") {
     applyCompletionsAnthropicCacheControl(
       params,
