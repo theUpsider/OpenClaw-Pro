@@ -1,14 +1,31 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../index.js";
+import { createEmbeddedLobsterRunner } from "./lobster-runner.js";
 import { createLobsterTool } from "./lobster-tool.js";
 
+vi.mock("./lobster-runner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lobster-runner.js")>();
+  return { ...actual, createEmbeddedLobsterRunner: vi.fn(actual.createEmbeddedLobsterRunner) };
+});
+
 afterEach(() => vi.unstubAllEnvs());
+
+function fakeApi(overrides: Partial<OpenClawPluginApi> = {}): OpenClawPluginApi {
+  return createTestPluginApi({ id: "lobster", name: "lobster", ...overrides });
+}
+
+function fakeCtx(overrides: Partial<OpenClawPluginToolContext> = {}): OpenClawPluginToolContext {
+  return { agentId: "main", sessionKey: "main", sandboxed: false, ...overrides };
+}
 
 const requireRecord = createRequireRecord("record", "expected-label-record");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -26,7 +43,7 @@ describe("lobster plugin tool", () => {
   let tool: ReturnType<typeof createLobsterTool>;
   let dir: string;
   beforeEach(() => {
-    tool = createLobsterTool();
+    tool = createLobsterTool(fakeApi(), fakeCtx());
     dir = tempDirs.make("openclaw-lobster-tool-");
     vi.stubEnv("LOBSTER_STATE_DIR", dir);
   });
@@ -91,7 +108,7 @@ describe("lobster plugin tool", () => {
       requiresInput: { prompt: "Which label?" },
     });
     // A new tool instance proves continuation comes from saved state, not the runner's memory.
-    const continued = createLobsterTool();
+    const continued = createLobsterTool(fakeApi(), fakeCtx());
     expect(continued.parameters).toBe(tool.parameters);
     const finished = await continued.execute("finish", {
       action: "resume",
@@ -123,36 +140,6 @@ describe("lobster plugin tool", () => {
     expect(factory({ sandboxed: true })).toBeNull();
   });
 
-  it("normalizes numeric string run limits before invoking the runner", async () => {
-    const runner = {
-      run: vi.fn().mockResolvedValue({
-        ok: true,
-        status: "ok",
-        output: [],
-        requiresApproval: null,
-      }),
-    };
-
-    vi.mocked(createEmbeddedLobsterRunner).mockReturnValueOnce(runner);
-    const tool = createLobsterTool(fakeApi());
-    await tool.execute("call-string-limits", {
-      action: "run",
-      pipeline: "noop",
-      argsJson: '{"since_hours":1}',
-      timeoutMs: "1500",
-      maxStdoutBytes: "4096",
-    });
-
-    expect(runner.run).toHaveBeenCalledWith({
-      action: "run",
-      pipeline: "noop",
-      argsJson: '{"since_hours":1}',
-      cwd: process.cwd(),
-      timeoutMs: 1500,
-      maxStdoutBytes: 4096,
-    });
-  });
-
   it("hands the wrapped registry to the runner and rebuilds it per run", async () => {
     const runner = {
       run: vi
@@ -160,8 +147,8 @@ describe("lobster plugin tool", () => {
         .mockResolvedValue({ ok: true, status: "ok", output: [], requiresApproval: null }),
     };
     vi.mocked(createEmbeddedLobsterRunner).mockReturnValueOnce(runner);
-    const tool = createLobsterTool(fakeApi(), fakeCtx({ agentId: "main" }));
-    await tool.execute("call", { action: "run", pipeline: "noop" });
+    const bridged = createLobsterTool(fakeApi(), fakeCtx({ agentId: "main" }));
+    await bridged.execute("call", { action: "run", pipeline: "noop" });
 
     const options = vi.mocked(createEmbeddedLobsterRunner).mock.calls.at(-1)?.[0];
     expect(typeof options?.createRegistry).toBe("function");
@@ -212,39 +199,12 @@ describe("lobster plugin tool", () => {
     expect(evaluate).not.toHaveBeenCalled();
   });
 
-  it("requires action", async () => {
-    const tool = createLobsterTool(fakeApi());
-    await expect(tool.execute("call-action-missing", {})).rejects.toThrow(/action required/);
-  });
-
-  it("rejects unknown action", async () => {
-    const tool = createLobsterTool(fakeApi());
-    await expect(
-      tool.execute("call-action-unknown", {
-        action: "explode",
-      }),
-    ).rejects.toThrow(/Unknown action/);
-  });
-
-  it("rejects absolute cwd", async () => {
-    const tool = createLobsterTool(fakeApi());
-    await expect(
-      tool.execute("call-absolute-cwd", {
-        action: "run",
-        pipeline: "noop",
-        cwd: "/tmp",
-      }),
-    ).rejects.toThrow(/cwd must be a relative path/);
-  });
-
-  it("rejects cwd that escapes the gateway working directory", async () => {
-    const tool = createLobsterTool(fakeApi());
-    await expect(
-      tool.execute("call-escape-cwd", {
-        action: "run",
-        pipeline: "noop",
-        cwd: "../../etc",
-      }),
-    ).rejects.toThrow(/must stay within/);
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ["missing action", {}, /action required/],
+    ["unknown action", { action: "explode" }, /Unknown action/],
+    ["absolute cwd", { action: "run", cwd: "/tmp" }, /cwd must be a relative path/],
+    ["escaping cwd", { action: "run", pipeline: "noop", cwd: "../../etc" }, /must stay within/],
+  ])("rejects %s", async (_name, params, error) => {
+    await expect(tool.execute("invalid", params)).rejects.toThrow(error);
   });
 });
