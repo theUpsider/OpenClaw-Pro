@@ -9,6 +9,7 @@ import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { successfulSessionPatch } from "../test-helpers/app-sidebar.ts";
 import { sessionMutationGatewayHello } from "../test-helpers/gateway-methods.ts";
+import { installModelPickerLayout } from "../test-helpers/model-picker-layout.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 
 const DOCK = "agent:main:dock-voice";
@@ -186,12 +187,16 @@ async function mountSessionControls(
 }
 
 it("applies a model choice to the target conversation through the session owner", async () => {
+  // The model menu is virtualized; jsdom needs the picker's window and row sizes.
+  installModelPickerLayout();
   const controls = await mountSessionControls({ model: "gpt-5.6-luna", modelProvider: "openai" });
   expect(controls.request).toHaveBeenCalledWith(
     "models.list",
     expect.objectContaining({ agentId: "main", sessionKey: DOCK }),
     expect.anything(),
   );
+  // The composer's model menu renders its options once opened.
+  controls.trigger.click();
   const option = await vi.waitFor(() => {
     const found = controls.container.querySelector<HTMLButtonElement>(
       '[data-chat-model-option="openai/gpt-5.6-sol"]',

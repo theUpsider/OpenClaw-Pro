@@ -184,7 +184,8 @@ export function dispatchSummaryMessage(state: WorkboardUiState) {
     summary.promoted +
     summary.blocked +
     summary.reclaimed +
-    summary.orchestrated;
+    summary.orchestrated +
+    summary.queued;
   const message = t(total === 0 ? "workboard.dispatchSummaryEmpty" : "workboard.dispatchSummary", {
     started: String(summary.started),
     failures: String(summary.failures),

@@ -226,28 +226,22 @@ describe("stored subagent tool policies", () => {
     { name: "absent", optIn: {} },
     { name: "a non-boolean value", optIn: { subagentMessageToolEnabled: "true" } },
   ])("denies message when the stored opt-in is $name", async ({ optIn }) => {
-    const { config, sessionKey } = await storedSession({
+    const policy = await storedPolicy({
       spawnDepth: 1,
       subagentRole: "orchestrator",
       subagentControlScope: "children",
       ...(optIn as Partial<SessionEntry>),
     });
-    const policy = await withPreparedSessionCapabilityRead(() =>
-      resolveSubagentToolPolicyForSession(config, sessionKey),
-    );
     expect(isToolAllowedByPolicyName("message", policy)).toBe(false);
   });
 
   it("lifts only message for a session spawned with the opt-in", async () => {
-    const { config, sessionKey } = await storedSession({
+    const policy = await storedPolicy({
       spawnDepth: 1,
       subagentRole: "leaf",
       subagentControlScope: "none",
       subagentMessageToolEnabled: true,
     });
-    const policy = await withPreparedSessionCapabilityRead(() =>
-      resolveSubagentToolPolicyForSession(config, sessionKey),
-    );
     expect(isToolAllowedByPolicyName("message", policy)).toBe(true);
     for (const tool of ["gateway", "sessions_send", "conversations_send", "session_status"]) {
       expect(isToolAllowedByPolicyName(tool, policy), tool).toBe(false);
@@ -257,12 +251,9 @@ describe("stored subagent tool policies", () => {
   it.each([["message"], ["*"]])(
     "keeps configured subagent deny %s ahead of the opt-in",
     async (denied) => {
-      const { config, sessionKey } = await storedSession(
+      const policy = await storedPolicy(
         { spawnDepth: 1, subagentMessageToolEnabled: true },
         { tools: { subagents: { tools: { deny: [denied] } } } },
-      );
-      const policy = await withPreparedSessionCapabilityRead(() =>
-        resolveSubagentToolPolicyForSession(config, sessionKey),
       );
       expect(isToolAllowedByPolicyName("message", policy)).toBe(false);
     },

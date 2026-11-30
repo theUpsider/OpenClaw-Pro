@@ -267,9 +267,16 @@ function labelOverflowRef(
     };
   };
 }
-export function CardLabelChip(input: { label: string; color?: string; class?: string }) {
+export function CardLabelChip(input: {
+  label: string;
+  color?: string;
+  class?: string;
+  /** The board's label-overflow measurement finds each chip through this ref. */
+  ref?: (element: HTMLElement) => void;
+}) {
   return (
     <span
+      ref={input.ref}
       class={[
         "workboard-chip workboard-truncate",
         input.class ?? "",
@@ -337,10 +344,18 @@ export function CardMeta(input: {
    */
   maxLabels?: number;
 }) {
-  const labels = () =>
-    input.maxLabels === undefined
-      ? input.classification.orderedLabels
-      : input.classification.orderedLabels.slice(0, input.maxLabels);
+  // Content-compared, so a card revision with the same labels in the same order does not
+  // remeasure the chips.
+  const labels = createMemo(
+    () =>
+      input.maxLabels === undefined
+        ? input.classification.orderedLabels
+        : input.classification.orderedLabels.slice(0, input.maxLabels),
+    {
+      equals: (previous, next) =>
+        previous.length === next.length && previous.every((label, index) => label === next[index]),
+    },
+  );
   const hiddenLabels = () => input.classification.orderedLabels.slice(labels().length);
   const chips = createElementRefs<HTMLElement>();
   let overflow: HTMLElement | undefined;
@@ -392,12 +407,12 @@ export function CardMeta(input: {
                 </span>
               ) : (
                 <span
-                class="workboard-chip workboard-card__label-overflow"
-                hidden
-                ref={(element) => {
-                  overflow = element;
-                }}
-              />
+                  class="workboard-chip workboard-card__label-overflow"
+                  hidden
+                  ref={(element) => {
+                    overflow = element;
+                  }}
+                />
               )}
             </div>
           ) : null}

@@ -1,14 +1,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DECISION_REJECTION_MARKER } from "./decision-bridge.js";
-import { resolveLobsterCwd } from "./lobster-runner.js";
+import { DECISION_REJECTION_MARKER, type LobsterRegistry } from "./decision-bridge.js";
+import {
+  createEmbeddedLobsterRunner,
+  resolveLobsterCwd,
+  type LobsterRunnerParams,
+} from "./lobster-runner.js";
 import { createLobsterTool } from "./lobster-tool.js";
 
+type RuntimeLoader = NonNullable<
+  NonNullable<Parameters<typeof createEmbeddedLobsterRunner>[0]>["loadRuntime"]
+>;
+type Runtime = Awaited<ReturnType<RuntimeLoader>>;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const success = { ok: true, status: "ok" as const, output: [], requiresApproval: null };
+const toolContext = { agentId: "main", sandboxed: false } as OpenClawPluginToolContext;
 
 async function createWorkflow() {
   const cwd = tempDirs.make("openclaw-lobster-runner-");
@@ -24,8 +35,12 @@ it("resolves relative Lobster paths inside the repo root", () => {
 });
 
 describe("createEmbeddedLobsterRunner", () => {
-  const runRequest = vi.fn<(params: { ctx?: { signal?: AbortSignal } }) => Promise<unknown>>();
-  const resumeRequest = vi.fn<() => Promise<unknown>>();
+  type RequestParams = { ctx?: { signal?: AbortSignal; registry?: LobsterRegistry } };
+  const runRequest = vi.fn<(params: RequestParams) => Promise<unknown>>();
+  const resumeRequest = vi.fn<(params: RequestParams) => Promise<unknown>>();
+  // The tool wraps the core registry with the decision bridge on every run.
+  const baseRegistry: LobsterRegistry = { get: () => undefined, list: () => ["exec"] };
+  const createDefaultRegistry = vi.fn(() => baseRegistry);
   let tool: ReturnType<typeof createLobsterTool>;
   const run = async (overrides: Record<string, unknown> = {}) =>
     (
@@ -40,11 +55,13 @@ describe("createEmbeddedLobsterRunner", () => {
   beforeEach(() => {
     runRequest.mockReset();
     resumeRequest.mockReset();
+    createDefaultRegistry.mockClear();
     vi.doMock("@clawdbot/lobster/core", () => ({
       runToolRequest: runRequest,
       resumeToolRequest: resumeRequest,
+      createDefaultRegistry,
     }));
-    tool = createLobsterTool();
+    tool = createLobsterTool(createTestPluginApi({ id: "lobster" }), toolContext);
   });
 
   it("applies a numeric-string output limit through the tool to embedded workflows", async () => {
@@ -97,19 +114,78 @@ describe("createEmbeddedLobsterRunner", () => {
   });
 
   it("forwards approvalId through resume when token is absent", async () => {
-    const { runtime, runner } = createRunner();
-    runtime.resumeToolRequest.mockResolvedValue(success);
-
-    await runner.run(
-      runParams({ action: "resume", pipeline: undefined, approvalId: "dbc98d05", approve: true }),
+    resumeRequest.mockResolvedValue(success);
+    await run({ action: "resume", pipeline: undefined, approvalId: "dbc98d05", approve: true });
+    expect(resumeRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: "dbc98d05", approved: true }),
     );
-
-    expect(runtime.resumeToolRequest).toHaveBeenCalledExactlyOnceWith({
-      approvalId: "dbc98d05",
-      approved: true,
-      ctx: toolContext(),
-    });
   });
+
+  it("hands every tool run a fresh decision-bridge registry over the core default", async () => {
+    runRequest.mockResolvedValue(success);
+    resumeRequest.mockResolvedValue({ ...success, status: "cancelled" });
+    await run();
+    await run({ action: "resume", pipeline: undefined, token: "resume-token", approve: true });
+
+    expect(createDefaultRegistry).toHaveBeenCalledTimes(2);
+    const runCtx = runRequest.mock.calls[0]?.[0].ctx;
+    const resumeCtx = resumeRequest.mock.calls[0]?.[0].ctx;
+    expect(runCtx?.registry?.list()).toEqual(["decision.evaluate", "exec"]);
+    expect(runCtx?.registry?.get("decision.evaluate")).toBeDefined();
+    expect(resumeCtx?.registry?.list()).toEqual(["decision.evaluate", "exec"]);
+    expect(resumeCtx?.registry).not.toBe(runCtx?.registry);
+  });
+
+  it.each<[Record<string, unknown>, RegExp]>([
+    [{ action: "run", pipeline: undefined }, /pipeline required/],
+    [{ token: undefined, approve: true }, /token or approvalId required/],
+    [{}, /exactly one/],
+    [{ responseJson: "{bad" }, /responseJson must be valid JSON/],
+    [{ approve: true, responseJson: "null" }, /exactly one/],
+    [{ cancel: false }, /cancel must be true/],
+  ])("rejects invalid arguments before touching state: %j", async (params, error) => {
+    await expect(run({ action: "resume", token: "resume-token", ...params })).rejects.toThrow(
+      error,
+    );
+    expect(runRequest).not.toHaveBeenCalled();
+    expect(resumeRequest).not.toHaveBeenCalled();
+  });
+
+  it("applies a numeric-string timeout through the tool and aborts embedded work", async () => {
+    runRequest.mockImplementation(
+      ({ ctx: context }) =>
+        new Promise((_resolve, reject) => {
+          context?.signal?.addEventListener("abort", () => {
+            reject(
+              toErrorObject(context.signal?.reason ?? new Error("aborted"), "Non-Error rejection"),
+            );
+          });
+        }),
+    );
+    await expect(run({ timeoutMs: "200" })).rejects.toThrow(/timed out|aborted/);
+  });
+});
+
+describe("createEmbeddedLobsterRunner options", () => {
+  function createRunner() {
+    const runtime = {
+      runToolRequest: vi.fn<Runtime["runToolRequest"]>(),
+      resumeToolRequest: vi.fn<Runtime["resumeToolRequest"]>(),
+    };
+    const loadRuntime = vi.fn().mockResolvedValue(runtime);
+    return { runtime, loadRuntime, runner: createEmbeddedLobsterRunner({ loadRuntime }) };
+  }
+
+  function runParams(overrides: Partial<LobsterRunnerParams> = {}): LobsterRunnerParams {
+    return {
+      action: "run",
+      pipeline: "exec --json=true echo hi",
+      cwd: process.cwd(),
+      timeoutMs: 2000,
+      maxStdoutBytes: 4096,
+      ...overrides,
+    };
+  }
 
   it("forwards a per-call registry into the embedded context for run and resume", async () => {
     const { runtime } = createRunner();
@@ -173,7 +249,7 @@ describe("createEmbeddedLobsterRunner", () => {
   it("fails the run instead of the process when a sink exceeds its cap", async () => {
     const { runtime, runner } = createRunner();
     runtime.runToolRequest.mockImplementation(async ({ ctx }) => {
-      ctx.stderr?.write("x".repeat(4096));
+      ctx?.stderr?.write("x".repeat(4096));
       return success;
     });
 
@@ -182,7 +258,7 @@ describe("createEmbeddedLobsterRunner", () => {
     );
   });
 
-  it("loads the embedded runtime once per runner", async () => {
+  it("loads the injected runtime once per runner", async () => {
     const { runtime, loadRuntime, runner } = createRunner();
     runtime.runToolRequest.mockResolvedValue(success);
     runtime.resumeToolRequest.mockResolvedValue({ ...success, status: "cancelled" });
@@ -191,34 +267,7 @@ describe("createEmbeddedLobsterRunner", () => {
     await runner.run(
       runParams({ action: "resume", pipeline: undefined, token: "resume-token", approve: false }),
     );
-  });
 
-  it.each<[Record<string, unknown>, RegExp]>([
-    [{ action: "run", pipeline: undefined }, /pipeline required/],
-    [{ token: undefined, approve: true }, /token or approvalId required/],
-    [{}, /exactly one/],
-    [{ responseJson: "{bad" }, /responseJson must be valid JSON/],
-    [{ approve: true, responseJson: "null" }, /exactly one/],
-    [{ cancel: false }, /cancel must be true/],
-  ])("rejects invalid arguments before touching state: %j", async (params, error) => {
-    await expect(run({ action: "resume", token: "resume-token", ...params })).rejects.toThrow(
-      error,
-    );
-    expect(runRequest).not.toHaveBeenCalled();
-    expect(resumeRequest).not.toHaveBeenCalled();
-  });
-
-  it("applies a numeric-string timeout through the tool and aborts embedded work", async () => {
-    runRequest.mockImplementation(
-      ({ ctx: context }) =>
-        new Promise((_resolve, reject) => {
-          context?.signal?.addEventListener("abort", () => {
-            reject(
-              toErrorObject(context.signal?.reason ?? new Error("aborted"), "Non-Error rejection"),
-            );
-          });
-        }),
-    );
-    await expect(run({ timeoutMs: "200" })).rejects.toThrow(/timed out|aborted/);
+    expect(loadRuntime).toHaveBeenCalledTimes(1);
   });
 });

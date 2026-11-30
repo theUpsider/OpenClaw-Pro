@@ -99,6 +99,7 @@ async function run(params: {
             source: { filePath: file },
           },
         ],
+        undefined,
         opts.skillExposure ? runId : undefined,
       );
       const { emit, subscription } = createSubscribedSessionHarness({

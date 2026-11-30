@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import {
   readGatewayLockProcessNamespace,
@@ -21,6 +22,7 @@ import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecy
 import { createDeferredCore } from "../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission } from "./openclaw-agent-write-admission.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
+import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
 import {
   captureOpenClawStateReadSource,
   retireIdleOpenClawStateReadWorkers,
@@ -179,15 +181,67 @@ it.each(["gateway", "cli-oneshot", undefined] as const)(
         });
         await transport.startClose();
         expect(task.close).toHaveBeenCalledExactlyOnceWith(
-          awaitedOnly && role !== "gateway" ? { retire: true } : undefined,
+          role === undefined && awaitedOnly ? { retire: true } : undefined,
         );
       }
-      expect(mock.create).toHaveBeenCalledTimes(role === "gateway" ? 1 : 2);
+      expect(mock.create).toHaveBeenCalledTimes(role === undefined ? 2 : 1);
     } finally {
       roleSpy.mockRestore();
     }
   },
 );
+
+it("releases successful CLI reader handles before returning and retains the reader", async () => {
+  const roleSpy = vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
+  const { location, authority } = readFixture();
+  try {
+    for (const awaitedOnly of [false, true, false, true]) {
+      const transport = captureOpenClawStateReadSource().createTransport(
+        backupRead,
+        undefined,
+        undefined,
+        awaitedOnly,
+      );
+      // Admission must finish without retiring the worker needed by the actual query.
+      const admission = readyTask();
+      await transport.startValidateFresh(location.context, authority);
+      expect(admission.close).toHaveBeenCalledExactlyOnceWith(undefined);
+      const task = queueTask();
+      const stopping = createDeferredCore<"stopping">();
+      const stopped = createDeferredCore();
+      const release = getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources
+        ? mock.closeResources
+        : mock.rotate;
+      release.mockImplementationOnce(() => {
+        stopping.resolve("stopping");
+        return stopped.promise;
+      });
+      const result = transport.startRead(location, authority);
+      let settled = false;
+      void result.then(() => {
+        settled = true;
+      });
+      try {
+        await task.captured;
+        task.result.resolve(emptyReply);
+        const first = await Promise.race([stopping.promise, result.then(() => "returned")]);
+        expect(first).toBe("stopping");
+        expect(task.close).toHaveBeenCalledExactlyOnceWith(undefined);
+        expect(settled).toBe(false);
+      } finally {
+        stopped.resolve();
+        await expect(result).resolves.toEqual({ value: emptyReply });
+        await transport.startClose();
+      }
+    }
+    expect(mock.create).toHaveBeenCalledOnce();
+    expect(mock.closePool).not.toHaveBeenCalled();
+    await closeOpenClawStateDatabaseAsync();
+    expect(mock.closePool).toHaveBeenCalledOnce();
+  } finally {
+    roleSpy.mockRestore();
+  }
+});
 
 it("shares read setup methods while each read retains independent task custody", async () => {
   const { location, authority } = readFixture();

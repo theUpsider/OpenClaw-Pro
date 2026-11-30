@@ -1,15 +1,19 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import * as z from "zod";
 import { definedFields } from "../../../record-fields.js";
+import { isWorkboardAskText } from "../../../src/workboard-operator-ask.ts";
+import { interactionSchema, reviewSchema } from "./metadata-interaction-review.ts";
 import {
   WORKBOARD_ATTEMPT_STATUSES,
   WORKBOARD_DIAGNOSTIC_KINDS,
   WORKBOARD_DIAGNOSTIC_SEVERITIES,
+  WORKBOARD_DISPATCH_MODES,
   WORKBOARD_EVENT_KINDS,
   WORKBOARD_EXECUTION_MODES,
   WORKBOARD_EXECUTION_STATUSES,
   WORKBOARD_LINK_TYPES,
   WORKBOARD_NOTIFICATION_KINDS,
+  WORKBOARD_OPERATOR_ASK_KINDS,
   WORKBOARD_PROOF_STATUSES,
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
@@ -94,10 +98,34 @@ const automationSchema = sparseObject({
     .catch(undefined),
   maxRuntimeSeconds: automationNumberSchema,
   maxRetries: automationNumberSchema,
+  parallelizable: z.boolean().optional().catch(undefined),
+  maxConcurrentPerOwner: automationNumberSchema,
+  // Placement owner; unknown values drop the field so the UI shows a plain
+  // native card instead of guessing at an unrecognized mode.
+  dispatchMode: z.enum(WORKBOARD_DISPATCH_MODES).optional().catch(undefined),
   scheduledAt: automationNumberSchema,
   summary: optionalStringSchema,
   dispatchCount: automationNumberSchema,
   lastDispatchAt: automationNumberSchema,
+  awaitingAcceptance: z.boolean().optional().catch(undefined),
+  autoCompletedAt: automationNumberSchema,
+  acceptanceSeenAt: automationNumberSchema,
+  restartTombstone: z
+    .object({ sessionKey: z.string(), detectedAt: z.number() })
+    .optional()
+    .catch(undefined),
+  decisionOptions: tolerantArray(
+    sparseObject({
+      label: trimmedRequiredStringSchema,
+      description: optionalStringSchema,
+      recommended: z.boolean().optional().catch(undefined),
+    }),
+  ),
+  // Lenient twin of the server's `ask` rule: the UI only ever displays this text, so a
+  // value the server would refuse drops instead of rendering; the server stays the
+  // single refuser. The 120-character bound comes from the shared ask module.
+  ask: optionalStringSchema.transform((value) => (isWorkboardAskText(value) ? value : undefined)),
+  askKind: z.enum(WORKBOARD_OPERATOR_ASK_KINDS).optional().catch(undefined),
 })
   .transform((value) => (Object.keys(value).length ? value : undefined))
   .optional()
@@ -144,6 +172,7 @@ const workboardEventSchema = sparseObject({
   toStatus: z.enum(WORKBOARD_STATUSES).optional().catch(undefined),
   sessionKey: optionalStringSchema,
   runId: optionalStringSchema,
+  agentId: optionalStringSchema,
 });
 const workboardEventsSchema = tolerantArray(workboardEventSchema);
 
@@ -293,6 +322,8 @@ const workboardMetadataSchema = z
       .optional()
       .catch(undefined),
     failureCount: optionalNumberSchema,
+    interaction: interactionSchema,
+    review: reviewSchema,
   })
   .transform((value): WorkboardMetadata | undefined => {
     const metadata = definedFields(value);

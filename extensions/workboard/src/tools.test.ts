@@ -766,10 +766,11 @@ describe("workboard tools", () => {
       createWorkboardTools({ store, context: { agentId: "alpha", runId: "new-run" } }),
     );
     const completed = await runTool(newRun, "complete", { id: card.id, summary: "NEW-62" });
+    // Finished work waits in review until someone accepts it.
     expect(completed.card).toMatchObject({
-      status: "done",
+      status: "review",
       metadata: {
-        automation: { summary: "NEW-62" },
+        automation: { summary: "NEW-62", awaitingAcceptance: true },
         attempts: [
           { runId: "old-run", status: "blocked" },
           { runId: "new-run", status: "succeeded" },

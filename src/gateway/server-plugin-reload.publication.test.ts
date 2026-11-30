@@ -11,7 +11,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { isConfigReloadSuperseded } from "./config-reload-plugin-drain.js";
+import { isConfigReloadSuperseded } from "./config-reload-candidates.js";
 import { createPluginReloadRecoveryFixture } from "./server-plugin-reload.recovery.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -69,12 +69,12 @@ it("publishes the staged generation in one synchronous block inside commit", asy
   let observed: Record<string, boolean> | undefined;
   const fixture = await createFixture({
     // Called without an await after `publish()` returns; an async publication would still be
-    // pending here, with the claim, registry, or snapshot not yet switched.
+    // pending here, with the registry or snapshot not yet switched. Upstream 11.5 removed the
+    // separate publication claim; the registry owner and snapshot are the published state.
     afterPublish: async () => {
       const candidate = fixture.candidates[0]?.registry;
       observed = {
         registry: candidate !== undefined && fixture.registryOwner.registry === candidate,
-        claim: fixture.owner.currentClaim() !== claimBefore,
         snapshot: fixture.runtime.pluginMetadataSnapshot !== snapshotBefore,
         logged: mocks.log.info.mock.calls.some(
           ([message]) => message === "Plugin replacement applied: first",
@@ -82,12 +82,11 @@ it("publishes the staged generation in one synchronous block inside commit", asy
       };
     },
   });
-  const claimBefore = fixture.owner.currentClaim();
   const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
 
   await fixture.reload();
 
-  expect(observed).toEqual({ registry: true, claim: true, snapshot: true, logged: true });
+  expect(observed).toEqual({ registry: true, snapshot: true, logged: true });
 });
 
 it("keeps the previous registry object when the operation is superseded before old owners stop", async () => {
@@ -98,7 +97,6 @@ it("keeps the previous registry object when the operation is superseded before o
       return { retire: () => {}, rollback: async () => {} };
     },
   });
-  const claimBefore = fixture.owner.currentClaim();
   const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
 
   const result = await fixture
@@ -110,7 +108,6 @@ it("keeps the previous registry object when the operation is superseded before o
   expect(isConfigReloadSuperseded(result)).toBe(true);
   expect(fixture.candidates).toHaveLength(0);
   expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
-  expect(fixture.owner.currentClaim()).toBe(claimBefore);
   expect(fixture.runtime.pluginMetadataSnapshot).toBe(snapshotBefore);
   expect(fixture.firstStop).not.toHaveBeenCalled();
   expect(fixture.firstStart).toHaveBeenCalledOnce();
@@ -134,7 +131,6 @@ it.each(["superseded", "invoker closed", "commit failed"] as const)(
         }
       },
     });
-    const claimBefore = fixture.owner.currentClaim();
     const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
     const retainedSibling = fixture.previousRegistry.plugins.find(
       (record) => record.id === "sibling",
@@ -160,7 +156,6 @@ it.each(["superseded", "invoker closed", "commit failed"] as const)(
     expect(fixture.candidateStop).toHaveBeenCalledOnce();
     expect(getPluginInstance(candidateFirst)?.acceptingCalls).toBe(false);
     expect(fixture.registryOwner.registry).not.toBe(candidate);
-    expect(fixture.owner.currentClaim()).toBe(claimBefore);
     expect(fixture.runtime.pluginMetadataSnapshot).toBe(snapshotBefore);
     // Stopped owners cannot reopen, so recovery re-registers the captured old code; the
     // untouched sibling keeps serving from the same record.

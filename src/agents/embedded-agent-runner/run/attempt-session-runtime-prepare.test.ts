@@ -184,6 +184,7 @@ function createFixture() {
     activeSession: {
       messages: [{ role: "user" }, { role: "assistant" }],
       sessionId: "active-session",
+      getActiveToolNames: () => ["write", "read"],
     },
     promptState: { toolResults: { projected: true } },
     abortActiveSession: vi.fn(async () => undefined),
@@ -286,7 +287,10 @@ function createFixture() {
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
-      toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
+      toolSearchRunPlan: {
+        replayAllowedToolNames: new Set(["read"]),
+        capabilityToolNames: new Set(),
+      },
     },
     bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
     prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
@@ -874,9 +878,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       }),
     );
     // The wire basis comes from the session's post-pin accessor, not the raw catalog.
-    expect(mocks.prepareTrajectory).toHaveBeenCalledWith(
-      expect.objectContaining({ wireToolNames: ["read", "write"] }),
-    );
+    const wire = expect.objectContaining({ wireToolNames: ["read", "write"] });
+    expect(fixture.trajectoryRecorder.recordEvent).toHaveBeenCalledWith("session.started", wire);
     expect(fixture.externalAbortController.setActiveSessionAbort).toHaveBeenCalledWith(
       fixture.abortActiveSession,
     );

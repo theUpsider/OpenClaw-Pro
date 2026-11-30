@@ -149,10 +149,6 @@ function toolResultAt(messages: Messages, index: number) {
   return message;
 }
 
-function replayPayload() {
-  return completeWindow([assistantMessage(1), toolResultMessage({ payload: "" }, 2)]);
-}
-
 function measuredDescriptor(messages: Messages) {
   return parseWorkerLaunchPlan(buildDescriptor(messages));
 }
@@ -299,7 +295,7 @@ describe("fitLaunchDescriptor", () => {
             (WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES - endpointBytes),
         );
       }
-      const fit = () =>
+      const fitDescriptor = () =>
         fitLaunchDescriptorWithRuntimeIdentity({
           build,
           measure: measureLaunch,
@@ -310,7 +306,7 @@ describe("fitLaunchDescriptor", () => {
             operationalRunInstance,
           },
         });
-      const fitted = await fit();
+      const fitted = await fitDescriptor();
       expect(fitted.kind).toBe("launch");
       if (fitted.kind !== "launch") {
         throw new Error("expected fitted plan");
@@ -326,7 +322,7 @@ describe("fitLaunchDescriptor", () => {
         );
       }
       expect(() => parseWorkerProcessRequest(frame())).toThrow();
-      await expect(fit()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+      await expect(fitDescriptor()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
     },
   );
 
@@ -343,7 +339,7 @@ describe("fitLaunchDescriptor", () => {
       parseWorkerLaunchPlan(buildDescriptor(messages, token, operationalRunInstance));
     const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
     projected.messages[1].content.push(image);
-    const targetBytes = WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES + delta;
+    const targetBytes = MAX_BYTES + delta;
     const emptyBytes = measureLaunch(build(runtimeIdentityToken.value, projected.messages));
     image.data += "x".repeat(targetBytes - emptyBytes);
     const candidate = build(runtimeIdentityToken.value, projected.messages);
@@ -398,7 +394,7 @@ describe("fitLaunchDescriptor", () => {
       const emptyBytes = Buffer.byteLength(
         JSON.stringify(build(runtimeIdentityToken.value, messages)),
       );
-      image.data = "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - 4_608 - emptyBytes);
+      image.data = "x".repeat(MAX_BYTES - 4_608 - emptyBytes);
       const candidate = parseWorkerLaunchPlan(build(runtimeIdentityToken.value, messages));
       const input = {
         environmentSession: 1,
@@ -433,9 +429,10 @@ describe("fitLaunchDescriptor", () => {
         "invalid worker launch descriptor",
       );
 
-    await expect(fit(messages)).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
-    expect(runtimeIdentityToken.mint).not.toHaveBeenCalled();
-  });
+      await expect(fit(messages)).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+      expect(runtimeIdentityToken.mint).not.toHaveBeenCalled();
+    },
+  );
 
   it("retains history when pruning one processed image fits the exact node transport bound", async () => {
     const messages = createWorkerImageHistory().slice(0, 5);

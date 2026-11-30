@@ -118,12 +118,12 @@ describe("agent command registration", () => {
     },
   ])("resolves parent and leaf exec options for $args", async ({ args, timeout, receipt }) => {
     await runCli(args);
-    expect(agentExecCommandMock).toHaveBeenCalledWith(
+    expect(exec).toHaveBeenCalledWith(
       "fix",
       expect.objectContaining({ timeout, skillExposureReceipt: receipt }),
       runtime,
     );
-    expect(agentCliCommandMock).not.toHaveBeenCalled();
+    expect(agent).not.toHaveBeenCalled();
   });
 
   it("selects agent creation posture", async () => {

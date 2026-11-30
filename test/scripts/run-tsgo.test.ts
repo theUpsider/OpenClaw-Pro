@@ -9,6 +9,7 @@ import {
   LOCAL_CHECK_MEMORY_CEILING_BYTES,
   LOCAL_CHECK_MEMORY_MIN_BYTES,
 } from "../../scripts/lib/local-check-memory-limit.mts";
+import { resolveTypeCheckTool } from "../../scripts/lib/local-check-runtime.mts";
 import {
   createSparseTsgoSkipEnv,
   getSparseTsgoGuardError,
@@ -56,7 +57,12 @@ it.each([true])(
     fs.writeFileSync(path.join(root, "package.json"), '{"private":true}\n');
     fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
     const sharedInstall = fs.realpathSync.native(createTempDir("native-shared-install-"));
-    const nativeRoot = path.join(sharedInstall, "node_modules/typescript");
+    // Upstream defaults to tsrs where it ships a binary; plant the package the runner resolves.
+    const nativeRoot = path.join(
+      sharedInstall,
+      "node_modules",
+      resolveTypeCheckTool() === "tsrs" ? "tsrs" : "typescript",
+    );
     const resolverExecuted = path.join(primary, "resolver-executed");
     fs.mkdirSync(path.join(nativeRoot, "lib"), { recursive: true });
     fs.writeFileSync(path.join(nativeRoot, "package.json"), '{"type":"module"}\n');

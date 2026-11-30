@@ -162,7 +162,9 @@ const schemaCases: Array<[string, unknown, boolean]> = [
 ];
 it.each(schemaCases)("validates %s = %j (accepted: %s)", (path, value, accepted) => {
   expect(accepts(configAt(path, value))).toBe(accepted);
+});
 
+describe("plugin hook failure policies", () => {
   it("accepts a per-hook failure policy for outbound guards", () => {
     const result = OpenClawSchema.safeParse({
       plugins: {

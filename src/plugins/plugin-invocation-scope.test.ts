@@ -226,9 +226,10 @@ it("keeps detached plugin calls callable when their captured frame outlives the 
   turn.release();
   const plain = () => instance.run(() => "plain-ran");
   try {
-    // The closed scope still fences leaked callbacks; boundaries must drop it first.
-    expect(() => trailing(plain)).toThrow("Plugin invocation scope is closed");
-    expect(() => trailing(registered)).toThrow("Plugin invocation scope is closed");
+    // A released scope stops routing (upstream #199618): a late call from the stale frame
+    // takes the instance's ordinary admission and runs while the instance accepts calls.
+    expect(trailing(plain)).toBe("plain-ran");
+    expect(trailing(registered)).toBe("ran");
     // A boundary owner running its fresh plugin calls drops the stale frame; both
     // the plain call and the registered callable then run without reviving custody.
     expect(trailing(() => pluginInvocationContext.exit(plain))).toBe("plain-ran");

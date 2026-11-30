@@ -23,8 +23,14 @@ async function runSessionSweep(store: WorkboardStore, sessions: SweepSession[]) 
     await service.start({ logger: { warn: vi.fn() } } as never);
     service.onGatewayStart();
     await runOperation.mock.results[0]?.value;
-    // One snapshot read; absent linked sessions add exact reads of their own key.
-    expect(readSessions.mock.calls.filter(([options]) => !options.sessionKey)).toHaveLength(1);
+    // Every read is keyed: the sweep reads each linked key once (carrying the sweep),
+    // and absent linked sessions add exact reads of their own key.
+    const reads = readSessions.mock.calls.map(
+      ([options]) => options as { sessionKey?: string; sweep?: object },
+    );
+    expect(reads.every((options) => Boolean(options.sessionKey))).toBe(true);
+    const sweepKeys = reads.filter((options) => options.sweep).map((options) => options.sessionKey);
+    expect(new Set(sweepKeys).size).toBe(sweepKeys.length);
   } finally {
     service.onGatewayStop();
     await service.stop?.({ logger: { warn: vi.fn() } } as never);
@@ -148,11 +154,15 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
       );
     const gateway = { isAvailable: async () => true, request };
 
-    await expect(readWorkboardLifecycleSessions(gateway)).resolves.toMatchObject({
+    // A key without an agent scope is searched through sessions.list; an agent-scoped
+    // key is read exactly through sessions.describe.
+    await expect(
+      readWorkboardLifecycleSessions(gateway, { sessionKey: "lost" }),
+    ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });
     await expect(
-      readWorkboardLifecycleSessions(gateway, { includeUnknown: false, sessionKey: row.key }),
+      readWorkboardLifecycleSessions(gateway, { sessionKey: row.key }),
     ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });

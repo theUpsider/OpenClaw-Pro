@@ -317,6 +317,44 @@ const toolSchemas = {
     ),
     token: claimTokenField("Claim token for claimed cards."),
   }),
+  read: strictObject({
+    id: boundCardIdField(),
+    token: claimTokenField(),
+  }),
+  set_parallelism: strictObject({
+    id: cardIdField(),
+    token: ScopedClaimTokenField,
+    parallelizable: parallelizableField(),
+    maxConcurrentPerOwner: maxConcurrentPerOwnerPatchField(),
+  }),
+  set_dispatch_mode: strictObject({
+    id: cardIdField(),
+    token: ScopedClaimTokenField,
+    dispatchMode: Type.Union([Type.Literal("native"), Type.Literal("external")], {
+      description: "Placement owner for this card.",
+    }),
+  }),
+  update: strictObject({
+    id: boundCardIdField(),
+    token: ScopedClaimTokenField,
+    priority: Type.Optional(
+      Type.Union(
+        WORKBOARD_PRIORITIES.map((priority) => Type.Literal(priority)),
+        { description: "New priority." },
+      ),
+    ),
+    labelsAdd: Type.Optional(
+      Type.Array(Type.String(), { description: "Labels to add when absent." }),
+    ),
+    labelsRemove: Type.Optional(
+      Type.Array(Type.String(), { description: "Labels to remove, case-insensitive." }),
+    ),
+    replaces: ReplacesField,
+    decisionOptions: decisionOptionsField(),
+    dispatchMode: dispatchModeField(),
+    ask: askField(),
+    askKind: askKindField(),
+  }),
 };
 
 export function createWorkboardTools(params: {
@@ -405,10 +443,7 @@ export function createWorkboardTools(params: {
       label: "Workboard Read",
       description:
         "Read one Workboard card and return bounded worker context with notes, attempts, comments, proof, links, and diagnostics.",
-      parameters: strictObject({
-        id: boundCardIdField(),
-        token: claimTokenField(),
-      }),
+      parameters: toolSchemas.read,
       execute: async (_toolCallId, rawParams) => {
         const { card, workerContext } = await store.readWithWorkerContext(
           await readCardId(rawParams),
@@ -574,12 +609,7 @@ export function createWorkboardTools(params: {
       label: "Workboard Set Parallelism",
       description:
         "Opt an existing Workboard card in or out of parallel owner slots. parallelizable false also removes the parallelizable label; maxConcurrentPerOwner null clears the ceiling. Claimed cards require matching claim scope.",
-      parameters: strictObject({
-        id: cardIdField(),
-        token: ScopedClaimTokenField,
-        parallelizable: parallelizableField(),
-        maxConcurrentPerOwner: maxConcurrentPerOwnerPatchField(),
-      }),
+      parameters: toolSchemas.set_parallelism,
       // store.update has no claim scope; readParams already checked it against
       // this card version, and expectedUpdatedAt keeps the label rewrite on it.
       execute: scopedCardMutation((id, record, scope, card) =>
@@ -595,13 +625,7 @@ export function createWorkboardTools(params: {
       label: "Workboard Set Dispatch Mode",
       description:
         "Set who places and starts a Workboard card's worker. native (default): the local dispatcher claims and starts it. external: an external controller owns placement and transport, so the local dispatcher never claims or starts the card; the controller uses the normal claim/heartbeat/complete flow. Dependency promotion and claim cleanup still run for external cards. Complete, block, or reclaim owned work before changing its mode.",
-      parameters: strictObject({
-        id: cardIdField(),
-        token: ScopedClaimTokenField,
-        dispatchMode: Type.Union([Type.Literal("native"), Type.Literal("external")], {
-          description: "Placement owner for this card.",
-        }),
-      }),
+      parameters: toolSchemas.set_dispatch_mode,
       execute: scopedCardMutation((id, record, scope, card) =>
         store.update(
           id,
@@ -619,27 +643,7 @@ export function createWorkboardTools(params: {
       label: "Workboard Update",
       description:
         "Set a Workboard card's priority, dispatch mode, decision options, or operator ask, or add/remove labels by name; other labels stay. Added labels follow the board's classification palette (at most 10, listed by workboard_boards and returned here); on a full board pass replaces to overwrite one. Use ask with askKind when the card waits on the operator for an answer (input) or on something external, and decisionOptions with the decision label for a multiple-choice call. Claimed cards require matching claim scope.",
-      parameters: strictObject({
-        id: boundCardIdField(),
-        token: ScopedClaimTokenField,
-        priority: Type.Optional(
-          Type.Union(
-            WORKBOARD_PRIORITIES.map((priority) => Type.Literal(priority)),
-            { description: "New priority." },
-          ),
-        ),
-        labelsAdd: Type.Optional(
-          Type.Array(Type.String(), { description: "Labels to add when absent." }),
-        ),
-        labelsRemove: Type.Optional(
-          Type.Array(Type.String(), { description: "Labels to remove, case-insensitive." }),
-        ),
-        replaces: ReplacesField,
-        decisionOptions: decisionOptionsField(),
-        dispatchMode: dispatchModeField(),
-        ask: askField(),
-        askKind: askKindField(),
-      }),
+      parameters: toolSchemas.update,
       // Like workboard_set_parallelism: readParams checked claim scope on this
       // card version, and expectedUpdatedAt refuses a label list built on a stale read.
       execute: async (_toolCallId, rawParams) => {

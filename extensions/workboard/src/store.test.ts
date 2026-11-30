@@ -1190,7 +1190,9 @@ describe("WorkboardStore", () => {
     await expectRejected(store.move(child.id, "done", child.position), /dependencies/);
     await expectRejected(store.update(child.id, { status: "ready" }), /dependencies/);
     await expectRejected(store.update(child.id, { status: "done" }), /dependencies/);
-    await expectRejected(store.complete(child.id, { summary: "Too early." }), /dependencies/);
+    // Recording a completion is not gated by dependencies (it lands in review, awaiting
+    // acceptance); acceptance is, as the update to done above shows. See "records a
+    // worker's completion in review while a parent is still open".
 
     const linked = await store.update(child.id, {
       metadata: {
@@ -3128,7 +3130,6 @@ describe("Workboard dependency and scheduled promotion", () => {
     const input = { tenant: "release", idempotencyKey: "fanout:1" };
     const card = await createCard(store, "Tenant work", input);
     expect((await createCard(store, "Duplicate", input)).id).toBe(card.id);
-    await store.update(parent.id, { status: "done" });
     const ids = [card.id];
     for (const tenant of ["qa", undefined]) {
       const distinct = await createCard(store, "Other tenant", { ...input, tenant });

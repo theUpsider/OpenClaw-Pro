@@ -14,27 +14,36 @@ import { createControlUiComponents } from "./control-ui-components.ts";
 const harness = vi.hoisted(() => ({
   controllers: [] as Array<{
     active: boolean;
-    options: { enabled: boolean; onCommit: (text: string) => void; onStateChange: () => void };
+    options: { enabled: boolean; onCommit: (text: string) => void };
     startDirect: ReturnType<typeof vi.fn>;
   }>,
   transcript: "  move the release card to review  ",
 }));
 
-// The canonical controller owns capture and transcription; this seam stands in
+// The canonical dictation owner runs capture and transcription; this seam stands in
 // for the microphone so the test observes only the host wiring around it.
 vi.mock("../pages/chat/composer-dictation.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof ComposerDictationModule>()),
-  ComposerDictationController: class {
+  ComposerDictationOwner: class extends EventTarget {
     active = false;
     connecting = false;
     finalizing = false;
     arming = false;
+    transcribing = false;
     transcript = "";
     get locksComposer() {
       return this.active;
     }
     constructor(public options: (typeof harness.controllers)[number]["options"]) {
+      super();
       harness.controllers.push(this as never);
+    }
+    private changed() {
+      this.dispatchEvent(new Event("change"));
+    }
+    subscribe(listener: () => void) {
+      this.addEventListener("change", listener);
+      return () => this.removeEventListener("change", listener);
     }
     update(options: (typeof harness.controllers)[number]["options"]) {
       this.options = options;
@@ -44,31 +53,34 @@ vi.mock("../pages/chat/composer-dictation.ts", async (importOriginal) => ({
         return false;
       }
       this.active = true;
-      this.options.onStateChange();
+      this.changed();
       return true;
     });
     handleClick = vi.fn(() => {
       this.active = false;
       this.options.onCommit(harness.transcript);
-      this.options.onStateChange();
+      this.changed();
     });
     handleContextMenu() {}
     dispose() {
       this.active = false;
-      this.options.onStateChange();
+      this.changed();
     }
   },
 }));
 
 vi.mock("../pages/chat/composer-microphone-picker.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../pages/chat/composer-microphone-picker.ts")>()),
-  ComposerMicrophonePicker: class {
+  ComposerMicrophoneOwner: class extends EventTarget {
     devices = [];
     loading = false;
     open = false;
     issue = null;
     realtimeStatus = "ready";
     dictationStatus = "ready";
+    subscribe() {
+      return () => undefined;
+    }
     syncCatalog() {}
     handleOpen() {}
     handleClose() {}

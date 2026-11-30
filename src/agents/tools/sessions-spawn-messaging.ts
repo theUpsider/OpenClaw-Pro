@@ -23,3 +23,24 @@ export function readAllowMessaging(
   }
   return value;
 }
+
+const schemasWithAllowMessaging = new WeakMap<object, object>();
+
+/**
+ * Adds the fork's `allowMessaging` opt-in to upstream's cached spawn schema. Memoized per
+ * cached variant, so equivalent tool builds keep one schema identity (upstream caches the
+ * variants so repeated turns serialize identical tool definitions).
+ */
+export function withAllowMessagingSchema<T extends { properties: Record<string, unknown> }>(
+  schema: T,
+): T {
+  let augmented = schemasWithAllowMessaging.get(schema) as T | undefined;
+  if (!augmented) {
+    augmented = Object.freeze({
+      ...schema,
+      properties: Object.freeze({ ...schema.properties, allowMessaging: ALLOW_MESSAGING_SCHEMA }),
+    }) as T;
+    schemasWithAllowMessaging.set(schema, augmented);
+  }
+  return augmented;
+}

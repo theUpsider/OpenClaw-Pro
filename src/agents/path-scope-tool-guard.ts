@@ -42,8 +42,8 @@ export function refuseCoveredPath(
  * Each named parameter may be a single path or a list; a batch cannot smuggle one covered path past
  * the others, because a refusal aborts the whole call.
  */
-export function wrapToolWithPathScopeGuard(
-  tool: AnyAgentTool,
+export function wrapToolWithPathScopeGuard<TDetails = unknown>(
+  tool: AnyAgentTool<TDetails>,
   options: {
     pathScopePolicy?: ResolvedPathScopePolicy;
     resolutionCwd?: string;
@@ -51,7 +51,7 @@ export function wrapToolWithPathScopeGuard(
     /** Present for sandboxed tools: container paths map to the host paths the rules name. */
     bridge?: SandboxFsBridge;
   },
-): AnyAgentTool {
+): AnyAgentTool<TDetails> {
   if (!options.pathScopePolicy || options.pathScopePolicy.entries.length === 0) {
     return tool;
   }

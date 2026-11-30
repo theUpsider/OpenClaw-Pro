@@ -267,7 +267,7 @@ describe("worker protocol schemas", () => {
     for (const [responseId, withinBudget] of [
       ["response" + "x".repeat(477), true],
       ["x".repeat(MAX_PAYLOAD_BYTES), true],
-      ["x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1), false],
+      ["x".repeat(MAX_PAYLOAD_BYTES + 1), false],
     ] as const) {
       const frame = request(
         "worker.transcript.commit",
@@ -456,7 +456,9 @@ describe("worker protocol schemas", () => {
 describe("worker message wire boundaries", () => {
   it.each([
     [[true, true, true], { type: "image", data: "encoded", mimeType: "image/png" }],
-    [[false, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
+    // Fork: transcript and inference text use the 1 MiB message allowance; only the
+    // gateway tool result keeps the 64 KiB control budget.
+    [[true, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
   ] as const)("retains each transport's content limits (%j)", (accepts, content) => {
     const message = { role: "user", content: [content], timestamp: 1 };
     expect([

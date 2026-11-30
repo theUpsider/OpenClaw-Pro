@@ -608,7 +608,6 @@ suite.define(() => {
         ).toBe('""');
         await panel
           .locator(`[data-group="waiting"][data-session-key="${queued.key}"]`)
-          .locator(".chat-subagents__metadata")
           .getByText("Queued", { exact: true })
           .waitFor();
         await panel

@@ -21,7 +21,12 @@ vi.mock("./attempt-session-prepare.js", () => ({
   prepareEmbeddedAttemptAgentSession: async (input: {
     onSessionCreated: (session: unknown) => void;
   }) => {
-    const activeSession = { messages: [], sessionId: "active", agent: { state: { messages: [] } } };
+    const activeSession = {
+      messages: [],
+      sessionId: "active",
+      agent: { state: { messages: [] } },
+      getActiveToolNames: () => [],
+    };
     input.onSessionCreated(activeSession);
     return { activeSession, clientToolDefs: [], setActiveSessionSystemPrompt: vi.fn() };
   },
@@ -120,7 +125,11 @@ async function openSession(sessionId: string) {
       resolveActiveContextEnginePluginId: vi.fn(),
       setup: { prepStages: { mark: vi.fn() }, sessionAgentId: "main" },
       toolBase: { codeModeControlsEnabledForRun: false },
-      toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
+      toolCatalog: {
+        installToolListingPin: async () => false,
+        effectiveTools: [],
+        toolSearchRunPlan: { capabilityToolNames: new Set<string>() },
+      },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
       sessionLock: {

@@ -178,10 +178,7 @@ describe("workboard gateway methods", () => {
   );
 
   it("registers CRUD methods with read/write scopes", async () => {
-    const { api, methods, invoke } = createGatewayMethodCapture();
-
-    const store = createWorkboardSqliteTestStore();
-    registerWorkboardGatewayMethods({ api, store });
+    const { methods, invoke, store } = createGateway();
 
     expect([...methods.keys()]).toEqual([
       "workboard.cards.list",

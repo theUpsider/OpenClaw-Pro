@@ -70,6 +70,8 @@ export function createWorkboardCardMutations(
       scope: {
         ownerId,
         token,
+        // The run id fences a late write from an attempt a retry superseded.
+        runId,
         ...(agentId ? { agentId } : {}),
         ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
       },

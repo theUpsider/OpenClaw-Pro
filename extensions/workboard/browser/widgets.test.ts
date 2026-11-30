@@ -131,7 +131,8 @@ it("sends a board widget voice turn about its configured board", async () => {
       canGrant: false,
     }),
   );
-  disposers.push(() => mounted?.dispose?.());
+  onTestFinished(() => container.remove());
+  onTestFinished(() => mounted?.dispose?.());
   const microphone = await vi.waitFor(() => {
     const element = container.querySelector<
       HTMLButtonElement & { props: ControlUiDictationControlProps }

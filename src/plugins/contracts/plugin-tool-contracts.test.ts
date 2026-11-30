@@ -44,7 +44,11 @@ function listPluginManifestPaths(extensionsDir: string): string[] {
 function isProductionSource(filePath: string): boolean {
   return (
     /\.(?:cjs|mjs|js|ts|tsx)$/.test(filePath) &&
-    !/(\.test\.|\.spec\.|\/__tests__\/|\/test-support\/)/.test(toRepoPath(filePath))
+    // `*.test-support.ts` / `*.test-helpers.ts` modules are test-only fixtures; their
+    // `name:` literals (fake MCP servers and the like) are not production tool names.
+    !/(\.test\.|\.spec\.|\.test-(?:support|helpers|fixtures)\.|\/__tests__\/|\/test-support\/)/.test(
+      toRepoPath(filePath),
+    )
   );
 }
 
@@ -595,7 +599,9 @@ function collectPluginToolContractFailures(
   const failures: string[] = [];
   const declaredTools = new Set(normalizeManifestTools(manifest.contracts?.tools));
   const registeredNames = new Set<string>(astRegisteredNames);
-  const registerToolCalls = pluginSources.flatMap((source) => listRegisterToolCallArguments(source));
+  const registerToolCalls = pluginSources.flatMap((source) =>
+    listRegisterToolCallArguments(source),
+  );
 
   if (registerToolCalls.length === 0 && registeredNames.size === 0) {
     return failures;
