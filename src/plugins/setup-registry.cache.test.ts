@@ -144,10 +144,12 @@ describe("setup registry result cache for caller-supplied manifest records", () 
     lookupOwner(canonical(second, "replaced-snapshot"));
     expect(countsFor("replaced-snapshot").registrations).toBe(2);
 
-    // A record of the retired snapshot is no longer canonical, so it never reuses a result.
+    // A record of the retired snapshot is no longer canonical, so it never reuses a whole
+    // cached result; since upstream #182392 its registration still runs only once per record
+    // object within the new snapshot's cache slot.
     lookupOwner(previous);
     lookupOwner(previous);
-    expect(countsFor("replaced-snapshot").registrations).toBe(4);
+    expect(countsFor("replaced-snapshot").registrations).toBe(3);
   });
 
   it("does not serve a cached result to a replacement record with the same plugin id", () => {
@@ -165,8 +167,10 @@ describe("setup registry result cache for caller-supplied manifest records", () 
     expect(lookupOwner(replaced).providers[0]?.provider.label).toBe("Replacement");
     expect(lookupOwner(replaced).providers[0]?.provider.label).toBe("Replacement");
 
+    // Registrations are keyed by record object (upstream #182392): the replacement record
+    // registers once on its own and never sees the original's result.
     expect(countsFor("original").registrations).toBe(1);
-    expect(countsFor("replacement").registrations).toBe(2);
+    expect(countsFor("replacement").registrations).toBe(1);
   });
 
   it("keeps results inside the plugin cache instance that registered them", () => {
@@ -183,15 +187,20 @@ describe("setup registry result cache for caller-supplied manifest records", () 
     expect(countsFor("cache-owner").registrations).toBe(2);
   });
 
-  it("bypasses the cache when the caller supplies its own env", () => {
+  it("bypasses the result cache when the caller supplies its own env", () => {
     const snapshot = publish(writeSetupFixture("caller-env"));
     const record = canonical(snapshot, "caller-env");
     const env = { ...process.env };
 
-    lookupOwner(record, env);
-    lookupOwner(record, env);
+    const first = lookupOwner(record, env);
+    const second = lookupOwner(record, env);
 
-    expect(countsFor("caller-env").registrations).toBe(2);
+    // No whole result is cached for a caller env; the per-record registration is shared
+    // (upstream #182392), which is safe because setup registration never receives env or
+    // config (registerSetupRecord builds its api with `config: {}`).
+    expect(second).not.toBe(first);
+    expect(second.providers.map((entry) => entry.pluginId)).toEqual(["caller-env"]);
+    expect(countsFor("caller-env").registrations).toBe(1);
   });
 
   it("bypasses the cache for structurally equal records that are not snapshot records", () => {
@@ -272,10 +281,10 @@ describe("setup registry result cache for caller-supplied manifest records", () 
     expect(lookup([a]).providers.map((entry) => entry.pluginId)).toEqual(["seq-a"]);
     expect(lookup([b, a]).providers.map((entry) => entry.pluginId)).toEqual(["seq-b", "seq-a"]);
 
-    // Three distinct sequences exist ([a], [b], [a,b], [b,a]); the repeats above hit.
-    // seq-a therefore registers in [a], [a,b] and [b,a], and seq-b in [b], [a,b] and [b,a].
-    expect(countsFor("seq-a").registrations).toBe(3);
-    expect(countsFor("seq-b").registrations).toBe(3);
+    // Four distinct sequences exist ([a], [b], [a,b], [b,a]) and each keeps its own order
+    // above; the records inside them register once each (upstream #182392).
+    expect(countsFor("seq-a").registrations).toBe(1);
+    expect(countsFor("seq-b").registrations).toBe(1);
   });
 
   it("does not confuse an explicit empty inventory with the implicit inventory", () => {
