@@ -306,18 +306,15 @@ describe("Subagents panel data ownership", () => {
     });
     const unknown = child("unknown");
     const childRowModes: unknown[] = [];
-    const f = fixture((method, params) => {
-      if (method === "sessions.list") {
+    const f = fixture(
+      (params) => {
         if (params.spawnedBy) {
           childRowModes.push(params.rowMode);
         }
         return page(params.spawnedBy ? [known, unknown] : []);
-      }
-      if (method === "chat.history") {
-        return history(params.sessionKey === known.key ? known : unknown);
-      }
-      throw new Error(`Unexpected method: ${method}`);
-    });
+      },
+      (params) => history(params.sessionKey === known.key ? known : unknown),
+    );
     f.open();
     await f.when(() => f.data.rows.length === 2);
     // The panel reads compact rows; these facts must survive that projection.
