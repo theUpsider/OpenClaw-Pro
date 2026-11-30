@@ -29,8 +29,8 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
-import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
+import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import {
   cloneHookIsolationValue,
   clonePromptHookEvent,
@@ -374,17 +374,17 @@ export function createHookRunner(
 
   const handleHookError = (params: {
     hookName: PluginHookName;
-    pluginId: string;
+    /** The registration that ran; its failurePolicy resolves before the Gateway default. */
+    hook: { pluginId: string; failurePolicy?: HookFailurePolicy };
     error: unknown;
-    /** Registration-level override; resolved before the Gateway default. */
-    failurePolicy?: HookFailurePolicy;
   }): never | void => {
-    const msg = `[hooks] ${params.hookName} handler from ${params.pluginId} failed: ${formatHookErrorForLog(params.error)}`;
-    if (shouldCatchHookErrors(params.hookName, params)) {
+    const { hookName, hook, error } = params;
+    const msg = `[hooks] ${hookName} handler from ${hook.pluginId} failed: ${formatHookErrorForLog(error)}`;
+    if (shouldCatchHookErrors(hookName, hook)) {
       logger?.error(msg);
       return;
     }
-    throw toUncaughtHookError(params.hookName, params, msg, params.error);
+    throw toUncaughtHookError(hookName, hook, msg, error);
   };
 
   const sanitizeHookError = (error: unknown): string => {
@@ -531,12 +531,7 @@ export function createHookRunner(
             registration = selection.current(hook);
           }
         } catch (err) {
-          handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+          handleHookError({ hookName, hook: current, error: err });
         } finally {
           projected?.dispose();
         }
@@ -672,12 +667,13 @@ export function createHookRunner(
             }
           }
         } catch (err) {
-          const failOpen = !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName);
+          const failOpen =
+            !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName, current);
           policy.onHandlerError?.(current, failOpen);
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({ hookName, hook: current, error: err });
         }
         policy.assertHandlerBoundaryActive?.();
         readClaimingHookAdmission(ctx)?.assertCurrent?.();
@@ -762,12 +758,7 @@ export function createHookRunner(
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
           firstError ??= sanitizeHookError(err);
-          handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+          handleHookError({ hookName, hook: current, error: err });
           // An invoked ACP handler may already have started work, including after a timeout.
           // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {
