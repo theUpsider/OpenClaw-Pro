@@ -149,10 +149,6 @@ function toolResultAt(messages: Messages, index: number) {
   return message;
 }
 
-function replayPayload() {
-  return completeWindow([assistantMessage(1), toolResultMessage({ payload: "" }, 2)]);
-}
-
 function measuredDescriptor(messages: Messages) {
   return parseWorkerLaunchPlan(buildDescriptor(messages));
 }
@@ -299,7 +295,7 @@ describe("fitLaunchDescriptor", () => {
             (WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES - endpointBytes),
         );
       }
-      const fit = () =>
+      const fitDescriptor = () =>
         fitLaunchDescriptorWithRuntimeIdentity({
           build,
           measure: measureLaunch,
@@ -310,7 +306,7 @@ describe("fitLaunchDescriptor", () => {
             operationalRunInstance,
           },
         });
-      const fitted = await fit();
+      const fitted = await fitDescriptor();
       expect(fitted.kind).toBe("launch");
       if (fitted.kind !== "launch") {
         throw new Error("expected fitted plan");
@@ -326,7 +322,7 @@ describe("fitLaunchDescriptor", () => {
         );
       }
       expect(() => parseWorkerProcessRequest(frame())).toThrow();
-      await expect(fit()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+      await expect(fitDescriptor()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
     },
   );
 
