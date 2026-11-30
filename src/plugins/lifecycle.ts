@@ -151,19 +151,9 @@ export function createPluginRuntimeApplication(params: {
       const ignored = resolveBundledPluginDevReloadMode().ignoredWarning;
       if (ignored) {
         restartWarnings.add(ignored);
+      } else if (record.origin !== "bundled" && configPluginCodeIsStale(record, instance)) {
+        restartWarnings.add(CONFIG_PLUGIN_CODE_RELOAD_WARNING);
       }
-      continue;
-    }
-    // A config/path plugin whose generation retained code that no longer matches disk
-    // was not reloaded, whatever the swap claims.
-    if (
-      params.reloadPluginIds?.has(record.id) &&
-      record.enabled &&
-      record.status === "loaded" &&
-      instance &&
-      configPluginCodeIsStale(record, instance)
-    ) {
-      restartWarnings.add(CONFIG_PLUGIN_CODE_RELOAD_WARNING);
     }
   }
   const warnings = [...restartWarnings, ...devReloadWarnings, ...params.warnings];
