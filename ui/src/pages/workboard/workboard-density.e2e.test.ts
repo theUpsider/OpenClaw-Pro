@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiViewportScreenshot } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 const suite = createControlUiE2eSuite({ name: "Workboard compact density" });
@@ -27,7 +27,7 @@ const cards = ["Draft release notes", "Check CI flakes", "Review label filter"].
 );
 
 async function openWorkboard(page: Page) {
-  await installMockGateway(page, {
+  await installNativePluginMockGateway(page, {
     ...workboardUi,
     methodResponses: {
       "config.get": {
