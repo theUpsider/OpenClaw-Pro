@@ -30,6 +30,7 @@ it("excludes a real nested Code Mode read/discard from outer-reply inclusion evi
         },
       },
     ],
+    undefined,
     owner.runId,
   );
   applyCodeModeCatalog({ ...owner, tools: [...owner.tools, ...native] });

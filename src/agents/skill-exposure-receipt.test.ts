@@ -26,6 +26,7 @@ function tools(runId: string, reader?: () => Promise<string>) {
           ...(reader ? { reader } : {}),
         },
       ],
+      undefined,
       runId,
     ),
   );
@@ -208,6 +209,7 @@ it("rejects oversized whole reads before creating exposure evidence", async () =
           source: { filePath: "/synthetic/SKILL.md", readContent: "x".repeat(256 * 1024 + 1) },
         },
       ],
+      undefined,
       "large",
     )[1],
     "large reader",
