@@ -170,6 +170,7 @@ const NON_STATUS_METHODS = [
   "listNotificationSubscriptions",
   "listSessionPlacements",
   "notificationEvents",
+  "readBoardSummaries",
   "readWithWorkerContext",
   "runs",
   "stats",
@@ -190,6 +191,8 @@ const NON_STATUS_METHODS = [
   "unlinkCards",
   "prepareExecutionLaunch",
   "refreshDiagnostics",
+  // A checker's verdict: evidence only, its patch never carries a status.
+  "verify",
   // Card creation and deletion.
   "captureSession",
   "create",
@@ -223,7 +226,6 @@ const NON_STATUS_METHODS = [
   "refreshWriteReceipt",
   "runMutation",
   "runOperation",
-  "subscribeChanges",
   "track",
   "trackCardStore",
   "trackMutation",
