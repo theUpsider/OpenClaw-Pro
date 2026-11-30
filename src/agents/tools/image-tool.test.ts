@@ -1122,7 +1122,7 @@ describe("image tool implicit imageModel config", () => {
     "reads agent workspace files beside a session workspace only when unconfined (workspaceOnly: %s)",
     async (workspaceOnly) => {
       await withTempWorkspacePng(async ({ workspaceDir: sessionWorkspaceDir }) => {
-        const fetch = stubMinimaxOkFetch();
+        const fetch = stubMinimaxResponse();
         const agentWorkspaceDir = path.join(path.dirname(sessionWorkspaceDir), "workspace-ops");
         const reportImagePath = path.join(agentWorkspaceDir, "reports", "screenshot.png");
         await fs.mkdir(path.dirname(reportImagePath), { recursive: true });
