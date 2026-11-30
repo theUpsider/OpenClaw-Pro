@@ -41,6 +41,8 @@ export function createConfigPluginDrainTracker() {
     { error: PluginRuntimeApplicationError; failures: number; retryAtMs: number }
   >();
   let lifecycleRetryGeneration: number | undefined;
+  // Generation each request key started from, to tell a refused drain from a recovered one.
+  const attemptGenerations = new Map<string, number>();
   // Inputs identify the persisted config and install records the plan was built from.
   const lifecycleRetryKey = (plan: GatewayReloadPlan, inputs: unknown) =>
     plan.pluginLifecycle &&
@@ -57,6 +59,13 @@ export function createConfigPluginDrainTracker() {
         lifecycleRetries.clear();
       }
       const key = lifecycleRetryKey(plan, inputs);
+      if (key) {
+        attemptGenerations.delete(key);
+        if (attemptGenerations.size >= LIFECYCLE_DRAIN_RETRY_MAX_KEYS) {
+          attemptGenerations.delete(attemptGenerations.keys().next().value!);
+        }
+        attemptGenerations.set(key, getPluginRuntimeGeneration());
+      }
       const retry = key ? lifecycleRetries.get(key) : undefined;
       const retryAfterMs = retry ? retry.retryAtMs - Date.now() : 0;
       if (retry && retryAfterMs > 0 && !plan.pluginLifecycle?.waitForDrain) {
@@ -72,6 +81,12 @@ export function createConfigPluginDrainTracker() {
         error.details.committed ||
         isConfigReloadSuperseded(error)
       ) {
+        return;
+      }
+      // A drain that timed out and was recovered into a new generation left a consistent
+      // runtime; the identical request may run again at once against that generation.
+      if (attemptGenerations.get(key) !== getPluginRuntimeGeneration()) {
+        lifecycleRetries.delete(key);
         return;
       }
       // Recovery has already republished the restored generation when the failure arrives.
