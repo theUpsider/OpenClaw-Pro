@@ -21,12 +21,13 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { draftWorkboardCard, readCardDraftRequest } from "./card-draft.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
+import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
   authorizeWorkboardFileAccess,
   type WorkboardFileAccessStore,
   type WorkboardFileRoot,
 } from "./file-access.js";
-import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { describeWorkboardStartRefusal } from "./gateway-start-refusal.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -440,7 +441,7 @@ export function registerWorkboardGatewayMethods(params: {
     if (cardId) {
       const started = result.started[0];
       if (!started?.card) {
-        throw new Error(result.startFailures[0]?.error ?? "Workboard card did not start.");
+        throw new Error(describeWorkboardStartRefusal(result));
       }
       return { ...started, card: redactClaimToken(started.card) };
     }
