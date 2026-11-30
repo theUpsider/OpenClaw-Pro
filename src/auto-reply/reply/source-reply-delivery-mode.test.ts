@@ -298,12 +298,12 @@ describe("reply gate visible reply suppression", () => {
       sendPolicyDenied: true,
       deliverySuppressionReason: "sendPolicy: deny",
     });
-    const toolOnly = resolveSourceReplyVisibilityPolicy({
+    const messageToolOnly = resolveSourceReplyVisibilityPolicy({
       ...base,
       requested: "message_tool_only",
       visibleReplySuppression: "reply-gate",
     });
-    expect(toolOnly).toMatchObject({
+    expect(messageToolOnly).toMatchObject({
       suppressDelivery: true,
       deliverySuppressionReason: "sourceReplyDeliveryMode: message_tool_only",
     });
