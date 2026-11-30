@@ -7,25 +7,23 @@ import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
+  filterWorkboardCards,
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
 } from "../../lib/workboard/derived.ts";
-import {
-  buildWorkboardLabelOptions,
-  sortWorkboardCards,
-} from "../../lib/workboard/index.ts";
+import { buildWorkboardLabelOptions, sortWorkboardCards } from "../../lib/workboard/index.ts";
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { dispatchWorkboard } from "../../lib/workboard/mutations.ts";
+import {
+  needsOperatorAttention,
+  workboardInboxEntries,
+} from "../../lib/workboard/operator-attention.ts";
 import { workboardHasActiveWrites } from "../../lib/workboard/runtime.ts";
 import {
   WORKBOARD_PRIORITIES,
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import {
-  needsOperatorAttention,
-  workboardInboxEntries,
-} from "../../lib/workboard/operator-attention.ts";
 import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { getVisibleDetailCard, CardDetailsPanel } from "./view-card-details.tsx";
@@ -60,8 +58,6 @@ import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { WorkboardSearch } from "./view-search.tsx";
 import { matchesWorkboardCardScope, SelectionActions, SelectionDialog } from "./view-selection.tsx";
 import type { WorkboardSelectOption } from "./workboard-select.ts";
-
-const WORKBOARD_RECENT_DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const workboardFilterPopoverId = "workboard-filter-popover";
 
@@ -164,31 +160,15 @@ export function WorkboardView(
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention" | "label") => {
-      const sessions = props.sessions;
-      const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
-        if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
-          return false;
-        }
-        if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
-          return false;
-        }
-        if (
-          ignore !== "attention" &&
-          attentionFilter.size &&
-          ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
-        ) {
-          return false;
-        }
-        // The completion window trims history without hiding unfinished work.
-        return (
-          donePeriod === "all" ||
-          card.status !== "done" ||
-          (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
-        );
+    // One filter owner, so the facet counts and the board can never disagree.
+    const cardsForFilters = (ignore?: "status" | "priority" | "attention" | "label") =>
+      filterWorkboardCards({
+        cards: scopedCards,
+        filters: current,
+        sessions: props.sessions,
+        now,
+        ...(ignore ? { ignore } : {}),
       });
-    };
     const filtered = cardsForFilters();
     // The lens intersects every other filter, so its count is what the inbox would show now.
     const inbox = workboardInboxEntries(filtered);
@@ -536,7 +516,10 @@ export function WorkboardView(
                       onChange={props.onRequestUpdate}
                       revision={props.revision}
                     />
-                    <InboxToggle workboard={props} count={workboardInboxHeadlineCount(view().inbox)} />
+                    <InboxToggle
+                      workboard={props}
+                      count={workboardInboxHeadlineCount(view().inbox)}
+                    />
                   </div>
                 </div>
               )}
