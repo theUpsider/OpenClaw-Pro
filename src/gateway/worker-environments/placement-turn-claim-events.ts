@@ -176,7 +176,12 @@ export async function bindWorkerTurnOwner(
   const runAuthority = getActiveAgentRunDelegatedAuthority(operationalRunInstance);
   if (!path || !runAuthority) {
     scope?.release();
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+    // Diagnostic only: name which precondition is missing. No behavior change.
+    throw new Error(
+      `Session ${claim.sessionId} worker turn authority changed ` +
+        `(binding prerequisite missing: ${[!path ? "identity-path" : undefined, !runAuthority ? "run-authority" : undefined].filter(Boolean).join("+")}; ` +
+        `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+    );
   }
   let claimAuthority: PlacementTurnClaimAuthority | undefined;
   const approvalLifetime = new AbortController();
@@ -192,7 +197,13 @@ export async function bindWorkerTurnOwner(
         prepared.identity.agentId !== sessionTarget.agentId ||
         prepared.identity.sessionKey !== sessionTarget.sessionKey
       ) {
-        throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+        // Diagnostic only: report expected vs prepared identity (pure reads). No behavior change.
+        throw new Error(
+          `Session ${claim.sessionId} worker turn authority changed ` +
+            `(prepared-authority check failed: target agent ${sessionTarget.agentId} key ${sessionTarget.sessionKey}; ` +
+            `prepared agent ${prepared.identity.agentId} key ${prepared.identity.sessionKey}; ` +
+            `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+        );
       }
     };
     assertRunActive();
@@ -208,23 +219,36 @@ export async function bindWorkerTurnOwner(
   const authority = claimAuthority;
   claim = authority.claim;
   const owners = workerTurnOwners.get(path) ?? new Map();
-  const refuseOwner: () => never = () => {
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+  // Diagnostic only: the callers pass the specific reason. No behavior change.
+  const refuseOwner: (reason?: string) => never = (reason) => {
+    throw new Error(
+      `Session ${claim.sessionId} worker turn authority changed ` +
+        `(${reason ?? "delegated source binding no longer current"}; ` +
+        `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+    );
   };
   const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
   if (!delegatedSource) {
     approvalLifetime.abort();
     authority.release();
     scope?.release();
-    refuseOwner();
+    refuseOwner("delegated source assertion unavailable");
   }
   const assertOwnerCurrent = () => {
-    if (
-      owners.get(claim.sessionId) !== owner ||
-      workerTurnOwners.get(path) !== owners ||
-      !authority.isCurrent()
-    ) {
-      refuseOwner();
+    // Diagnostic only: the two identifier reads are hoisted so the failing
+    // sub-check can be named; evaluation order and short-circuit are unchanged.
+    const currentOwner = owners.get(claim.sessionId);
+    const currentOwners = workerTurnOwners.get(path);
+    const ownerReplaced = currentOwner !== owner;
+    const registryReplaced = currentOwners !== owners;
+    if (ownerReplaced || registryReplaced || !authority.isCurrent()) {
+      refuseOwner(
+        ownerReplaced
+          ? "owner record replaced for this session"
+          : registryReplaced
+            ? "owner registry replaced for this path"
+            : "claim authority no longer current",
+      );
     }
     delegatedSource.assertBinding();
   };
