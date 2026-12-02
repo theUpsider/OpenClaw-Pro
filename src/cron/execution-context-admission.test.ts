@@ -28,8 +28,11 @@ const { buildScheduledParentPauseNotice } = await import("./scheduled-occurrence
 const { sessionChanges } = await import("../sessions/session-row-changes.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
-// The admission reads only the restored authority's live assertion.
-const RESTORED_OPERATOR = { assertCurrent: vi.fn() } as unknown as AdmittedRunOperatorAuthority;
+const RESTORED_OPERATOR: AdmittedRunOperatorAuthority = {
+  profileId: "profile-1",
+  scopes: ["operator.admin"],
+  assertCurrent() {},
+};
 
 function job(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   return {
@@ -297,6 +300,16 @@ describe("admitScheduledOccurrence", () => {
       status: "ready",
       facts: { authority: { owner: true, basis: "operator-source" } },
     });
+    expect(
+      occurrence.mint({
+        ...RUN,
+        runSessionKey,
+        operatorAuthority: { ...RESTORED_OPERATOR, scopes: ["operator.cron"] },
+      }).result,
+    ).toMatchObject({
+      status: "ready",
+      facts: { authority: { owner: false, basis: "operator-source" } },
+    });
     occurrence.release();
   });
 
@@ -314,6 +327,33 @@ describe("admitScheduledOccurrence", () => {
       facts: { placement: "in-session", principal: { kind: "unbound-parent" } },
     });
   });
+
+  it("reads a key-only job's conversation for memory without holding its generation", async () => {
+    readSessionEntryInWorker.mockResolvedValue({ sessionId: "parent-session" });
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(occurrence.childParent).toBeUndefined();
+    expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: {
+        placement: "detached",
+        resources: { memory: { source: "parent", parent: { sessionKey: PARENT_KEY } } },
+      },
+    });
+    occurrence.release();
+  });
+
+  it("runs a key-only job with its own memory when the conversation read fails", async () => {
+    readSessionEntryInWorker.mockRejectedValue(new Error("worker unavailable"));
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: { resources: { memory: { source: "run-session" } } },
+    });
+    occurrence.release();
+  });
 });
 
 describe("occurrence pause", () => {
@@ -326,7 +366,7 @@ describe("occurrence pause", () => {
     },
   });
 
-  it("does not read anything for jobs without an exact parent link", async () => {
+  it("does not read anything for jobs without a parent", async () => {
     expect((await admit(job())).pause).toBeUndefined();
     expect(readSessionEntryInWorker).not.toHaveBeenCalled();
   });

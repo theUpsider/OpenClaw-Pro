@@ -29,6 +29,48 @@ function dispatches(fixture: ReturnType<typeof createDispatchFixture>) {
 }
 
 describe("candidate-owned full release dispatch entry point", () => {
+  it("warns in the dispatch preview when ordinary reuse does not enable pinned recovery", () => {
+    const f = createDispatchFixture({ candidateOwned: true });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+      "-f",
+      "reuse_evidence=true",
+      "-f",
+      "rerun_group=all",
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(
+      "Pinned recovery unavailable: no publication_artifact_source_json",
+    );
+    expect(result.stderr).toContain("reuse_evidence alone");
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it("rejects an invalid frozen mock before dispatch unless the local preflight is skipped", () => {
+    const f = createDispatchFixture({
+      candidateOwned: true,
+      targetSource: {
+        "mock-target.ts": "export const read = () => 1;\n",
+        "mock-target.test.ts": 'vi.mock("./mock-target.js", () => ({ read: vi.fn() }));\n',
+      },
+    });
+    const rejected = f.run();
+    expectDispatchFailure(rejected, "First-party mock factories must preserve real exports");
+    expect(rejected.stderr).toContain("mock-target.test.ts:1");
+    expect(dispatches(f)).toEqual([]);
+
+    const skipped = f.run(["--skip-local-mock-preflight"]);
+    expect(skipped.status, skipped.stderr).toBe(0);
+    expect(skipped.stderr).toContain(
+      `Skipping local mock-export preflight for ${f.targetSha} (--skip-local-mock-preflight)`,
+    );
+    expect(dispatches(f)).toEqual([P, Q]);
+  });
+
   it("admits repaired P while retaining existing Q, original artifacts, and baselines", () => {
     const f = createDispatchFixture({ candidateOwned: true, advanceMainBeforeAdmission: 1 });
     const artifacts = { runId: "51", runAttempt: 1 };
@@ -53,6 +95,7 @@ describe("candidate-owned full release dispatch entry point", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(dispatches(f)).toEqual([P, Q]);
     const repairedP = runGit(f.origin, ["rev-parse", "refs/heads/main"]);
+    expect(result.stderr).not.toContain("Pinned recovery unavailable");
     expect(repairedP).not.toBe(f.workflowSha);
     const retained = f.record();
     expect(retained.admission.workflowSha).toBe(repairedP);

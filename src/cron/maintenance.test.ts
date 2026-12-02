@@ -52,9 +52,7 @@ it.each([false, true])(
         const clock = createGatewaySchedulerClock(now);
         const wallClock = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
         const gatewayScheduler = createTestGatewayScheduler(clock.clock);
-        const lowMemory = vi
-          .spyOn(hostMemory, "isConstrainedProcessLowOnMemory")
-          .mockReturnValue(pressure);
+        const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(pressure);
         const delay = pressure ? 120_000 : 0;
         const admission = vi.spyOn(workAdmission, "runWithGatewayIndependentRootWorkAdmission");
         try {
@@ -251,6 +249,7 @@ it("rearms parked retention from a committed worker history write", async () => 
       const now = Date.now();
       const clock = createGatewaySchedulerClock(now);
       const scheduler = createTestGatewayScheduler(clock.clock);
+      const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
       try {
         await captureRuntimeConfigAsyncReader()();
         startCronMaintenance(scheduler, () => "/synthetic/cron/jobs.json");
@@ -273,6 +272,7 @@ it("rearms parked retention from a committed worker history write", async () => 
       } finally {
         await stopCronMaintenance();
         await scheduler.stop();
+        lowMemory.mockRestore();
         resetGatewayWorkAdmission();
       }
     },

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
 import type { GatewayClient } from "../src/gateway/client.js";
@@ -20,9 +22,13 @@ import {
   restartProviderServer,
   restartToolNames,
   writeRestartJsonText,
+  writeRestartPlugin,
   writeRestartToolCall,
 } from "./gateway-restart.test-support.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
@@ -33,6 +39,7 @@ it
     "nested",
     "captured",
     "announcing",
+    "preparing-announcing",
     "announcing-crash",
     "private-announcing",
     "private-announcing-crash",
@@ -45,6 +52,7 @@ it
   { timeout: 180_000 },
   async (kind, { signal, onTestFailed, onTestFinished }) => {
     const interruptAnnounce = kind.includes("announcing");
+    const preparingAnnounce = kind === "preparing-announcing";
     const privateContinuation = kind.startsWith("private-announcing");
     const busyRequester = kind === "busy-requester";
     const retryingRequester = kind === "retrying-requester";
@@ -63,7 +71,8 @@ it
     let capturedRunId: string | undefined;
     let finishCaptured: (() => void) | undefined;
     let finishChild: (() => void) | undefined;
-    let announcing = false;
+    let heldResponse: ServerResponse | undefined;
+    let releasePreparation: (() => void) | undefined;
     let completedReplies = 0;
     let rootReceivedRecovery = false;
     let rootReceivedChildError = false;
@@ -74,7 +83,16 @@ it
       createListener: () =>
         restartProviderServer(
           failed,
-          async (_request, response, body) => {
+          async (request, response, body) => {
+            if (request.url === "/hold-completion-preparation") {
+              if (restarted) {
+                response.end("{}");
+              } else {
+                heldResponse = response;
+                releasePreparation = () => response.end("{}");
+              }
+              return;
+            }
             const input = Array.isArray(body.input) ? body.input : [];
             const text = JSON.stringify(input);
             const tools = restartToolNames(body);
@@ -98,6 +116,10 @@ it
                 ordinal,
               );
             };
+            if (isCompletionCheckRequest(JSON.stringify({ input }))) {
+              reply("NO_REPLY");
+              return;
+            }
             if (!tools.length) {
               reply("Synthetic restart custody session");
               return;
@@ -105,6 +127,33 @@ it
             if (text.includes("CUSTODY_ROOT_TASK")) {
               rootReceivedRecovery ||= text.includes("Child runs do not resume independently.");
               rootReceivedChildError ||= text.includes("Gateway stopped");
+              const latestUserInput = input.findLast(
+                (item) =>
+                  isRecord(item) &&
+                  item.role === "user" &&
+                  !JSON.stringify(item).includes("OpenClaw runtime context:"),
+              );
+              const latestUserText = JSON.stringify(latestUserInput) ?? "";
+              const hasCapturedResult = text.includes("CAPTURED_CUSTODY_RESULT");
+              const hasNewCapturedResult = latestUserText.includes("CAPTURED_CUSTODY_RESULT");
+              // A passive status can be the sole retained copy after shutdown. It is not
+              // a new delivery on each later turn that reads it from the transcript.
+              const owesRetainedStatusReply =
+                preparingAnnounce &&
+                restarted &&
+                hasCapturedResult &&
+                !hasNewCapturedResult &&
+                completedReplies === 0 &&
+                readCapturedInputs()?.some(isCapturedStatus);
+              if (
+                preparingAnnounce &&
+                latestUserText.includes("The Gateway restarted while you were working.") &&
+                !owesRetainedStatusReply
+              ) {
+                // Recovery can show pending-result context before the separate completion arrives.
+                reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
+                return;
+              }
               const receipts = input.flatMap((item) =>
                 isRecord(item) && item.type === "function_call_output"
                   ? findSubagentRecords(
@@ -125,9 +174,18 @@ it
                 capturedRunId ??= siblingReceipt.runId;
               }
               if (
-                text.includes("CAPTURED_CUSTODY_RESULT") &&
+                hasCapturedResult &&
                 (kind !== "nested" || text.includes("NESTED_CHILD_RECONCILED"))
               ) {
+                if (
+                  preparingAnnounce &&
+                  restarted &&
+                  !hasNewCapturedResult &&
+                  !owesRetainedStatusReply
+                ) {
+                  reply("HUB_REVIEWED_OTHER_CHILD");
+                  return;
+                }
                 if (retryingRequester && !restarted) {
                   response.writeHead(400, { "content-type": "application/json" });
                   response.end(
@@ -136,7 +194,7 @@ it
                   return;
                 }
                 if (interruptAnnounce && !restarted) {
-                  announcing = true;
+                  heldResponse = response;
                   return;
                 }
                 completedReplies++;
@@ -243,8 +301,47 @@ it
         ...base,
         tools: { ...base.tools, allow: ["sessions_send", "sessions_spawn", "sessions_yield"] },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: {
+        ...restartEnv,
+        // Recovery and SQLite readers must see the live Gateway as the state owner.
+        VITEST: undefined,
+        NODE_ENV: undefined,
+        OPENCLAW_NO_RESPAWN: "1",
+        OPENCLAW_GATEWAY_RESTART_TRACE: "1",
+      },
     });
+    if (preparingAnnounce) {
+      const pluginDir = instance.state.path("held-completion-preparation");
+      await writeRestartPlugin(
+        pluginDir,
+        {
+          id: "held-completion-preparation",
+          activation: { onStartup: true },
+          configSchema: { type: "object", properties: {} },
+        },
+        `export default { id: "held-completion-preparation", register(api) {
+        api.on("before_model_resolve", async (event, ctx) => {
+          if (ctx.sessionKey === ${JSON.stringify(rootKey)} && event.prompt.includes("CAPTURED_CUSTODY_RESULT"))
+            await fetch(${JSON.stringify(`http://127.0.0.1:${reservation.claim.port}/hold-completion-preparation`)}, { method: "POST", body: "{}" });
+        });
+      } };`,
+      );
+      await instance.state.writeConfig({
+        ...asRecord(JSON.parse(await readFile(instance.configPath, "utf8"))),
+        plugins: {
+          enabled: true,
+          load: { paths: [pluginDir] },
+          allow: ["held-completion-preparation", "openai"],
+          slots: { memory: "none" },
+          entries: {
+            "held-completion-preparation": {
+              enabled: true,
+              hooks: { allowConversationAccess: true },
+            },
+          },
+        },
+      });
+    }
     vi.stubEnv("OPENCLAW_STATE_DIR", instance.stateDir);
     onTestFinished(() => {
       vi.unstubAllEnvs();
@@ -265,7 +362,7 @@ it
         db.close();
       }
     };
-    const readCapturedInputs = () => {
+    const readRequesterEvents = () => {
       const agentDir = instance.state.agentDir("main");
       const session = readRestartSession(agentDir, rootKey);
       assert(typeof session?.sessionId === "string");
@@ -274,9 +371,27 @@ it
         sessionKey: rootKey,
         sessionId: session.sessionId,
         storePath: path.join(agentDir, "openclaw-agent.sqlite"),
-      })?.events.filter((event) => {
+      })?.events;
+    };
+    const isCapturedStatus = (event: unknown) =>
+      isRecord(event) &&
+      event.type === "custom_message" &&
+      event.customType === "subagent-completion" &&
+      event.display === false &&
+      isRecord(event.details) &&
+      Array.isArray(event.details.childRunIds) &&
+      event.details.childRunIds.includes(capturedRunId) &&
+      typeof event.content === "string" &&
+      event.content.includes(
+        `(session ${siblingKey}, run ${capturedRunId}): completed\n\nCAPTURED_CUSTODY_RESULT`,
+      );
+    const readCapturedInputs = () =>
+      readRequesterEvents()?.filter((event) => {
         if (!isRecord(event)) {
           return false;
+        }
+        if (isCapturedStatus(event)) {
+          return true;
         }
         if (busyRequester || retryingRequester) {
           return (
@@ -300,6 +415,7 @@ it
                 fragment.kind === "conversation-data" &&
                 typeof fragment.text === "string" &&
                 fragment.text.startsWith("[Internal task completion event]\n") &&
+                fragment.text.includes(`\nsession_key: ${siblingKey}\n`) &&
                 fragment.text.includes("CAPTURED_CUSTODY_RESULT"),
             )
           );
@@ -310,7 +426,6 @@ it
             : undefined;
         return message && JSON.stringify(message.content).includes("CAPTURED_CUSTODY_RESULT");
       });
-    };
     let client: GatewayClient | undefined;
     let phase = "startup";
     onTestFailed(() => {
@@ -428,18 +543,39 @@ it
           if (!privateContinuation) {
             finishChild();
           }
-          await vi.waitFor(() => expect(announcing).toBe(true), { timeout: 15_000 });
+          const waiting = preparingAnnounce;
           await vi.waitFor(
-            () =>
-              expect(readRun(capturedRunId!)).toMatchObject({
-                delivery: {
-                  status: "pending",
-                  requesterDelivery: {
-                    state: "consumed",
-                    runId: expect.any(String),
-                  },
+            () => {
+              expect(heldResponse?.destroyed).toBe(false);
+              expect(heldResponse?.writableEnded).toBe(false);
+              expect(readRun(capturedRunId!).delivery).toMatchObject({
+                status: waiting ? "pending" : expect.stringMatching(/^(pending|delivered)$/),
+                requesterDelivery: {
+                  state: waiting ? "waiting" : "consumed",
+                  runId: expect.any(String),
                 },
-              }),
+              });
+              if (!waiting) {
+                // Consumption can settle before the held model response finishes.
+                expect(readCapturedInputs()).toMatchObject([
+                  privateContinuation
+                    ? { type: "custom_message", customType: "openclaw.runtime-context" }
+                    : {
+                        type: "message",
+                        message: {
+                          __openclaw: {
+                            subagentCompletions: expect.arrayContaining([
+                              expect.objectContaining({
+                                runId: capturedRunId,
+                                sessionKey: siblingKey,
+                              }),
+                            ]),
+                          },
+                        },
+                      },
+                ]);
+              }
+            },
             { timeout: 15_000 },
           );
         }
@@ -456,7 +592,18 @@ it
         if (kind.endsWith("-crash") || retryingRequester) {
           await instance.crashGateway();
         } else {
-          await instance.stopGateway();
+          const stopping = instance.stopGateway();
+          if (preparingAnnounce) {
+            await vi.waitFor(
+              () => expect(instance.logs()).toContain("restart.close.session-abort "),
+              {
+                timeout: 15_000,
+              },
+            );
+            assert(releasePreparation);
+            releasePreparation();
+          }
+          await stopping;
         }
         await client.stopAndWait();
         client = undefined;
@@ -471,7 +618,17 @@ it
                 : "pending",
           },
         });
-        if (interruptAnnounce) {
+        if (asRecord(readRun(capturedRunId).delivery).status === "delivered") {
+          const deliveries = readCapturedInputs();
+          expect(deliveries).toHaveLength(1);
+          if (preparingAnnounce) {
+            // An unconsumed wake can settle only by appending the result to history.
+            expect(isCapturedStatus(deliveries?.[0])).toBe(true);
+          }
+        } else if (preparingAnnounce) {
+          expect(readCapturedInputs()).toHaveLength(0);
+        }
+        if (interruptAnnounce && !preparingAnnounce) {
           expect(readRun(capturedRunId)).toMatchObject({
             delivery: { requesterDelivery: { state: "consumed" } },
           });
@@ -542,7 +699,9 @@ it
             expect(readCapturedInputs()).toHaveLength(1);
             if (interruptAnnounce) {
               expect(completedReplies).toBe(1);
-              expect(rootReceivedRecovery).toBe(true);
+              if (!preparingAnnounce) {
+                expect(rootReceivedRecovery).toBe(true);
+              }
             }
             // Later child partitions legitimately run with earlier results in history.
             // Join those turns before the second restart tests settled-receipt idempotence.
@@ -583,6 +742,7 @@ it
         }
       },
       async () => {
+        releasePreparation?.();
         await client?.stopAndWait();
       },
       instance.cleanup,

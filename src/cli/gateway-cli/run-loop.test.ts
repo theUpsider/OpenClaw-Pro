@@ -775,6 +775,48 @@ describe("runGatewayLoop", () => {
   );
 
   it.each([true, false])(
+    "uses the external SIGUSR2 policy when the intent read times out (allowed: %s)",
+    async (allowed) => {
+      const intent = Promise.withResolvers<{ force: true }>();
+      mocks.consumeGatewayRestartIntentPayload.mockReturnValueOnce(intent.promise);
+      mocks.consumeGatewayRestartAuthorization.mockReturnValueOnce(false);
+      mocks.isGatewayRestartExternallyAllowed.mockReturnValueOnce(allowed);
+      await mocks.withRunningGateway(({ captureSignal, close }) =>
+        testLoop.withLifecycleClock(async () => {
+          captureSignal("SIGUSR2")();
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(mocks.scheduleGatewayRestart).toHaveBeenCalledTimes(allowed ? 1 : 0);
+          intent.resolve({ force: true });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(close).not.toHaveBeenCalled();
+        }),
+      );
+    },
+  );
+
+  it("accepts another SIGUSR2 after scheduling a timed-out signal throws", async () => {
+    const intent = Promise.withResolvers<null>();
+    mocks.consumeGatewayRestartIntentPayload.mockReturnValueOnce(intent.promise);
+    mocks.consumeGatewayRestartAuthorization.mockReturnValueOnce(false).mockReturnValueOnce(false);
+    mocks.isGatewayRestartExternallyAllowed.mockReturnValueOnce(true).mockReturnValueOnce(true);
+    mocks.scheduleGatewayRestart.mockImplementationOnce(() => {
+      throw new Error("scheduler unavailable");
+    });
+    await mocks.withRunningGateway(({ captureSignal }) =>
+      testLoop.withLifecycleClock(async () => {
+        const restart = captureSignal("SIGUSR2");
+        restart();
+        await vi.advanceTimersByTimeAsync(1_000);
+        intent.resolve(null);
+        restart();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.scheduleGatewayRestart).toHaveBeenCalledTimes(2);
+        expect(gatewayWorkAdmissionActual.isGatewayWorkAdmissionClosed()).toBe(false);
+      }),
+    );
+  });
+
+  it.each([true, false])(
     "clears the SIGUSR2 token before applying external restart policy (allowed: %s)",
     async (allowed) => {
       mocks.consumeGatewayRestartAuthorization.mockReturnValueOnce(false);
@@ -1074,36 +1116,27 @@ describe("runGatewayLoop", () => {
     },
   );
 
-  it("recovers a dead update child when readiness reports it stopped", async () => {
+  it("exits visibly when the detached launcher dies instead of reopening the migrated runtime", async () => {
     mocks.peekGatewayRestartReason.mockReturnValue("update.run");
-    const kill = vi.fn();
+    const child = Object.assign(testLoop.createUpdateRespawnChild(8888), { exitCode: 1 });
     mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
       mode: "spawned",
       pid: 8888,
-      child: Object.assign(testLoop.createUpdateRespawnChild(8888), { kill, exitCode: 1 }),
+      child,
     });
-
-    mocks.waitForGatewayHealthyRestart.mockResolvedValueOnce(
-      mocks.respawnHealth({
-        healthy: false,
-        waitOutcome: "stopped-free",
-        runtime: { status: "stopped" },
-      }),
-    );
     await mocks.withRunningGateway(
       async ({ captureSignal, start, exited }) => {
         captureSignal("SIGUSR2")();
-        await waitForCalls(start, 2);
-
-        expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-          expect.objectContaining({ port: 18789, probeHosts: ["10.0.0.25"] }),
+        await expect(exited).resolves.toBe(1);
+        expect(start).toHaveBeenCalledOnce();
+        testLoop.expectUncalled(
+          child.kill,
+          mocks.markUpdateRestartSentinelFailure,
+          mocks.waitForGatewayHttpReadiness,
         );
-        expect(kill).toHaveBeenCalledTimes(1);
-        expect(mocks.markUpdateRestartSentinelFailure).toHaveBeenCalledWith("restart-unhealthy");
-        expect(start).toHaveBeenCalledTimes(2);
-
-        captureSignal("SIGTERM")();
-        await expect(exited).resolves.toBe(0);
+        expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+          "Gateway launcher exited before readiness. Restart it with: openclaw gateway",
+        );
       },
       false,
       { lockPort: 18789, healthHost: "10.0.0.25" },

@@ -241,13 +241,14 @@ describe("qa scenario catalog causality", () => {
   });
 
   it.each([
-    ["thread-memory-isolation", false, false],
+    ["thread-memory-isolation", true, false],
     ["memory-tools-channel-context", false, true],
     ["agent-tool-consumption", true, false],
   ] as const)(
     "asserts the complete memory tool chain before %s delivery",
     (scenarioId, immediate, durable) => {
       const { actions } = flowFixture(scenarioId);
+      const thread = scenarioId === "thread-memory-isolation";
       const outboundIndex = durable
         ? callIndex(actions, "waitForCondition", "durableChannelLifecycle")
         : callIndex(actions, "waitForOutboundMessage");
@@ -257,13 +258,28 @@ describe("qa scenario catalog causality", () => {
       expectInOrder(
         requestCollectionIndex,
         ...[
-          "scenarioRequests.length === 3",
+          thread
+            ? "scenarioRequests.length === (expectsCompletionCheck ? 4 : 3)"
+            : "scenarioRequests.length === 3",
           "searchPlanRequest.plannedToolName === 'memory_search'",
           "searchResultRequest.toolOutputCallId === searchPlanRequest.plannedToolCallId",
           `${immediate ? "getResultRequest" : "finalRequest"}.toolOutputCallId === searchResultRequest.plannedToolCallId`,
         ].map((needle) => assertionIndex(actions, needle)),
         outboundIndex,
       );
+
+      if (thread) {
+        expectInOrder(callIndex(actions, "waitForQaInboundCompletion"), requestCollectionIndex);
+        expectInOrder(
+          requestCollectionIndex,
+          assertionIndex(
+            actions,
+            "completionCheckRequest.toolOutputCallId === getResultRequest.toolOutputCallId",
+            "!completionCheckRequest.plannedToolName",
+          ),
+          outboundIndex,
+        );
+      }
 
       if (durable) {
         const durableExpr = lambdaExpression(actions[outboundIndex]);
@@ -280,6 +296,66 @@ describe("qa scenario catalog causality", () => {
         );
       } else {
         expect(callIndex(actions, "waitForCondition", "scenarioRequests"), scenarioId).toBe(-1);
+      }
+    },
+  );
+
+  it.each([
+    ["codex", false, true],
+    ["codex", true, false],
+    ["openclaw", false, false],
+  ] as const)(
+    "validates the completed %s thread trace (replayed search: %s)",
+    async (runtimeId, replayedSearch, succeeds) => {
+      const scenarioId = "thread-memory-isolation";
+      const { actions } = flowFixture(scenarioId);
+      const request = { sessionId: "thread", allInputText: "Thread memory check" };
+      let completed = false;
+      const result = runActions(
+        scenarioId,
+        actions.slice(
+          callIndex(actions, "waitForQaInboundCompletion"),
+          callIndex(actions, "waitForOutboundMessage"),
+        ),
+        {
+          env: { runtimeId, mock: { baseUrl: "http://mock.invalid" } },
+          inbound: { id: "thread-inbound" },
+          requestCursorBefore: 10,
+          waitForQaInboundCompletion: () => {
+            completed = true;
+          },
+          fetchJson: (url: string) => {
+            expect(completed).toBe(true);
+            expect(url).toBe("http://mock.invalid/debug/requests?after=10");
+            return [
+              {
+                ...request,
+                cursor: 11,
+                plannedToolName: "memory_search",
+                plannedToolArgs: { query: "hidden thread codename ORBIT-22" },
+                plannedToolCallId: "search",
+              },
+              {
+                ...request,
+                cursor: 12,
+                toolOutputCallId: "search",
+                toolOutput: "MEMORY.md: ORBIT-22",
+                plannedToolName: "memory_get",
+                plannedToolArgs: { path: "MEMORY.md" },
+                plannedToolCallId: "get",
+              },
+              { ...request, cursor: 13, toolOutputCallId: "get", toolOutput: "ORBIT-22" },
+              ...(replayedSearch
+                ? [{ ...request, cursor: 14, plannedToolName: "memory_search" }]
+                : []),
+            ];
+          },
+        },
+      );
+      if (succeeds) {
+        await expect(result).resolves.toMatchObject({ status: "pass" });
+      } else {
+        await expect(result).rejects.toThrow(/expected one memory_search plan/);
       }
     },
   );

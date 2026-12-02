@@ -1609,7 +1609,7 @@ export -f docker
 source "$ROOT_DIR/scripts/lib/docker-e2e-container.sh"
 
 set +e
-OPENCLAW_DOCKER_E2E_PIDS_LIMIT=many docker_e2e_docker_cmd run demo 2>"$TMPDIR/stderr"
+OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=4 OPENCLAW_DOCKER_E2E_PIDS_LIMIT=many docker_e2e_docker_cmd run demo 2>"$TMPDIR/stderr"
 status="$?"
 set -e
 
@@ -1681,6 +1681,7 @@ ${PACKAGE_BUILDER_NODE_SCRIPT}
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   local last_arg=""
   local arg
   for arg in "$@"; do
@@ -1856,6 +1857,7 @@ ${PASSTHROUGH_TIMEOUT_SETUP}
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   if [[ "$1" == "rm" ]]; then
     shift
     test "$1" = "-f"
@@ -2100,6 +2102,7 @@ setInterval(() => {}, 1000);
 export PATH="$TMPDIR/bin:$PATH"
 export DOCKER_E2E_CONTAINER_CIDFILE="$TMPDIR/producer.cid"
 export DOCKER_COMMAND_TIMEOUT=30s
+export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=4
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 ${mode === "node-watchdog" ? "docker_e2e_timeout_bin() { return 1; }" : "docker_e2e_timeout_bin >/dev/null"}
 docker_e2e_harness_mount_args() { DOCKER_E2E_HARNESS_ARGS=(--init); }
@@ -2159,7 +2162,7 @@ docker_e2e_run_with_harness image true
     const workDir = tempDirs.make("openclaw-docker-node-timeout-");
     writeExecutables(join(workDir, "bin"), {
       node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
-      docker: `#!/bin/bash\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
+      docker: `#!/bin/bash\nif [[ "$1" == info ]]; then echo 32; exit 0; fi\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
     });
 
     const script = repoShell(workDir)`
@@ -2204,6 +2207,10 @@ unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PI
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
+  if [[ "$*" = "info --format {{.NCPU}}" ]]; then
+    echo 2
+    return
+  fi
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
 }
 export -f docker
@@ -2215,15 +2222,99 @@ OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=4 OPENCLAW_DOCKER_E2E_PI
 OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8 OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=16 OPENCLAW_DOCKER_E2E_PIDS_LIMIT=512 docker_e2e_docker_cmd run demo
 docker_e2e_docker_cmd run --memory 2g --cpus 3 --pids-limit 99 demo
 OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
+unset OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS
+nproc() { echo 32; }
+docker_e2e_docker_cmd run demo
 
 [[ "$(sed -n '1p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 16 --pids-limit 2048 demo" ]]
 [[ "$(sed -n '2p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 4 --pids-limit 512 demo" ]]
 [[ "$(sed -n '3p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 8 --pids-limit 512 demo" ]]
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
+[[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
 `;
 
     execDockerSnippet(script);
+  });
+
+  describe.each([
+    ["E2E", "docker_e2e_docker_run_cmd run demo"],
+    ["live", 'openclaw_live_init_docker_run_args args 42s && "${args[@]}" demo'],
+  ])("%s Docker CPU detection", (_launcher, launch) => {
+    it.each(["timeout", "invalid", "unavailable"])(
+      "handles an initial %s CPU probe before running Docker",
+      (probe) => {
+        const workDir = tempDirs.make("docker-cpu-probe-");
+        writeExecutables(join(workDir, "bin"), {
+          timeout: `#!/bin/bash
+[[ "$1" != --kill-after=1s ]] || exit 0
+shift
+if [[ "$3" == info ]]; then
+  printf '%s|%s|%s\\n' "$1" "$DOCKER_HOST" "\${*:2}" >>"$TMPDIR/probes"
+  if [[ "$PROBE" != invalid && ! -e "$TMPDIR/timed-out" ]]; then
+    : >"$TMPDIR/timed-out"
+    echo 32
+    echo private-fixture-timeout-stderr >&2
+    exit 124
+  fi
+fi
+shift
+exec "$@"
+`,
+          docker: `#!/bin/bash
+if [[ "$1" == info ]]; then
+  if [[ "$PROBE" == unavailable ]]; then
+    echo private-fixture-docker-stdout
+    echo private-fixture-docker-stderr >&2
+  elif [[ "$PROBE" == invalid && ! -e "$TMPDIR/invalid" ]]; then
+    : >"$TMPDIR/invalid"
+    echo 0
+  else
+    echo 4
+  fi
+else
+  printf '%s\\n' "$*" >"$TMPDIR/run"
+  if [[ " $* " != *' --cpus 4 '* ]]; then
+    echo 'requested CPUs exceed daemon capacity (4)' >&2
+    exit 125
+  fi
+fi
+`,
+        });
+        const result = spawnDockerSnippet(
+          repoShell(workDir)`
+export PATH="$TMPDIR/bin:/usr/bin:/bin"
+export DOCKER_HOST=ssh://docker-fixture.invalid PROBE=${probe}
+unset DOCKER_CONTEXT DOCKER_E2E_CONTAINER_CIDFILE
+unset OPENCLAW_{DOCKER_E2E,LIVE_DOCKER}_{DISABLE_RESOURCE_LIMITS,AVAILABLE_CPUS,CPUS,MEMORY,PIDS_LIMIT}
+source "$ROOT_DIR/scripts/lib/live-docker-auth.sh"
+${launch}
+`,
+          { encoding: "utf8" },
+        );
+        const runPath = join(workDir, "run");
+        if (probe === "unavailable") {
+          expect(result.status, result.stderr).toBe(1);
+          expect(result.stderr).toContain(
+            "Cannot determine CPU capacity for the selected Docker daemon",
+          );
+          expect(result.stderr).toContain(
+            "Docker CPU probe results: attempt 1: exit 124; attempt 2: invalid CPU count",
+          );
+          expect(result.stderr).not.toMatch(/private-fixture-|ssh:\/\/docker-fixture/u);
+          expect(existsSync(runPath)).toBe(false);
+        } else {
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
+          expect(readFileSync(runPath, "utf8")).toContain(
+            "--memory 8g --cpus 4 --pids-limit 2048 demo",
+          );
+        }
+        expect(readFileSync(join(workDir, "probes"), "utf8")).toBe(
+          "5s|ssh://docker-fixture.invalid|docker info --format {{.NCPU}}\n".repeat(2),
+        );
+      },
+    );
   });
 
   for (const [shellSignal, expectedStatus] of [
@@ -2239,6 +2330,7 @@ OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
       writeExecutables(join(workDir, "bin"), {
         node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
         docker: `#!/bin/bash
+if [[ "$1" == info ]]; then echo 2; exit 0; fi
 trap "" TERM HUP
 printf "%s\\n" "$$" >"$TMPDIR/docker-pid"
 printf "%s\\n" "$PPID" >"$TMPDIR/watchdog-pid"
@@ -3819,6 +3911,7 @@ exit ${exitCode}
         writeExecutables(binDir, {
           docker: `#!/usr/bin/env bash
 set -euo pipefail
+if [ "$1" = info ]; then echo 4; exit 0; fi
 if [ "$1" = run ]; then
   printf "%s\\n" "$@" >"$TMPDIR/docker-args"
   if [ -n "\${DOCKER_E2E_CONTAINER_CIDFILE:-}" ]; then
@@ -4096,6 +4189,7 @@ ${PASSTHROUGH_TIMEOUT_SETUP}
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 4; return; fi
   ${DOCKER_CIDFILE_PROBE}
   printf "container-fd\n" >"$cidfile"
   cat >/dev/null
@@ -4390,6 +4484,7 @@ export async function sha256File(file) {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+if (args[0] === 'info') { console.log(4); process.exit(0); }
 if (args[0] === 'build') process.exit(0);
 if (args[0] === 'image' && args[1] === 'inspect') process.exit(args[2] === 'shared-bare:fixture' ? 0 : 1);
 if (args[0] === 'image' && args[1] === 'rm' || args[0] === 'rm') process.exit(0);
@@ -4790,6 +4885,7 @@ done
       docker: `#!/bin/bash
 set -euo pipefail
 case "$1 \${2:-}" in
+  "info --format") echo 4 ;;
   "image inspect") exit 0 ;;
   "run "*) printf '%s\\0' "$@" >"$TMPDIR/docker-run-args" ;;
   *) exit 9 ;;

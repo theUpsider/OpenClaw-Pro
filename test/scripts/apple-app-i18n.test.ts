@@ -23,6 +23,7 @@ const probe = vi.hoisted(() => ({
   source: "",
   catalogs: new Map<string, string>(),
   captureWrites: false,
+  omitFrenchArtifact: false,
   paths: [
     "apps/macos/Sources/OpenClaw/OnboardingAISetupView.swift",
     "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift",
@@ -44,6 +45,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         probe.paths.some((entry) => file.endsWith("/" + entry))
         ? source + "\n" + probe.source
         : source;
+    },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const [directory] = args;
+      if (probe.omitFrenchArtifact && directory === path.resolve("apps/.i18n/native")) {
+        return (await actual.readdir(directory, { withFileTypes: true })).filter(
+          (entry) => entry.name !== "fr.json",
+        );
+      }
+      return actual.readdir(...args);
     },
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       if (probe.captureWrites && typeof args[0] === "string" && typeof args[1] === "string") {
@@ -88,6 +98,23 @@ it("verification and compile-macos reject raw macOS interpolation and retain sha
     }
   } finally {
     probe.source = "";
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("verifies source with a missing translation artifact without relaxing strict paths", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "openclaw-apple-source-only-"));
+  const output = path.join(root, "output");
+  try {
+    probe.omitFrenchArtifact = true;
+    await expect(apple.verifyAppleAppI18n()).resolves.toBeUndefined();
+    await expect(apple.checkAppleAppI18n()).rejects.toThrow("Apple/native locale parity drift");
+    await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
+      "Apple/native locale parity drift",
+    );
+    await expect(readdir(output)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    probe.omitFrenchArtifact = false;
     await rm(root, { recursive: true, force: true });
   }
 });
