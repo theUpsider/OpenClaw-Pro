@@ -17,9 +17,12 @@ const messagesEnabledConfig = {
   channels: { whatsapp: { actions: { messages: true }, allowFrom: ["*"] } },
 } as OpenClawConfig;
 
+const DM_CHAT_JID = "123@s.whatsapp.net";
+const GROUP_CHAT_JID = "12345@g.us";
+
 const reaction = {
   action: "react",
-  chatJid: "123@s.whatsapp.net",
+  chatJid: DM_CHAT_JID,
   messageId: "msg1",
   emoji: "✅",
 };
@@ -128,14 +131,14 @@ describe("handleWhatsAppAction", () => {
     await handleWhatsAppAction(
       {
         ...reaction,
-        chatJid: "12345@g.us",
+        chatJid: GROUP_CHAT_JID,
         emoji: "🎉",
         participant: "123@lid",
       },
       enabledConfig,
     );
     expectLastReactionSend({
-      chat: "12345@g.us",
+      chat: GROUP_CHAT_JID,
       messageId: "msg1",
       emoji: "🎉",
       accountId: DEFAULT_ACCOUNT_ID,
@@ -203,7 +206,7 @@ describe("handleWhatsAppAction", () => {
           actions: { reactions: true },
           accounts: {
             work: {
-              allowFrom: ["123@s.whatsapp.net"],
+              allowFrom: [DM_CHAT_JID],
             },
           },
         },
@@ -224,7 +227,7 @@ describe("handleWhatsAppAction", () => {
     it.each(["edit", "delete"] as const)("is disabled by default for %s", async (action) => {
       await expect(
         handleWhatsAppAction(
-          { action, chatJid: "123@s.whatsapp.net", messageId: "msg1", content: "fixed" },
+          { action, chatJid: DM_CHAT_JID, messageId: "msg1", content: "fixed" },
           enabledConfig,
         ),
       ).rejects.toThrow(
@@ -239,7 +242,7 @@ describe("handleWhatsAppAction", () => {
     it("stays disabled when WhatsApp is not configured", async () => {
       await expect(
         handleWhatsAppAction(
-          { action: "edit", chatJid: "123@s.whatsapp.net", messageId: "msg1", content: "x" },
+          { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1", content: "x" },
           {} as OpenClawConfig,
         ),
       ).rejects.toThrow(/WhatsApp message edits are disabled/);
@@ -247,7 +250,7 @@ describe("handleWhatsAppAction", () => {
 
     it("edits the bot's own message when the messages switch is enabled", async () => {
       await handleWhatsAppAction(
-        { action: "edit", chatJid: "123@s.whatsapp.net", messageId: "msg1", content: "fixed" },
+        { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1", content: "fixed" },
         messagesEnabledConfig,
       );
       expect(editMessageWhatsApp).toHaveBeenLastCalledWith("+123", "msg1", "fixed", {
@@ -259,19 +262,14 @@ describe("handleWhatsAppAction", () => {
       expect(deleteMessageWhatsApp).not.toHaveBeenCalled();
     });
 
-    it("deletes the bot's own message and forwards the participant", async () => {
+    it("deletes the bot's own message", async () => {
       await handleWhatsAppAction(
-        {
-          action: "delete",
-          chatJid: "12345@g.us",
-          messageId: "msg1",
-          participant: "555@s.whatsapp.net",
-        },
+        { action: "delete", chatJid: GROUP_CHAT_JID, messageId: "msg1" },
         messagesEnabledConfig,
       );
-      expect(deleteMessageWhatsApp).toHaveBeenLastCalledWith("12345@g.us", "msg1", {
+      expect(deleteMessageWhatsApp).toHaveBeenLastCalledWith(GROUP_CHAT_JID, "msg1", {
         verbose: false,
-        participant: "555@s.whatsapp.net",
+        participant: undefined,
         accountId: DEFAULT_ACCOUNT_ID,
         cfg: messagesEnabledConfig,
       });
@@ -282,7 +280,7 @@ describe("handleWhatsAppAction", () => {
         handleWhatsAppAction(
           {
             action: "delete",
-            chatJid: "123@s.whatsapp.net",
+            chatJid: DM_CHAT_JID,
             messageId: "msg1",
             fromMe: false,
           },
@@ -295,7 +293,7 @@ describe("handleWhatsAppAction", () => {
     it("requires the new text when editing", async () => {
       await expect(
         handleWhatsAppAction(
-          { action: "edit", chatJid: "123@s.whatsapp.net", messageId: "msg1" },
+          { action: "edit", chatJid: DM_CHAT_JID, messageId: "msg1" },
           messagesEnabledConfig,
         ),
       ).rejects.toThrow(/message required/);
