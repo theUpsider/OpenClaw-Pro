@@ -18,9 +18,11 @@ import {
   captureAgentRunDelegatedSourceAssertion,
   claimAgentRunApprovalAuthority,
   getActiveAgentRunDelegatedAuthority,
+  readAgentRunDelegatedAuthorityFailure,
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import type { AssistantMessage } from "../../llm/types.js";
@@ -219,12 +221,17 @@ export async function bindWorkerTurnOwner(
   const authority = claimAuthority;
   claim = authority.claim;
   const owners = workerTurnOwners.get(path) ?? new Map();
-  // Diagnostic only: the callers pass the specific reason. No behavior change.
+  // Diagnostic only: the callers pass the specific reason, plus the retained source-check
+  // failure (pure read) so the abort stays attributable. No behavior change.
   const refuseOwner: (reason?: string) => never = (reason) => {
+    const sourceFailure = readAgentRunDelegatedAuthorityFailure(delegatedAuthority);
     throw new Error(
       `Session ${claim.sessionId} worker turn authority changed ` +
-        `(${reason ?? "delegated source binding no longer current"}; ` +
-        `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+        `(${reason ?? "delegated source binding no longer current"}` +
+        (sourceFailure
+          ? `; source check failed: ${readErrorName(sourceFailure.cause)}: ${formatErrorMessage(sourceFailure.cause)}`
+          : "") +
+        `; claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
     );
   };
   const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
