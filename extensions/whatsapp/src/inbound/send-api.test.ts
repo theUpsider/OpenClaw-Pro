@@ -278,6 +278,24 @@ describe("createWebSendApi", () => {
     expectAccepted(res, "reaction", "msg-1");
   });
 
+  it("edits and deletes with an own-message key", async () => {
+    await api.editMessage("+1555", "msg-2", "fixed", true);
+    expect(sendMessage).toHaveBeenNthCalledWith(1, DM_JID, {
+      text: "fixed",
+      edit: { remoteJid: DM_JID, id: "msg-2", fromMe: true, participant: undefined },
+    });
+
+    await api.deleteMessage("+1555", "msg-2", true, "+1999");
+    expect(sendMessage).toHaveBeenNthCalledWith(2, DM_JID, {
+      delete: {
+        remoteJid: DM_JID,
+        id: "msg-2",
+        fromMe: true,
+        participant: "1999@s.whatsapp.net",
+      },
+    });
+  });
+
   it("rejects an unaccepted Baileys voice send without recording outbound activity", async () => {
     sendMessage.mockResolvedValueOnce(undefined);
     await expect(
