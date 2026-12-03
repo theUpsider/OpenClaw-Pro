@@ -149,17 +149,21 @@ it.each([
           : undefined,
       );
       const text = event === "exec.finished" ? "owned exec result" : "Owned notification";
-      expect(peekSystemEvents("agent:research:global")).toEqual(
+      // A targetless notification is owned by the same system agent, but now at
+      // the node's own session rather than the ambient main session.
+      const ownedSessionKey = explicit ? "global" : "agent:research:node-node-owner";
+      const ownedQueueKey = explicit ? "agent:research:global" : ownedSessionKey;
+      expect(peekSystemEvents(ownedQueueKey)).toEqual(
         rejected ? ["Unrelated pending occurrence"] : denied ? [] : [expect.stringContaining(text)],
       );
       const handoff = {
         source: event === "exec.finished" ? "node" : "device",
         agentId: "research",
-        sessionKey: "global",
+        sessionKey: ownedSessionKey,
         expectedTarget: expect.objectContaining({
           agentId: "research",
-          sessionKey: "global",
-          sessionId: "research-session",
+          sessionKey: ownedSessionKey,
+          ...(explicit ? { sessionId: "research-session" } : {}),
         }),
       };
       if (denied) {
