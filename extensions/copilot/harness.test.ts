@@ -150,9 +150,17 @@ function isolated(
     messageId: "message-1",
   },
 ) {
+  const unsubscribeUsage = vi.fn();
   const session = {
+    on: vi.fn(
+      (
+        _type: "assistant.usage",
+        _listener: (event: Extract<SessionEvent, { type: "assistant.usage" }>) => void,
+      ) => unsubscribeUsage,
+    ),
     abort: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
+    rpc: { remote: { disable: vi.fn<() => Promise<void>>().mockResolvedValue(undefined) } },
     sendAndWait: vi.fn().mockResolvedValue({ type: "assistant.message", data }),
   };
   const createSession = vi.fn().mockResolvedValue(session);
@@ -168,6 +176,7 @@ function isolated(
     harness,
     createSession,
     resumeSession,
+    unsubscribeUsage,
     complete: (extra: Partial<IsolatedParams> = {}) =>
       harness.runIsolatedCompletionV2?.({ ...ISOLATED, ...extra }),
   };
@@ -205,6 +214,44 @@ describe("Copilot harness", () => {
     mocks.pool.mockReset().mockImplementation(poolMock);
   });
   afterEach(resetGlobalHookRunner);
+
+  it("records only root usage and unsubscribes when an isolated completion settles", async () => {
+    const f = isolated();
+    f.session.sendAndWait.mockImplementation(async () => {
+      const listener = f.session.on.mock.calls[0]?.[1];
+      expect(listener).toBeDefined();
+      const event: Extract<SessionEvent, { type: "assistant.usage" }> = {
+        type: "assistant.usage",
+        data: {
+          model: "gpt-4.1",
+          inputTokens: 100,
+          outputTokens: 12,
+          cacheReadTokens: 40,
+          cacheWriteTokens: 5,
+        },
+        id: "fixture-usage",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00Z",
+        ephemeral: true,
+      };
+      listener?.(event);
+      listener?.({
+        ...event,
+        agentId: "child-agent",
+        data: { model: "gpt-4.1", inputTokens: 999 },
+      });
+      return { type: "assistant.message", data: { content: "answer", messageId: "usage-answer" } };
+    });
+    const result = await f.complete();
+    expect(result?.assistant.usage).toMatchObject({
+      input: 100,
+      output: 12,
+      cacheRead: 40,
+      cacheWrite: 5,
+      totalTokens: 157,
+    });
+    expect(f.unsubscribeUsage).toHaveBeenCalledOnce();
+  });
 
   it.each([
     [{ provider: "github-copilot", requestedRuntime: "auto" }, false],
@@ -425,25 +472,25 @@ describe("Copilot harness", () => {
     },
   );
 
-  it("does not send when cancellation wins the send boundary", async () => {
-    const controller = new AbortController();
-    let registrations = 0;
-    const add = controller.signal.addEventListener.bind(controller.signal);
-    vi.spyOn(controller.signal, "addEventListener").mockImplementation((...args) => {
-      add(...args);
-      if (++registrations === 5) {
-        queueMicrotask(() => controller.abort(new Error("cancelled at send boundary")));
-      }
-    });
+  it("does not send if remote export cannot be disabled", async () => {
     const f = isolated();
-    f.session.sendAndWait.mockReset();
-    await expect(f.complete({ abortSignal: controller.signal })).rejects.toThrow(
-      "cancelled at send boundary",
-    );
-    await flush();
-    expect(registrations).toBe(5);
+    f.session.rpc.remote.disable.mockRejectedValue(new Error("remote export remains active"));
+    await expect(f.complete()).rejects.toThrow("remote export remains active");
     expect(f.session.sendAndWait).not.toHaveBeenCalled();
-    expect(f.session.abort).toHaveBeenCalledOnce();
+    expect(f.session.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("does not send when cancelled after disabling remote export", async () => {
+    const controller = new AbortController();
+    const f = isolated();
+    f.session.rpc.remote.disable.mockImplementation(async () => {
+      controller.abort(new Error("cancelled before send"));
+    });
+    await expect(f.complete({ abortSignal: controller.signal })).rejects.toThrow(
+      "cancelled before send",
+    );
+    expect(f.session.rpc.remote.disable).toHaveBeenCalledOnce();
+    expect(f.session.sendAndWait).not.toHaveBeenCalled();
     expect(f.session.disconnect).toHaveBeenCalledOnce();
   });
 

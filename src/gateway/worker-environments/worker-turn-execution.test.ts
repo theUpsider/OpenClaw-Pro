@@ -34,10 +34,13 @@ import { resolveNodeWorkerLaunchToolNames } from "../../infra/node-runner-invent
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { listRuntimePluginIdsFromRegistry } from "../../plugins/active-runtime-registry.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
+import { pluginInvocationContext } from "../../plugins/plugin-instance-scope.js";
+import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -189,6 +192,28 @@ describe("worker turn execution", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
+
+  it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
+    await seedActivePlacement();
+    const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    const input = turn("worker-yield-withheld");
+    try {
+      await expect(execute(provider, input)).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      const authorized = authorize.mock.calls[0]?.[1];
+      expect(authorized).toContain("sessions_spawn");
+      expect(authorized).not.toContain("sessions_yield");
+      const launch = launchTurn.mock.calls[0]?.[0];
+      assert(launch);
+      expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
+    } finally {
+      authorize.mockRestore();
+      input.preparedRunAdmission.close();
+    }
+  });
 
   it.each([
     { throws: false, revokeAtCommit: false },
@@ -921,8 +946,14 @@ describe("worker turn execution", () => {
 
   it("honors nonreasoning worker Ultra effort in merge mode with scheduled tools", async () => {
     await seedActivePlacement();
+    const input = turn("run-scheduled");
     let descriptor: WorkerLaunchPlan | undefined;
+    let runtimePluginIds: string[] | undefined;
     const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
+      const scope = pluginInvocationContext.getStore();
+      if (scope instanceof PluginInvocationScope) {
+        runtimePluginIds = listRuntimePluginIdsFromRegistry(scope.registry);
+      }
       descriptor = roundTripWorkerLaunchDescriptor({
         ...plan,
         connectionEndpoint: { kind: "unix", socketPath: "/tmp/worker-approval.sock" },
@@ -937,11 +968,12 @@ describe("worker turn execution", () => {
       execute(
         provider,
         {
-          ...turn("run-scheduled"),
+          ...input,
           thinkLevel: "ultra",
           provider: "custom",
           model: "plain",
           config: {
+            plugins: input.config.plugins,
             models: {
               mode: "merge",
               providers: {
@@ -969,6 +1001,7 @@ describe("worker turn execution", () => {
     ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
     expect(descriptor?.assignment.inferenceOptions.reasoning).toBe("off");
     expect(descriptor?.assignment.systemPrompt).toContain("Ultra active for this turn");
+    expect(runtimePluginIds).toEqual(["openai"]);
     expect(descriptor?.assignment.systemPrompt).not.toContain("Use `sessions_spawn`");
     expect(runLocal).not.toHaveBeenCalled();
     expect(descriptor?.assignment.toolAuthority).toMatchObject({

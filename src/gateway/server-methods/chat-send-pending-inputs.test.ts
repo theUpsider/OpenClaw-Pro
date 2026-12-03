@@ -36,6 +36,7 @@ import { readMentionInbox, dismissMentionInbox } from "../mention-inbox.test-sup
 import { refusePendingInputCommit } from "../pending-input-commit.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import * as sharingTargetRead from "../session-sharing-target-read.js";
+import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks, testState } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
@@ -431,8 +432,13 @@ describe("ordinary chat input admission", () => {
     expectStarted(ack);
     await vi.waitFor(() => expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2));
     const accepted = await pending(fixture);
+    const runId = fixture.params.idempotencyKey;
+    fixture.context.dedupe.set("chat:" + runId, {
+      ...fixture.context.dedupe.get("chat:" + runId)!,
+      payload: { runId, status: "ok" },
+    });
     const reconnect = await fixture.send();
-    expectInFlight(reconnect, fixture.params.idempotencyKey);
+    expectInFlight(reconnect, runId);
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
     expect(await pending(fixture)).toMatchObject({
       total: 1,
@@ -582,6 +588,65 @@ describe("ordinary chat input admission", () => {
       }
     },
   );
+
+  it("stamps a typed message with the model the session inherits from its parent", async () => {
+    await using fixture = await createBrowserFollowupFixture({
+      sessionKey: "agent:main:dashboard:inherit-child",
+    });
+    const parentKey = "agent:main:dashboard:inherit-parent";
+    replaceSessionEntrySync(
+      { ...fixture.scope, sessionKey: parentKey },
+      {
+        sessionId: "inherit-parent",
+        updatedAt: Date.now(),
+        providerOverride: "openai",
+        modelOverride: "parent-pick",
+        modelOverrideSource: "user",
+        modelOverrideRouteResolution: "resolved",
+      },
+    );
+    // No selection of its own: the session's turns run on the parent's pick.
+    await patchSessionEntryCore(fixture.scope, () => ({ parentSessionKey: parentKey }));
+    fixture.params.queueMode = "followup";
+
+    expectStarted(await fixture.send());
+    const recorder = await fixture.dispatchedRecorder;
+    const committed = await recorder.persistApproved();
+
+    const inherited = { provider: "openai", model: "parent-pick" };
+    expect(committed?.message["__openclaw"]).toMatchObject({ modelSelection: inherited });
+    expect(loadSessionEntry(fixture.scope)?.lastSubmittedModel).toEqual(inherited);
+    expect(loadSessionEntry(fixture.scope)).not.toHaveProperty("modelOverride");
+  });
+
+  it("stops a session without reading the parent it inherits its model from", async () => {
+    await using fixture = await createBrowserFollowupFixture({
+      sessionKey: "agent:main:dashboard:inherit-child",
+    });
+    await patchSessionEntryCore(fixture.scope, () => ({
+      parentSessionKey: "agent:main:dashboard:inherit-parent",
+    }));
+    const lookup = storeLookup.resolveGatewaySessionStoreTargetWithStoreAsync;
+    using _ = vi
+      .spyOn(storeLookup, "resolveGatewaySessionStoreTargetWithStoreAsync")
+      .mockImplementation(async (params) => {
+        if (params.key.includes("inherit-parent")) {
+          throw new Error("parent session database unavailable");
+        }
+        return await lookup(params);
+      });
+
+    const respond = await fixture.send(vi.fn(), undefined, {
+      ...fixture.params,
+      message: "/stop",
+      idempotencyKey: "stop-inheriting-child",
+    });
+
+    expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+      true,
+      expect.objectContaining({ aborted: true }),
+    ]);
+  });
 
   it.each([{ acp: false }, { acp: true }, { acp: true, restart: true }])(
     "keeps idle input custody with its runtime (%j)",
@@ -814,7 +879,7 @@ describe("ordinary chat input admission", () => {
     { restart: true, attachment: true },
     { restart: false, attachment: false },
   ])(
-    "acknowledges closed recorded input without dispatching again (%j)",
+    "rejects cancelled recorded input without dispatching again (%j)",
     async ({ restart, attachment }) => {
       await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
       const profile = ensureProfileForEmail("restart-input@example.test");
@@ -851,10 +916,13 @@ describe("ordinary chat input admission", () => {
         dispatchInboundMessageMock.mockClear();
         const ack = await fixture.send();
         expect(ack).toHaveBeenCalledWith(
-          true,
-          { runId: fixture.params.idempotencyKey, status: "ok" },
+          false,
           undefined,
-          expect.objectContaining({ cached: true }),
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("Use a new message ID"),
+            details: { reason: "chat-input-cancelled" },
+          }),
         );
         expect((await pending(fixture)).items).toEqual([{ ...original, state: "cancelled" }]);
         if (restart) {
@@ -891,7 +959,7 @@ describe("ordinary chat input admission", () => {
         fixture.params.message += " Changed request.";
       }
       const response = await fixture.send();
-      expect(response.mock.calls[0]?.[0]).toBe(change === "cancelled");
+      expect(response.mock.calls[0]?.[0]).toBe(false);
       if (change === "sender") {
         expect(response).toHaveBeenCalledWith(
           false,
@@ -906,6 +974,12 @@ describe("ordinary chat input admission", () => {
           false,
           undefined,
           expect.objectContaining({ details: { reason: "chat-request-conflict" } }),
+        );
+      } else {
+        expect(response).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ details: { reason: "chat-input-cancelled" } }),
         );
       }
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();

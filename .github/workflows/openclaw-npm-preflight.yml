@@ -230,6 +230,19 @@ jobs:
             guards|types|lint-core|lint-extensions|lintformat) ;;
             *) echo "Unknown source stage: $SOURCE_STAGE" >&2; exit 1 ;;
           esac
+          registry_script=scripts/check-doctor-deprecation-registry.ts
+          if [[ "$SOURCE_STAGE" == guards && -f "$registry_script" ]] &&
+            grep -q -- '--as-of' "$registry_script"; then
+            # Deadlines reached after this source left main warn instead of blocking publication.
+            main_base="$(git merge-base HEAD refs/remotes/origin/main)"
+            deprecation_as_of="$(TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd "$main_base")"
+            echo "Doctor deprecation deadlines are enforced as of $deprecation_as_of (main merge base $main_base)."
+            if ! pnpm check:doctor-deprecation-registry; then
+              echo "::warning title=Doctor deprecation deadlines::Deadlines reached after this source left main are advisory for release publication."
+            fi
+            export OPENCLAW_RELEASE_DOCTOR_DEPRECATION_AS_OF="$deprecation_as_of"
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=file://$harness_root/scripts/lib/release-doctor-deprecation-clock.mjs"
+          fi
           # Probe target interfaces, never substitute the harness's current inventory.
           check_help="$(pnpm check --help)"
           if grep -qE -- '^[[:space:]]+--stage[[:space:]]' <<< "$check_help" &&
@@ -640,8 +653,9 @@ jobs:
           set -euo pipefail
           RELEASE_SHA=$(git rev-parse HEAD)
           # Dependency evidence needs the previous reachable release, including
-          # HEAD's parents; other branch and tooling-tag histories are irrelevant.
-          timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags --filter=blob:none --unshallow origin \
+          # HEAD's parents. Describe needs commits/tags, not historical trees;
+          # later dependency diffs lazily fetch only the trees and blobs they read.
+          timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags --filter=tree:0 --unshallow origin \
             "$RELEASE_SHA" "+refs/tags/v*:refs/tags/v*"
           RELEASE_BRANCH_REF="refs/remotes/origin/${WORKFLOW_REF_NAME}"
           export RELEASE_SHA RELEASE_BRANCH_REF

@@ -5368,11 +5368,15 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                     modelKey,
                     message: strictReply
                       ? "OpenClaw live tool probe (local, safe): " +
-                        "Follow the advertised tool interface; if tools are behind Code Mode, invoke them through Code Mode. " +
+                        "Follow the advertised tool interface. If the advertised `exec` tool accepts JavaScript, it is Code Mode: pass it JavaScript (not shell syntax) equivalent to " +
+                        `const result = await read({ path: ${JSON.stringify(toolProbePath)} }); text(result.content); ` +
+                        "Otherwise use the direct file-reading tool. " +
                         `read the local file ${JSON.stringify(toolProbePath)} using the available file-reading tool. ` +
                         "Then reply with exactly the two test marker values from that file, separated by one space. No extra text."
                       : "OpenClaw live tool probe (local, safe): " +
-                        "Follow the advertised tool interface; if tools are behind Code Mode, invoke them through Code Mode. " +
+                        "Follow the advertised tool interface. If the advertised `exec` tool accepts JavaScript, it is Code Mode: pass it JavaScript (not shell syntax) equivalent to " +
+                        `const result = await read({ path: ${JSON.stringify(toolProbePath)} }); text(result.content); ` +
+                        "Otherwise use the direct file-reading tool. " +
                         `read the local file ${JSON.stringify(toolProbePath)} using the available file-reading tool. ` +
                         "Then reply with the two test marker values you read (include both).",
                     thinkingLevel,
@@ -5612,7 +5616,11 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? ` +
+                    "Copy the complete marker values from the read result byte for byte, preserving every character and hyphen. " +
+                    "Reply with only the following line, with one space between the values and no extra text:\n" +
+                    `${nonceA} ${nonceB}`,
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5623,7 +5631,9 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   label: params.label,
                 });
                 if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
-                  throw new Error(`unexpected reply: ${reply}`);
+                  throw new Error(
+                    `tool-only followup marker mismatch: expected ${JSON.stringify(`${nonceA} ${nonceB}`)}, observed ${JSON.stringify(reply)}`,
+                  );
                 }
               }
 

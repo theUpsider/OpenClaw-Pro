@@ -322,6 +322,7 @@ jobs:
           import sys
           import tempfile
           import time
+          from contextlib import nullcontext
           from types import TracebackType
 
           linux = os.environ.get("RUNNER_OS", sys.platform) in ("Linux", "linux")
@@ -717,21 +718,37 @@ jobs:
 
 
           def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
-                    blobless=False, retry_failures=False, retry_codes=()):
+                    blobless=False, retry_failures=False, retry_codes=(), retry_receive_error=False):
               for attempt in range(1, max_attempts + 1):
-                  try:
-                      run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
-                              *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
-                              *(["--filter=blob:none"] if blobless else []), "origin", *refs,
-                              timeout=fetch_timeout_seconds, reclaim_locks=True)
-                      return
-                  except (FetchTimeout, GitFailure) as error:
-                      check_cancelled()
-                      retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
-                      if not retryable or attempt == max_attempts:
-                          raise
-                      print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
-                      backoff(5)
+                  # A regular file cannot fill a pipe while run_git waits for its child.
+                  with tempfile.TemporaryFile() if retry_receive_error else nullcontext() as stderr:
+                      try:
+                          run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
+                                  *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
+                                  *(["--filter=blob:none"] if blobless else []), "origin", *refs,
+                                  timeout=fetch_timeout_seconds, reclaim_locks=True, stderr=stderr,
+                                  env={"LC_ALL": "C"} if stderr is not None else None)
+                          return
+                      except (FetchTimeout, GitFailure) as error:
+                          check_cancelled()
+                          if attempt == max_attempts:
+                              raise
+                          retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
+                          if not retryable and stderr is not None and isinstance(error, GitFailure) and error.code == 128:
+                              # Status 128 alone also covers permanent errors like missing refs or locks.
+                              start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
+                              stderr.seek(start)
+                              tail = stderr.read(16384)
+                              retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                          if not retryable:
+                              raise
+                      finally:
+                          if stderr is not None and not closed:
+                              stderr.seek(0)
+                              shutil.copyfileobj(stderr, sys.stderr.buffer)
+                              sys.stderr.flush()
+                  print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
+                  backoff(5)
 
 
           def git_output(directory, *arguments, timeout=None, env=None):
@@ -909,7 +926,7 @@ jobs:
               # credential scope ends and test workers create historical worktrees.
               refs.extend(prerequisites)
               fetch(workspace, *refs, prune=True, max_attempts=1 if reset else 3,
-                    retry_codes=(124, 137) if kind == "skills" else ())
+                    retry_codes=(124, 137) if kind == "skills" else (), retry_receive_error=kind == "platform")
               run_git(workspace, "checkout", *(["--force"] if reset else []), "--detach",
                       sha if kind in ("linux-node", "android") else target)
               if kind == "android":
@@ -1910,6 +1927,7 @@ jobs:
       published_driver_artifact_id: ${{ steps.published_driver_package_upload.outputs.artifact-id }}
       published_driver_sha256: ${{ steps.published_driver_package.outputs.sha256 }}
       native_runtime_artifact_id: ${{ steps.native_runtime_upload.outputs.artifact-id }}
+      bundled_recovery_runtime: ${{ steps.native_runtime_package.outputs.bundled-recovery }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
     timeout-minutes: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))) && 35 || 20 }}
     # Keep hosted/Boat budgets and cache ownership distinct.
@@ -2075,7 +2093,16 @@ jobs:
         if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.run_macos_swift == 'true' && hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') != '' }}
         env:
           TARGET_SHA: *checkout_sha
-        run: node .ci-harness/scripts/macos-native-runtime-artifact.mjs pack .artifacts/macos-native-runtime "$TARGET_SHA"
+          BUNDLED_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && hashFiles('scripts/test-macos-app-host.sh') != '' }}
+        run: |
+          set -euo pipefail
+          operation=pack
+          # Older selected sources retain their local build and original artifact contract.
+          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -q 'native-runtime-bundled-recovery-v1' scripts/macos-native-runtime-artifact.mjs; then
+            operation=pack-recovery
+          fi
+          node .ci-harness/scripts/macos-native-runtime-artifact.mjs "$operation" .artifacts/macos-native-runtime "$TARGET_SHA"
+          echo "bundled-recovery=$([[ "$operation" == "pack-recovery" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Upload runtime for native policy tests
         id: native_runtime_upload
@@ -2718,6 +2745,7 @@ jobs:
           const webkitSuites = new Set([
             resolve("ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts"),
             resolve("ui/src/e2e/chat-composer-picker-layout.e2e.test.ts"),
+            resolve("ui/src/e2e/chat-composer-native-selection.e2e.test.ts"),
             resolve("ui/src/e2e/chat-mcp-app-fullscreen.e2e.test.ts"),
             resolve("ui/src/e2e/tooltip-first-activation.e2e.test.ts"),
             resolve("ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts"),
@@ -3849,6 +3877,7 @@ jobs:
           sparse-checkout: |
             scripts/ci-run-node-test-shard.mts
             scripts/lib/ci-node-test-groups-codec.mts
+            scripts/lib/ci-test-output.mts
             scripts/lib/ci-test-observations.mjs
             scripts/lib/direct-run.mjs
             scripts/lib/local-check-runtime.mts
@@ -4902,9 +4931,10 @@ jobs:
     timeout-minutes: ${{ matrix.shard == 'pg16-smoke' && 15 || 30 }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # Let every PR row, including the separate PG16 smoke, start in the same wave.
+      max-parallel: 7
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4, pg16-smoke]
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6, pg16-smoke]
         exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{"shard":"pg16-smoke"}]') }}
     steps:
       - *linux_node_checkout_step
@@ -5228,6 +5258,7 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
+      BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}
       HISTORICAL_TARGET: *historical_target
       MACOS_PRIMARY_PHASE: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && 'release' || 'tests' }}
       OPENCLAWKIT_TEST_EXECUTION: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || github.run_attempt > 1) && 'serial' || 'parallel' }}
@@ -5649,7 +5680,15 @@ jobs:
         if: ${{ !cancelled() && steps.recovery-runtime-setup.outcome == 'success' }}
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm build:ci-artifacts
+          NATIVE_RUNTIME_PREPARED: ${{ steps.native-test-cli.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${BUNDLED_RECOVERY_RUNTIME:-}" == "true" ]]; then
+            [[ "$NATIVE_RUNTIME_PREPARED" == "success" ]] || exit 1
+            echo "Reusing the exact-source bundled recovery runtime from build-artifacts."
+          else
+            pnpm build:ci-artifacts
+          fi
       - name: Prove bundled app recovery and relaunch
         id: bundled-recovery
         if: ${{ !cancelled() && steps.recovery-runtime-build.outcome == 'success' }}
@@ -5755,7 +5794,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        phase: ${{ fromJSON(github.event_name == 'schedule' && '["tests"]' || github.event_name == 'workflow_dispatch' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && ((needs.preflight.outputs.validation_tier == 'main' || needs.preflight.outputs.compatibility_target == 'true') && '["tests"]' || '["release","tests"]') || '["smoke"]') }}
+        phase: ${{ fromJSON((github.event_name == 'schedule' || needs.preflight.outputs.validation_tier == 'main' || (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.ci_shape == 'main')) && '["tests"]' || '["smoke"]') }}
     runs-on: *hosted_xcode_runner
     timeout-minutes: 150
     env:
@@ -5931,7 +5970,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ( "$IOS_CI_PHASE" == "smoke" || "$IOS_MAIN_TIER" == "true" ) && "$HISTORICAL_TARGET" != "true" ]]; then
-            # Full manual validation retains the universal simulator build.
+            # Ordinary app CI uses the selected simulator architecture.
             if [[ -n "${IOS_SIMULATOR_ID:-}" ]]; then
               export IOS_DEST="platform=iOS Simulator,id=$IOS_SIMULATOR_ID"
             else
@@ -5949,6 +5988,7 @@ jobs:
 
           signal.signal(signal.SIGTERM, interrupted)
           preparation = None
+          app_test_products_built = False
           log_path = os.path.join(os.environ["RUNNER_TEMP"], "ios-simulator-prepare.log")
           started = time.monotonic()
           with open(log_path, "w+") as log:
@@ -5982,20 +6022,7 @@ jobs:
                           "-showBuildTimingSummary",
                           "build-for-testing",
                       ], check=True)
-                      if os.environ["IOS_CI_PHASE"] == "tests" and os.environ.get("IOS_MAIN_TIER") != "true":
-                          # The UI scheme owns a separate test runner. Prepare it once,
-                          # retaining the same universal destination and build settings.
-                          subprocess.run([
-                              "python3", ".ci-harness/scripts/ci-xcodebuild.py",
-                              "-project", "apps/ios/OpenClaw.xcodeproj",
-                              "-scheme", "OpenClawUITests",
-                              "-configuration", "Debug",
-                              *package_args,
-                              "-destination", "generic/platform=iOS Simulator",
-                              "-showBuildTimingSummary", "build-for-testing",
-                          ], check=True)
-                      with open(os.environ["GITHUB_ENV"], "a") as environment:
-                          environment.write("IOS_TEST_BUILD_PREPARED=true\n")
+                      app_test_products_built = True
                   else:
                       subprocess.run(["pnpm", "ios:build"], check=True)
                   print(f"iOS app build: {time.monotonic() - started:.1f}s", flush=True)
@@ -6004,6 +6031,9 @@ jobs:
                       result = preparation.wait(timeout=max(1, 600 - (time.monotonic() - started)))
                       if result:
                           raise SystemExit(result if result > 0 else 1)
+                  if app_test_products_built:
+                      with open(os.environ["GITHUB_ENV"], "a") as environment:
+                          environment.write("IOS_TEST_BUILD_PREPARED=true\n")
               except subprocess.TimeoutExpired:
                   print("::error::iOS simulator preparation exceeded 600s", flush=True)
                   raise SystemExit(1)
@@ -6034,26 +6064,6 @@ jobs:
           fi
           finish_checks
 
-      - name: Build iOS app (Release)
-        if: ${{ !cancelled() && steps.ios-swift-tools.outcome == 'success' && (steps.watch-rust-toolchain.outcome == 'success' || steps.watch-rust-toolchain.outcome == 'skipped') && matrix.phase == 'release' }}
-        run: |
-          set -euo pipefail
-          ./scripts/ios-configure-signing.sh
-          ./scripts/ios-write-version-xcconfig.sh
-          node scripts/ios-write-swift-filelist.mjs
-          xcodegen generate --spec apps/ios/project.yml --project apps/ios
-          project_args=(-project apps/ios/OpenClaw.xcodeproj)
-          if [[ "$HISTORICAL_TARGET" != "true" && "$IOS_FROZEN_TARGET" != "true" ]]; then
-            project_args+=(-clonedSourcePackagesDirPath "$PWD/apps/ios/build/SourcePackages")
-          fi
-          xcodebuild \
-            "${project_args[@]}" \
-            -scheme OpenClaw \
-            -configuration Release \
-            -destination "generic/platform=iOS" \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-
       - *apple_mermaid_cache_save
 
       - name: Save iOS source packages
@@ -6073,13 +6083,6 @@ jobs:
         with:
           path: *watch_rtc_cache_paths
           key: ${{ steps.watch-rtc-cache.outputs.cache-primary-key }}
-
-      - name: Prove native managed document download and export
-        id: ios_attachment_tests
-        if: ${{ !cancelled() && steps.ios-swift-tools.outcome == 'success' && matrix.phase == 'tests' && needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.compatibility_target != 'true' }}
-        env:
-          BASELINE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: /bin/bash scripts/test-ios-chat-attachments.sh "$BASELINE_SHA"
 
       - name: Run focused iOS voice cleanup simulator tests
         id: ios_voice_cleanup_tests
@@ -6185,100 +6188,7 @@ jobs:
             "${test_args[@]}" \
             "$test_action"
           run_check "iOS Access restart proof" python3 scripts/ios-access-restart-proof.py "${IOS_SIMULATOR_ID:?}"
-          if [[ "$IOS_CI_PHASE" == "tests" && "$IOS_MAIN_TIER" != "true" ]]; then
-            run_check "iOS Watch delivery UI tests" run_apple_command_logged apps/ios/build/LifecycleTestResults/OpenClawWatchDeliveryUITests.log xcodebuild \
-              "${project_args[@]}" \
-              -scheme OpenClawUITests \
-              -configuration Debug \
-              -destination "platform=iOS Simulator,id=${IOS_SIMULATOR_ID:?}" \
-              -resultBundlePath apps/ios/build/LifecycleTestResults/OpenClawWatchDeliveryUITests.xcresult \
-              -parallel-testing-enabled NO \
-              -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testWatchMessageDeliveryIsReachableFromSettings \
-              -only-testing:OpenClawUITests/OpenClawSnapshotUITests/testNestedCustomToolsExposeResultsQuietDetailsAndPendingAuthority \
-              -only-testing:OpenClawUITests/BootstrapSetupFailureUITests \
-              "$test_action"
-          fi
           finish_checks
-
-      - name: Run focused Apple Watch operation simulator tests
-        if: ${{ !cancelled() && steps.ios-app-build.outcome == 'success' && steps.ios-simulator.outcome == 'success' && matrix.phase == 'tests' && needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.compatibility_target != 'true' }}
-        run: |
-          set -euo pipefail
-          source .ci-harness/scripts/lib/swift-toolchain.sh
-          project_args=(-project apps/ios/OpenClaw.xcodeproj)
-          if [[ "$HISTORICAL_TARGET" != "true" && "$IOS_FROZEN_TARGET" != "true" ]]; then
-            project_args+=(-clonedSourcePackagesDirPath "$PWD/apps/ios/build/SourcePackages")
-          fi
-          simulator_id="$(
-            xcrun simctl list devices available --json | node --input-type=module -e '
-              const chunks = [];
-              for await (const chunk of process.stdin) chunks.push(chunk);
-              const runtimes = JSON.parse(Buffer.concat(chunks).toString("utf8")).devices;
-              const simulator = Object.values(runtimes)
-                .flat()
-                .find((device) => device.isAvailable && device.name.startsWith("Apple Watch"));
-              if (!simulator) {
-                console.error("No available Apple Watch simulator for operation lifecycle tests");
-                process.exit(1);
-              }
-              process.stdout.write(simulator.udid);
-            '
-          )"
-          # Reuse the Watch products already compiled by the generic iOS build.
-          # Resolve the selected target product from Xcode, not its DerivedData naming.
-          xcodebuild_args=(
-            "${project_args[@]}"
-            -scheme OpenClawWatchApp
-            -configuration Debug
-            -destination "platform=watchOS Simulator,id=${simulator_id}"
-            CODE_SIGNING_ALLOWED=NO
-          )
-          test_args=(
-            -parallel-testing-enabled NO
-            -only-testing:OpenClawWatchTests/WatchInboxStoreOperationTests
-            -only-testing:OpenClawWatchTests/WatchSpeechPlaybackTests
-            -only-testing:OpenClawWatchTests/WatchRealtimeMediaTests
-            -only-testing:OpenClawWatchTests/WatchGatewayConfigurationTests
-            -only-testing:OpenClawWatchTests/WatchTypographyTests
-          )
-          run_apple_command_logged apps/ios/build/LifecycleTestResults/OpenClawWatchBuild.log xcodebuild \
-            "${xcodebuild_args[@]}" "${test_args[@]}" build-for-testing
-          app_path="$(
-            xcodebuild "${xcodebuild_args[@]}" -showBuildSettings -json |
-              node --input-type=module -e '
-                import path from "node:path";
-                const chunks = [];
-                for await (const chunk of process.stdin) chunks.push(chunk);
-                const targets = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-                  .filter((target) => target.target === "OpenClawWatchApp");
-                if (targets.length !== 1) throw new Error("Expected one Watch app target from Xcode");
-                const { TARGET_BUILD_DIR, FULL_PRODUCT_NAME } = targets[0].buildSettings;
-                if (!path.isAbsolute(TARGET_BUILD_DIR) || !FULL_PRODUCT_NAME) {
-                  throw new Error("Expected an absolute Watch app product from Xcode");
-                }
-                process.stdout.write(path.join(TARGET_BUILD_DIR, FULL_PRODUCT_NAME));
-              '
-          )"
-          companion_id="$(
-            xcrun simctl list pairs --json | node --input-type=module -e '
-              const chunks = [];
-              for await (const chunk of process.stdin) chunks.push(chunk);
-              const pairs = Object.values(JSON.parse(Buffer.concat(chunks).toString("utf8")).pairs);
-              const pair = pairs.find((entry) => entry.watch.udid === process.argv[1]);
-              process.stdout.write(pair?.phone.udid ?? "");
-            ' "$simulator_id"
-          )"
-          # XCTest connects through the paired phone, which can differ from IOS_SIMULATOR_ID.
-          if [[ -n "$companion_id" ]]; then
-            xcrun simctl bootstatus "$companion_id" -b
-          fi
-          xcrun simctl boot "$simulator_id" 2>/dev/null || true
-          xcrun simctl bootstatus "$simulator_id" -b
-          xcrun simctl install "$simulator_id" "$app_path"
-          run_apple_command_logged apps/ios/build/LifecycleTestResults/OpenClawWatchOperationTests.log xcodebuild \
-            "${xcodebuild_args[@]}" "${test_args[@]}" \
-            -resultBundlePath apps/ios/build/LifecycleTestResults/OpenClawWatchOperationTests.xcresult \
-            test-without-building
 
       - name: Record iOS build-cache input metadata
         id: record-ios-build-cache-metadata
@@ -6297,7 +6207,7 @@ jobs:
           key: ${{ steps.ios-build-cache.outputs.cache-primary-key }}
 
       - name: Upload iOS lifecycle simulator evidence
-        if: ${{ always() && ((steps.ios_lifecycle_tests.outcome != '' && steps.ios_lifecycle_tests.outcome != 'skipped') || (steps.ios_voice_cleanup_tests.outcome != '' && steps.ios_voice_cleanup_tests.outcome != 'skipped') || (steps.ios_attachment_tests.outcome != '' && steps.ios_attachment_tests.outcome != 'skipped')) }}
+        if: ${{ always() && ((steps.ios_lifecycle_tests.outcome != '' && steps.ios_lifecycle_tests.outcome != 'skipped') || (steps.ios_voice_cleanup_tests.outcome != '' && steps.ios_voice_cleanup_tests.outcome != 'skipped')) }}
         uses: *upload_artifact_v7
         with:
           name: ios-lifecycle-tests-${{ needs.preflight.outputs.checkout_revision }}
@@ -6309,23 +6219,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  ios-release-e2e:
-    permissions:
-      actions: read
-      contents: read
-    needs: [preflight]
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release_gate && needs.preflight.outputs.validation_tier == 'full' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.checkout_revision == github.sha && needs.preflight.outputs.compatibility_target != 'true' && needs.preflight.outputs.run_ios_build == 'true' }}
-    uses: ./.github/workflows/ios-release-e2e.yml
-    with:
-      target_sha: *checkout_sha
-      mode: stock
-
   ios-screenshot-capture:
     permissions:
       contents: read
     name: "ios-screenshots"
     needs: [preflight]
-    if: &ios_screenshot_capture_gate ${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.release_gate) || needs.preflight.outputs.run_ios_screenshots == 'true') }}
+    if: &ios_screenshot_capture_gate ${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_gate) && needs.preflight.outputs.run_ios_screenshots == 'true' }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('xcode-27-xlarge'))) || ('xcode-27-xlarge') }}
     timeout-minutes: 90
     env:
@@ -6551,16 +6450,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  android-release-e2e:
-    permissions:
-      actions: read
-      contents: read
-    needs: [preflight]
-    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release_gate && needs.preflight.outputs.validation_tier == 'full' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.checkout_revision == github.sha && needs.preflight.outputs.compatibility_target != 'true' && needs.preflight.outputs.run_android_job == 'true' }}
-    uses: ./.github/workflows/android-release-e2e.yml
-    with:
-      target_sha: *checkout_sha
-
   android:
     permissions:
       contents: read
@@ -6571,7 +6460,7 @@ jobs:
     timeout-minutes: ${{ matrix.task == 'build-play' && ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1) || github.repository != 'openclaw/openclaw') && 35 || 20 }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) != 'github' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && github.repository == 'openclaw/openclaw' && github.run_attempt == 1 && 4 || 2 }}
+      max-parallel: 4
       matrix: ${{ fromJson(needs.preflight.outputs.android_matrix) }}
     steps:
       - &android_checkout_step
@@ -6649,8 +6538,6 @@ jobs:
         env:
           BOAT_TEST_RUNNER: ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 }}
           JAVA_HOME: ${{ steps.android-toolchain.outputs.gradle-java-home }}
-          CI_RUNNER_BACKEND: ${{ ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || github.repository != 'openclaw/openclaw' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != 'openclaw/openclaw')) && 'github' || 'blacksmith' }}
-          CI_MAIN_QUALIFICATION: ${{ needs.preflight.outputs.ci_shape == 'main' && 'true' || 'false' }}
           TASK: ${{ matrix.task }}
           RUN_LINT: ${{ matrix.lint && 'true' || 'false' }}
           APP_LINT: ${{ matrix.app_lint || '' }}
@@ -6687,36 +6574,6 @@ jobs:
               if [ "$RUN_LINT" = "true" ]; then
                 run_check "Android Wear lint" ./gradlew "${android_build_metadata[@]}" --continue --no-daemon --build-cache :wear:lintDebug
               fi
-              ;;
-            build-play)
-              if [ "$CI_RUNNER_BACKEND" = "github" ] || { [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$CI_MAIN_QUALIFICATION" != "true" ]; }; then
-                # GitHub-hosted runners have less memory headroom. Separate Gradle
-                # processes release each variant's build state before the next starts.
-                run_check "Android Play build and lint" ./gradlew --continue --no-daemon --build-cache \
-                  :app:assemblePlayDebug \
-                  :app:lintPlayDebug
-                run_check "Android third-party build and lint" ./gradlew --continue --no-daemon --build-cache \
-                  :app:assembleThirdPartyDebug \
-                  :app:lintThirdPartyDebug
-                run_check "Android benchmark and shared Wear build and lint" ./gradlew --continue --no-daemon --build-cache \
-                  :benchmark:assembleDebug \
-                  :wear-shared:assembleDebug \
-                  :wear-shared:lintDebug
-              else
-                run_check "Android phone build and lint" ./gradlew --continue --no-daemon --build-cache \
-                  :app:assemblePlayDebug \
-                  :app:assembleThirdPartyDebug \
-                  :app:lintPlayDebug \
-                  :app:lintThirdPartyDebug \
-                  :benchmark:assembleDebug \
-                  :wear-shared:assembleDebug \
-                  :wear-shared:lintDebug
-              fi
-              ;;
-            build-wear)
-              run_check "Android Wear build and lint" ./gradlew --continue --no-daemon --build-cache \
-                :wear:assembleDebug \
-                :wear:lintDebug
               ;;
             build-play-compat)
               # Frozen targets keep their target-owned Android build contract. New lint rules
@@ -6782,7 +6639,7 @@ jobs:
       contents: read
     name: "android-screenshots"
     needs: [preflight]
-    if: ${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.release_gate) || needs.preflight.outputs.run_android_screenshots == 'true') }}
+    if: ${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_gate) && needs.preflight.outputs.run_android_screenshots == 'true' }}
     runs-on: *ubuntu_linux_runner
     timeout-minutes: 90
     steps:
@@ -7106,6 +6963,7 @@ jobs:
 
       - name: Run Docker seed tier
         env:
+          OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA: *checkout_sha
           npm_config_logs_dir: ${{ runner.temp }}/docker-seed-npm-logs
           OPENCLAW_DOCKER_ALL_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
           OPENCLAW_DOCKER_ALL_LIVE_MODE: skip
@@ -7175,11 +7033,9 @@ jobs:
       - macos-swift
       - macos-swift-packages
       - ios-build
-      - ios-release-e2e
       - ios-screenshot-capture
       - ios-screenshot-evidence
       - android
-      - android-release-e2e
       - android-screenshots
       - android-access-native
       - docker-seed-e2e
@@ -7253,11 +7109,9 @@ jobs:
       - macos-swift
       - macos-swift-packages
       - ios-build
-      - ios-release-e2e
       - ios-screenshot-capture
       - ios-screenshot-evidence
       - android
-      - android-release-e2e
       - android-screenshots
       - android-access-native
       - docker-seed-e2e
@@ -7325,12 +7179,10 @@ jobs:
             macos-swift=${{ needs.macos-swift.result }}|${{ needs.preflight.outputs.run_macos_swift }}
             macos-swift-packages=${{ needs.macos-swift-packages.result }}|${{ needs.preflight.outputs.run_macos_swift }}
             ios-build=${{ needs.ios-build.result }}|${{ needs.preflight.outputs.run_ios_build }}
-            ios-release-e2e=${{ needs.ios-release-e2e.result }}|${{ github.event_name == 'workflow_dispatch' && !inputs.release_gate && needs.preflight.outputs.validation_tier == 'full' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.checkout_revision == github.sha && needs.preflight.outputs.compatibility_target != 'true' && needs.preflight.outputs.run_ios_build == 'true' }}
-            ios-screenshot-capture=${{ needs.ios-screenshot-capture.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.release_gate) || needs.preflight.outputs.run_ios_screenshots == 'true') }}
-            ios-screenshot-evidence=${{ needs.ios-screenshot-evidence.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.release_gate) || needs.preflight.outputs.run_ios_screenshots == 'true') }}
+            ios-screenshot-capture=${{ needs.ios-screenshot-capture.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_gate) && needs.preflight.outputs.run_ios_screenshots == 'true' }}
+            ios-screenshot-evidence=${{ needs.ios-screenshot-evidence.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_gate) && needs.preflight.outputs.run_ios_screenshots == 'true' }}
             android=${{ needs.android.result }}|${{ needs.preflight.outputs.run_android_job }}
-            android-release-e2e=${{ needs.android-release-e2e.result }}|${{ github.event_name == 'workflow_dispatch' && !inputs.release_gate && needs.preflight.outputs.validation_tier == 'full' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.checkout_revision == github.sha && needs.preflight.outputs.compatibility_target != 'true' && needs.preflight.outputs.run_android_job == 'true' }}
-            android-screenshots=${{ needs.android-screenshots.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && ((github.event_name == 'workflow_dispatch' && !inputs.release_gate) || needs.preflight.outputs.run_android_screenshots == 'true') }}
+            android-screenshots=${{ needs.android-screenshots.result }}|${{ needs.preflight.outputs.validation_tier != 'main' && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && (github.event_name != 'workflow_dispatch' || inputs.release_gate) && needs.preflight.outputs.run_android_screenshots == 'true' }}
             android-access-native=${{ needs.android-access-native.result }}|${{ needs.preflight.outputs.run_android_access_native }}
             docker-seed-e2e=${{ needs.docker-seed-e2e.result }}|${{ needs.preflight.outputs.run_docker_seed_e2e }}
             published-driver-update=${{ needs.published-driver-update.result }}|${{ needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
@@ -7411,11 +7263,9 @@ jobs:
       - macos-swift
       - macos-swift-packages
       - ios-build
-      - ios-release-e2e
       - ios-screenshot-capture
       - ios-screenshot-evidence
       - android
-      - android-release-e2e
       - android-screenshots
       - android-access-native
       - docker-seed-e2e

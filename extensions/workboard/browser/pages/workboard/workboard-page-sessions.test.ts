@@ -424,7 +424,7 @@ it("loads the next Sessions board page and refreshes the loaded window after a w
   });
   await page.connect();
   expect(page.container.querySelectorAll(".workboard-session-tile")).toHaveLength(1);
-  expect(page.container.textContent).toContain("1 of 2 sessions loaded");
+  expect(page.container.textContent).toContain("Showing 1 of 2 sessions");
   button(page, "Load more sessions").click();
   await vi.advanceTimersByTimeAsync(0);
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.read", {
@@ -574,6 +574,41 @@ it("fences an older conditional read when a session moves", async () => {
     boardId: "sessions",
     view: { includePeople: true },
   });
+});
+
+it("shows the accepted row in its new column before and across an incomplete read", async () => {
+  const page = sessionsPage();
+  await page.connect();
+  const before = expectDefined(page.result.sessions[0], "moving row");
+  const sibling = expectDefined(page.result.sessions[1], "remaining row");
+  const read = createDeferred<unknown>();
+  const request = expectDefined(page.request.getMockImplementation(), "request");
+  let moved = false;
+  page.request.mockImplementation(async (method, params) => {
+    if (method === "workboard.sessionsBoard.move") {
+      moved = true;
+      return { ...page.result, sessions: [{ ...before, columnId: "done" }] };
+    }
+    if (method === "workboard.sessionsBoard.read" && moved) {
+      return read.promise;
+    }
+    return request(method, params);
+  });
+  const tile = expectDefined(page.container.querySelector("[data-session-key]"), "moving tile");
+  tile.dispatchEvent(new Event("dragstart", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  const destination = expectDefined(
+    page.container.querySelector('[data-session-column="done"]'),
+    "destination",
+  );
+  destination.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(destination.querySelector('[data-session-key="agent:main:working"]')).not.toBeNull();
+
+  const filler = { ...sibling, key: "agent:main:farther", sessionId: "farther" };
+  read.resolve({ ...page.result, sessions: [sibling, filler], nextCursor: filler.key });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(destination.querySelector('[data-session-key="agent:main:working"]')).not.toBeNull();
 });
 
 it("renders session columns, owner avatars and canonical facts without card controls or an unavailable dock", async () => {

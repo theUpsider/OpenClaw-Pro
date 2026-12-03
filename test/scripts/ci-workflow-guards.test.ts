@@ -1796,31 +1796,7 @@ AFTER_CD
     expect(workflow.jobs["check-additional-shard"].strategy["max-parallel"]).toBe(12);
     expect(workflow.jobs["checks-windows"].strategy["max-parallel"]).toBe(5);
     expect(workflow.jobs["checks-ui-e2e-real-gateway"].strategy["max-parallel"]).toBe(2);
-    for (const [context, expected] of [
-      [{ eventName: "push" }, 4],
-      [{ eventName: "pull_request", runnerBackend: "blacksmith" }, 4],
-      [{ eventName: "pull_request", runnerBackend: "hybrid" }, 4],
-      [{ eventName: "pull_request", authorAssociation: "NONE" }, 4],
-      [{ eventName: "push", runnerBackend: "github" }, 2],
-      [{ eventName: "push", runnerBackend: "blacksmith", runAttempt: 2 }, 2],
-      [{ eventName: "workflow_dispatch", runnerBackend: "blacksmith" }, 2],
-      [{ eventName: "pull_request", headRepository: "contributor/openclaw" }, 4],
-      [{ eventName: "schedule", runnerBackend: "blacksmith" }, 2],
-      [
-        {
-          eventName: "workflow_dispatch",
-          runnerBackend: "hybrid",
-          preflightOutputs: { ci_qualification: "true", qualification_runner_backend: "hybrid" },
-        },
-        2,
-      ],
-      [{ eventName: "push", repository: "contributor/openclaw" }, 2],
-    ] as const) {
-      expect(
-        evaluateWorkflowExpression(workflow.jobs.android.strategy["max-parallel"], { ...context }),
-        JSON.stringify(context),
-      ).toBe(expected);
-    }
+    expect(workflow.jobs.android.strategy["max-parallel"]).toBe(4);
     for (const runnerBackend of ["", "blacksmith", "hybrid", "runson", "github"] as const) {
       for (const runAttempt of [1, 2]) {
         const context = {
@@ -1832,15 +1808,10 @@ AFTER_CD
           runAttempt,
         };
         const runner = evaluateWorkflowExpression(workflow.jobs.android["runs-on"], context);
-        const parallel = evaluateWorkflowExpression(
-          workflow.jobs.android.strategy["max-parallel"],
-          context,
-        );
         const hosted = runnerBackend === "github" || runAttempt > 1;
         expect(runner, JSON.stringify(context)).toBe(
           hosted ? "ubuntu-24.04" : "blacksmith-2vcpu-ubuntu-2404",
         );
-        expect(parallel, JSON.stringify(context)).toBe(hosted ? 2 : 4);
       }
     }
   });
@@ -5122,6 +5093,10 @@ ${buildScript}`,
       "needs.preflight.outputs.run_mlx_native_proof",
     );
     expect(packages.steps).toEqual(native.steps);
+    for (const job of [native, packages]) {
+      expect(JSON.stringify(job.steps)).not.toContain("needs.build-artifacts");
+    }
+    expect(JSON.stringify(packages.env)).not.toContain("needs.build-artifacts");
     expect(packages["timeout-minutes"]).toBe(30);
     for (const result of ["success", "skipped", "failure", "cancelled"] as const) {
       const context = {
@@ -5272,6 +5247,53 @@ ${buildScript}`,
         for (const directory of excluded) {
           expect(existsSync(path.join(root, directory)), directory).toBe(false);
         }
+      }
+    }
+  });
+
+  it("reuses recovery output only after exact native restoration and retains historical builds", () => {
+    const workflow = readCiWorkflow();
+    const producer = workflow.jobs["build-artifacts"];
+    expect(producer.outputs.bundled_recovery_runtime).toBe(
+      "${{ steps.native_runtime_package.outputs.bundled-recovery }}",
+    );
+    expect(
+      requiredWorkflowStep(producer.steps, "Package runtime for native policy tests").env
+        .BUNDLED_RECOVERY,
+    ).toBe(
+      "${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && hashFiles('scripts/test-macos-app-host.sh') != '' }}",
+    );
+    const native = workflow.jobs["macos-swift"];
+    expect(native.env.BUNDLED_RECOVERY_RUNTIME).toBe(
+      "${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}",
+    );
+    const prepare = requiredWorkflowStep(native.steps, "Build bundled recovery runtime");
+    expect(prepare.env).toMatchObject({
+      NATIVE_RUNTIME_PREPARED: "${{ steps.native-test-cli.outcome }}",
+    });
+    const root = tempDirs.make("native-recovery-reuse-");
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeExecutable(path.join(bin, "pnpm"), ["#!/bin/sh", "echo local-build:$*"]);
+    for (const [reuse, restored, status, output] of [
+      ["true", "success", 0, "Reusing the exact-source"],
+      ["true", "failure", 1, ""],
+      ["false", "skipped", 0, "local-build:build:ci-artifacts"],
+      ["", "skipped", 0, "local-build:build:ci-artifacts"],
+    ] as const) {
+      const result = runWorkflowShellScript(prepare.run, {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+          BUNDLED_RECOVERY_RUNTIME: reuse,
+          NATIVE_RUNTIME_PREPARED: restored,
+        },
+      });
+      expect(result.status, result.stderr).toBe(status);
+      expect(result.stdout.trim()).toContain(output);
+      if (reuse === "true") {
+        expect(result.stdout).not.toContain("local-build:");
       }
     }
   });
