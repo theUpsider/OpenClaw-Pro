@@ -7,7 +7,6 @@ import {
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveSystemMainSessionTarget } from "../config/sessions/main-session.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
@@ -36,37 +35,6 @@ const MAX_NOTIFICATION_EVENT_TEXT_CHARS = 120;
 // settles as cancelled before it started lost its place to that newer one.
 const latestPostedUpdates = new Map<string, string | undefined>();
 
-/**
- * Delivery target for node notifications that carry no `sessionKey`.
- * `node-session` (default) keeps device noise out of the ambient main session by
- * routing to the node's own session; `main-session` restores the legacy behavior.
- */
-type NodeNotificationRouteTarget = "node-session" | "main-session";
-
-function resolveNodeNotificationRouteTarget(cfg: OpenClawConfig): NodeNotificationRouteTarget {
-  return normalizeLowercaseStringOrEmpty(cfg.gateway?.nodes?.notifications?.routeTarget) ===
-    "main-session"
-    ? "main-session"
-    : "node-session";
-}
-
-/**
- * Targetless node notifications used to land in the ambient main session. Route
- * them to the node's own session (`agent:<agent>:node-<nodeId>`) instead, so a
- * paired device's notifications no longer interrupt the main chat. The owning
- * agent stays the ambient owner that would have received the main-session event.
- */
-function resolveTargetlessNodeNotificationTarget(
-  cfg: OpenClawConfig,
-  nodeId: string,
-): { sessionKey: string; agentId: string } {
-  const owner = resolveSystemMainSessionTarget(cfg);
-  if (resolveNodeNotificationRouteTarget(cfg) === "main-session") {
-    return owner;
-  }
-  return { sessionKey: `agent:${owner.agentId}:node-${nodeId}`, agentId: owner.agentId };
-}
-
 export async function handleNodeNotificationEvent(
   ctx: NodeEventContext,
   nodeId: string,
@@ -92,7 +60,7 @@ export async function handleNodeNotificationEvent(
   try {
     target = requestedSessionKey
       ? { sessionKey: requestedSessionKey }
-      : resolveTargetlessNodeNotificationTarget(config.cfg, nodeId);
+      : resolveSystemMainSessionTarget(config.cfg);
   } catch (error) {
     ctx.logGateway.warn(
       `notification event not delivered node=${nodeId}: ${formatErrorMessage(error)}`,
