@@ -607,10 +607,10 @@ describe("notifications changed events", () => {
     expect(handoff).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["removed", undefined, "agent:ops:main", "ops", "com.example.mail"],
+    ["removed", undefined, "agent:ops:node-node", "ops", "com.example.mail"],
     ["posted", "node-key", "agent:main:node-key", "main", undefined],
   ] as const)(
-    "routes %s notifications with session key %s",
+    "routes %s notifications for requested key %s",
     async (change, requestedKey, sessionKey, agentId, packageName) => {
       if (requestedKey) {
         lookupSession.mockReturnValueOnce({
@@ -622,11 +622,11 @@ describe("notifications changed events", () => {
       await notify({ change, packageName, sessionKey: requestedKey });
 
       const routing = { sessionKey, contextKey: "notification:notif" };
-        replace: true,
-      expect(enqueue).toHaveBeenCalledWith(
-        `Notification ${change} (node=node key=notif${packageName ? ` package=${packageName}` : ""})`,
-        expect.objectContaining(routing),
-      );
+      replace: (true,
+        expect(enqueue).toHaveBeenCalledWith(
+          `Notification ${change} (node=node key=notif${packageName ? ` package=${packageName}` : ""})`,
+          expect.objectContaining(routing),
+        ));
       expect(handoff).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
