@@ -355,6 +355,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
               })
             : activeEntry;
         assertOperatorCurrent();
+        // A wake whose goal is no longer current, or whose queue still holds
+        // newer user input, is superseded: the input that displaced it owns the
+        // continuation, and the turn that follows the goal turn re-triggers it.
+        // Discard rather than defer; upstream displacement keeps the queue honest.
         if (
           !isGoalContinuationCurrent(goalContinuation, goalEntry) ||
           getFollowupQueueDepth(replySessionKey ?? "") > 0
@@ -672,6 +676,11 @@ export async function prepareReplyAgentTurn<TConfigured>(
           requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
         });
         assertOperatorCurrent();
+        // Placement loss, an aborted turn, a superseded goal, or newer queued
+        // input all discard the wake. When the discarded wake's turn ends without
+        // a continuation, the re-enqueue net re-triggers the goal (see
+        // finalizeReplyAgentRun); a placement loss with no intervening turn has no
+        // such turn, so this path can still strand like the base behaviour.
         if (
           !placementCurrent ||
           operation.abortSignal.aborted ||
