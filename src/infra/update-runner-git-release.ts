@@ -29,6 +29,7 @@ import {
 } from "./package-release-slot.js";
 import { isPathStrictlyInside } from "./path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "./update-channels.js";
+import { resolveDevUpdateBranchRefusal } from "./update-dev-branch.js";
 import {
   readBuiltGatewayBuildId,
   readBuiltRuntimeCommit,
@@ -55,6 +56,30 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 /** Thrown from `beforeCandidate` when the candidate is a placed release's tree: stop before building. */
 class PlacedReleaseMatch extends Error {}
+
+/** A branch with no configured remote/merge pair is the shipped updater's unmanaged checkout. */
+async function branchTracksRemote(
+  runCommand: CommandRunner,
+  root: string,
+  branch: string | null,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (!branch || branch === "HEAD") {
+    return false;
+  }
+  const read = async (key: string) => {
+    const result = await runCommand(["git", "-C", root, "config", "--get", key], {
+      cwd: root,
+      timeoutMs,
+    });
+    return result.code === 0 ? result.stdout.trim() : "";
+  };
+  const [remote, merge] = await Promise.all([
+    read(`branch.${branch}.remote`),
+    read(`branch.${branch}.merge`),
+  ]);
+  return remote.length > 0 && merge.length > 0;
+}
 
 /**
  * Update a Git checkout install by building the target as a new release (a
@@ -175,6 +200,32 @@ export async function updateGitRelease(params: {
   }
   if (head.code !== 0 || !beforeSha || !runningSha) {
     return result("error", "git-root-unresolved");
+  }
+  // Refuse before fetching or building anything: a dev update must not silently retarget the
+  // install away from the branch it is on (a fork whose line is not the default would
+  // otherwise be replaced by the upstream mirror or a release tag).
+  const currentBranch = await readBranchName(runCommand, gitRoot, timeoutMs);
+  const updateBranchRefusal = resolveDevUpdateBranchRefusal({
+    channel,
+    hasDevTarget: opts.devTarget !== undefined,
+    currentBranch,
+    currentBranchTracksRemote: await branchTracksRemote(
+      runCommand,
+      gitRoot,
+      currentBranch,
+      timeoutMs,
+    ),
+  });
+  if (updateBranchRefusal) {
+    steps.push({
+      name: "update-branch-guard",
+      command: "git rev-parse --abbrev-ref HEAD",
+      cwd: gitRoot,
+      durationMs: 0,
+      exitCode: 1,
+      stderrTail: updateBranchRefusal.message,
+    });
+    return result("error", updateBranchRefusal.reason);
   }
   const fetched = await fetchGitUpdateTarget({
     root: gitRoot,
