@@ -31,7 +31,7 @@ export class InvalidDevUpdateBranchError extends Error {
 // branch name is also what `git checkout -B` accepts, so an option-shaped or whitespace
 // value must never reach a Git command.
 export function isGitBranchName(value: string): boolean {
-  if (value.length === 0 || value.length > 255 || value === "@") {
+  if (value.length === 0 || value.length > 255 || value === "@" || value === "HEAD") {
     return false;
   }
   if (/\s/u.test(value) || containsAsciiControlCharacter(value)) {
@@ -84,17 +84,19 @@ export type DevUpdateBranchRefusal = {
  * upstream mirror or a release tag and drops the fork's commits. Naming the branch with
  * {@link DEV_BRANCH_ENV} opts in; otherwise a mismatch is refused with guidance.
  *
- * The refusal never fires for non-dev channels, for an explicit dev target, on a detached
- * release install, when the checkout is already on the resolved branch, or when the current
- * branch tracks no remote (the shipped updater already treats a named, untracked checkout as
- * intentionally unmanaged and reports `no-upstream`).
+ * The refusal only fires when the checkout's branch tracks a *different* branch than the
+ * one the dev update would use. A detached release install, an explicit dev target, and a
+ * checkout that is already on the resolved branch are unaffected, as is a branch that
+ * tracks the same upstream the dev update would use (for example an upstream `topic`
+ * branch tracking `origin/main`), and a named but untracked checkout (the shipped
+ * `no-upstream` case).
  */
 export function resolveDevUpdateBranchRefusal(params: {
   channel: UpdateChannel | null | undefined;
   hasDevTarget: boolean;
   currentBranch: string | null;
-  /** Whether `branch.<current>.remote` and `branch.<current>.merge` are both configured. */
-  currentBranchTracksRemote: boolean;
+  /** Short branch name of `branch.<current>.merge`, or null when the branch tracks no remote. */
+  currentBranchUpstreamBranch: string | null;
   env?: NodeJS.ProcessEnv;
 }): DevUpdateBranchRefusal | null {
   if (params.channel !== "dev" || params.hasDevTarget) {
@@ -116,16 +118,44 @@ export function resolveDevUpdateBranchRefusal(params: {
   if (!current || current === "HEAD" || current === resolution.branch) {
     return null;
   }
-  if (!params.currentBranchTracksRemote) {
+  const upstream = params.currentBranchUpstreamBranch?.trim();
+  if (!upstream || upstream === resolution.branch) {
     return null;
   }
   return {
     reason: "update-branch-not-configured",
     message:
-      `This checkout is on branch "${current}", but a dev update would switch to and rebuild ` +
-      `"${resolution.branch}" (its upstream, usually the upstream mirror). Refusing to retarget ` +
-      `silently. Set ${DEV_BRANCH_ENV}="${current}" (or your fork's line) in the Gateway's ` +
-      `environment to update this branch, or run the update from a checkout on ` +
-      `"${resolution.branch}".`,
+      `This checkout is on branch "${current}" (tracking "${upstream}"), but a dev update ` +
+      `would switch to and rebuild "${resolution.branch}". Refusing to retarget silently. ` +
+      `Set ${DEV_BRANCH_ENV}="${current}" (or your fork's line) in the Gateway's environment ` +
+      `to update this branch, or run the update from a checkout on "${resolution.branch}".`,
   };
+}
+
+/** Read the branch and its tracked upstream through Git, then decide whether to refuse. */
+export async function resolveDevUpdateBranchGuard(params: {
+  channel: UpdateChannel | null | undefined;
+  hasDevTarget: boolean;
+  currentBranch: string | null;
+  readGitConfig: (key: string) => Promise<string | null>;
+  env?: NodeJS.ProcessEnv;
+}): Promise<DevUpdateBranchRefusal | null> {
+  const branch = params.currentBranch?.trim();
+  let upstreamBranch: string | null = null;
+  if (branch && branch !== "HEAD") {
+    const [remote, merge] = await Promise.all([
+      params.readGitConfig(`branch.${branch}.remote`),
+      params.readGitConfig(`branch.${branch}.merge`),
+    ]);
+    if (remote && merge) {
+      upstreamBranch = merge.startsWith("refs/heads/") ? merge.slice("refs/heads/".length) : merge;
+    }
+  }
+  return resolveDevUpdateBranchRefusal({
+    channel: params.channel,
+    hasDevTarget: params.hasDevTarget,
+    currentBranch: params.currentBranch,
+    currentBranchUpstreamBranch: upstreamBranch,
+    ...(params.env ? { env: params.env } : {}),
+  });
 }
