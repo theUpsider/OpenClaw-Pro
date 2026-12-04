@@ -221,7 +221,7 @@ export async function resolveTarget(params: {
   // (this is the release route used by `openclaw update` and by `gateway update.run`).
   const updateBranchRefusal = await resolveDevUpdateBranchGuard({
     channel: params.channel,
-    hasDevTarget: params.sha !== undefined,
+    hasDevTarget: params.sha !== undefined || params.tag !== undefined,
     currentBranch: await git(["rev-parse", "--abbrev-ref", "HEAD"]),
     readGitConfig: async (key) => {
       const result = await runCommandWithTimeout(["git", "-C", checkout, "config", "--get", key], {
@@ -240,7 +240,7 @@ export async function resolveTarget(params: {
       exitCode: 1,
       stderrTail: updateBranchRefusal.message,
     });
-    throw new Error(updateBranchRefusal.message);
+    throw new Error(`${updateBranchRefusal.reason}: ${updateBranchRefusal.message}`);
   }
   const explicit = params.sha ?? params.tag;
   const fetched = await fetchGitUpdateTarget({
