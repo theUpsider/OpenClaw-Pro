@@ -1540,6 +1540,27 @@ the sentinel.
 - `extended-stable`: unsupported for Git checkouts; no checkout mutation
   occurs.
 
+#### Fork checkouts: naming the dev branch
+
+The dev update tracks and rebuilds the branch named by `OPENCLAW_UPDATE_DEV_BRANCH`
+(default `main`). A fork whose protected line is not `main` — for example `pro/main` —
+must name its branch. Otherwise the updater fetches the default branch's upstream (the
+upstream mirror) and would silently replace the fork's line.
+
+When the checkout is on a branch other than the resolved dev branch and no override was
+set, the update **refuses before fetching** with reason `update-branch-not-configured` and
+names the branch to set. A malformed value is refused with reason `update-branch-invalid`.
+Non-dev channels, an explicit tracked target, and detached release installs are unaffected.
+Set the variable in the Gateway's environment (the value is read once when the update
+modules load, so it must be present when the Gateway process starts) and in the
+environment of any `openclaw update` you run directly.
+
+What this command does **not** do — these limits stay with the operator: it does not
+acquire the host's heavy-run lock, does not wait for or respect a maintenance window, and
+does not cap the build's memory. On a host that gates heavy builds (for example through a
+`heavy-run.sh` wrapper, a night window, or a cgroup memory budget), run the update through
+that host mechanism; this command runs the build in whatever scope the caller provides.
+
 ### Update steps
 
 <Steps>
