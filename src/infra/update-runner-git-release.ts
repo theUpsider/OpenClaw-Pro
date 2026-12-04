@@ -204,17 +204,12 @@ export async function updateGitRelease(params: {
   // Refuse before fetching or building anything: a dev update must not silently retarget the
   // install away from the branch it is on (a fork whose line is not the default would
   // otherwise be replaced by the upstream mirror or a release tag).
-  const currentBranch = await readBranchName(runCommand, gitRoot, timeoutMs);
+  const branch = await readBranchName(runCommand, gitRoot, timeoutMs);
   const updateBranchRefusal = resolveDevUpdateBranchRefusal({
     channel,
     hasDevTarget: opts.devTarget !== undefined,
-    currentBranch,
-    currentBranchTracksRemote: await branchTracksRemote(
-      runCommand,
-      gitRoot,
-      currentBranch,
-      timeoutMs,
-    ),
+    currentBranch: branch,
+    currentBranchTracksRemote: await branchTracksRemote(runCommand, gitRoot, branch, timeoutMs),
   });
   if (updateBranchRefusal) {
     steps.push({
@@ -470,7 +465,6 @@ export async function updateGitRelease(params: {
     previousRelease = current.releaseRoot;
   }
 
-  const branch = await readBranchName(runCommand, gitRoot, timeoutMs);
   const target = await buildRelease((release, common, retainCleanup) =>
     selectGitInspectionTarget({
       ...common,
