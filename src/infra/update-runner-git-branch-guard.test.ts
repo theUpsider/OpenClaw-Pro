@@ -8,12 +8,18 @@ import {
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 
+// A fork's line: a branch that tracks its own remote branch, not the default "main".
+async function checkoutForkLine(root: string) {
+  await git(root, "checkout", "-b", "pro/main", "origin/main");
+  await git(root, "config", "branch.pro/main.remote", "origin");
+  await git(root, "config", "branch.pro/main.merge", "refs/heads/pro/main");
+}
+
 it("refuses a dev update from a tracked fork branch before fetching or building", async () => {
   vi.stubEnv("OPENCLAW_UPDATE_DEV_BRANCH", "");
   const directory = await fs.realpath(directories.make("openclaw-git-branch-guard-"));
   const fixture = await createGitUpdateFixture(directory);
-  // A fork's line: a branch that tracks its own remote branch, not the default "main".
-  await git(fixture.root, "checkout", "-b", "pro/main", "origin/main");
+  await checkoutForkLine(fixture.root);
 
   const result = await fixture.update();
 
@@ -23,16 +29,18 @@ it("refuses a dev update from a tracked fork branch before fetching or building"
   expect(guard?.stderrTail).toContain("OPENCLAW_UPDATE_DEV_BRANCH");
   // The refusal replaced the fetch and build: neither ran.
   expect(fixture.events).toEqual([]);
+  expect(result.steps.some((step) => step.name.startsWith("git-fetch"))).toBe(false);
 });
 
-it("does not refuse once the operator names the branch", async () => {
+it("passes the guard once the operator names the branch", async () => {
   vi.stubEnv("OPENCLAW_UPDATE_DEV_BRANCH", "pro/main");
   const directory = await fs.realpath(directories.make("openclaw-git-branch-named-"));
   const fixture = await createGitUpdateFixture(directory);
-  await git(fixture.root, "checkout", "-b", "pro/main", "origin/main");
+  await checkoutForkLine(fixture.root);
 
   const result = await fixture.update();
 
   expect(result.steps.some((step) => step.name === "update-branch-guard")).toBe(false);
-  expect(result.reason).not.toBe("update-branch-not-configured");
+  // It reached the fetch for the named branch instead of being refused before it.
+  expect(result.steps.some((step) => step.name.startsWith("git-fetch"))).toBe(true);
 });

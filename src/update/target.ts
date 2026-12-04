@@ -6,6 +6,7 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { resolveDevUpdateBranchGuard } from "../infra/update-dev-branch.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -216,6 +217,31 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
+  // Refuse a dev update that would silently retarget the install away from its own line
+  // (this is the release route used by `openclaw update` and by `gateway update.run`).
+  const updateBranchRefusal = await resolveDevUpdateBranchGuard({
+    channel: params.channel,
+    hasDevTarget: params.sha !== undefined,
+    currentBranch: await git(["rev-parse", "--abbrev-ref", "HEAD"]),
+    readGitConfig: async (key) => {
+      const result = await runCommandWithTimeout(["git", "-C", checkout, "config", "--get", key], {
+        timeoutMs,
+        killProcessTree: true,
+      });
+      return result.code === 0 ? result.stdout.trim() || null : null;
+    },
+  });
+  if (updateBranchRefusal) {
+    steps.push({
+      name: "update-branch-guard",
+      command: "git rev-parse --abbrev-ref HEAD",
+      cwd: checkout,
+      durationMs: 0,
+      exitCode: 1,
+      stderrTail: updateBranchRefusal.message,
+    });
+    throw new Error(updateBranchRefusal.message);
+  }
   const explicit = params.sha ?? params.tag;
   const fetched = await fetchGitUpdateTarget({
     root: checkout,

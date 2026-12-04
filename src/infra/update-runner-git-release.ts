@@ -29,7 +29,7 @@ import {
 } from "./package-release-slot.js";
 import { isPathStrictlyInside } from "./path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "./update-channels.js";
-import { resolveDevUpdateBranchRefusal } from "./update-dev-branch.js";
+import { resolveDevUpdateBranchGuard } from "./update-dev-branch.js";
 import {
   readBuiltGatewayBuildId,
   readBuiltRuntimeCommit,
@@ -56,30 +56,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 /** Thrown from `beforeCandidate` when the candidate is a placed release's tree: stop before building. */
 class PlacedReleaseMatch extends Error {}
-
-/** A branch with no configured remote/merge pair is the shipped updater's unmanaged checkout. */
-async function branchTracksRemote(
-  runCommand: CommandRunner,
-  root: string,
-  branch: string | null,
-  timeoutMs: number,
-): Promise<boolean> {
-  if (!branch || branch === "HEAD") {
-    return false;
-  }
-  const read = async (key: string) => {
-    const result = await runCommand(["git", "-C", root, "config", "--get", key], {
-      cwd: root,
-      timeoutMs,
-    });
-    return result.code === 0 ? result.stdout.trim() : "";
-  };
-  const [remote, merge] = await Promise.all([
-    read(`branch.${branch}.remote`),
-    read(`branch.${branch}.merge`),
-  ]);
-  return remote.length > 0 && merge.length > 0;
-}
 
 /**
  * Update a Git checkout install by building the target as a new release (a
@@ -205,11 +181,17 @@ export async function updateGitRelease(params: {
   // install away from the branch it is on (a fork whose line is not the default would
   // otherwise be replaced by the upstream mirror or a release tag).
   const branch = await readBranchName(runCommand, gitRoot, timeoutMs);
-  const updateBranchRefusal = resolveDevUpdateBranchRefusal({
+  const updateBranchRefusal = await resolveDevUpdateBranchGuard({
     channel,
     hasDevTarget: opts.devTarget !== undefined,
     currentBranch: branch,
-    currentBranchTracksRemote: await branchTracksRemote(runCommand, gitRoot, branch, timeoutMs),
+    readGitConfig: async (key) => {
+      const result = await runCommand(["git", "-C", gitRoot, "config", "--get", key], {
+        cwd: gitRoot,
+        timeoutMs,
+      });
+      return result.code === 0 ? result.stdout.trim() || null : null;
+    },
   });
   if (updateBranchRefusal) {
     steps.push({

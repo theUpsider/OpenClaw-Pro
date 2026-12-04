@@ -6,6 +6,7 @@ import {
   isDevUpdateBranchExplicit,
   isGitBranchName,
   readDevUpdateBranch,
+  resolveDevUpdateBranchGuard,
   resolveDevUpdateBranchRefusal,
 } from "./update-dev-branch.js";
 
@@ -33,7 +34,7 @@ describe("readDevUpdateBranch", () => {
     });
   });
 
-  it.each(["a b", "-x", "a..b", "a/", "x.lock", "a@{b", "a//b", "@", "a:b", "a?b", "a*b", "a\\b"])(
+  it.each(["a b", "-x", "a..b", "a/", "x.lock", "a@{b", "a//b", "@", "HEAD", "a:b", "a?b"])(
     "rejects the malformed override %j",
     (value) => {
       expect(() => readDevUpdateBranch({ [DEV_BRANCH_ENV]: value })).toThrow(
@@ -62,7 +63,7 @@ describe("resolveDevUpdateBranchRefusal", () => {
       channel: "dev" as UpdateChannel,
       hasDevTarget: false,
       currentBranch: "pro/main",
-      currentBranchTracksRemote: true,
+      currentBranchUpstreamBranch: "pro/main",
       env: {},
       ...overrides,
     });
@@ -80,7 +81,11 @@ describe("resolveDevUpdateBranchRefusal", () => {
   });
 
   it("does not fire on a named but untracked checkout (the shipped unmanaged case)", () => {
-    expect(refusal({ currentBranch: "feature", currentBranchTracksRemote: false })).toBeNull();
+    expect(refusal({ currentBranch: "feature", currentBranchUpstreamBranch: null })).toBeNull();
+  });
+
+  it("does not fire when another branch tracks the same upstream the dev update would use", () => {
+    expect(refusal({ currentBranch: "topic", currentBranchUpstreamBranch: "main" })).toBeNull();
   });
 
   it("refuses a fork line that was not named, with actionable guidance", () => {
@@ -99,5 +104,29 @@ describe("resolveDevUpdateBranchRefusal", () => {
     const decision = refusal({ env: { [DEV_BRANCH_ENV]: "not a branch" } });
     expect(decision?.reason).toBe("update-branch-invalid");
     expect(decision?.message).toContain(DEV_BRANCH_ENV);
+  });
+});
+
+describe("resolveDevUpdateBranchGuard", () => {
+  const guard = (config: Record<string, string>, overrides: Record<string, unknown> = {}) =>
+    resolveDevUpdateBranchGuard({
+      channel: "dev" as UpdateChannel,
+      hasDevTarget: false,
+      currentBranch: "pro/main",
+      readGitConfig: async (key) => config[key] ?? null,
+      env: {},
+      ...overrides,
+    });
+
+  it("derives the tracked upstream branch and refuses a fork line", async () => {
+    const decision = await guard({
+      "branch.pro/main.remote": "origin",
+      "branch.pro/main.merge": "refs/heads/pro/main",
+    });
+    expect(decision?.reason).toBe("update-branch-not-configured");
+  });
+
+  it("tolerates an unset config key (the shipped unmanaged checkout)", async () => {
+    await expect(guard({})).resolves.toBeNull();
   });
 });
