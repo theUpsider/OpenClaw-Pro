@@ -43,7 +43,46 @@ export const WORKBOARD_PARALLELIZABLE_LABEL = "parallelizable";
  * slot and cannot be registered as classifications.
  */
 export const WORKBOARD_SYSTEM_LABELS: readonly string[] = [WORKBOARD_PARALLELIZABLE_LABEL];
+/**
+ * Default slot ceiling for one Cards board's classification palette. Operator
+ * override: `plugins.entries.workboard.config.maxClassifications` (see
+ * `resolveWorkboardClassificationsLimit`). Mirrored as the Control UI fallback in
+ * `browser/lib/workboard/classification.ts`.
+ */
 export const MAX_WORKBOARD_CLASSIFICATIONS = 10;
+/** Lowest accepted configured ceiling; keeps every existing (10-slot) board valid. */
+export const MIN_WORKBOARD_CLASSIFICATIONS = 10;
+/** Highest accepted configured ceiling; bounds the palette UI and stored payloads. */
+export const MAX_WORKBOARD_CLASSIFICATIONS_CEILING = 30;
+
+/**
+ * Resolve an operator-supplied `maxClassifications` value. An absent value keeps the
+ * default. An integer inside [MIN, CEILING] is used as is; anything else is ignored
+ * (the caller reports the offending value once) so a bad setting can never shrink a
+ * working palette or silently drop labels.
+ */
+export function resolveWorkboardClassificationsLimit(value: unknown): {
+  limit: number;
+  invalid?: unknown;
+} {
+  if (value === undefined || value === null) {
+    return { limit: MAX_WORKBOARD_CLASSIFICATIONS };
+  }
+  const numeric =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (
+    !Number.isInteger(numeric) ||
+    numeric < MIN_WORKBOARD_CLASSIFICATIONS ||
+    numeric > MAX_WORKBOARD_CLASSIFICATIONS_CEILING
+  ) {
+    return { limit: MAX_WORKBOARD_CLASSIFICATIONS, invalid: value };
+  }
+  return { limit: numeric };
+}
 export const READY_STRANDED_MS = 60 * 60 * 1000;
 export const RUNNING_HEARTBEAT_STALE_MS = 20 * 60 * 1000;
 export const BLOCKED_TOO_LONG_MS = 24 * 60 * 60 * 1000;

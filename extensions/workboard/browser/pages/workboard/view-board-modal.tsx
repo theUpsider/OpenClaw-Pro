@@ -54,6 +54,8 @@ export type BoardDraft = {
   create?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
   palette: BoardPaletteDraft;
+  /** The board's effective slot limit from the server; undefined keeps the UI fallback. */
+  slots?: number;
   /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
   /** Opens the board's filters, which otherwise start collapsed under Advanced. */
@@ -100,6 +102,9 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
         }
       : {}),
     palette: createBoardPaletteDraft(board.classifications ?? []),
+    ...(typeof board.classificationsLimit === "number"
+      ? { slots: board.classificationsLimit }
+      : {}),
   };
   originals.set(draft, {
     ...fields,
@@ -465,6 +470,7 @@ export function BoardModal(props: {
                 saving={saving()}
                 requestUpdate={props.onChange}
                 revision={props.revision}
+                slots={draft().slots}
               />
             ) : undefined}
             {draft().sessions && (

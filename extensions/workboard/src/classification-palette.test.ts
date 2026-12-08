@@ -5,6 +5,7 @@ import {
   normalizeWorkboardClassifications,
   seedWorkboardClassifications,
 } from "./classification-palette.js";
+import { resolveWorkboardClassificationsLimit } from "./store-constants.js";
 
 const NAMES = [
   "bug",
@@ -27,7 +28,11 @@ function fullPalette(): WorkboardClassification[] {
 function apply(
   palette: readonly WorkboardClassification[],
   labels: string[],
-  options: { previousLabels?: string[]; replaces?: unknown } = {},
+  options: {
+    previousLabels?: string[];
+    replaces?: unknown;
+    maxClassifications?: number;
+  } = {},
 ) {
   return applyWorkboardCardClassifications({
     boardId: "default",
@@ -35,6 +40,7 @@ function apply(
     previousLabels: options.previousLabels ?? [],
     labels,
     replaces: options.replaces,
+    maxClassifications: options.maxClassifications,
   });
 }
 
@@ -170,5 +176,64 @@ describe("applyWorkboardCardClassifications", () => {
     });
     expect(result.labels).toEqual(["legacy", "Parallelizable", "bug"]);
     expect(result.changed).toBe(false);
+  });
+});
+
+describe("configurable slot limit (maxClassifications)", () => {
+  it("resolves the configured limit and falls back to the default on absent or invalid values", () => {
+    expect(resolveWorkboardClassificationsLimit(undefined)).toEqual({ limit: 10 });
+    expect(resolveWorkboardClassificationsLimit(null)).toEqual({ limit: 10 });
+    expect(resolveWorkboardClassificationsLimit(10)).toEqual({ limit: 10 });
+    expect(resolveWorkboardClassificationsLimit(15)).toEqual({ limit: 15 });
+    expect(resolveWorkboardClassificationsLimit("15")).toEqual({ limit: 15 });
+    expect(resolveWorkboardClassificationsLimit(30)).toEqual({ limit: 30 });
+    expect(resolveWorkboardClassificationsLimit(9)).toEqual({ limit: 10, invalid: 9 });
+    expect(resolveWorkboardClassificationsLimit(31)).toEqual({ limit: 10, invalid: 31 });
+    expect(resolveWorkboardClassificationsLimit(12.5)).toEqual({ limit: 10, invalid: 12.5 });
+    expect(resolveWorkboardClassificationsLimit("fifteen")).toEqual({
+      limit: 10,
+      invalid: "fifteen",
+    });
+  });
+
+  it("normalize accepts the 15th entry at limit 15 and refuses the 16th with that number", () => {
+    const fifteen = Array.from({ length: 15 }, (_, index) => ({
+      name: `n-${index}`,
+      color: "red",
+    }));
+    expect(normalizeWorkboardClassifications(fifteen, 15)).toHaveLength(15);
+    expect(() =>
+      normalizeWorkboardClassifications([...fifteen, { name: "n-15", color: "red" }], 15),
+    ).toThrow("at most 15 classifications; got 16");
+    // The default (10) keeps the historical ceiling when no limit is passed.
+    expect(() => normalizeWorkboardClassifications(fifteen)).toThrow(
+      "at most 10 classifications; got 15",
+    );
+  });
+
+  it("seeds up to the configured limit", () => {
+    const labels = Array.from({ length: 17 }, (_, index) => `label-${index}`);
+    const seeded = seedWorkboardClassifications([{ id: "a", createdAt: 1, labels }], 15);
+    expect(seeded.map((entry) => entry.name)).toEqual(labels.slice(0, 15));
+  });
+
+  it("fills an 11th-to-15th slot at limit 15 and refuses the 16th, naming the limit", () => {
+    const palette = fullPalette(); // 10 slots
+    const added = apply(palette, ["alpha", "beta", "gamma", "delta", "epsilon"], {
+      maxClassifications: 15,
+    });
+    expect(added.labels).toEqual(["alpha", "beta", "gamma", "delta", "epsilon"]);
+    expect(added.change.added).toEqual(["alpha", "beta", "gamma", "delta", "epsilon"]);
+    expect(added.change.classifications).toHaveLength(15);
+    expect(added.change.classifications[10]).toEqual({ name: "alpha", color: "green" });
+
+    expect(() => apply(added.change.classifications, ["zeta"], { maxClassifications: 15 })).toThrow(
+      "already has 15 classifications",
+    );
+  });
+
+  it("still lets a 10-limit write reuse the palette and refuses an 11th name", () => {
+    expect(apply(fullPalette(), ["bug"]).changed).toBe(false);
+    expect(() => apply(fullPalette(), ["security"])).toThrow("already has 10 classifications");
   });
 });

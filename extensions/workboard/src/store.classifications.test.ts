@@ -12,7 +12,11 @@ import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.te
 import { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteStores } from "./test/database-config.js";
 import { sqliteOnly } from "./test/sqlite-only.js";
-import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import {
+  createWorkboardSqliteTestHarness,
+  createWorkboardSqliteTestStore,
+  sqliteTestAuxStores,
+} from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 import { SCHEMA_VERSION } from "./workboard-schema.js";
 
@@ -327,5 +331,57 @@ describe("Workboard classification seed migration", () => {
     await expect(
       store.setClassifications("sessions", [{ name: "defect", color: "red" }]),
     ).rejects.toThrow(/Sessions board/);
+  });
+});
+
+describe("Workboard classification limit config", () => {
+  it("exposes the configured limit and accepts the 11th-15th label, refusing the 16th", async () => {
+    const store = createWorkboardSqliteTestStore({ classificationLimit: () => 15 });
+    const create = tool(store, "workboard_create");
+    let result: Record<string, unknown> = {};
+    for (const name of NAMES) {
+      result = payload(await create.execute(name, { title: `Card ${name}`, labels: [name] }));
+    }
+    expect(result.classifications).toHaveLength(10);
+    for (const name of ["alpha", "beta", "gamma", "delta", "epsilon"]) {
+      result = payload(await create.execute(name, { title: `Card ${name}`, labels: [name] }));
+    }
+    expect(result.classifications).toHaveLength(15);
+    expect(result.classificationsAdded).toEqual(["epsilon"]);
+    await expect(create.execute("sixteenth", { title: "16", labels: ["zeta"] })).rejects.toThrow(
+      /already has 15 classifications/,
+    );
+    expect(await store.readClassifications("default")).toHaveLength(15);
+    const summary = (await store.listBoards()).boards.find((board) => board.id === "default");
+    expect(summary?.classificationsLimit).toBe(15);
+  });
+
+  it("keeps a palette larger than a later limit; a lower limit only refuses new labels", async () => {
+    const { stores } = createWorkboardSqliteTestHarness({ classificationLimit: () => 15 });
+    const wide = new WorkboardStore(stores.cards, {
+      ...sqliteTestAuxStores(stores),
+      classificationLimit: () => 15,
+    });
+    const create = tool(wide, "workboard_create");
+    for (const name of NAMES) {
+      await create.execute(name, { title: `Card ${name}`, labels: [name] });
+    }
+    for (const name of ["alpha", "beta", "gamma", "delta", "epsilon"]) {
+      await create.execute(name, { title: `Card ${name}`, labels: [name] });
+    }
+    expect(await wide.readClassifications("default")).toHaveLength(15);
+
+    const narrow = new WorkboardStore(stores.cards, {
+      ...sqliteTestAuxStores(stores),
+      classificationLimit: () => 10,
+    });
+    const narrowCreate = tool(narrow, "workboard_create");
+    // Reading keeps every stored entry: a smaller setting never drops data.
+    expect(await narrow.readClassifications("default")).toHaveLength(15);
+    await expect(
+      narrowCreate.execute("blocked", { title: "Blocked", labels: ["zeta"] }),
+    ).rejects.toThrow(/already has 10 classifications/);
+    expect(await narrow.readClassifications("default")).toHaveLength(15);
+    expect(await wide.readClassifications("default")).toHaveLength(15);
   });
 });

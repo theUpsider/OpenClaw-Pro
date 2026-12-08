@@ -408,17 +408,28 @@ and other card updates. The existing per-card metadata budget still applies.
 
 ### Classification palette
 
-Each Cards board keeps a closed palette of at most 10 classifications. An entry is
-a name plus one of the eight session colors (`red`, `blue`, `green`, `yellow`,
-`purple`, `orange`, `pink`, `cyan`), so a full palette repeats two colors; the
-name is the identity. Cards still carry several labels.
+Each Cards board keeps a closed palette of classifications, at most the operator-configured
+limit `plugins.entries.workboard.config.maxClassifications` (integer 10-30, default 10). An
+entry is a name plus one of the eight session colors (`red`, `blue`, `green`, `yellow`,
+`purple`, `orange`, `pink`, `cyan`), so slots past the eighth wrap the color list
+(the ninth slot is `red` again); the name is the identity. Cards still carry
+several labels.
+
+The limit is an upper bound, not a migration: an existing 10-entry palette stays valid
+at any configured value, and lowering the setting below a board's current palette size
+deletes neither entries nor card labels — it only refuses _new_ labels past the new
+limit. The value is read live on each write, so changing it needs no gateway restart;
+an out-of-range value is ignored (the default 10 is used and a warning is logged). The
+Control UI reads the effective limit from each board summary
+(`classificationsLimit`) instead of a fixed constant, so the slot grid follows the
+setting.
 
 When a card is created or its labels change, each newly added label is checked
 against the card's board:
 
 - A name already in the palette, ignoring case, is accepted with the palette's spelling.
 - An unknown name takes the next free slot. Its color follows the slot index.
-- With 10 entries, an unknown name is rejected. The error lists the current
+- At the configured limit, an unknown name is rejected. The error lists the current
   classifications and asks for `replaces`, the existing classification to overwrite.
   The overwritten slot keeps its position and color. Cards that still carry the
   old name keep it as a plain chip.
@@ -432,15 +443,17 @@ never takes a slot and cannot become a classification.
 A board created before palettes existed is seeded on its first card write
 (a create, or an update that changes labels). The seed takes the distinct labels
 of the board's non-archived cards, most-used first, ties broken by first
-appearance in card creation order, capped at 10. Card labels are never
-rewritten: labels beyond the first 10 stay on their cards as plain chips, and a
+appearance in card creation order, capped at the configured limit. Card labels are never
+rewritten: labels beyond the first N stay on their cards as plain chips, and a
 board without labels seeds an empty palette. The seed is stored, so later
 writes do not reorder it.
 
 `workboard_boards` and `workboard.boards.list` return each board's
-`classifications`. `workboard_create` and `workboard_update` return the board's
-palette with the card, plus `classificationsAdded` or `classificationReplaced`
-when the write changed it. Board metadata updates keep the palette.
+`classifications` plus its effective `classificationsLimit` (the configured value),
+which the Control UI uses for its slot grid. `workboard_create` and `workboard_update`
+return the board's palette with the card, plus `classificationsAdded` or
+`classificationReplaced` when the write changed it. Board metadata updates keep the
+palette.
 
 `workboard.boards.classifications` replaces a cards board's whole palette after
 validation, and is what the board editor's palette section writes. It never

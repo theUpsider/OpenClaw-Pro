@@ -573,8 +573,9 @@ export type WorkboardBoardMetadata = {
   defaultWorkspace?: WorkboardWorkspace;
   orchestration?: WorkboardOrchestrationSettings;
   /**
-   * Closed label vocabulary of a cards board, at most 10 entries. Absent until the
-   * board is seeded from its existing card labels; an empty array is a seeded board.
+   * Closed label vocabulary of a cards board, at most the configured limit
+   * (`plugins.entries.workboard.config.maxClassifications`, default 10). Absent until
+   * the board is seeded from its existing card labels; an empty array is a seeded board.
    */
   classifications?: WorkboardClassification[];
   createdAt: number;
@@ -588,6 +589,8 @@ export type WorkboardBoardSummary = Omit<WorkboardBoardMetadata, "createdAt" | "
   archived: number;
   byStatus: Partial<Record<WorkboardStatus, number>>;
   updatedAt?: number;
+  /** Effective classification slot limit for this board (config `maxClassifications`). */
+  classificationsLimit?: number;
 };
 
 /**
