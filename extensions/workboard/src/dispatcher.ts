@@ -39,6 +39,7 @@ import {
   assertCanonicalWorkboardRootAccess,
   assertWorkboardWorkspaceSourceAccess,
   canonicalizeWorkboardWorkspaceAccess,
+  intersectWorkboardWorkspaceAccess,
   WORKBOARD_REQUIRED_WORKER_TOOLS,
   WorkboardWorkspaceOutsideRootsError,
   type WorkboardTargetWorkspaceRuntime,
@@ -46,6 +47,44 @@ import {
 } from "./workspace-access.js";
 
 const DEFAULT_DISPATCH_MAX_STARTS = 3;
+
+/**
+ * True when a restricted caller narrows the card's own workspace authority, so a
+ * workspace or target-runtime refusal in this pass may be the caller's limit rather
+ * than the card's. A card without persisted authority inherits the caller's scope,
+ * which a broader caller would not impose either.
+ */
+async function workboardCallerNarrowsCardAccess(
+  card: WorkboardCard,
+  callerAccess: WorkboardWorkspaceAccess | undefined,
+): Promise<boolean> {
+  if (!callerAccess || callerAccess.unrestricted) {
+    return false;
+  }
+  const persisted = card.metadata?.automation?.workspaceAccess;
+  if (!persisted || persisted.unrestricted) {
+    return true;
+  }
+  try {
+    const cardAccess = await canonicalizeWorkboardWorkspaceAccess(persisted);
+    const effective = intersectWorkboardWorkspaceAccess(
+      cardAccess,
+      await canonicalizeWorkboardWorkspaceAccess(callerAccess),
+    );
+    if (cardAccess.unrestricted || effective.unrestricted) {
+      return true;
+    }
+    const effectiveRoots = new Set(effective.roots);
+    return (
+      effective.writable !== cardAccess.writable ||
+      effectiveRoots.size !== cardAccess.roots.length ||
+      !cardAccess.roots.every((root) => effectiveRoots.has(root))
+    );
+  } catch {
+    // No overlap with the card's authority, or an unreadable root: the caller's scope.
+    return true;
+  }
+}
 /** Consecutive pre-claim start failures after which a scheduled pass blocks the card. */
 export const DEFAULT_DISPATCH_MAX_START_FAILURES = 3;
 
@@ -371,6 +410,7 @@ async function runWorkboardDispatch(
     let workspaceAccess: WorkboardWorkspaceAccess;
     let targetWorkspace: string | undefined;
     let persistWorkspaceAccess: boolean;
+    let workspaceChecked = false;
     const assertRestrictedTarget = async (root: string): Promise<void> => {
       const agentId = card.agentId;
       const modelProvider = params.options?.provider;
@@ -449,6 +489,7 @@ async function runWorkboardDispatch(
           await assertRestrictedTarget(canonicalSourcePath);
         }
       }
+      workspaceChecked = true;
       const { getSessionEntryAsync, resolveStorePath } =
         await import("openclaw/plugin-sdk/session-store-runtime");
       const config = await captureRuntimeConfigAsyncReader({ assertCurrent: assertOwnerCurrent })();
@@ -475,9 +516,15 @@ async function runWorkboardDispatch(
         card.metadata?.automation?.workspaceAccess?.unrestricted === true;
       const message = formatErrorMessage(error);
       // Count only scheduled passes: an explicit start reports its error to the caller,
-      // and a caller-scope refusal may succeed for a broader caller.
+      // and a workspace or target refusal under a restricted caller that narrows the
+      // card's own authority (not sandboxed, workspace unavailable, read-only, outside
+      // roots) may succeed for a broader caller, so it must not block the card.
+      const callerScoped =
+        canRequestHostAccess ||
+        (!workspaceChecked &&
+          (await workboardCallerNarrowsCardAccess(card, params.options?.workspaceAccess)));
       const recorded =
-        directCardId || canRequestHostAccess
+        directCardId || callerScoped
           ? undefined
           : await params.store
               .recordDispatchStartFailure(card.id, {

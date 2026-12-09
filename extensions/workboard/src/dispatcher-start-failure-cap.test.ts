@@ -8,6 +8,7 @@ import {
 } from "./dispatcher.js";
 import type { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import type { WorkboardWorkspaceAccess } from "./workspace-access.js";
 
 const sessionStore = vi.hoisted(() => ({ archived: false }));
 
@@ -30,7 +31,11 @@ async function read(store: WorkboardStore, id: string) {
 function dispatch(
   store: WorkboardStore,
   run: Parameters<typeof dispatchAndStartWorkboardCards>[0]["subagent"]["run"],
-  options: { maxStartFailures?: number; cardId?: string } = {},
+  options: {
+    maxStartFailures?: number;
+    cardId?: string;
+    workspaceAccess?: WorkboardWorkspaceAccess;
+  } = {},
 ) {
   return dispatchAndStartWorkboardCards({
     store,
@@ -155,6 +160,142 @@ describe("Workboard dispatch start-failure cap", () => {
     const current = await read(store, card.id);
     expect(current.status).toBe("ready");
     expect(current.metadata?.automation?.dispatchStartFailures).toBeUndefined();
+  });
+
+  describe("restricted caller", () => {
+    const writableCaller: WorkboardWorkspaceAccess = {
+      unrestricted: false,
+      roots: ["/workspace"],
+      writable: true,
+    };
+    const readOnlyCaller: WorkboardWorkspaceAccess = { ...writableCaller, writable: false };
+
+    async function cardWithAccess(store: WorkboardStore, access?: WorkboardWorkspaceAccess) {
+      const card = await store.create({
+        title: "Restricted dispatch card",
+        status: "ready",
+        agentId: "main",
+        ...(access ? { workspaceAccess: access } : {}),
+      });
+      expect(card.metadata?.automation?.workspaceAccess).toEqual(access);
+      return card;
+    }
+
+    async function expectNotCounted(
+      store: WorkboardStore,
+      cardId: string,
+      caller: WorkboardWorkspaceAccess,
+      expectedError: string,
+    ) {
+      const run = vi.fn();
+      for (let pass = 0; pass < 4; pass += 1) {
+        const result = await dispatch(store, run, {
+          maxStartFailures: 1,
+          workspaceAccess: caller,
+        });
+        expect(result.startFailures).toEqual([
+          expect.objectContaining({ cardId, error: expect.stringContaining(expectedError) }),
+        ]);
+        expect(result.startFailures[0]?.blocked).toBeUndefined();
+      }
+      const current = await read(store, cardId);
+      expect(current.status).toBe("ready");
+      expect(current.metadata?.automation?.dispatchStartFailures).toBeUndefined();
+      expect(run).not.toHaveBeenCalled();
+    }
+
+    beforeEach(() => {
+      sessionStore.archived = false;
+    });
+
+    it("does not count 'not sandboxed' on a card whose authority the caller narrows", async () => {
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store, { unrestricted: true });
+      await expectNotCounted(store, card.id, writableCaller, "is not sandboxed");
+    });
+
+    it("does not count 'not sandboxed' on a card without persisted authority", async () => {
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store);
+      await expectNotCounted(store, card.id, writableCaller, "is not sandboxed");
+    });
+
+    it("does not count a read-only caller on a writable card", async () => {
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store, writableCaller);
+      await expectNotCounted(store, card.id, readOnlyCaller, "read-only");
+    });
+
+    it("does not count an unavailable target workspace under a restricted caller", async () => {
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store, { unrestricted: true });
+      const run = vi.fn();
+      for (let pass = 0; pass < 4; pass += 1) {
+        const result = await dispatchAndStartWorkboardCards({
+          store,
+          subagent: { run },
+          options: {
+            maxStarts: 3,
+            maxStartFailures: 1,
+            resolveAgentWorkspace: () => "",
+            workspaceAccess: writableCaller,
+          },
+        });
+        expect(result.startFailures[0]?.error).toContain("workspace is unavailable");
+      }
+      const current = await read(store, card.id);
+      expect(current.status).toBe("ready");
+      expect(current.metadata?.automation?.dispatchStartFailures).toBeUndefined();
+    });
+
+    it("still counts a refusal the card's own restricted authority causes", async () => {
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store, writableCaller);
+      const run = vi.fn();
+      const result = await dispatch(store, run, {
+        maxStartFailures: 1,
+        workspaceAccess: writableCaller,
+      });
+      expect(result.startFailures).toEqual([
+        expect.objectContaining({
+          cardId: card.id,
+          blocked: true,
+          error: expect.stringContaining("is not sandboxed"),
+        }),
+      ]);
+      expect((await read(store, card.id)).status).toBe("blocked");
+    });
+
+    it("still counts a caller-independent failure after the workspace checks", async () => {
+      sessionStore.archived = true;
+      const store = createWorkboardSqliteTestStore();
+      const card = await cardWithAccess(store, { unrestricted: true });
+      const result = await dispatchAndStartWorkboardCards({
+        store,
+        subagent: { run: vi.fn() },
+        worktrees: {
+          resolveCheckoutRoot: vi.fn().mockResolvedValue(undefined),
+        } as unknown as Parameters<typeof dispatchAndStartWorkboardCards>[0]["worktrees"],
+        options: {
+          maxStarts: 3,
+          maxStartFailures: 1,
+          resolveAgentWorkspace: () => "/workspace",
+          resolveAgentWorkspaceRuntime: async () => ({
+            sandboxed: true,
+            workspaceAccess: writableCaller,
+          }),
+          workspaceAccess: writableCaller,
+        },
+      });
+      expect(result.startFailures).toEqual([
+        expect.objectContaining({
+          cardId: card.id,
+          blocked: true,
+          error: expect.stringContaining(ARCHIVED_MESSAGE),
+        }),
+      ]);
+      expect((await read(store, card.id)).status).toBe("blocked");
+    });
   });
 
   it("leaves a card alone when its status changed after selection", async () => {

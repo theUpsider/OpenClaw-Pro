@@ -677,8 +677,10 @@ and, after `maxDispatchStartFailures` consecutive failures (default 3), blocks
 the card with the count and the last error. A successful launch resets the
 count; so does moving the card out of `blocked`, which grants a fresh budget.
 Explicit starts of one card (**Start**, `workboard.cards.start`) report their
-error directly and do not count, nor do refusals that only a broader caller
-(`--admin`) could clear.
+error directly and do not count. Neither do workspace or target refusals from a
+restricted pass that narrows the card's own authority (target not sandboxed,
+workspace unavailable, read-only access, path outside the caller's roots): a
+broader caller (`--admin`) could clear them, so they never block the card.
 
 Idle scans leave ready-card history unchanged. Existing dispatch counters and
 timestamps remain as historical values; new launches use the card's launch,
