@@ -53,8 +53,7 @@ it before opening the dashboard. See [Apply changes and inspect](/plugins/manage
 
 ## Configuration
 
-Workboard has no plugin-specific config. Enable/disable it with the standard
-plugin entry:
+Enable/disable Workboard with the standard plugin entry:
 
 ```json5
 {
@@ -62,12 +61,19 @@ plugin entry:
     entries: {
       workboard: {
         enabled: true,
-        config: {},
+        config: {
+          // Optional. Scheduled dispatch blocks a card after this many consecutive
+          // failed starts before its claim. Default 3, minimum 1.
+          maxDispatchStartFailures: 3,
+        },
       },
     },
   },
 }
 ```
+
+`fileRoots` is described under [Opening and downloading a path artifact](#opening-and-downloading-a-path-artifact);
+`maxDispatchStartFailures` under [Dispatch](#dispatch).
 
 ```bash
 openclaw plugins disable workboard
@@ -662,6 +668,17 @@ OpenClaw subagent sessions still own execution. One dispatch pass:
 The Control UI reports the counts from that pass. Marking a card for planning
 does not mean it has been specified or decomposed. If workers cannot start, the
 result shows the first start failure alongside the total failure count.
+
+Some start failures happen before the card is claimed, for example when the
+card's worker session is archived or its restricted workspace is unavailable.
+The card stays in its status, so scheduled passes would retry it every time.
+Workboard counts these failures on the card (`automation.dispatchStartFailures`)
+and, after `maxDispatchStartFailures` consecutive failures (default 3), blocks
+the card with the count and the last error. A successful launch resets the
+count; so does moving the card out of `blocked`, which grants a fresh budget.
+Explicit starts of one card (**Start**, `workboard.cards.start`) report their
+error directly and do not count, nor do refusals that only a broader caller
+(`--admin`) could clear.
 
 Idle scans leave ready-card history unchanged. Existing dispatch counters and
 timestamps remain as historical values; new launches use the card's launch,

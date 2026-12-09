@@ -46,6 +46,8 @@ import {
 } from "./workspace-access.js";
 
 const DEFAULT_DISPATCH_MAX_STARTS = 3;
+/** Consecutive pre-claim start failures after which a scheduled pass blocks the card. */
+export const DEFAULT_DISPATCH_MAX_START_FAILURES = 3;
 
 /**
  * Refusal for a scheduled or explicitly targeted start of an external card. The
@@ -56,12 +58,28 @@ const WORKBOARD_EXTERNAL_DISPATCH_REFUSAL =
   "Card is placed by an external controller (dispatchMode: external); the local dispatcher does not claim or start it. " +
   "The external controller claims, heartbeats, and completes it through the normal Workboard claim flow.";
 
+/** Reads `plugins.entries.workboard.config.maxDispatchStartFailures`; invalid values use the default. */
+export function resolveWorkboardMaxDispatchStartFailures(pluginConfig: unknown): number {
+  const value =
+    pluginConfig && typeof pluginConfig === "object"
+      ? (pluginConfig as { maxDispatchStartFailures?: unknown }).maxDispatchStartFailures
+      : undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1
+    ? value
+    : DEFAULT_DISPATCH_MAX_START_FAILURES;
+}
+
 type WorkboardSubagentRuntime = Pick<PluginRuntime["subagent"], "run">;
 type WorkboardWorktreeRuntime = PluginRuntime["worktrees"];
 
 type WorkboardDispatchStartOptions = {
   cardId?: string;
   maxStarts?: number;
+  /**
+   * Scheduled passes block a card after this many consecutive start failures before
+   * its claim (plugin config `maxDispatchStartFailures`). Explicit starts never count.
+   */
+  maxStartFailures?: number;
   model?: string;
   provider?: string;
   ownerId?: string;
@@ -86,6 +104,8 @@ type WorkboardStartFailure = {
   cardId: string;
   title: string;
   error: string;
+  /** Set when this failure exhausted the start-failure budget and blocked the card. */
+  blocked?: true;
 };
 
 type WorkboardDispatchAndStartResult = WorkboardDispatchResult & {
@@ -301,6 +321,13 @@ async function runWorkboardDispatch(
     params.options?.maxStarts,
     DEFAULT_DISPATCH_MAX_STARTS,
   );
+  const maxStartFailures = Math.max(
+    1,
+    resolveNonNegativeIntegerOption(
+      params.options?.maxStartFailures,
+      DEFAULT_DISPATCH_MAX_START_FAILURES,
+    ),
+  );
   const started: WorkboardStartedRun[] = [];
   const startFailures: WorkboardStartFailure[] = [];
   const skipped: WorkboardDispatchSkip[] = [];
@@ -399,12 +426,7 @@ async function runWorkboardDispatch(
       if (!requestedWorkspace || requestedWorkspace.kind === "scratch") {
         if (!workspaceAccess.unrestricted) {
           if (!targetWorkspace) {
-            startFailures.push({
-              cardId: card.id,
-              title: card.title,
-              error: "target agent workspace is unavailable for restricted dispatch",
-            });
-            continue;
+            throw new Error("target agent workspace is unavailable for restricted dispatch");
           }
           implicitWorkspaceCwd = targetWorkspace;
           await assertCanonicalWorkboardRootAccess(implicitWorkspaceCwd, workspaceAccess);
@@ -452,12 +474,28 @@ async function runWorkboardDispatch(
         params.options?.workspaceAccess?.unrestricted === false &&
         card.metadata?.automation?.workspaceAccess?.unrestricted === true;
       const message = formatErrorMessage(error);
+      // Count only scheduled passes: an explicit start reports its error to the caller,
+      // and a caller-scope refusal may succeed for a broader caller.
+      const recorded =
+        directCardId || canRequestHostAccess
+          ? undefined
+          : await params.store
+              .recordDispatchStartFailure(card.id, {
+                error: message,
+                expectedStatus: card.status,
+                maxStartFailures,
+                now,
+                // A revoked owner's pass must not write the card, even to count it.
+                assertOwnerCurrent,
+              })
+              .catch(() => undefined);
       startFailures.push({
         cardId: card.id,
         title: card.title,
         error: canRequestHostAccess
           ? `${message} Rerun with --admin to request operator.admin for full-host workspace access.`
           : message,
+        ...(recorded?.blocked ? { blocked: true as const } : {}),
       });
       continue;
     }
