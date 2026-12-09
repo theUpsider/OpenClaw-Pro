@@ -435,7 +435,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                   : undefined,
               },
         )
-      : read;
+      : sandboxRoot
+        ? // Without a workspace boundary the sandboxed read has no root guard to carry the rules,
+          // and unlike the host read it has no admission hook of its own. Route it through the
+          // same bridge-aware path-scope guard as ls/write/edit so a concealed host path stays
+          // refused when the model names its container path.
+          guardWorkspaceTool(read)
+        : read;
     // Relative read semantics (including optional daily journals) run before
     // the guard forwards its checked absolute path to the filesystem reader.
     const wrapped = sandboxRoot

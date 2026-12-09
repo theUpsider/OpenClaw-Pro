@@ -20,7 +20,13 @@ const POLICY: ResolvedPathScopePolicy = {
   unresolvedModel: false,
 };
 
-/** A remote-style bridge: declares its mounts, never reports a host path. */
+/**
+ * A remote-style bridge: declares its mounts, never reports a host path.
+ *
+ * It answers `stat` and `readFile` for every path, like a real bridge in front of a mount that
+ * holds the file. Without `stat` the sandboxed read failed on the fixture itself
+ * (`bridge.stat is not a function`), which hid that no path-scope guard ran before the read.
+ */
 function remoteBridge() {
   return {
     pathMappings: [{ containerRoot: "/workspace", hostRoot: "/host/ws" }],
@@ -30,6 +36,7 @@ function remoteBridge() {
       relativePath: filePath,
     }),
     readDirectory: async () => [],
+    stat: async () => ({ type: "file" as const, size: 14, mtimeMs: 0 }),
     readFile: async () => Buffer.from("CONCEALED-BODY"),
   };
 }
@@ -78,6 +85,21 @@ describe("sandbox wiring through the real coding tools", () => {
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
+  });
+
+  it("refuses a concealed directory itself and a path that climbs back into it", async () => {
+    const read = buildTools().find((tool) => tool.name === "read")!;
+    for (const filePath of ["/workspace/private", "/workspace/public/../private/note.txt"]) {
+      await expect(read.execute("r-2", { path: filePath })).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+  });
+
+  it("still reads an uncovered path through the same sandboxed read", async () => {
+    const read = buildTools().find((tool) => tool.name === "read")!;
+    const result = await read.execute("r-3", { path: "/workspace/public/note.txt" });
+    expect(JSON.stringify(result)).toContain("CONCEALED-BODY");
   });
 
   it("refuses an absolute container path in a sandboxed write", async () => {
