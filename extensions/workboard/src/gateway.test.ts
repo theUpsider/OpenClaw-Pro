@@ -85,7 +85,11 @@ describe("workboard gateway methods", () => {
     await store.archive(data.card.id, true);
     await expect(remove.execute("guard", board)).rejects.toThrow("board still has cards");
     await store.delete(data.card.id);
-    expect((await invoke("boards.list")).data).toEqual({ boards: [] });
+    // The card write seeded the default board's classification palette, so the board
+    // record stays (empty) until it is deleted explicitly.
+    expect((await invoke("boards.list")).data).toEqual({
+      boards: [expect.objectContaining({ id: "default", total: 0, classifications: [] })],
+    });
     await store.upsertBoard(board);
     expect((await remove.execute("delete", board)).details).toEqual({ deleted: true });
     expect((await invoke("cards.list", {})).data.boards).toEqual([]);
@@ -189,10 +193,8 @@ describe("workboard gateway methods", () => {
   );
 
   it("registers CRUD methods with read/write scopes", async () => {
-    const { api, methods, invoke } = createGatewayMethodCapture();
-
-    const store = createWorkboardSqliteTestStore();
-    registerWorkboardGatewayMethods({ api, store });
+    // createGateway's invoke takes the unprefixed name and exposes ok/data/error.
+    const { methods, invoke, store } = createGateway();
 
     expect([...methods.keys()]).toEqual([
       "workboard.cards.list",

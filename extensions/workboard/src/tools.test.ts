@@ -873,8 +873,9 @@ describe("workboard tools", () => {
       createWorkboardTools({ store, context: { agentId: "alpha", runId: "new-run" } }),
     );
     const completed = await runTool(newRun, "complete", { id: card.id, summary: "NEW-62" });
+    // The current run's own completion is not acceptance: it lands in review.
     expect(completed.card).toMatchObject({
-      status: "done",
+      status: "review",
       metadata: {
         automation: { summary: "NEW-62" },
         attempts: [
