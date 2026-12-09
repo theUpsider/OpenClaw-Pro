@@ -250,6 +250,51 @@ describe("resolveHookModelSelection", () => {
     },
   );
 
+  it.each(["fail-closed", "fail-open"] as const)(
+    "does not continue on another plugin's routing alone when a guard fails (%s)",
+    async (failurePolicy) => {
+      const contributor = vi.fn(() => ({ modelOverride: "contributor-model" }));
+      const hookRunner = createHookRunner(
+        createMockPluginRegistry([
+          // Higher priority runs first, so its contribution exists before the guard fails.
+          {
+            hookName: "before_model_resolve",
+            pluginId: "router-contributor",
+            priority: 10,
+            handler: contributor,
+          },
+          {
+            hookName: "before_model_resolve",
+            pluginId: "router-guard",
+            failurePolicy,
+            handler: () => {
+              throw new Error("router guard failed");
+            },
+          },
+        ]),
+      );
+      const resolution = resolveHookModelSelection({
+        prompt: "private prompt",
+        provider: "default-provider",
+        modelId: "default-model",
+        hookRunner,
+        hookContext,
+      });
+      if (failurePolicy === "fail-open") {
+        // Fail-open keeps the other plugin's contribution.
+        await expect(resolution).resolves.toEqual({
+          provider: "default-provider",
+          modelId: "contributor-model",
+        });
+        return;
+      }
+      // Fail-closed refuses the run instead of silently falling back to the default
+      // model without the contributor's override.
+      await expect(resolution).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+      expect(contributor).toHaveBeenCalledOnce();
+    },
+  );
+
   it("omits the attachments key for text-only before_model_resolve hooks", async () => {
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) => hookName === "before_model_resolve"),

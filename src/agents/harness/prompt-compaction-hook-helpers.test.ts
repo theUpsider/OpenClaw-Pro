@@ -188,6 +188,34 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
     },
   );
 
+  it.each(["fail-closed", "fail-open"] as const)(
+    "does not build the prompt from another plugin's context alone when a guard fails (%s)",
+    async (failurePolicy) => {
+      const contributor = vi.fn(async () => ({ prependContext: "contributor context" }));
+      const guard = vi.fn(() => {
+        throw new Error("prompt guard failed");
+      });
+      installHooks(
+        // Higher priority runs first, so its contribution exists before the guard fails.
+        promptHook(contributor, { pluginId: "prompt-contributor", priority: 10 }),
+        promptHook(guard, { pluginId: "prompt-guard", failurePolicy }),
+      );
+      const build = buildPrompt({ prompt: "private request" });
+      if (failurePolicy === "fail-open") {
+        // Fail-open keeps the other plugin's contribution.
+        await expect(build).resolves.toMatchObject({
+          prompt: expect.stringContaining("contributor context"),
+        });
+        return;
+      }
+      // Fail-closed refuses the turn instead of sending a prompt that silently lacks
+      // the contributor's context.
+      await expect(build).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+      expect(contributor).toHaveBeenCalledOnce();
+      expect(guard).toHaveBeenCalledOnce();
+    },
+  );
+
   it("isolates nested prompt history across authorized rebuilds", async () => {
     const messages = [
       {
