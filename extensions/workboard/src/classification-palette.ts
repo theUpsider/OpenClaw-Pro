@@ -195,8 +195,10 @@ export function applyWorkboardCardClassifications(params: {
       replaced = { name: target.name, by: label };
       palette[palette.indexOf(target)] = { name: label, color: target.color };
     } else {
+      const count = palette.length;
+      const limitSuffix = count === maxClassifications ? "" : ` (limit ${maxClassifications})`;
       throw new Error(
-        `Board "${boardId}" already has ${maxClassifications} classifications: ${describeWorkboardClassifications(palette)}. Reuse one of them for "${label}", or pass replaces with the classification "${label}" should overwrite${replaced ? " (one replacement per write)" : ""}.`,
+        `Board "${boardId}" already has ${count} classifications${limitSuffix}: ${describeWorkboardClassifications(palette)}. Reuse one of them for "${label}", or pass replaces with the classification "${label}" should overwrite${replaced ? " (one replacement per write)" : ""}.`,
       );
     }
     labels.push(label);

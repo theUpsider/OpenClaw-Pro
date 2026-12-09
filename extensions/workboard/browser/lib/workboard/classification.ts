@@ -27,6 +27,18 @@ export function classificationSlots(board?: { classificationsLimit?: number } | 
     : WORKBOARD_CLASSIFICATION_SLOTS;
 }
 
+/** The first server-reported slot limit among the board summaries, else the fallback. */
+export function classificationSlotsFromBoards(
+  boards: readonly { classificationsLimit?: number }[],
+): number {
+  for (const board of boards) {
+    if (typeof board.classificationsLimit === "number") {
+      return board.classificationsLimit;
+    }
+  }
+  return WORKBOARD_CLASSIFICATION_SLOTS;
+}
+
 /** The palette of the card's board; empty until boards load or while the board is unseeded. */
 export function boardClassifications(
   boards: readonly Pick<WorkboardBoardSummary, "id" | "classifications">[],

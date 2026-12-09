@@ -380,8 +380,63 @@ describe("Workboard classification limit config", () => {
     expect(await narrow.readClassifications("default")).toHaveLength(15);
     await expect(
       narrowCreate.execute("blocked", { title: "Blocked", labels: ["zeta"] }),
-    ).rejects.toThrow(/already has 10 classifications/);
+    ).rejects.toThrow(/already has 15 classifications \(limit 10\)/);
     expect(await narrow.readClassifications("default")).toHaveLength(15);
     expect(await wide.readClassifications("default")).toHaveLength(15);
+  });
+});
+
+describe("Workboard classification limit below an existing palette (F1)", () => {
+  it("keeps an oversized palette editable without growth; only adding is refused", async () => {
+    const { stores } = createWorkboardSqliteTestHarness({ classificationLimit: () => 15 });
+    const wide = new WorkboardStore(stores.cards, {
+      ...sqliteTestAuxStores(stores),
+      classificationLimit: () => 15,
+    });
+    const names = Array.from({ length: 13 }, (_, index) => `label-${index}`);
+    await wide.setClassifications(
+      "default",
+      names.map((name) => ({ name, color: "red" as const })),
+    );
+    expect(await wide.readClassifications("default")).toHaveLength(13);
+
+    // The operator lowers the setting below the stored palette size.
+    const narrow = new WorkboardStore(stores.cards, {
+      ...sqliteTestAuxStores(stores),
+      classificationLimit: () => 10,
+    });
+    const create = tool(narrow, "workboard_create");
+
+    // Replaces overwrites one slot: the palette does not grow, so it must be allowed.
+    const replaced = payload(
+      await create.execute("replaces-ok", {
+        title: "Replaced",
+        labels: ["brand-new"],
+        replaces: "label-0",
+      }),
+    );
+    expect((replaced.card as WorkboardCard).labels).toEqual(["brand-new"]);
+    expect(replaced.classificationReplaced).toEqual({ name: "label-0", by: "brand-new" });
+    expect(await narrow.readClassifications("default")).toHaveLength(13);
+
+    // Renaming/recolouring/reordering the stored 13 entries must still save.
+    await narrow.setClassifications("default", [
+      { name: "renamed", color: "blue" },
+      ...names.slice(1).map((name) => ({ name, color: "green" as const })),
+    ]);
+    expect(await narrow.readClassifications("default")).toHaveLength(13);
+
+    // Removing entries must still save.
+    await narrow.setClassifications(
+      "default",
+      names.slice(1).map((name) => ({ name, color: "red" as const })),
+    );
+    expect(await narrow.readClassifications("default")).toHaveLength(12);
+
+    // Adding a further label is refused, naming the current count and the limit.
+    await expect(
+      create.execute("add-more", { title: "More", labels: ["brand-newer"] }),
+    ).rejects.toThrow(/already has 12 classifications \(limit 10\)/);
+    expect(await narrow.readClassifications("default")).toHaveLength(12);
   });
 });

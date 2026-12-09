@@ -236,4 +236,18 @@ describe("configurable slot limit (maxClassifications)", () => {
     expect(apply(fullPalette(), ["bug"]).changed).toBe(false);
     expect(() => apply(fullPalette(), ["security"])).toThrow("already has 10 classifications");
   });
+
+  it("names both the current count and the limit once a palette exceeds it", () => {
+    const thirteen = [...NAMES, "a", "b", "c"].map((name, index) => ({
+      name,
+      color: COLORS[index % COLORS.length] ?? "red",
+    }));
+    expect(() => apply(thirteen, ["fresh"], { maxClassifications: 10 })).toThrow(
+      "already has 13 classifications (limit 10)",
+    );
+    // Overwriting a slot does not grow the palette, so it stays allowed.
+    const replaced = apply(thirteen, ["fresh"], { maxClassifications: 10, replaces: "bug" });
+    expect(replaced.change.replaced).toEqual({ name: "bug", by: "fresh" });
+    expect(replaced.change.classifications).toHaveLength(13);
+  });
 });

@@ -113,7 +113,7 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
   return draft;
 }
 
-export function createNewBoardDraft(): BoardDraft {
+export function createNewBoardDraft(slots?: number): BoardDraft {
   const draft: BoardDraft = {
     id: `board-${crypto.randomUUID()}`,
     name: "",
@@ -123,6 +123,7 @@ export function createNewBoardDraft(): BoardDraft {
     create: true,
     palette: createBoardPaletteDraft([]),
     scope: {},
+    ...(slots === undefined ? {} : { slots }),
   };
   originals.set(draft, { name: "", icon: "", color: "" });
   return draft;

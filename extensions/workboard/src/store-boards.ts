@@ -273,7 +273,11 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       if (existing?.kind === "sessions") {
         throw new Error(`board "${id}" is a Sessions board and keeps no classification palette.`);
       }
-      const palette = normalizeWorkboardClassifications(classifications, this.classificationsLimit);
+      // A palette already larger than the limit stays editable: the ceiling never drops
+      // below the stored size, so renames/recolours/reorders/removals still save; growth
+      // is refused by the per-card gate, not here.
+      const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
+      const palette = normalizeWorkboardClassifications(classifications, ceiling);
       await this.writeClassificationsDirect(id, palette);
       return palette;
     });
@@ -285,12 +289,10 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     classifications: readonly WorkboardClassification[],
   ): Promise<void> {
     const existing = (await this.boardStore.lookup(boardId))?.board;
+    const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
     const board = {
       ...normalizeBoardMetadata({ id: boardId }, existing),
-      classifications: normalizeWorkboardClassifications(
-        classifications,
-        this.classificationsLimit,
-      ),
+      classifications: normalizeWorkboardClassifications(classifications, ceiling),
     };
     await this.boardStore.register(boardId, { version: 1, board });
   }

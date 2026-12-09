@@ -14,6 +14,7 @@ import { workboardCardBoardId } from "../../lib/workboard/board-filter.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import type { WorkboardCapability } from "../../lib/workboard/capability.ts";
 import { workboardCardSessionKey } from "../../lib/workboard/card-state.ts";
+import { classificationSlotsFromBoards } from "../../lib/workboard/classification.ts";
 import { indexWorkboardSessions } from "../../lib/workboard/lifecycle.ts";
 import {
   configureWorkboardLiveRefresh,
@@ -334,7 +335,7 @@ export function createWorkboardPage(
         sessions = indexWorkboardSessions(roster ?? []);
       }
       const onNewBoard = () => {
-        boardDraft = createNewBoardDraft();
+        boardDraft = createNewBoardDraft(classificationSlotsFromBoards(state.boards));
         publishPresentation();
       };
       const onBoardChange = (boardFilter: string) =>
