@@ -25,8 +25,8 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
-import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
+import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import {
   cloneHookIsolationValue,
   clonePromptHookEvent,
@@ -496,12 +496,13 @@ export function createHookRunner(
             registration = selection.current(hook);
           }
         } catch (err) {
+          // A reload replacement carries the current config's policy; judge the handler that ran.
           handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: current.failurePolicy,
+          });
         } finally {
           projected?.dispose();
         }
@@ -638,12 +639,22 @@ export function createHookRunner(
             }
           }
         } catch (err) {
-          const failOpen = !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName);
+          // The registration carries the operator/plugin failure policy (the registrar folds
+          // plugins.entries.<id>.hooks.failurePolicy[ies] and api.on's option into it). Dropping it
+          // here left every modifying hook (message_sending, reply_payload_sending, ...) on the
+          // Gateway default, so a fail-closed guard silently failed open.
+          const failOpen =
+            !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName, current);
           policy.onHandlerError?.(current, failOpen);
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: current.failurePolicy,
+          });
         }
         policy.assertHandlerBoundaryActive?.();
         readClaimingHookAdmission(ctx)?.assertCurrent?.();
@@ -729,11 +740,11 @@ export function createHookRunner(
         } catch (err) {
           firstError ??= sanitizeHookError(err);
           handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: current.failurePolicy,
+          });
           // An invoked ACP handler may already have started work, including after a timeout.
           // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {
