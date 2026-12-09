@@ -130,6 +130,17 @@ relax only outbound hooks, set them by name under `hooks.failurePolicies`
 instead.
 </Warning>
 
+Agent lifecycle hooks deny their operation as follows:
+
+- `before_prompt_build` and `before_model_resolve`: the run ends before any
+  prompt reaches a model, without trying a fallback model. The requester sees
+  a block message that names the hook and the plugin, never the handler's
+  error text.
+- `before_agent_finalize`: the final answer is withheld and the requester gets
+  a short notice instead. Text that block streaming already sent stays sent.
+  Codex native `Stop` hooks run after Codex produced its final message, so
+  the relay can only stop the turn; it cannot withhold that message.
+
 A fail-closed timeout cannot cancel the handler; it only denies the operation
 while that handler's work may still continue. A fail-closed outbound denial
 suppresses only the affected payload, not the rest of the batch. It is recorded

@@ -48,6 +48,7 @@ import type {
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { createHookRunner } from "../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import {
   clearMemoryPluginState,
   registerTestMemoryPromptBuilder,
@@ -1510,6 +1511,46 @@ describe("prepareCliRunContext", () => {
       }),
     );
   });
+
+  it.each(["fail-closed", "fail-open"] as const)(
+    "records a block only when a CLI prompt-build guard fails closed (%s)",
+    async (failurePolicy) => {
+      const guard = vi.fn(() => {
+        throw new Error("guard saw: private request");
+      });
+      mockGetGlobalHookRunner.mockReturnValue(
+        createHookRunner(
+          createMockPluginRegistry([
+            {
+              hookName: "before_prompt_build",
+              pluginId: "prompt-guard",
+              failurePolicy,
+              handler: guard,
+            },
+          ]),
+        ),
+      );
+
+      const context = await fixture.prepare({
+        sessionKey: "agent:main:test",
+        agentId: "main",
+        trigger: "user",
+        prompt: "private request",
+        runId: "run-prompt-guard",
+      });
+
+      expect(guard).toHaveBeenCalledOnce();
+      expect(context.promptBuildBlock).toEqual(
+        failurePolicy === "fail-closed"
+          ? {
+              blockedBy: "prompt-guard",
+              message:
+                "Your message could not be sent: a required plugin check failed (before_prompt_build) (blocked by prompt-guard)",
+            }
+          : undefined,
+      );
+    },
+  );
 
   it.each(["legacy", "incompatible-cleanup-failed", "cleanup-failed", "retired"] as const)(
     "settles directly resolved CLI context-engine custody (%s)",

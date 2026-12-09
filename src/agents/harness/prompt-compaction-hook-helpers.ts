@@ -9,11 +9,17 @@ import { buildCurrentInboundPrompt } from "../embedded-agent-runner/run/runtime-
 import { wrapPluginSystemContextSection } from "../hook-system-context-boundary.js";
 import { resolvePluginTurnContext } from "../plugin-turn-context.js";
 import type { AgentMessage } from "../runtime/index.js";
+import { createFailedClosedHookPreflightError } from "./before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./hook-context.js";
 
 const log = createSubsystemLogger("agents/harness");
 
 const warnHookFailure = (hook: string) => (error: unknown) => {
+  // A fail-closed guard refuses the turn before the harness sends anything.
+  const blocked = createFailedClosedHookPreflightError(error);
+  if (blocked) {
+    throw blocked;
+  }
   log.warn(`${hook} hook failed: ${String(error)}`);
   return undefined;
 };

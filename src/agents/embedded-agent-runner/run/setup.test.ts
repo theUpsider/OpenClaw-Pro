@@ -4,9 +4,13 @@ import { resolveContextTokens } from "../../../auto-reply/reply/model-selection-
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { ModelDefinitionConfig } from "../../../config/types.models.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE } from "../../../sessions/agent-harness-session-key.js";
 import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
+import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
+import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import { resolveEmbeddedRunEffectiveModel } from "./model-harness.js";
@@ -200,6 +204,51 @@ describe("resolveHookModelSelection", () => {
     );
     expect(result).toEqual({ provider: "vision-provider", modelId: "vision-model" });
   });
+
+  it.each(["fail-closed", "fail-open"] as const)(
+    "refuses the run only when a routing guard fails closed (%s)",
+    async (failurePolicy) => {
+      const hookRunner = createHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_model_resolve",
+            pluginId: "router-guard",
+            failurePolicy,
+            handler: () => {
+              throw new Error("router saw: private prompt");
+            },
+          },
+        ]),
+      );
+      const resolution = resolveHookModelSelection({
+        prompt: "private prompt",
+        provider: "default-provider",
+        modelId: "default-model",
+        hookRunner,
+        hookContext,
+      });
+      if (failurePolicy === "fail-open") {
+        await expect(resolution).resolves.toEqual({
+          provider: "default-provider",
+          modelId: "default-model",
+        });
+        return;
+      }
+      const error = await resolution.then(
+        () => {
+          throw new Error("expected a refused run");
+        },
+        (rejection: unknown) => rejection,
+      );
+      // The preflight owner stops fallback and owns the user copy; the cause stays diagnostic.
+      expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+      const message =
+        "Your message could not be sent: a required plugin check failed (before_model_resolve) (blocked by router-guard)";
+      expect(error).toHaveProperty("message", message);
+      expect(renderAgentHarnessPreflightUserMessage(error)).toBe(message);
+      expect(renderAgentHarnessPreflightUserMessage(error)).not.toContain("private prompt");
+    },
+  );
 
   it("omits the attachments key for text-only before_model_resolve hooks", async () => {
     const hookRunner = {

@@ -75,6 +75,7 @@ export async function runEmbeddedAttemptSettledPhase(
     queueHandle,
     getBeforeAgentFinalizeRevisionReason,
     getBeforeAgentFinalizeRevisionEntryId,
+    getBeforeAgentFinalizeBlock,
   } = preparedStream;
   const { unsubscribe, waitForPendingEvents } = subscription;
   const {
@@ -168,6 +169,13 @@ export async function runEmbeddedAttemptSettledPhase(
     }
     if (attempt.completionCheck?.conversationScribe?.failure) {
       setFailure(new Error(attempt.completionCheck.conversationScribe.failure), "prompt");
+    }
+    // A fail-closed before_agent_finalize guard ends the run as a hook block: recovery
+    // delivers only the block message, and the failure prevents a revision retry.
+    const beforeAgentFinalizeBlock = getBeforeAgentFinalizeBlock();
+    if (beforeAgentFinalizeBlock) {
+      state.beforeAgentRunBlockedBy = beforeAgentFinalizeBlock.blockedBy;
+      setFailure(new Error(beforeAgentFinalizeBlock.message), "hook:before_agent_run");
     }
     try {
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {

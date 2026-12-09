@@ -243,6 +243,43 @@ describe("agent harness lifecycle hook helpers", () => {
     },
   );
 
+  it.each([
+    {
+      failurePolicy: "fail-closed" as const,
+      expected: {
+        action: "block",
+        blockedBy: "guard",
+        message:
+          "The reply was withheld because a required plugin check failed (before_agent_finalize, plugin guard).",
+      },
+    },
+    { failurePolicy: "fail-open" as const, expected: { action: "continue" } },
+  ])(
+    "maps a $failurePolicy finalize guard failure through a real hook runner",
+    async ({ failurePolicy, expected }) => {
+      const hookRunner = createHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_agent_finalize",
+            pluginId: "guard",
+            failurePolicy,
+            handler: () => {
+              throw new Error("leaked: final answer text");
+            },
+          },
+        ]),
+      );
+      const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
+        event: { ...EVENT, lastAssistantMessage: "final answer text" },
+        ctx,
+        hookRunner,
+      });
+      expect(outcome).toEqual(expected);
+      expect(JSON.stringify(outcome)).not.toContain("leaked");
+      expect(log.warn.mock.calls.flat().join("\n")).not.toContain("leaked");
+    },
+  );
+
   it("keys finalize retry budgets by context run id when the event omits run id", async () => {
     const run = finalizer(
       [{ action: "revise", retry: retry("revise from context run", "stable") }],

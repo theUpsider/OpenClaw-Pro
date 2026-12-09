@@ -194,7 +194,9 @@ question answer text. Conversation fields are model context, not tool authority.
 and tool authority. Pass the admitted message as `currentUserMessage`; the helper
 extracts its text parts and `idempotencyKey` for ordinary and authorized hooks.
 String input and a separate `currentUserMessageId` remain supported. The harness
-owns the fallback when no admitted message exists.
+owns the fallback when no admitted message exists. When a fail-closed prompt hook
+fails, the helper throws an `AgentHarnessPreflightError` carrying the user-facing
+block message; let it propagate so the host ends the turn without a fallback model.
 
 Supply `messages` as an array or an async loader, which runs only when a `before_prompt_build`
 hook needs history. Heartbeat-only contributions do not read conversation history.

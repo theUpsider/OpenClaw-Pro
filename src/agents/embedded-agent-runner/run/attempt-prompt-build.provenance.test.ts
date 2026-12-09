@@ -7,6 +7,10 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import * as decisionDiagnostics from "../../../decisions/diagnostics.js";
 import type { PluginHookBeforePromptBuildResult } from "../../../plugins/hook-before-agent-start.types.js";
+import {
+  unwrapHookFailureClosedError,
+  type HookFailurePolicy,
+} from "../../../plugins/hook-failure-policy.js";
 import type { PluginHookAgentContext } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
@@ -37,10 +41,13 @@ async function assembleWithCapturedHookCtx({
   attempt: attemptOverrides = {},
   hookResult,
   requiresToolAuthority,
+  failurePolicy,
   ...promptPolicy
 }: {
   attempt?: Partial<EmbeddedRunAttemptParams>;
   hookResult?: PluginHookBeforePromptBuildResult;
+  /** Makes the hook throw under this policy instead of returning `hookResult`. */
+  failurePolicy?: HookFailurePolicy;
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
   requiresToolAuthority?: true;
@@ -83,6 +90,7 @@ async function assembleWithCapturedHookCtx({
         hookName: "before_prompt_build",
         source: "test",
         requiresToolAuthority,
+        ...(failurePolicy ? { failurePolicy } : {}),
         handler: async (
           event: { prompt: string; continuity?: unknown },
           ctx: PluginHookAgentContext,
@@ -90,6 +98,9 @@ async function assembleWithCapturedHookCtx({
           captured.push(ctx);
           prompts.push(event.prompt);
           continuities.push(event.continuity);
+          if (failurePolicy) {
+            throw new Error(`prompt guard saw: ${event.prompt}`);
+          }
           return hookResult;
         },
       },
@@ -192,6 +203,35 @@ describe("prompt-build hook context input provenance", () => {
         requiresToolAuthority,
       });
       expect(prompts).toEqual(["Recall the Orion launch checklist"]);
+    },
+  );
+
+  it.each([
+    { requiresToolAuthority: undefined, failurePolicy: "fail-closed" },
+    { requiresToolAuthority: true, failurePolicy: "fail-closed" },
+    { requiresToolAuthority: undefined, failurePolicy: "fail-open" },
+    { requiresToolAuthority: true, failurePolicy: "fail-open" },
+  ] as const)(
+    "propagates only a fail-closed prompt guard failure (authority=$requiresToolAuthority, $failurePolicy)",
+    async ({ requiresToolAuthority, failurePolicy }) => {
+      const assembly = assembleWithCapturedHookCtx({
+        attempt: { toolAuthorityFingerprint: "authority-test" },
+        requiresToolAuthority,
+        failurePolicy,
+      });
+      if (failurePolicy === "fail-open") {
+        await expect(assembly).resolves.toMatchObject({ prompts: ["Handoff payload"] });
+        return;
+      }
+      const error = await assembly.then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      // The prompt phase turns this into a before_agent_run-style block.
+      expect(unwrapHookFailureClosedError(error)).toMatchObject({
+        hookName: "before_prompt_build",
+        pluginId: "provenance-hook-test",
+      });
     },
   );
 

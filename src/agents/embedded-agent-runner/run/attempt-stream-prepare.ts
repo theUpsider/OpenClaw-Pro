@@ -87,6 +87,7 @@ function prepareStream(
   let stalledModelRecoveryAccepted = false;
   let beforeAgentFinalizeRevisionReason: string | undefined;
   let beforeAgentFinalizeRevisionEntryId: string | undefined;
+  let beforeAgentFinalizeBlock: { blockedBy: string; message: string } | undefined;
   let finalPresentationCandidate:
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
     | undefined;
@@ -224,10 +225,19 @@ function prepareStream(
                 hookRunner,
               });
             }
+            if (outcome.action === "block") {
+              // A fail-closed guard withholds this answer: rewind the draft like a revision,
+              // then settlement ends the run with the block message instead of retrying.
+              keepAdmissionClosed = true;
+              beforeAgentFinalizeBlock = { blockedBy: outcome.blockedBy, message: outcome.message };
+              beforeAgentFinalizeRevisionEntryId = event.assistantEntryId;
+              beforeAgentFinalizeRevisionReason = outcome.message;
+              return { suppressTerminalDelivery: true };
+            }
             const acceptFinalPresentation = () => {
               const current = input.getRunState();
               if (
-                outcome.action !== "revise" &&
+                (outcome.action === "continue" || outcome.action === "finalize") &&
                 outcome.finalPresentation &&
                 lastAssistant &&
                 !event.hasPendingContinuation &&
@@ -712,6 +722,7 @@ function prepareStream(
     toolSearchCatalogExecutor,
     getBeforeAgentFinalizeRevisionReason: () => beforeAgentFinalizeRevisionReason,
     getBeforeAgentFinalizeRevisionEntryId: () => beforeAgentFinalizeRevisionEntryId,
+    getBeforeAgentFinalizeBlock: () => beforeAgentFinalizeBlock,
     getFinalPresentation: (assistant: AssistantHistoryMessage | undefined) =>
       assistant && finalPresentationCandidate?.assistant === assistant
         ? finalPresentationCandidate.presentation

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "../../../../packages/agent-core/src/agent.js";
 import { createMessageInjectionAuthority } from "../../../auto-reply/reply/message-injection-authority.js";
 import type { Context } from "../../../llm/types.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
@@ -702,6 +704,68 @@ describe("prepareEmbeddedAttemptStream", () => {
       } finally {
         resolveHook?.({ action: "continue" });
         await decision;
+        prepared.subscription.unsubscribe();
+      }
+    },
+  );
+
+  it.each(["fail-closed", "fail-open"] as const)(
+    "withholds the final answer only when a finalize guard fails closed (%s)",
+    async (failurePolicy) => {
+      const actualHooks = await vi.importActual<
+        typeof import("../../harness/lifecycle-hook-helpers.js")
+      >("../../harness/lifecycle-hook-helpers.js");
+      mocks.runBeforeFinalizeHook.mockImplementation(
+        actualHooks.runAgentHarnessBeforeAgentFinalizeHook,
+      );
+      const handler = vi.fn(async () => {
+        throw new Error("guard saw: Draft answer");
+      });
+      const hookRunner = createHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_agent_finalize", pluginId: "guard", handler, failurePolicy },
+        ]),
+        { catchErrors: true },
+      );
+      const prepared = prepareCatalogExecutor({
+        attempt: { runId: "run-finalize-guard", sessionId: "session-finalize-guard" },
+        activeSession: {
+          agent: new Agent({ streamFn: streamMocks.streamSimple }),
+          isStreaming: false,
+          messages: [{ role: "user", content: "Question" }],
+          pendingMessageCount: 0,
+          subscribe: () => () => {},
+        } as never,
+        hookRunner,
+      });
+      const subscriptionInput = mocks.subscribe.mock.calls.at(-1)?.[0] as {
+        onBeforeTerminalDelivery?: (event: unknown) => Promise<unknown>;
+      };
+      try {
+        const decision = await subscriptionInput.onBeforeTerminalDelivery?.(
+          createBeforeFinalizeEvent(),
+        );
+        expect(handler).toHaveBeenCalledOnce();
+        if (failurePolicy === "fail-open") {
+          expect(decision).toBeUndefined();
+          expect(prepared.getBeforeAgentFinalizeBlock()).toBeUndefined();
+          expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBeUndefined();
+          return;
+        }
+        const message =
+          "The reply was withheld because a required plugin check failed (before_agent_finalize, plugin guard).";
+        expect(decision).toEqual({ suppressTerminalDelivery: true });
+        expect(prepared.getBeforeAgentFinalizeBlock()).toEqual({ blockedBy: "guard", message });
+        // The withheld draft is rewound like a revision; settlement ends the run instead.
+        expect(prepared.getBeforeAgentFinalizeRevisionEntryId()).toBe("canonical-entry-id");
+        expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(message);
+        expect(prepared.queueHandle.isStopped?.()).toBe(true);
+        // A later terminal delivery in this attempt never reopens finalization.
+        await expect(
+          subscriptionInput.onBeforeTerminalDelivery?.(createBeforeFinalizeEvent()),
+        ).resolves.toBeUndefined();
+        expect(handler).toHaveBeenCalledOnce();
+      } finally {
         prepared.subscription.unsubscribe();
       }
     },

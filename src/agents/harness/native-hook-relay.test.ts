@@ -2379,6 +2379,48 @@ describe("native hook relay registry", () => {
     });
   });
 
+  it.each(["fail-closed", "fail-open"] as const)(
+    "stops Codex without a revision only when a finalize guard fails closed (%s)",
+    async (failurePolicy) => {
+      const beforeAgentFinalize = vi.fn(async () => {
+        throw new Error("guard saw: secret final answer");
+      });
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_agent_finalize",
+            pluginId: "guard",
+            handler: beforeAgentFinalize,
+            failurePolicy,
+          },
+        ]),
+      );
+      const relay = registerRelay();
+
+      const response = await invokeRelay(relay.relayId, "before_agent_finalize", {
+        hook_event_name: "Stop",
+        stop_hook_active: false,
+        last_assistant_message: "secret final answer",
+      });
+
+      expect(beforeAgentFinalize).toHaveBeenCalledOnce();
+      expect(response).toEqual(
+        failurePolicy === "fail-closed"
+          ? {
+              stdout: `${JSON.stringify({
+                continue: false,
+                stopReason:
+                  "The reply was withheld because a required plugin check failed (before_agent_finalize, plugin guard).",
+              })}\n`,
+              stderr: "",
+              exitCode: 0,
+            }
+          : { stdout: "", stderr: "", exitCode: 0 },
+      );
+      expect(response.stdout).not.toContain("secret");
+    },
+  );
+
   it("keeps allow-always PermissionRequest reuse scoped to matching cwd and input", async () => {
     const relay = registerRelay();
     const approvalRequester = vi.fn(async () => "allow-always" as const);

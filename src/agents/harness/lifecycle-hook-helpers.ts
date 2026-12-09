@@ -3,6 +3,7 @@ import { normalizeOptionalString as normalizeTrimmedString } from "@openclaw/nor
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { unwrapHookFailureClosedError } from "../../plugins/hook-failure-policy.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { BeforeAgentFinalizeResultWithRetryCandidates } from "../../plugins/hook-runner-types.js";
 import type {
@@ -114,9 +115,11 @@ type AgentHarnessBeforeAgentFinalizeOutcome =
       action: "finalize";
       reason?: string;
       finalPresentation?: PluginHookBeforeAgentFinalizeResult["finalPresentation"];
-    };
+    }
+  /** A fail-closed handler failed: withhold this final answer and deliver `message` instead. */
+  | { action: "block"; blockedBy: string; message: string };
 
-/** Runs before-finalize hooks and normalizes finalize/revise/continue decisions. */
+/** Runs before-finalize hooks and normalizes finalize/revise/continue/block decisions. */
 export async function runAgentHarnessBeforeAgentFinalizeHook(
   params: AgentHarnessHookParams<PluginHookBeforeAgentFinalizeEvent>,
 ): Promise<AgentHarnessBeforeAgentFinalizeOutcome> {
@@ -140,6 +143,18 @@ export async function runAgentHarnessBeforeAgentFinalizeHook(
       eventForNormalization,
     );
   } catch (error) {
+    const failure = unwrapHookFailureClosedError(error);
+    if (failure) {
+      // Name only the hook and plugin: the handler's error text can echo the answer.
+      log.warn(
+        `before_agent_finalize failed closed (plugin ${failure.pluginId}); withholding the final reply`,
+      );
+      return {
+        action: "block",
+        blockedBy: failure.pluginId,
+        message: `The reply was withheld because a required plugin check failed (before_agent_finalize, plugin ${failure.pluginId}).`,
+      };
+    }
     log.warn(`before_agent_finalize hook failed: ${String(error)}`);
     return { action: "continue" };
   }

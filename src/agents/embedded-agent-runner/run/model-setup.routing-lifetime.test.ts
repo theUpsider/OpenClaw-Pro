@@ -157,4 +157,50 @@ describe("routing result lifetime", () => {
       replacement.close();
     }
   });
+
+  it.each(["fail-closed", "fail-open"] as const)(
+    "refuses the run without fallback when a routing guard fails closed (%s)",
+    async (failurePolicy) => {
+      const fixture = await createFixture();
+      fixture.runParams.modelSelectionLocked = false;
+      await patchSessionEntryCore(fixture.target, () => ({ modelSelectionLocked: false }));
+      fixture.runParams.runId = `routing-guard-${failurePolicy}`;
+      const { runner } = createHookRunnerWithRegistry([
+        {
+          hookName: "before_model_resolve",
+          pluginId: "router-guard",
+          failurePolicy,
+          handler: () => {
+            throw new Error("router saw: private prompt");
+          },
+        },
+      ]);
+      fixture.generation.resolveDynamicModel.mockClear();
+      const pluginPreparation = vi.mocked(ensureSelectedAgentHarnessPlugin).mockClear();
+      const attempt = vi.fn(() => fixture.resolve(undefined, undefined, undefined, runner));
+      const loading = runWithModelFallback({
+        cfg: undefined,
+        provider: "fixture-provider",
+        model: "fixture-model",
+        manifestPlugins: [],
+        fallbacksOverride: ["fixture-next/fixture-model"],
+        run: attempt,
+      });
+      if (failurePolicy === "fail-open") {
+        const { result: setup } = await loading;
+        expect(setup.requestedModelId).toBe("fixture-model");
+        expect(attempt).toHaveBeenCalledOnce();
+        return;
+      }
+      await expect(loading).rejects.toMatchObject({
+        name: "AgentHarnessPreflightError",
+        userMessage:
+          "Your message could not be sent: a required plugin check failed (before_model_resolve) (blocked by router-guard)",
+      });
+      // The refusal stops the chain: the backup candidate never runs and no model resolves.
+      expect(attempt).toHaveBeenCalledOnce();
+      expect(pluginPreparation).not.toHaveBeenCalled();
+      expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
+    },
+  );
 });

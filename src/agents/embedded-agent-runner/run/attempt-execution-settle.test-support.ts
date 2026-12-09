@@ -132,6 +132,9 @@ export function createFixture(mocks: {
       stopAcceptingSteerMessages: vi.fn(),
       getBeforeAgentFinalizeRevisionReason,
       getBeforeAgentFinalizeRevisionEntryId,
+      getBeforeAgentFinalizeBlock: vi.fn(
+        (): { blockedBy: string; message: string } | undefined => undefined,
+      ),
       getFinalPresentation: () => undefined,
     },
     timeout: {

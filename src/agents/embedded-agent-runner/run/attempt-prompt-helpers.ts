@@ -5,6 +5,7 @@ import type {
   ContextEngineRuntimeContext,
   ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
+import { unwrapHookFailureClosedError } from "../../../plugins/hook-failure-policy.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
 import type {
   PluginHookAgentContext,
@@ -52,6 +53,10 @@ export async function resolvePromptBuildHookResult(params: {
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);
   const logHookFailure = (hookName: string) => (hookErr: unknown) => {
+    // A fail-closed guard blocks the run; the caller owns how its turn stops.
+    if (unwrapHookFailureClosedError(hookErr)) {
+      throw hookErr;
+    }
     log.warn(`${hookName} hook failed: ${String(hookErr)}`);
     return undefined;
   };

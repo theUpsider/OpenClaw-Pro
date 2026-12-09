@@ -15,8 +15,10 @@ import { clearActivePluginRegistry, setActivePluginRegistry } from "../../plugin
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { renderAgentHarnessPreflightUserMessage } from "../embedded-agent-helpers/user-facing-text.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
+import { AgentHarnessPreflightError } from "./errors.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
 import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
@@ -145,6 +147,44 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
         expect.anything(),
         expect.objectContaining(expectedContext),
       );
+    },
+  );
+
+  it.each([
+    { requiresToolAuthority: undefined, failurePolicy: "fail-closed" },
+    { requiresToolAuthority: true, failurePolicy: "fail-closed" },
+    { requiresToolAuthority: undefined, failurePolicy: "fail-open" },
+    { requiresToolAuthority: true, failurePolicy: "fail-open" },
+  ] as const)(
+    "refuses the harness turn only when a prompt guard fails closed (authority=$requiresToolAuthority, $failurePolicy)",
+    async ({ requiresToolAuthority, failurePolicy }) => {
+      const guard = vi.fn((event: unknown) => {
+        throw new Error(`guard saw: ${(event as { prompt: string }).prompt}`);
+      });
+      installHooks(
+        promptHook(guard, {
+          pluginId: "prompt-guard",
+          failurePolicy,
+          ...(requiresToolAuthority ? { requiresToolAuthority } : {}),
+        }),
+      );
+      const build = buildPrompt({ prompt: "private request", toolAuthority: toolAuthority() });
+      if (failurePolicy === "fail-open") {
+        await expect(build).resolves.toMatchObject({ prompt: "private request" });
+        expect(guard).toHaveBeenCalledOnce();
+        return;
+      }
+      const error = await build.then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      // A preflight refusal stops the turn before the harness sends anything, without fallback.
+      expect(error).toBeInstanceOf(AgentHarnessPreflightError);
+      const message =
+        "Your message could not be sent: a required plugin check failed (before_prompt_build) (blocked by prompt-guard)";
+      expect(renderAgentHarnessPreflightUserMessage(error)).toBe(message);
+      expect(error).toHaveProperty("message", message);
+      expect(guard).toHaveBeenCalledOnce();
     },
   );
 

@@ -332,5 +332,11 @@ async function runNativeHookRelayBeforeAgentFinalize(
   if (outcome.action === "finalize") {
     return codexNativeHookRelayResponseCodec.renderBeforeAgentFinalizeStopResponse(outcome.reason);
   }
+  if (outcome.action === "block") {
+    // The native Stop hook runs after Codex produced its final message, and its
+    // response cannot replace it. Stopping without a revision is the strongest
+    // relay decision; the stop reason carries only the content-free block message.
+    return codexNativeHookRelayResponseCodec.renderBeforeAgentFinalizeStopResponse(outcome.message);
+  }
   return codexNativeHookRelayResponseCodec.renderNoopResponse();
 }

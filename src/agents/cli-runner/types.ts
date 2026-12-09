@@ -266,6 +266,8 @@ export type PreparedCliRunContext = {
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   /** Logical model input retained for policy/observation hooks when transport context is separate. */
   promptForHooks?: string;
+  /** A fail-closed before_prompt_build guard failed; the run ends blocked before execution. */
+  promptBuildBlock?: { blockedBy: string; message: string };
   modelId: string;
   normalizedModel: string;
   providerThinkingLevel?: import("../../plugins/cli-backend.types.js").CliBackendThinkingLevel;

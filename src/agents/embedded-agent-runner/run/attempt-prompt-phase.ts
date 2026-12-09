@@ -9,6 +9,7 @@ import {
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import {
   buildAgentRunBlockedUserMessage,
+  resolveFailedClosedHookRunBlock,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
@@ -178,6 +179,38 @@ export async function runEmbeddedAttemptPromptPhase(
     }
   };
 
+  // A blocked turn keeps a redacted user message instead of the prompt and is never submitted.
+  const blockRun = async (block: Parameters<typeof buildAgentRunBlockedUserMessage>[1]) => {
+    const redactedUserMessage = buildAgentRunBlockedUserMessage(attempt.runId, block);
+    if (
+      !sessionMessagesContainIdempotencyKey(
+        activeSession.messages,
+        redactedUserMessage.idempotencyKey,
+      )
+    ) {
+      try {
+        await withOwnedTranscriptWrite(() =>
+          withSessionManagerAppend(sessionManager, async () => {
+            await sessionManager.appendMessageAsync(redactedUserMessage);
+            sessionManager.flushPendingPersistence();
+          }),
+        );
+        activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
+          sessionManager.buildSessionContext().messages,
+        );
+      } catch (err) {
+        log.warn(
+          `before_agent_run block: failed to persist redacted user message: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+    input.state.beforeAgentRunBlockedBy = block.blockedBy;
+    setFailure(new Error(block.message), "hook:before_agent_run");
+    skipPromptSubmission = true;
+  };
+
   const promptStartedAt = Date.now();
 
   let transcriptLeafId: string | null = null;
@@ -187,33 +220,44 @@ export async function runEmbeddedAttemptPromptPhase(
       input.sessionLock.ownedTranscriptWriteContext.assertCommitAllowed?.();
       return { promptStartedAt, transcriptLeafId };
     }
-    const promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
-      attempt,
-      activeSession,
-      sessionManager,
-      hookRunner,
-      hookAgentId: sessionAgentId,
-      diagnosticTrace,
-      isRawModelRun,
-      ...(orphanRepair ? { orphanRepair } : {}),
-      sessionAgentId,
-      // A blind child's prompt never names its own model.
-      runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
-      systemPromptText,
-      runAbortSignal: input.runAbortController.signal,
-      hasBaselineTools: promptToolPolicy.hasBaselineTools,
-      setActiveSessionSystemPrompt,
-      applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
-        // Hook authority follows reachable capabilities, not just provider-visible controls.
-        return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
-      },
-      prepareSystemPrompt: async (currentSystemPrompt) => {
-        const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
-          promptToolPolicy.current.effectiveTools,
-        );
-        return refresh ? refresh(currentSystemPrompt) : currentSystemPrompt;
-      },
-    });
+    let promptAssembly: Awaited<ReturnType<typeof prepareEmbeddedAttemptPromptAssembly>>;
+    try {
+      promptAssembly = await prepareEmbeddedAttemptPromptAssembly({
+        attempt,
+        activeSession,
+        sessionManager,
+        hookRunner,
+        hookAgentId: sessionAgentId,
+        diagnosticTrace,
+        isRawModelRun,
+        ...(orphanRepair ? { orphanRepair } : {}),
+        sessionAgentId,
+        // A blind child's prompt never names its own model.
+        runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
+        systemPromptText,
+        runAbortSignal: input.runAbortController.signal,
+        hasBaselineTools: promptToolPolicy.hasBaselineTools,
+        setActiveSessionSystemPrompt,
+        applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {
+          // Hook authority follows reachable capabilities, not just provider-visible controls.
+          return promptToolPolicy.apply(toolsAllow, pruneForDecision).callableToolNames;
+        },
+        prepareSystemPrompt: async (currentSystemPrompt) => {
+          const refresh = await prepared.systemPrompt.prepareToolPrompt?.(
+            promptToolPolicy.current.effectiveTools,
+          );
+          return refresh ? refresh(currentSystemPrompt) : currentSystemPrompt;
+        },
+      });
+    } catch (error) {
+      // A fail-closed before_prompt_build guard stops the turn like a before_agent_run block.
+      const block = resolveFailedClosedHookRunBlock(error);
+      if (!block) {
+        throw error;
+      }
+      await blockRun(block);
+      return { promptStartedAt, transcriptLeafId };
+    }
     input.setup.prepStages.mark("prompt-build");
     systemPromptText = sessionRuntimeState.systemPromptText;
     if (prepared.toolCatalog.emptyExplicitToolAllowlistError) {
@@ -279,34 +323,7 @@ export async function runEmbeddedAttemptPromptPhase(
         hookCtx,
       );
       if (block) {
-        const redactedUserMessage = buildAgentRunBlockedUserMessage(attempt.runId, block);
-        if (
-          !sessionMessagesContainIdempotencyKey(
-            activeSession.messages,
-            redactedUserMessage.idempotencyKey,
-          )
-        ) {
-          try {
-            await withOwnedTranscriptWrite(() =>
-              withSessionManagerAppend(sessionManager, async () => {
-                await sessionManager.appendMessageAsync(redactedUserMessage);
-                sessionManager.flushPendingPersistence();
-              }),
-            );
-            activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
-              sessionManager.buildSessionContext().messages,
-            );
-          } catch (err) {
-            log.warn(
-              `before_agent_run block: failed to persist redacted user message: ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
-          }
-        }
-        input.state.beforeAgentRunBlockedBy = block.blockedBy;
-        setFailure(new Error(block.message), "hook:before_agent_run");
-        skipPromptSubmission = true;
+        await blockRun(block);
       }
     }
 

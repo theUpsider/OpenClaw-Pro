@@ -3,6 +3,7 @@ import {
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
+import { unwrapHookFailureClosedError } from "../../plugins/hook-failure-policy.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -89,7 +90,8 @@ async function resolveCliTurnMemoryAudience(
 
 /**
  * Runs authorized prompt enrichment after the session reuse decision, transcript checks
- * and history selection, reporting what they decided. Failures leave the turn unenriched.
+ * and history selection, reporting what they decided. Fail-open failures leave the turn
+ * unenriched; a fail-closed failure propagates so the caller can block the run.
  */
 export async function runCliAuthorizedPromptBuild(params: {
   hookRunner: HookRunner | null | undefined;
@@ -130,6 +132,9 @@ export async function runCliAuthorizedPromptBuild(params: {
       { toolAuthorityFingerprint, activeToolNames: params.activeToolNames, assertHostActive },
     );
   } catch (error) {
+    if (unwrapHookFailureClosedError(error)) {
+      throw error;
+    }
     cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
     return undefined;
   }

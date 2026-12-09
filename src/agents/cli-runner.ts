@@ -673,6 +673,9 @@ async function runPreparedCliAgentOwned(
       });
     };
 
+    if (context.promptBuildBlock) {
+      return finishBlockedRun(context.promptBuildBlock.message, context.promptBuildBlock.blockedBy);
+    }
     if (hasBeforeAgentRunHooks && context.executionTarget.kind !== "node") {
       promptImages = await loadCliPromptImages({
         prompt: params.prompt,

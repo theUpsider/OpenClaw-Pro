@@ -80,6 +80,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { resolveFailedClosedHookRunBlock } from "../harness/before-agent-run.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
 import {
@@ -584,6 +585,8 @@ async function prepareCliRunContextWithinReadFence(
   );
   const promptBuildHookRunner = skipsTurnPreparation ? undefined : getGlobalHookRunner();
   let promptBuildHookResult: ResolvedPromptBuildHookResult | undefined;
+  // A fail-closed prompt-build guard blocks the run before the CLI receives the prompt.
+  let promptBuildBlock: PreparedCliRunContext["promptBuildBlock"];
   if (!skipsTurnPreparation) {
     try {
       promptBuildHookResult = await resolvePromptBuildHookResult({
@@ -594,7 +597,10 @@ async function prepareCliRunContextWithinReadFence(
         hookRunner: promptBuildHookRunner,
       });
     } catch (error) {
-      cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
+      promptBuildBlock = resolveFailedClosedHookRunBlock(error);
+      if (!promptBuildBlock) {
+        cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
+      }
     }
   }
   const promptBuildToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
@@ -1405,7 +1411,7 @@ async function prepareCliRunContextWithinReadFence(
     const shouldPrepareOpenClawHistoryPrompt =
       !skipsTurnPreparation && (!reusableCliSessionId || allowRawTranscriptReseed);
     const authorizedPromptBuildResult = await runCliAuthorizedPromptBuild({
-      hookRunner: promptBuildHookRunner,
+      hookRunner: promptBuildBlock ? undefined : promptBuildHookRunner,
       admitted: historyParams,
       toolAuthorityFingerprint,
       hookCtx: promptBuildHookContext,
@@ -1421,6 +1427,12 @@ async function prepareCliRunContextWithinReadFence(
         ),
         gapNotice: Boolean(sessionPromptContext?.sessionGapContext),
       },
+    }).catch((error: unknown) => {
+      promptBuildBlock = resolveFailedClosedHookRunBlock(error);
+      if (!promptBuildBlock) {
+        throw error;
+      }
+      return undefined;
     });
     params.assertCurrent?.();
     const effectiveReplyGuidance =
@@ -1667,6 +1679,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(promptForHooks !== undefined ? { promptForHooks } : {}),
       ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
       ...(openClawHistoryPrompt ? { openClawHistoryPrompt } : {}),
+      ...(promptBuildBlock ? { promptBuildBlock } : {}),
     });
   } catch (err) {
     // Keep caller authority alive until the composed preparation cleanup settles.

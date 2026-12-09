@@ -9,6 +9,7 @@ import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import type { Context, ImageContent, Model, SimpleStreamOptions } from "../../../llm/types.js";
+import { HookFailureClosedError } from "../../../plugins/hook-failure-policy.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
@@ -900,6 +901,41 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(fixture.readState().promptError).toBe(providerError);
     expect(fixture.readState().promptErrorSource).toBe("prompt");
+  });
+
+  it("blocks the turn like before_agent_run when a prompt-build guard fails closed", async () => {
+    const fixture = createFixture();
+    const manager = guardSessionManager(SessionManager.inMemory());
+    fixture.input.prepared.sessionRuntime.sessionManager = manager;
+    mocks.preparePromptAssembly.mockRejectedValueOnce(
+      new HookFailureClosedError({
+        hookName: "before_prompt_build",
+        pluginId: "prompt-guard",
+        message:
+          "[hooks] before_prompt_build handler from prompt-guard failed: saw original prompt",
+      }),
+    );
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    const message =
+      "Your message could not be sent: a required plugin check failed (before_prompt_build) (blocked by prompt-guard)";
+    expect(fixture.input.state.beforeAgentRunBlockedBy).toBe("prompt-guard");
+    expect(fixture.readState().promptErrorSource).toBe("hook:before_agent_run");
+    expect(fixture.readState().promptError).toHaveProperty("message", message);
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(mocks.beforeAgentRun).not.toHaveBeenCalled();
+    expect(mocks.preparePromptContext).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).not.toHaveBeenCalled();
+    const messages = manager.buildSessionContext().messages;
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      role: "user",
+      content: [{ type: "text", text: message }],
+      idempotencyKey: "hook-block:before_agent_run:user:run-1",
+      __openclaw: { beforeAgentRunBlocked: { blockedBy: "prompt-guard" } },
+    });
+    expect(JSON.stringify(messages)).not.toContain("original prompt");
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

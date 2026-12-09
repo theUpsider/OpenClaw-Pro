@@ -1587,6 +1587,47 @@ describe("runCliAgent reliability", () => {
     expect(Object.hasOwn(blockedMetadata, "beforeAgentRunBlocked")).toBe(true);
   });
 
+  it("ends a CLI run blocked by a fail-closed prompt-build guard before execution", async () => {
+    const hookRunner = {
+      hasHooks: vi.fn((hookName: string) => hookName === "before_agent_run"),
+      runBeforeAgentRun: vi.fn(),
+    };
+    setHookRunnerForTest(hookRunner);
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const message =
+      "Your message could not be sent: a required plugin check failed (before_prompt_build) (blocked by prompt-guard)";
+    const context = buildPreparedContext({
+      sessionKey: "agent:main:main",
+      runId: "run-prompt-guard-cli",
+    });
+    context.promptBuildBlock = { blockedBy: "prompt-guard", message };
+
+    const result = await runPreparedCliAgent(
+      withParams(context, {
+        ...sessionParams(sessionTarget, dir),
+        prompt: "secret prompt",
+        storePath,
+      }),
+    );
+
+    expect(result.payloads).toEqual([{ text: message, isError: true }]);
+    expect(result.meta).toMatchObject({
+      livenessState: "blocked",
+      error: { kind: "hook_block", message },
+    });
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+    expect(hookRunner.runBeforeAgentRun).not.toHaveBeenCalled();
+    const messages = await readTranscriptMessages(sessionTarget);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        content: [{ type: "text", text: message }],
+        idempotencyKey: "hook-block:before_agent_run:user:run-prompt-guard-cli",
+      }),
+    );
+    expect(JSON.stringify(messages)).not.toContain("secret prompt");
+  });
+
   it("persists a blocked bare-key turn under its fixed-store owner", async () => {
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) => hookName === "before_agent_run"),

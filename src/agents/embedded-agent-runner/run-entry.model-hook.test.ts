@@ -75,6 +75,52 @@ it("stops a late routing result when the logical run closes before admission", a
   });
 });
 
+it.each(["fail-closed", "fail-open"] as const)(
+  "refuses the logical run before any candidate when a routing guard fails closed (%s)",
+  async (failurePolicy) => {
+    await withOpenClawTestState({ label: "hook-fail-closed-routing" }, async (state) => {
+      const cfg = createModelFallbackConfig("fixture/primary", ["fixture/backup"]);
+      setRuntimeConfigSnapshot(cfg);
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "router-guard",
+        hookName: "before_model_resolve",
+        source: "test",
+        failurePolicy,
+        handler: () => {
+          throw new Error("router saw: Synthetic guarded request");
+        },
+      });
+      setActivePluginRegistry(registry);
+      initializeGlobalHookRunner(registry);
+      const attempt = vi.fn(async (provider: string, model: string) =>
+        makeResult({ provider, model }),
+      );
+      const pending = runEmbeddedAgentEntry({
+        selection: { cfg, provider: "fixture", model: "primary", agentDir: state.agentDir() },
+        modelResolve: { prompt: "Synthetic guarded request" },
+        identity: { runId: `hook-${failurePolicy}`, agentId: "main", sessionId: failurePolicy },
+        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        behavior: { kind: "maintenance" },
+        sessionOverride: { kind: "preserve" },
+        runCandidate: attempt,
+      });
+      if (failurePolicy === "fail-open") {
+        await expect(pending).resolves.toMatchObject({ outcome: "completed", model: "primary" });
+        expect(attempt).toHaveBeenCalledOnce();
+        return;
+      }
+      await expect(pending).rejects.toMatchObject({
+        name: "AgentHarnessPreflightError",
+        userMessage:
+          "Your message could not be sent: a required plugin check failed (before_model_resolve) (blocked by router-guard)",
+      });
+      // No candidate, so no model call and no fallback to the configured backup.
+      expect(attempt).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it.each<[string, string[] | undefined, string[], boolean, boolean]>([
   ["empty", [], ["local"], false, false],
   ["local-only", ["fixture/local-backup"], ["local", "local-backup"], true, false],

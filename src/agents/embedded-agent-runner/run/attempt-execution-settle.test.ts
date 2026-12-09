@@ -707,6 +707,36 @@ describe("runEmbeddedAttemptSettledPhase", () => {
     );
   });
 
+  it("ends a run whose final answer a fail-closed finalize guard withheld as a hook block", async () => {
+    const fixture = createFixture(mocks);
+    const message =
+      "The reply was withheld because a required plugin check failed (before_agent_finalize, plugin guard).";
+    const stream = fixture.input.preparedStreamRuntime.stream;
+    vi.mocked(stream.getBeforeAgentFinalizeBlock).mockReturnValue({ blockedBy: "guard", message });
+    vi.mocked(stream.getBeforeAgentFinalizeRevisionReason).mockReturnValue(message);
+    const settleStream = mocks.settleStream.getMockImplementation()!;
+    let settledWithFailure: unknown;
+    mocks.settleStream.mockImplementationOnce(async (params) => {
+      settledWithFailure = params.state.promptError;
+      return {
+        ...(await settleStream(params)),
+        promptError: params.state.promptError,
+        promptErrorSource: params.state.promptErrorSource,
+      };
+    });
+
+    await settle(fixture.input);
+
+    // Buffered output is settled as a failed attempt, never as an accepted final.
+    expect(settledWithFailure).toHaveProperty("message", message);
+    expect(fixture.state.beforeAgentRunBlockedBy).toBe("guard");
+    expect(fixture.state.terminal).toMatchObject({
+      kind: "failed",
+      source: "hook:before_agent_run",
+      error: expect.objectContaining({ message }),
+    });
+  });
+
   it("defaults a source-less settlement failure without dropping it", async () => {
     const fixture = createFixture(mocks);
     const failure = new Error("settlement failed");

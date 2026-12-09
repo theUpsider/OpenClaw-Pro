@@ -33,6 +33,7 @@ import {
 } from "../../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { FailoverError } from "../../failover-error.js";
+import { createFailedClosedHookPreflightError } from "../../harness/before-agent-run.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveModelContextWindowProfile } from "../../model-context-window.js";
 import { readModelServingContextWindow } from "../../model-serving-context.js";
@@ -185,6 +186,11 @@ export async function resolveHookModelSelection(
       };
       modelResolveOverride = await withGuardedFetchRequestAuthority(assertCurrent, run);
     } catch (hookErr) {
+      // A fail-closed guard stops the run before any model is resolved or called.
+      const blocked = createFailedClosedHookPreflightError(hookErr);
+      if (blocked) {
+        throw blocked;
+      }
       log.warn(`before_model_resolve hook failed: ${String(hookErr)}`);
     }
     assertCurrent();
