@@ -6,7 +6,7 @@
  */
 import { getToolParamsRecord, normalizeFileToolPathParam } from "./agent-tools.params.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { resolveSandboxPathMapping } from "./path-policy.js";
+import { resolveContainerPathCandidate, resolveSandboxPathMapping } from "./path-policy.js";
 import {
   isPathDenied,
   pathScopeDeniedError,
@@ -89,15 +89,18 @@ export function toHostScopePath(
   if (!bridge) {
     return value;
   }
+  // The sandboxed tools strip `@` and `file://` and let the bridge resolve the rest before any I/O,
+  // so the rules must judge that same path, not the raw argument: otherwise
+  // `file:///workspace/<covered>` is compared as a relative host path and matches no rule.
+  const candidate = resolveContainerPathCandidate(value);
+  let resolved: { containerPath: string; hostPath?: string } = { containerPath: candidate };
+  try {
+    resolved = bridge.resolvePath({ filePath: candidate, cwd: options.resolutionCwd });
+  } catch {
+    // The tool's own resolution refuses this path as well; judge the stripped spelling.
+  }
   // A remote sandbox reports no host path at all, but it still declares its mount table; projecting
   // through that table is what lets the rules match there instead of comparing container to host.
-  const mapped = resolveSandboxPathMapping(bridge.pathMappings ?? [], value);
-  if (mapped) {
-    return mapped.hostPath;
-  }
-  try {
-    return bridge.resolvePath({ filePath: value, cwd: options.resolutionCwd }).hostPath || value;
-  } catch {
-    return value;
-  }
+  const mapped = resolveSandboxPathMapping(bridge.pathMappings ?? [], resolved.containerPath);
+  return mapped?.hostPath ?? (resolved.hostPath || resolved.containerPath);
 }

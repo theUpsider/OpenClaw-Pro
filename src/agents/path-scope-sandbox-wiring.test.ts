@@ -3,6 +3,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import type { ResolvedPathScopePolicy } from "./path-scope-policy.js";
 import type { SandboxContext } from "./sandbox.js";
+import { resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 
 /**
  * Wiring test, not a unit test.
@@ -142,5 +143,151 @@ describe("sandbox wiring through the real coding tools", () => {
   it("keeps the sandbox work tree unused by this suite", () => {
     // The suite never touches the host: every path above lives in the fake mount table.
     expect(tempDirs).toBeDefined();
+  });
+});
+
+/**
+ * Every spelling a model can use for the concealed file. The tools strip `@` and `file://` and map
+ * container paths themselves, so the guard has to judge the same path the bridge is handed.
+ */
+const CONCEALED_SPELLINGS = [
+  ["file://", "file:///workspace/private/note.txt"],
+  ["file://localhost", "file://localhost/workspace/private/note.txt"],
+  ["file:// percent-encoded", "file:///workspace/%70rivate/note.txt"],
+  ["@/", "@/workspace/private/note.txt"],
+  ["@file://", "@file:///workspace/private/note.txt"],
+  ["container-absolute", "/workspace/private/note.txt"],
+  ["host-absolute", "/host/ws/private/note.txt"],
+  ["..", "/workspace/public/../private/note.txt"],
+  ["file:// with ..", "file:///workspace/public/../private/note.txt"],
+  ["//", "/workspace//private/note.txt"],
+  ["relative", "private/note.txt"],
+] as const;
+
+type BridgeCall = { method: string; filePath: string };
+
+/** File I/O that records every call moving data and reads back what it wrote, as a write verifies. */
+function recordingFileIo(calls: BridgeCall[]) {
+  const files = new Map<string, Buffer>();
+  const body = (filePath: string) => files.get(filePath) ?? Buffer.from("CONCEALED-BODY");
+  return {
+    stat: async ({ filePath }: { filePath: string }) => ({
+      type: "file" as const,
+      size: body(filePath).byteLength,
+      mtimeMs: 0,
+    }),
+    readFile: async ({ filePath }: { filePath: string }) => {
+      calls.push({ method: "readFile", filePath });
+      return body(filePath);
+    },
+    writeFile: async ({ filePath, data }: { filePath: string; data: string | Buffer }) => {
+      calls.push({ method: "writeFile", filePath });
+      files.set(filePath, Buffer.from(data));
+    },
+  };
+}
+
+/**
+ * A docker-style bridge: it resolves through the real mount resolver and reports a host path,
+ * like the live sandboxes do. It records every call that would move file data.
+ */
+function dockerBridge(calls: BridgeCall[]) {
+  const resolvePath = ({ filePath, cwd }: { filePath: string; cwd?: string }) => {
+    const resolved = resolveSandboxFsPathWithMounts({
+      filePath,
+      cwd: cwd ?? "/host/ws",
+      defaultWorkspaceRoot: "/host/ws",
+      defaultContainerRoot: "/workspace",
+      mounts: [
+        { hostRoot: "/host/ws", containerRoot: "/workspace", writable: true, source: "workspace" },
+      ],
+    });
+    return {
+      containerPath: resolved.containerPath,
+      hostPath: resolved.hostPath,
+      relativePath: resolved.relativePath,
+    };
+  };
+  return {
+    pathMappings: [{ containerRoot: "/workspace", hostRoot: "/host/ws" }],
+    resolvePath,
+    ...recordingFileIo(calls),
+    readDirectory: async ({ filePath }: { filePath: string }) => {
+      calls.push({ method: "readDirectory", filePath });
+      return [{ name: "note.txt", isDirectory: false }];
+    },
+  };
+}
+
+/** The remote-style bridge from above, with the same call recording. */
+function recordingRemoteBridge(calls: BridgeCall[]) {
+  return {
+    ...remoteBridge(),
+    ...recordingFileIo(calls),
+    readDirectory: async ({ filePath }: { filePath: string }) => {
+      calls.push({ method: "readDirectory", filePath });
+      return [{ name: "note.txt", isDirectory: false }];
+    },
+  };
+}
+
+const BRIDGES = [
+  ["docker bridge", dockerBridge],
+  ["remote bridge", recordingRemoteBridge],
+] as const;
+
+function argsFor(toolName: string, filePath: string): Record<string, unknown> {
+  switch (toolName) {
+    case "write":
+      return { path: filePath, content: "x" };
+    case "edit":
+      return { path: filePath, edits: [{ oldText: "CONCEALED", newText: "X" }] };
+    default:
+      return { path: filePath };
+  }
+}
+
+function toolsWith(bridge: unknown) {
+  return createCoreCodingTools({
+    codingRoot: "/host/ws",
+    containmentRoot: "/host/ws",
+    includeBaseCodingTools: true,
+    shellTools: "disabled",
+    workspaceOnly: false,
+    readOnly: false,
+    sandbox: sandboxContext(bridge),
+    pathScopePolicy: POLICY,
+    applyPatchEnabled: false,
+    applyPatchWorkspaceOnly: true,
+    execDefaults: {},
+    processDefaults: {},
+  });
+}
+
+describe.each(BRIDGES)("every path spelling through the %s", (_bridgeName, makeBridge) => {
+  describe.each(["read", "write", "edit", "ls"] as const)("%s", (toolName) => {
+    it.each(CONCEALED_SPELLINGS)(
+      "refuses %s before the bridge moves data",
+      async (_label, filePath) => {
+        const calls: BridgeCall[] = [];
+        const tool = toolsWith(makeBridge(calls)).find((entry) => entry.name === toolName)!;
+        await expect(tool.execute("m-1", argsFor(toolName, filePath))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(calls).toEqual([]);
+      },
+    );
+
+    it("still serves an uncovered file:// path", async () => {
+      const calls: BridgeCall[] = [];
+      const tool = toolsWith(makeBridge(calls)).find((entry) => entry.name === toolName)!;
+      const target =
+        toolName === "ls" ? "file:///workspace/public" : "file:///workspace/public/note.txt";
+      await tool.execute("m-2", argsFor(toolName, target));
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        expect(call.filePath).not.toContain("private");
+      }
+    });
   });
 });
