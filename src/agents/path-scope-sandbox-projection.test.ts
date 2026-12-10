@@ -59,8 +59,9 @@ describe("sandbox path projection in the tool guard", () => {
     ).resolves.toBeDefined();
   });
 
-  it("keeps the container spelling when the bridge maps nothing", async () => {
-    // An unmapped path must not become `undefined`; the guard falls back to the value it was given.
+  it("refuses a path it cannot project when the bridge maps nothing", async () => {
+    // No mount table and no host path: the container spelling cannot be compared with host rules,
+    // so the guard fails closed instead of judging it as-is (and never turns it into `undefined`).
     const guarded = wrapToolWithPathScopeGuard(stubRead(), {
       pathScopePolicy: POLICY,
       resolutionCwd: "/workspace",
@@ -69,6 +70,18 @@ describe("sandbox path projection in the tool guard", () => {
         resolvePath: () => ({ containerPath: "/elsewhere", hostPath: undefined }),
       } as never,
     });
-    await expect(guarded.execute("r-3", { path: "/elsewhere/note.txt" })).resolves.toBeDefined();
+    await expect(guarded.execute("r-3", { path: "/elsewhere/note.txt" })).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("keeps the container spelling outside every declared mount", async () => {
+    // With a mount table the path simply lies outside it; it is judged on its own spelling.
+    const guarded = wrapToolWithPathScopeGuard(stubRead(), {
+      pathScopePolicy: POLICY,
+      resolutionCwd: "/workspace",
+      bridge: bridgeWithoutHostPath() as never,
+    });
+    await expect(guarded.execute("r-4", { path: "/elsewhere/note.txt" })).resolves.toBeDefined();
   });
 });

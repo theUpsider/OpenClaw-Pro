@@ -37,7 +37,7 @@ import {
   resolveSandboxPathMapping,
 } from "./path-policy.js";
 import type { ResolvedPathScopePolicy } from "./path-scope-policy.js";
-import { refuseCoveredPath } from "./path-scope-tool-guard.js";
+import { refuseCoveredPath, refuseCoveredScopePath } from "./path-scope-tool-guard.js";
 import type { AgentTool, AgentToolResult } from "./runtime/index.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import {
@@ -562,6 +562,8 @@ type SandboxToolParams = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
+  /** Per-model path rules; the read admits the file it resolved, not the raw argument. */
+  pathScopePolicy?: ResolvedPathScopePolicy;
 };
 
 function withSandboxToolAbortSignal<TDetails>(
@@ -615,12 +617,25 @@ export function wrapSandboxFileToolPath(
 }
 
 export function createSandboxedReadTool(params: SandboxToolParams) {
+  const policy = params.pathScopePolicy;
   const base = eraseSessionFileTool(
     createReadTool(params.root, {
       operations: createSandboxReadOperations(params),
       maxBytes: resolveAdaptiveReadMaxBytes(params),
       modelBudget: resolveToolResultBudget(params.modelContextWindowTokens),
       modelHasVision: params.modelHasVision,
+      // The variant search (Unicode forms, typographic quotes, odd spaces) and the media:// lookup
+      // run inside the read, after any guard in front of it saw the raw argument. Admitting the
+      // resolved file through the host projection closes both, as the host read does.
+      ...(policy && policy.entries.length > 0
+        ? {
+            assertAdmissible: (absolutePath: string) =>
+              refuseCoveredScopePath(policy, absolutePath, {
+                bridge: params.bridge,
+                resolutionCwd: params.root,
+              }),
+          }
+        : {}),
     }),
   );
   return withSandboxToolAbortSignal(

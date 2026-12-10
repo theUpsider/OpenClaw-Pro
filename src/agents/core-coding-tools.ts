@@ -39,6 +39,7 @@ import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
 import {
   filterConcealedDirectoryEntries,
+  pathScopeDeniedError,
   type ResolvedPathScopePolicy,
 } from "./path-scope-policy.js";
 import {
@@ -295,7 +296,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       )
     : sandboxFileMounts;
 
-  const guardWorkspaceTool = (tool: AnyAgentTool) =>
+  // Generic so a guarded read keeps its typed details; the guards themselves never change them.
+  const guardWorkspaceTool = <TDetails>(tool: AnyAgentTool<TDetails>): AnyAgentTool<TDetails> =>
     options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(
           tool,
@@ -333,19 +335,27 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       filterConcealedDirectoryEntries(options.pathScopePolicy, directoryPath, entries);
     const listingOperations: LsOperations | undefined = readDirectory
       ? {
-          readDirectory: async (filePath, signal) =>
-            concealEntries(
-              // A sandbox lists container paths, but the rules are host paths, so the listing is
-              // filtered through the same projection the guard uses — including a remote bridge
-              // that reports no host path and only declares its mount table.
-              sandboxFsBridge
-                ? toHostScopePath(filePath, {
-                    bridge: sandboxFsBridge,
-                    resolutionCwd: sandbox?.containerWorkdir,
-                  })
-                : filePath,
+          readDirectory: async (filePath, signal) => {
+            // A sandbox lists container paths, but the rules are host paths, so the listing is
+            // filtered through the same projection the guard uses — including a remote bridge
+            // that reports no host path and only declares its mount table.
+            const scopePath = sandboxFsBridge
+              ? toHostScopePath(filePath, {
+                  bridge: sandboxFsBridge,
+                  resolutionCwd: sandbox?.containerWorkdir,
+                })
+              : filePath;
+            if (scopePath === undefined) {
+              // No projection is possible, so no entry could be judged: refuse while rules exist.
+              if (options.pathScopePolicy && options.pathScopePolicy.entries.length > 0) {
+                throw pathScopeDeniedError(filePath);
+              }
+            }
+            return concealEntries(
+              scopePath ?? filePath,
               await readDirectory({ filePath, cwd: sandbox?.containerWorkdir, signal }),
-            ),
+            );
+          },
         }
       : options.workspaceOnly && !sandbox
         ? {
@@ -397,6 +407,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          // The sandboxed read rewrites spellings (variant search) and resolves media:// after any
+          // guard in front of it, so the rules also judge the file it actually resolved.
+          ...(options.pathScopePolicy ? { pathScopePolicy: options.pathScopePolicy } : {}),
         })
       : createReadTool(options.codingRoot, {
           maxBytes: resolveAdaptiveReadMaxBytes(options),
