@@ -31,6 +31,141 @@ describe("spawn gate while path rules are active", () => {
       }),
     ).toMatch(/ACP child run does not enforce/);
   });
+  describe("ACP children listed in acp.pathScopeEnforcingAgents", () => {
+    const ANTHROPIC_REQUESTER = { provider: "anthropic", model: "claude-opus-5-5" };
+    const acpConfig = (
+      acp: Record<string, unknown>,
+      harnessEntries?: Array<{ path: string; mode?: string }>,
+    ) =>
+      ({
+        acp,
+        tools: {
+          pathScopes: {
+            byModel: {
+              anthropic: { entries: [{ path: "/srv/private", mode: "deny+conceal" }] },
+              ...(harnessEntries ? { "acp-sandboxed-harness": { entries: harnessEntries } } : {}),
+            },
+          },
+        },
+      }) as unknown as OpenClawConfig;
+
+    it("still refuses an ACP child that is not listed", () => {
+      // Declared rules alone are not an attestation: the harness must be listed as enforcing them.
+      const config = acpConfig({ pathScopeEnforcingAgents: ["other"] }, [{ path: "/srv/private" }]);
+      expect(
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          targetAgentId: "sandboxed-harness",
+          agentRuntime: "acp",
+        }),
+      ).toMatch(/ACP child run does not enforce/);
+    });
+
+    it("admits a listed ACP child whose acp-<id> rules cover the requester's set", () => {
+      const config = acpConfig({ pathScopeEnforcingAgents: ["Sandboxed-Harness"] }, [
+        { path: "/srv", mode: "deny+conceal" },
+      ]);
+      expect(
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          targetAgentId: "sandboxed-harness",
+          agentRuntime: "acp",
+        }),
+      ).toBeUndefined();
+    });
+
+    it("refuses a listed ACP child whose acp-<id> rules miss a requester path", () => {
+      const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+        { path: "/srv/elsewhere", mode: "deny+conceal" },
+      ]);
+      const error = resolveSpawnRequesterRefusal({
+        config,
+        requesterAgentIdOverride: "b",
+        requesterModel: ANTHROPIC_REQUESTER,
+        targetAgentId: "sandboxed-harness",
+        agentRuntime: "acp",
+      });
+      expect(error).toMatch(/hides 1 operator-listed path rule\(s\) that the ACP agent/);
+      // The refusal reaches the model, so it names a count, never the hidden path.
+      expect(error).not.toContain("/srv/private");
+    });
+
+    it("refuses a listed ACP child that declares no acp-<id> rules at all", () => {
+      const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] });
+      expect(
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          targetAgentId: "sandboxed-harness",
+          agentRuntime: "acp",
+        }),
+      ).toMatch(/that the ACP agent does not declare/);
+    });
+
+    it("resolves the ACP target from acp.defaultAgent when agentId is omitted", () => {
+      const listed = acpConfig(
+        { defaultAgent: "sandboxed-harness", pathScopeEnforcingAgents: ["sandboxed-harness"] },
+        [{ path: "/srv/private", mode: "deny+conceal" }],
+      );
+      expect(
+        resolveSpawnRequesterRefusal({
+          config: listed,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          agentRuntime: "acp",
+        }),
+      ).toBeUndefined();
+      // No requested id and no default: nothing can be attested, so the old refusal stands.
+      const noDefault = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+        { path: "/srv/private", mode: "deny+conceal" },
+      ]);
+      expect(
+        resolveSpawnRequesterRefusal({
+          config: noDefault,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          agentRuntime: "acp",
+        }),
+      ).toMatch(/ACP child run does not enforce/);
+    });
+
+    it("refuses a listed ACP child declaring 'deny' where the requester has 'deny+conceal'", () => {
+      // A weaker mode would let the harness list what the requester hides.
+      const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+        { path: "/srv/private", mode: "deny" },
+      ]);
+      expect(
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          targetAgentId: "sandboxed-harness",
+          agentRuntime: "acp",
+        }),
+      ).toMatch(/that the ACP agent does not declare/);
+    });
+
+    it("does not let a native child borrow the acp-<id> rules", () => {
+      // The attestation is scoped to the ACP runtime; native children still need their own provider.
+      const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+        { path: "/srv/private", mode: "deny+conceal" },
+      ]);
+      expect(
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          modelOverride: "example/model-x",
+        }),
+      ).toMatch(/would not carry/);
+    });
+  });
+
   it("allows the child when the requester's provider is known", () => {
     expect(
       resolveSpawnRequesterRefusal({

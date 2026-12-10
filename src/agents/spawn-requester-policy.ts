@@ -6,9 +6,14 @@
  */
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeOptionalAgentId } from "../routing/session-key.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveSubagentSpawnModelSelection } from "./model-selection.js";
-import { resolvePathScopePolicy, uncoveredScopeEntries } from "./path-scope-policy.js";
+import {
+  resolvePathScopePolicy,
+  uncoveredScopeEntries,
+  type ResolvedPathScopePolicy,
+} from "./path-scope-policy.js";
 
 /** Sender policy provenance is host-owned and survives delegated turns. */
 export function resolveSenderRestrictedSpawnError(params: {
@@ -36,7 +41,8 @@ export function resolveSenderRestrictedSpawnError(params: {
  * A child passes only when its own rules cover every path the requester hides. Unrelated entries on
  * the child's provider are not coverage: they would look like protection while the parent's path
  * stays readable for the child. ACP children cannot be verified to enforce the rules, so a
- * restricted requester never spawns one.
+ * restricted requester spawns one only when the operator lists its harness id in
+ * `acp.pathScopeEnforcingAgents` and the rules declared for it cover the requester's set.
  */
 export function resolvePathScopeSpawnRefusal(params: {
   /** Live spawn options name this field `config`, not `cfg`. */
@@ -81,10 +87,7 @@ export function resolvePathScopeSpawnRefusal(params: {
   }
 
   if (params.agentRuntime === "acp") {
-    return (
-      "This session hides operator-listed paths, and an ACP child run does not enforce those rules. " +
-      "Start the child as a native subagent, or drop the spawn."
-    );
+    return resolveAcpPathScopeRefusal(cfg, parentPolicy, params.targetAgentId);
   }
 
   const childAgentId = params.targetAgentId?.trim() || agentId;
@@ -127,6 +130,48 @@ export function resolvePathScopeSpawnRefusal(params: {
       `This session hides ${uncovered.length} operator-listed path rule(s) that a child on ` +
       `${childRef.provider} would not carry. Give that provider matching tools.pathScopes entries, ` +
       `or drop the spawn.`
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Gate an ACP child of a restricted requester.
+ *
+ * OpenClaw cannot enforce path rules inside an ACP harness. The operator may attest that a harness
+ * enforces them itself (for example a sandboxed launcher) by listing its id in
+ * `acp.pathScopeEnforcingAgents`. The attestation alone is not enough: the rules the harness is
+ * declared to enforce, `tools.pathScopes.byModel["acp-<id>"]`, must cover every path the
+ * requester hides, with the same coverage check native children pass.
+ */
+function resolveAcpPathScopeRefusal(
+  cfg: OpenClawConfig,
+  parentPolicy: ResolvedPathScopePolicy,
+  targetAgentId: string | undefined,
+): string | undefined {
+  // Same target resolution as the ACP spawn itself: the requested harness id, else acp.defaultAgent.
+  const acpAgentId =
+    normalizeOptionalAgentId(targetAgentId) ?? normalizeOptionalAgentId(cfg.acp?.defaultAgent);
+  const attested =
+    acpAgentId !== undefined &&
+    (cfg.acp?.pathScopeEnforcingAgents ?? []).some(
+      (entry) => normalizeOptionalAgentId(entry) === acpAgentId,
+    );
+  if (!attested) {
+    return (
+      "This session hides operator-listed paths, and an ACP child run does not enforce those rules. " +
+      "Start the child as a native subagent, or drop the spawn."
+    );
+  }
+  // Global rules only: per-agent blocks belong to OpenClaw agents, not to the external harness.
+  const harnessPolicy = resolvePathScopePolicy({ cfg, modelProvider: `acp-${acpAgentId}` });
+  const uncovered = uncoveredScopeEntries(parentPolicy, harnessPolicy);
+  if (uncovered.length > 0) {
+    // Count only: naming a concealed path in a model-facing refusal would defeat the rule.
+    return (
+      `This session hides ${uncovered.length} operator-listed path rule(s) that the ACP agent ` +
+      `does not declare. Give tools.pathScopes.byModel["acp-<agent>"] matching entries, or drop ` +
+      `the spawn.`
     );
   }
   return undefined;
