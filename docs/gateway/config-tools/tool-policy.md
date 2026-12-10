@@ -388,10 +388,21 @@ refused every ACP child by default. When a harness enforces the rules itself (fo
 sandboxed launcher), the operator can attest that by listing its ACP agent id in
 `acp.pathScopeEnforcingAgents`. The spawn is then admitted only if the global
 `tools.pathScopes.byModel["acp-<id>"]` entries cover every path the requester hides, at least as
-strongly (`deny+conceal` needs `deny+conceal`). The ACP target is the requested `agentId`, else
-`acp.defaultAgent`. A missed path refuses the spawn with a count, never the path. The attestation
-is a promise about the harness that OpenClaw does not verify: list only harnesses whose launcher
-actually applies the `acp-<id>` rules.
+strongly (`deny+conceal` needs `deny+conceal`).
+
+- The target is resolved the way the ACP spawn resolves it: the requested `agentId`, else
+  `acp.defaultAgent`. A config agent with `runtime.type: "acp"` maps to the harness in
+  `runtime.acp.agent`; then **both** the requested id and that harness id must be listed and
+  covered.
+- Ids are normalized strictly. A list entry that is not a valid agent id is ignored; it never
+  stands for another agent.
+- Use **absolute paths** (or `~/...`) in `acp-<id>` rules. The harness has no defined working
+  directory for a relative path, so a relative entry refuses the spawn.
+- `acp-` provider keys are reserved for ACP harness rules: a native child whose model names an
+  `acp-...` provider is refused.
+- A missed path refuses the spawn with a count, never the path. The attestation is a promise about
+  the harness that OpenClaw does not verify: list only harnesses whose launcher actually applies
+  the `acp-<id>` rules.
 
 ```json5
 {

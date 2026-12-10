@@ -151,18 +151,100 @@ describe("spawn gate while path rules are active", () => {
     });
 
     it("does not let a native child borrow the acp-<id> rules", () => {
-      // The attestation is scoped to the ACP runtime; native children still need their own provider.
+      // The attestation is scoped to the ACP runtime; acp- provider keys are reserved for harnesses.
       const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
         { path: "/srv/private", mode: "deny+conceal" },
       ]);
-      expect(
+      const spawn = (modelOverride: string) =>
         resolveSpawnRequesterRefusal({
           config,
           requesterAgentIdOverride: "b",
           requesterModel: ANTHROPIC_REQUESTER,
-          modelOverride: "example/model-x",
-        }),
-      ).toMatch(/would not carry/);
+          modelOverride,
+        });
+      expect(spawn("example/model-x")).toMatch(/would not carry/);
+      expect(spawn("acp-sandboxed-harness/x")).toMatch(/reserved for ACP harness rules/);
+      expect(spawn("ACP-Sandboxed-Harness/x")).toMatch(/reserved for ACP harness rules/);
+    });
+
+    describe("target resolution", () => {
+      const covering = [{ path: "/srv/private", mode: "deny+conceal" }];
+      const aliasConfig = (listed: string[], scopeKeys: string[]) =>
+        ({
+          acp: { pathScopeEnforcingAgents: listed },
+          agents: {
+            entries: {
+              wrapper: { runtime: { type: "acp", acp: { agent: "other-harness" } } },
+            },
+          },
+          tools: {
+            pathScopes: {
+              byModel: {
+                anthropic: { entries: covering },
+                ...Object.fromEntries(scopeKeys.map((key) => [key, { entries: covering }])),
+              },
+            },
+          },
+        }) as unknown as OpenClawConfig;
+      const spawnAcp = (config: OpenClawConfig, targetAgentId: string) =>
+        resolveSpawnRequesterRefusal({
+          config,
+          requesterAgentIdOverride: "b",
+          requesterModel: ANTHROPIC_REQUESTER,
+          targetAgentId,
+          acpRequestedAgentId: targetAgentId,
+          agentRuntime: "acp",
+        });
+
+      it("refuses a listed config agent whose ACP runtime starts an unlisted harness", () => {
+        // Attesting the alias must not admit the different harness the spawn actually starts.
+        expect(spawnAcp(aliasConfig(["wrapper"], ["acp-wrapper"]), "wrapper")).toMatch(
+          /ACP child run does not enforce/,
+        );
+      });
+
+      it("requires rules for both the alias and the harness it starts", () => {
+        const bothListed = ["wrapper", "other-harness"];
+        expect(spawnAcp(aliasConfig(bothListed, ["acp-wrapper"]), "wrapper")).toMatch(
+          /that the ACP agent does not declare/,
+        );
+        expect(
+          spawnAcp(aliasConfig(bothListed, ["acp-wrapper", "acp-other-harness"]), "wrapper"),
+        ).toBeUndefined();
+      });
+
+      it("never lets an unrepresentable id normalize to another agent", () => {
+        // A lenient normalizer maps "★★" to "main"; the gate must drop it instead.
+        const config = {
+          acp: { pathScopeEnforcingAgents: ["★★"] },
+          tools: {
+            pathScopes: {
+              byModel: { anthropic: { entries: covering }, "acp-main": { entries: covering } },
+            },
+          },
+        } as unknown as OpenClawConfig;
+        expect(spawnAcp(config, "main")).toMatch(/ACP child run does not enforce/);
+        expect(spawnAcp(config, "★★")).toMatch(/ACP child run does not enforce/);
+        const listedMain = {
+          ...config,
+          acp: { pathScopeEnforcingAgents: ["main"] },
+        } as unknown as OpenClawConfig;
+        expect(spawnAcp(listedMain, "★★")).toMatch(/ACP child run does not enforce/);
+      });
+
+      it("refuses a relative path in the ACP agent's declared rules", () => {
+        // The harness has no defined cwd for a relative rule, so the gate fails closed.
+        const config = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+          { path: "/srv/private", mode: "deny+conceal" },
+          { path: "relative/dir", mode: "deny+conceal" },
+        ]);
+        expect(spawnAcp(config, "sandboxed-harness")).toMatch(/relative path/);
+        const homeRelative = acpConfig({ pathScopeEnforcingAgents: ["sandboxed-harness"] }, [
+          { path: "/srv/private", mode: "deny+conceal" },
+          { path: "~/notes", mode: "deny+conceal" },
+        ]);
+        expect(spawnAcp(homeRelative, "sandboxed-harness")).toBeUndefined();
+      });
     });
   });
 

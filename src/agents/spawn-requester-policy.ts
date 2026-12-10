@@ -4,9 +4,10 @@
  * Two rules answer the same question — may this session start this child — so a caller reads one
  * verdict instead of remembering two, and neither rule can be skipped by adding a later call site.
  */
+import path from "node:path";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeOptionalAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveSubagentSpawnModelSelection } from "./model-selection.js";
 import {
@@ -14,22 +15,15 @@ import {
   uncoveredScopeEntries,
   type ResolvedPathScopePolicy,
 } from "./path-scope-policy.js";
+import { resolveSenderRestrictedSpawnError } from "./spawn-sender-policy.js";
+import { resolveTargetAcpAgentId } from "./subagents/spawn/acp-spawn-target.js";
 
-/** Sender policy provenance is host-owned and survives delegated turns. */
-export function resolveSenderRestrictedSpawnError(params: {
-  inheritedToolPolicySource?: "sender";
-  requesterAgentId?: string;
-  targetAgentId?: string;
-  visible?: boolean;
-}): string | undefined {
-  if (
-    params.inheritedToolPolicySource === "sender" &&
-    (params.visible || (params.targetAgentId && params.targetAgentId !== params.requesterAgentId))
-  ) {
-    return "This sender may only start hidden helpers of the same agent.";
-  }
-  return undefined;
-}
+/** Rule keys for ACP harnesses; reserved so a native child cannot name one as its provider. */
+const ACP_SCOPE_KEY_PREFIX = "acp-";
+
+const ACP_NOT_ENFORCED_REFUSAL =
+  "This session hides operator-listed paths, and an ACP child run does not enforce those rules. " +
+  "Start the child as a native subagent, or drop the spawn.";
 
 /**
  * Refuse a spawn that would not carry the requester's path rules.
@@ -50,6 +44,8 @@ export function resolvePathScopeSpawnRefusal(params: {
   requesterAgentIdOverride?: string;
   /** The child's target agent; another agent resolves its own model, not the requester's. */
   targetAgentId?: string;
+  /** Raw `sessions_spawn` agentId for an ACP child, before any lenient normalization. */
+  acpRequestedAgentId?: string;
   requesterModel?: { provider?: string; model?: string };
   /** Explicit `sessions_spawn` model override, as supplied by the model. */
   modelOverride?: string;
@@ -87,7 +83,11 @@ export function resolvePathScopeSpawnRefusal(params: {
   }
 
   if (params.agentRuntime === "acp") {
-    return resolveAcpPathScopeRefusal(cfg, parentPolicy, params.targetAgentId);
+    return resolveAcpPathScopeRefusal(
+      cfg,
+      parentPolicy,
+      params.acpRequestedAgentId ?? params.targetAgentId,
+    );
   }
 
   const childAgentId = params.targetAgentId?.trim() || agentId;
@@ -112,6 +112,14 @@ export function resolvePathScopeSpawnRefusal(params: {
       `This session hides operator-listed paths, and the child model "${childSelection.model}" ` +
       `names no provider, so its rules cannot be selected. Pass a provider-qualified model, or ` +
       `drop the spawn.`
+    );
+  }
+  // `acp-<id>` keys describe what an attested ACP harness enforces; a native child on a provider of
+  // that name would borrow rules nothing in OpenClaw applies to it.
+  if (childRef.provider.trim().toLowerCase().startsWith(ACP_SCOPE_KEY_PREFIX)) {
+    return (
+      `This session hides operator-listed paths, and the child provider "${childRef.provider}" is ` +
+      `reserved for ACP harness rules. Pass a real provider, or drop the spawn.`
     );
   }
   const childPolicy = resolvePathScopePolicy({
@@ -143,38 +151,90 @@ export function resolvePathScopeSpawnRefusal(params: {
  * `acp.pathScopeEnforcingAgents`. The attestation alone is not enough: the rules the harness is
  * declared to enforce, `tools.pathScopes.byModel["acp-<id>"]`, must cover every path the
  * requester hides, with the same coverage check native children pass.
+ *
+ * The target is resolved by the ACP spawn's own resolver, so a config agent with
+ * `runtime.type: "acp"` maps to the harness that actually starts. Both the requested id and that
+ * harness id must be listed and covered: attesting an alias must not admit a different harness.
+ * Ids normalize strictly; an unrepresentable id or list entry never collapses to another agent.
  */
 function resolveAcpPathScopeRefusal(
   cfg: OpenClawConfig,
   parentPolicy: ResolvedPathScopePolicy,
-  targetAgentId: string | undefined,
+  requestedAgentId: string | undefined,
 ): string | undefined {
-  // Same target resolution as the ACP spawn itself: the requested harness id, else acp.defaultAgent.
-  const acpAgentId =
-    normalizeOptionalAgentId(targetAgentId) ?? normalizeOptionalAgentId(cfg.acp?.defaultAgent);
-  const attested =
-    acpAgentId !== undefined &&
-    (cfg.acp?.pathScopeEnforcingAgents ?? []).some(
-      (entry) => normalizeOptionalAgentId(entry) === acpAgentId,
-    );
-  if (!attested) {
-    return (
-      "This session hides operator-listed paths, and an ACP child run does not enforce those rules. " +
-      "Start the child as a native subagent, or drop the spawn."
+  const requested = requestedAgentId?.trim() ? requestedAgentId : cfg.acp?.defaultAgent;
+  const requestedId = strictAgentId(requested);
+  if (!requestedId) {
+    return ACP_NOT_ENFORCED_REFUSAL;
+  }
+  const target = resolveTargetAcpAgentId({ requestedAgentId: requestedId, cfg });
+  if (!target.ok) {
+    return ACP_NOT_ENFORCED_REFUSAL;
+  }
+  const harnessId = strictAgentId(target.agentId);
+  if (!harnessId) {
+    return ACP_NOT_ENFORCED_REFUSAL;
+  }
+  const attestedIds = new Set(
+    (cfg.acp?.pathScopeEnforcingAgents ?? [])
+      .map((entry) => strictAgentId(entry))
+      .filter((entry): entry is string => entry !== undefined),
+  );
+  const checkedIds = Array.from(new Set([requestedId, harnessId]));
+  if (!checkedIds.every((id) => attestedIds.has(id))) {
+    return ACP_NOT_ENFORCED_REFUSAL;
+  }
+  let uncoveredCount = 0;
+  for (const id of checkedIds) {
+    const scopeKey = `${ACP_SCOPE_KEY_PREFIX}${id}`;
+    // The external harness has no defined working directory for a relative rule, so one fails
+    // closed instead of being resolved against the Gateway's cwd.
+    if (hasRelativeScopeEntry(cfg, scopeKey)) {
+      return (
+        "This session hides operator-listed paths, and the ACP agent's declared rules use a " +
+        'relative path. Use absolute paths in tools.pathScopes.byModel["acp-<agent>"], or drop ' +
+        "the spawn."
+      );
+    }
+    // Global rules only: per-agent blocks belong to OpenClaw agents, not to the external harness.
+    const harnessPolicy = resolvePathScopePolicy({ cfg, modelProvider: scopeKey });
+    uncoveredCount = Math.max(
+      uncoveredCount,
+      uncoveredScopeEntries(parentPolicy, harnessPolicy).length,
     );
   }
-  // Global rules only: per-agent blocks belong to OpenClaw agents, not to the external harness.
-  const harnessPolicy = resolvePathScopePolicy({ cfg, modelProvider: `acp-${acpAgentId}` });
-  const uncovered = uncoveredScopeEntries(parentPolicy, harnessPolicy);
-  if (uncovered.length > 0) {
+  if (uncoveredCount > 0) {
     // Count only: naming a concealed path in a model-facing refusal would defeat the rule.
     return (
-      `This session hides ${uncovered.length} operator-listed path rule(s) that the ACP agent ` +
+      `This session hides ${uncoveredCount} operator-listed path rule(s) that the ACP agent ` +
       `does not declare. Give tools.pathScopes.byModel["acp-<agent>"] matching entries, or drop ` +
       `the spawn.`
     );
   }
   return undefined;
+}
+
+/** Strict agent-id normalization: an unrepresentable id is dropped, never mapped to `main`. */
+function strictAgentId(value: string | undefined): string | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+  const normalized = normalizeAgentIdStrict(value);
+  return normalized.ok ? normalized.value : undefined;
+}
+
+function hasRelativeScopeEntry(cfg: OpenClawConfig, scopeKey: string): boolean {
+  const byModel = cfg.tools?.pathScopes?.byModel ?? {};
+  return Object.entries(byModel).some(([key, scope]) => {
+    const normalizedKey = key.trim().toLowerCase();
+    if (normalizedKey !== scopeKey && !normalizedKey.startsWith(`${scopeKey}/`)) {
+      return false;
+    }
+    return (scope?.entries ?? []).some((entry) => {
+      const entryPath = entry.path.trim();
+      return !path.isAbsolute(entryPath) && entryPath !== "~" && !entryPath.startsWith("~/");
+    });
+  });
 }
 
 /** The model this agent would run when no caller reports one. */
@@ -206,6 +266,7 @@ export function resolveSpawnRequesterRefusal(params: {
   visible?: boolean;
   config?: OpenClawConfig;
   requesterAgentIdOverride?: string;
+  acpRequestedAgentId?: string;
   requesterModel?: { provider?: string; model?: string };
   modelOverride?: string;
   agentRuntime?: "native" | "acp" | "subagent";
