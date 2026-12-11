@@ -12,7 +12,7 @@ import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runt
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { definedFields } from "../record-fields.js";
 import {
-  applyWorkboardCardClassifications,
+  applyWorkboardCardClassifications as applyGate,
   type WorkboardClassificationChange,
 } from "./classification-palette.js";
 import type { PersistedWorkboardCard } from "./persistence-types.js";
@@ -336,7 +336,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     boardCards?: readonly WorkboardCard[];
   }): Promise<{ labels: string[]; commit: () => Promise<WorkboardClassificationChange> }> {
     const palette = await this.seedClassificationsDirect(params.boardId, params.boardCards);
-    const { labels, change, changed } = applyWorkboardCardClassifications({ ...params, palette });
+    const { labels, change, changed } = applyGate(this.withSlotLimit({ ...params, palette }));
     return {
       labels,
       commit: async () => {

@@ -49,14 +49,21 @@ export function describeWorkboardClassifications(
     : palette.map((entry) => `${entry.name} (${entry.color})`).join(", ");
 }
 
-/** Validates a palette before it is stored; each error names the offending entry. */
-export function normalizeWorkboardClassifications(value: unknown): WorkboardClassification[] {
+/**
+ * Validates a palette before it is stored; each error names the offending entry.
+ * `maxClassifications` is the board's effective limit (`maxClassifications` config,
+ * default `MAX_WORKBOARD_CLASSIFICATIONS`).
+ */
+export function normalizeWorkboardClassifications(
+  value: unknown,
+  maxClassifications: number = MAX_WORKBOARD_CLASSIFICATIONS,
+): WorkboardClassification[] {
   if (!Array.isArray(value)) {
     throw new Error("classifications must be an array.");
   }
-  if (value.length > MAX_WORKBOARD_CLASSIFICATIONS) {
+  if (value.length > maxClassifications) {
     throw new Error(
-      `A board holds at most ${MAX_WORKBOARD_CLASSIFICATIONS} classifications; got ${value.length}.`,
+      `A board holds at most ${maxClassifications} classifications; got ${value.length}.`,
     );
   }
   const seen = new Set<string>();
@@ -93,6 +100,7 @@ export function normalizeWorkboardClassifications(value: unknown): WorkboardClas
  */
 export function seedWorkboardClassifications(
   cards: readonly SeedCard[],
+  maxClassifications: number = MAX_WORKBOARD_CLASSIFICATIONS,
 ): WorkboardClassification[] {
   const tally = new Map<string, { name: string; count: number; firstSeen: number }>();
   const ordered = cards
@@ -122,7 +130,7 @@ export function seedWorkboardClassifications(
   }
   return [...tally.values()]
     .toSorted((left, right) => right.count - left.count || left.firstSeen - right.firstSeen)
-    .slice(0, MAX_WORKBOARD_CLASSIFICATIONS)
+    .slice(0, maxClassifications)
     .map((entry, index) => ({ name: entry.name, color: slotColor(index) }));
 }
 
@@ -149,8 +157,11 @@ export function applyWorkboardCardClassifications(params: {
   previousLabels: readonly string[];
   labels: readonly string[];
   replaces: unknown;
+  /** The board's effective slot limit; defaults to `MAX_WORKBOARD_CLASSIFICATIONS`. */
+  maxClassifications?: number;
 }): { labels: string[]; change: WorkboardClassificationChange; changed: boolean } {
   const { boardId } = params;
+  const maxClassifications = params.maxClassifications ?? MAX_WORKBOARD_CLASSIFICATIONS;
   const palette = params.palette.map((entry) => ({ ...entry }));
   const replaces = readReplaces(params.replaces);
   const target =
@@ -176,7 +187,7 @@ export function applyWorkboardCardClassifications(params: {
       }
       continue;
     }
-    if (palette.length < MAX_WORKBOARD_CLASSIFICATIONS) {
+    if (palette.length < maxClassifications) {
       palette.push({ name: label, color: slotColor(palette.length) });
       added.push(label);
     } else if (target && !replaced) {
@@ -184,15 +195,17 @@ export function applyWorkboardCardClassifications(params: {
       replaced = { name: target.name, by: label };
       palette[palette.indexOf(target)] = { name: label, color: target.color };
     } else {
+      const count = palette.length;
+      const limitSuffix = count === maxClassifications ? "" : ` (limit ${maxClassifications})`;
       throw new Error(
-        `Board "${boardId}" already has ${MAX_WORKBOARD_CLASSIFICATIONS} classifications: ${describeWorkboardClassifications(palette)}. Reuse one of them for "${label}", or pass replaces with the classification "${label}" should overwrite${replaced ? " (one replacement per write)" : ""}.`,
+        `Board "${boardId}" already has ${count} classifications${limitSuffix}: ${describeWorkboardClassifications(palette)}. Reuse one of them for "${label}", or pass replaces with the classification "${label}" should overwrite${replaced ? " (one replacement per write)" : ""}.`,
       );
     }
     labels.push(label);
   }
   if (replaces !== undefined && !replaced) {
     throw new Error(
-      `replaces "${replaces}" was not used: it only applies when a new classification meets a full palette (${MAX_WORKBOARD_CLASSIFICATIONS}/${MAX_WORKBOARD_CLASSIFICATIONS}). Board "${boardId}" has ${palette.length}; drop replaces.`,
+      `replaces "${replaces}" was not used: it only applies when a new classification meets a full palette (${maxClassifications}/${maxClassifications}). Board "${boardId}" has ${palette.length}; drop replaces.`,
     );
   }
   return {

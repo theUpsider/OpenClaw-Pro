@@ -796,8 +796,17 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return { card, workerContext: buildWorkerContext(card, relatedCards) };
   }
 
-  static openSqlite(workerModuleUrl: URL, options?: { lazy?: boolean }) {
-    const stores = createWorkboardSqliteStores({ ...options, workerModuleUrl });
-    return new WorkboardStore(stores.cards, stores);
+  static openSqlite(
+    workerModuleUrl: URL,
+    options?: { lazy?: boolean; classificationLimit?: () => number },
+  ) {
+    const stores = createWorkboardSqliteStores({
+      lazy: options?.lazy,
+      workerModuleUrl,
+    });
+    return new WorkboardStore(stores.cards, {
+      ...stores,
+      ...(options?.classificationLimit ? { classificationLimit: options.classificationLimit } : {}),
+    });
   }
 }

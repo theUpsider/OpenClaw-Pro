@@ -9,7 +9,7 @@ import { normalizeDraftLabels } from "../../lib/workboard/card-state.ts";
 import {
   boardClassifications,
   classificationKey,
-  WORKBOARD_CLASSIFICATION_SLOTS,
+  classificationSlots,
   type WorkboardClassification,
 } from "../../lib/workboard/classification.ts";
 import { getWorkboardState, type WorkboardCard } from "../../lib/workboard/index.ts";
@@ -44,6 +44,12 @@ export function createClassificationDraft(params: {
       ? boardClassifications(boards, boardId())
       : undefined;
   };
+  /** The board's effective slot limit from the server; the fallback before it loads. */
+  const slots = () => {
+    void params.owner().revision;
+    const boards = getWorkboardState(params.owner().host).boards;
+    return classificationSlots(boards.find((board) => board.id === boardId()));
+  };
   const payload = () => normalizeDraftLabels([...labels, params.typed()].join(","));
   /** Draft labels the palette does not know yet; each would take a slot. */
   const pending = () => {
@@ -58,9 +64,7 @@ export function createClassificationDraft(params: {
   /** New names past the free slots; the Gateway would refuse the write without `replaces`. */
   const overflow = () => {
     const used = palette()?.length;
-    return used === undefined
-      ? []
-      : pending().slice(Math.max(0, WORKBOARD_CLASSIFICATION_SLOTS - used));
+    return used === undefined ? [] : pending().slice(Math.max(0, slots() - used));
   };
   const read = <T,>(value: () => T) => {
     params.revision();
@@ -68,6 +72,7 @@ export function createClassificationDraft(params: {
   };
   return {
     palette,
+    slots,
     payload,
     reset(next: readonly string[] = []) {
       labels = [...next];
@@ -203,13 +208,14 @@ function paletteClass(params: {
   palette: readonly WorkboardClassification[] | undefined;
   inert: boolean;
   error: boolean;
+  limit: number;
 }): string[] {
   const used = params.palette?.length ?? 0;
   return [
     "workboard-palette",
     params.palette === undefined ? "workboard-palette--loading" : "",
     params.palette !== undefined && used === 0 ? "workboard-palette--empty" : "",
-    used >= WORKBOARD_CLASSIFICATION_SLOTS ? "workboard-palette--full" : "",
+    used >= params.limit ? "workboard-palette--full" : "",
     params.error ? "workboard-palette--error" : "",
     params.inert ? "workboard-palette--readonly" : "",
   ].filter(Boolean);
@@ -249,13 +255,17 @@ function ClassificationSlot(props: {
   );
 }
 
-function ClassificationSlotGrid(props: { id: string; draft: ClassificationDraft; inert: boolean }) {
+function ClassificationSlotGrid(props: {
+  id: string;
+  draft: ClassificationDraft;
+  inert: boolean;
+  limit: number;
+}) {
   // Read the resolver while the host is active, as the card view does.
   const resolveColor = workboardHost().components.resolveAppearanceColor;
   const titleId = () => `${props.id}-title`;
   const noteId = () => `${props.id}-note`;
-  const free = () =>
-    Math.max(0, WORKBOARD_CLASSIFICATION_SLOTS - (props.draft.palette()?.length ?? 0));
+  const free = () => Math.max(0, props.limit - (props.draft.palette()?.length ?? 0));
   return (
     <>
       <div class="workboard-palette__header">
@@ -267,7 +277,7 @@ function ClassificationSlotGrid(props: { id: string; draft: ClassificationDraft;
             <span class="workboard-palette__count" aria-live="polite">
               {t("workboard.classificationCount", {
                 count: String(palette().length),
-                total: String(WORKBOARD_CLASSIFICATION_SLOTS),
+                total: String(props.limit),
               })}
             </span>
           )}
@@ -428,9 +438,15 @@ export function ClassificationPaletteEditor(props: {
         palette: props.draft.palette(),
         inert: props.inert,
         error: Boolean(props.draft.error()),
+        limit: props.draft.slots(),
       })}
     >
-      <ClassificationSlotGrid id={props.id} draft={props.draft} inert={props.inert} />
+      <ClassificationSlotGrid
+        id={props.id}
+        draft={props.draft}
+        inert={props.inert}
+        limit={props.draft.slots()}
+      />
       <div class="workboard-palette__create">
         <label class="workboard-palette__field" for={`${props.id}-new`}>
           {t("workboard.classificationNew")}

@@ -29,6 +29,7 @@ import type {
 import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
 import { normalizeBoardMetadata } from "./store-board-normalizers.js";
 import { compareCards } from "./store-card-helpers.js";
+import { MAX_WORKBOARD_CLASSIFICATIONS } from "./store-constants.js";
 import type { WorkboardBoardInput, WorkboardListOptions } from "./store-inputs.js";
 import { normalizeBoardId, normalizeBoardIdRequired } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
@@ -44,6 +45,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
   protected readonly attachmentStore: WorkboardKeyedStore<PersistedWorkboardAttachment>;
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
+  private readonly limitProvider: () => number;
 
   constructor(
     store: WorkboardCardStore,
@@ -56,9 +58,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
       readWriteToken?: () => string | undefined;
+      /** Reads the board's classification limit from live plugin config; defaults to 10. */
+      classificationLimit?: () => number;
     },
   ) {
     super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
+    this.limitProvider = stores.classificationLimit ?? (() => MAX_WORKBOARD_CLASSIFICATIONS);
     this.store = this.trackCardStore(store);
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;
@@ -71,6 +76,16 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
+  }
+
+  /** Effective palette slot limit; provider-backed so a config change needs no restart. */
+  protected get classificationsLimit(): number {
+    return this.limitProvider();
+  }
+
+  /** Fold the effective slot limit into a palette-gate params object. */
+  protected withSlotLimit<T extends object>(params: T): T & { maxClassifications: number } {
+    return { ...params, maxClassifications: this.classificationsLimit };
   }
 
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
@@ -178,6 +193,10 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       summary.updatedAt = Math.max(summary.updatedAt ?? 0, aggregate.updatedAt);
       boards.set(boardId, summary);
     }
+    const limit = this.classificationsLimit;
+    for (const summary of boards.values()) {
+      summary.classificationsLimit = limit;
+    }
     return {
       boards: [...boards.values()].toSorted((a, b) =>
         a.id === "default" ? -1 : b.id === "default" ? 1 : a.id.localeCompare(b.id),
@@ -229,7 +248,10 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       // Card writes there fail at insert; leave the Sessions board record untouched.
       return [];
     }
-    const seeded = seedWorkboardClassifications(boardCards ?? (await this.list({ boardId })));
+    const seeded = seedWorkboardClassifications(
+      boardCards ?? (await this.list({ boardId })),
+      this.classificationsLimit,
+    );
     await this.writeClassificationsDirect(boardId, seeded);
     return seeded;
   }
@@ -251,7 +273,11 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       if (existing?.kind === "sessions") {
         throw new Error(`board "${id}" is a Sessions board and keeps no classification palette.`);
       }
-      const palette = normalizeWorkboardClassifications(classifications);
+      // A palette already larger than the limit stays editable: the ceiling never drops
+      // below the stored size, so renames/recolours/reorders/removals still save; growth
+      // is refused by the per-card gate, not here.
+      const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
+      const palette = normalizeWorkboardClassifications(classifications, ceiling);
       await this.writeClassificationsDirect(id, palette);
       return palette;
     });
@@ -263,9 +289,10 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     classifications: readonly WorkboardClassification[],
   ): Promise<void> {
     const existing = (await this.boardStore.lookup(boardId))?.board;
+    const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
     const board = {
       ...normalizeBoardMetadata({ id: boardId }, existing),
-      classifications: normalizeWorkboardClassifications(classifications),
+      classifications: normalizeWorkboardClassifications(classifications, ceiling),
     };
     await this.boardStore.register(boardId, { version: 1, board });
   }

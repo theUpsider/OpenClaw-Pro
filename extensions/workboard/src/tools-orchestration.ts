@@ -3,13 +3,13 @@ import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
-import type { WorkboardMutationScope } from "./store-inputs.js";
 import {
   presentWorkboardBoard,
   presentWorkboardBoards,
   requireReadableSessionReferences,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
+import type { WorkboardMutationScope } from "./store-inputs.js";
 import type { WorkboardStore } from "./store.js";
 import {
   askField,
@@ -221,7 +221,7 @@ export function createWorkboardOrchestrationTools(params: {
       name: "workboard_boards",
       label: "Workboard Boards",
       description:
-        "List Workboard board namespaces with active, archived, and status counts, plus each cards board's classification palette (name and color, at most 10) that card labels draw from.",
+        "List Workboard board namespaces with active, archived, and status counts, plus each cards board's classification palette (name and color, up to the operator-configured limit) that card labels draw from.",
       parameters: toolSchemas.boards,
       execute: async () =>
         jsonResult({
