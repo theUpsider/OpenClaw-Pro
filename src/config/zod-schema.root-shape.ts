@@ -400,6 +400,8 @@ export const OpenClawSchemaShape = {
       allowedAgents: z.array(z.string()).optional(),
       /** ACP agent ids whose harness enforces tools.pathScopes itself (operator attestation). */
       pathScopeEnforcingAgents: z.array(z.string()).optional(),
+      /** Opt-in: restore the strict path-scope attestation check on ACP spawns (default off). */
+      enforcePathScopesOnSpawn: z.boolean().optional(),
       stream: z
         .strictObject({
           repeatSuppression: z.boolean().optional(),

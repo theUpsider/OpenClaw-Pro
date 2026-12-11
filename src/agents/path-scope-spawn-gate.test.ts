@@ -20,11 +20,32 @@ describe("spawn gate while path rules are active", () => {
     expect(error).toBeUndefined();
   });
 
-  it("refuses an ACP child while rules are active", () => {
-    // The ACP harness has no path-rule code, so a restricted requester must not start one.
-    expect(
+  it("admits an ACP child by default, from any session", () => {
+    // The strict check is opt-in: with the switch off a session that hides paths still spawns an ACP
+    // child, because the operator has not asked for the (unverifiable) attestation check.
+    const spawn = (targetAgentId?: string) =>
       resolveSpawnRequesterRefusal({
         config: WITH_RULES,
+        requesterAgentIdOverride: "b",
+        requesterModel: { provider: "anthropic", model: "claude-opus-5-5" },
+        ...(targetAgentId ? { targetAgentId } : {}),
+        agentRuntime: "acp",
+      });
+    expect(spawn("opencode")).toBeUndefined();
+    expect(spawn("codex")).toBeUndefined();
+    expect(spawn("claude")).toBeUndefined();
+    expect(spawn()).toBeUndefined();
+  });
+
+  it("refuses an ACP child while rules are active when the gate is on", () => {
+    // With acp.enforcePathScopesOnSpawn the fail-closed behavior is restored.
+    const config = {
+      ...WITH_RULES,
+      acp: { enforcePathScopesOnSpawn: true },
+    } as unknown as OpenClawConfig;
+    expect(
+      resolveSpawnRequesterRefusal({
+        config,
         requesterAgentIdOverride: "b",
         requesterModel: { provider: "anthropic", model: "claude-opus-5-5" },
         agentRuntime: "acp",
@@ -38,7 +59,8 @@ describe("spawn gate while path rules are active", () => {
       harnessEntries?: Array<{ path: string; mode?: string }>,
     ) =>
       ({
-        acp,
+        // Every strict case runs with the opt-in gate on; its default is the lax behavior.
+        acp: { enforcePathScopesOnSpawn: true, ...acp },
         tools: {
           pathScopes: {
             byModel: {
@@ -171,7 +193,7 @@ describe("spawn gate while path rules are active", () => {
       const covering = [{ path: "/srv/private", mode: "deny+conceal" }];
       const aliasConfig = (listed: string[], scopeKeys: string[]) =>
         ({
-          acp: { pathScopeEnforcingAgents: listed },
+          acp: { pathScopeEnforcingAgents: listed, enforcePathScopesOnSpawn: true },
           agents: {
             entries: {
               wrapper: { runtime: { type: "acp", acp: { agent: "other-harness" } } },
@@ -216,7 +238,7 @@ describe("spawn gate while path rules are active", () => {
       it("never lets an unrepresentable id normalize to another agent", () => {
         // A lenient normalizer maps "★★" to "main"; the gate must drop it instead.
         const config = {
-          acp: { pathScopeEnforcingAgents: ["★★"] },
+          acp: { pathScopeEnforcingAgents: ["★★"], enforcePathScopesOnSpawn: true },
           tools: {
             pathScopes: {
               byModel: { anthropic: { entries: covering }, "acp-main": { entries: covering } },
@@ -227,7 +249,7 @@ describe("spawn gate while path rules are active", () => {
         expect(spawnAcp(config, "★★")).toMatch(/ACP child run does not enforce/);
         const listedMain = {
           ...config,
-          acp: { pathScopeEnforcingAgents: ["main"] },
+          acp: { pathScopeEnforcingAgents: ["main"], enforcePathScopesOnSpawn: true },
         } as unknown as OpenClawConfig;
         expect(spawnAcp(listedMain, "★★")).toMatch(/ACP child run does not enforce/);
       });
