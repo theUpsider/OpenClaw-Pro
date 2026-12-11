@@ -47,6 +47,10 @@ describe("pw-session download deny enforcement", () => {
     const fixture = makeBrowserWithDenySession();
     connectOverCdpSpy.mockImplementation(async () => fixture.browser);
     await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
-    expect(fixture.newBrowserCDPSession).not.toHaveBeenCalled();
+    // The attach opens CDP sessions for its own probing; only the download
+    // command must be absent for an unmarked profile.
+    expect(fixture.sent.some((entry) => entry.method === "Browser.setDownloadBehavior")).toBe(
+      false,
+    );
   });
 });
