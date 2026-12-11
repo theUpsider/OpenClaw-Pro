@@ -132,7 +132,7 @@ describe("applySkillsPromptLimits (via buildWorkspaceSkillsPrompt)", () => {
       const shortened = mode !== "identities";
       const notice =
         mode === "count"
-          ? "⚠️ Skills truncated: included 10 of 30 (compact format, descriptions shortened). Run `openclaw skills check` to audit."
+          ? "⚠️ Skills truncated: included 10 of 30 (compact format, descriptions shortened). 20 more skills hidden; use skills.search. Run `openclaw skills check` to audit."
           : shortened
             ? COMPACT_SHORTENED_NOTICE
             : COMPACT_OMITTED_NOTICE;
@@ -165,6 +165,26 @@ describe("applySkillsPromptLimits (via buildWorkspaceSkillsPrompt)", () => {
     expect(prompt.match(/<skill>/g)?.length ?? 0).toBe(included);
   });
 
+  it.each([
+    { count: 100, maxChars: 2000 },
+    { count: 2, maxCount: 1, maxChars: 10_000 },
+  ])(
+    "names the hidden skill count and points at skills.search on truncation: %j",
+    async ({ count, maxCount, maxChars }) => {
+      const skills = Array.from({ length: count }, (_, i) =>
+        makeSkill(`skill-${i}`, "A".repeat(800)),
+      );
+      const prompt = await buildPrompt(skills, { maxChars, maxCount });
+      const [included, total] = requireIncludedCounts(prompt);
+      expect(total).toBe(count);
+      expect(included).toBeLessThan(total);
+      const hidden = total - included;
+      expect(prompt).toContain(
+        `${hidden} more skill${hidden === 1 ? "" : "s"} hidden; use skills.search`,
+      );
+    },
+  );
+
   it.each([0, 1, 10, 64])(
     "never exceeds a tiny configured prompt budget of %i",
     async (maxChars) => {
@@ -188,7 +208,7 @@ describe("applySkillsPromptLimits (via buildWorkspaceSkillsPrompt)", () => {
         format === "compact"
           ? COMPACT_SHORTENED_NOTICE
           : format === "count-limited"
-            ? "⚠️ Skills truncated: included 1 of 2. Run `openclaw skills check` to audit."
+            ? "⚠️ Skills truncated: included 1 of 2. 1 more skill hidden; use skills.search. Run `openclaw skills check` to audit."
             : "";
       const catalog =
         format === "compact" ? formatSkillsCompact(skills) : formatSkillsForPromptCore(skills);
