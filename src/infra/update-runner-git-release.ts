@@ -186,11 +186,11 @@ export async function updateGitRelease(params: {
     hasDevTarget: opts.devTarget !== undefined,
     currentBranch: branch,
     readGitConfig: async (key) => {
-      const result = await runCommand(["git", "-C", gitRoot, "config", "--get", key], {
+      const configResult = await runCommand(["git", "-C", gitRoot, "config", "--get", key], {
         cwd: gitRoot,
         timeoutMs,
       });
-      return result.code === 0 ? result.stdout.trim() || null : null;
+      return configResult.code === 0 ? configResult.stdout.trim() || null : null;
     },
   });
   if (updateBranchRefusal) {
