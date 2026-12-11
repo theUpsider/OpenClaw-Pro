@@ -20,7 +20,7 @@ export type WorkboardCardClassification = {
 export const WORKBOARD_CLASSIFICATION_SLOTS = 10;
 
 /** The board's effective slot limit: the server-reported value, else the fallback. */
-export function classificationSlots(board?: { classificationsLimit?: number } | undefined): number {
+export function classificationSlots(board?: { classificationsLimit?: number }): number {
   const limit = board?.classificationsLimit;
   return typeof limit === "number" && Number.isFinite(limit)
     ? limit

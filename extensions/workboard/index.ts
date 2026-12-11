@@ -112,9 +112,10 @@ export default definePluginEntry({
       // The runtime config can be unprepared early in the lifecycle (and in
       // registration-only tests); fall back to the startup plugin config so the
       // default limit applies instead of failing the write.
-      let pluginConfig: unknown = api.pluginConfig;
+      let pluginConfig: unknown;
       try {
         pluginConfig = resolveLivePluginConfigObject(
+          // SAFETY: the SDK types the live config accessor as unknown; it yields the resolved OpenClawConfig.
           () => api.runtime.config.current() as OpenClawConfig,
           "workboard",
           api.pluginConfig,
@@ -129,9 +130,7 @@ export default definePluginEntry({
         if (key !== lastInvalidClassificationsLimit) {
           lastInvalidClassificationsLimit = key;
           log.warn(
-            `workboard: ignoring invalid plugins.entries.workboard.config.maxClassifications ${String(
-              key,
-            )}; using ${limit}.`,
+            `workboard: ignoring invalid plugins.entries.workboard.config.maxClassifications ${key}; using ${limit}.`,
           );
         }
       }

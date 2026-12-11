@@ -266,17 +266,17 @@ export function BoardModal(props: {
       if (clearAppearance.length > 0) {
         input.clearAppearance = clearAppearance;
       }
-    // Sessions boards keep no palette; a cards board's list is validated before any write.
-    const paletteChange =
-      initialDraft.kind === "cards"
-        ? readBoardPaletteDraft(initialDraft.palette)
-        : { changed: false };
-    if (paletteChange.error) {
-      initialDraft.palette.error = paletteChange.error;
-      props.onChange();
-      return;
-    }
-    initialDraft.palette.error = null;
+      // Sessions boards keep no palette; a cards board's list is validated before any write.
+      const paletteChange =
+        initialDraft.kind === "cards"
+          ? readBoardPaletteDraft(initialDraft.palette)
+          : { changed: false };
+      if (paletteChange.error) {
+        initialDraft.palette.error = paletteChange.error;
+        props.onChange();
+        return;
+      }
+      initialDraft.palette.error = null;
       const { board } = await client.request<{ board: WorkboardBoardMetadata }>(
         "workboard.boards.upsert",
         input,
