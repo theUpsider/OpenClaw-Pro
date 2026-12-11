@@ -111,5 +111,6 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,
     fsWorkspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId }),
+    skillsPromptInjectInCodeMode: config.skills?.prompt?.injectInCodeMode,
   });
 }

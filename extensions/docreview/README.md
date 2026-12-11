@@ -1,0 +1,103 @@
+# OpenReview (plugin id `docreview`)
+
+OpenReview is the review surface for documents that arrive as files: it ingests a document,
+keeps an append-only annotation record, lets an agent pre-annotate with the _same_ record
+shape a human uses, maps spoken sentences onto annotations, and writes a new revision next
+to the untouched original.
+
+The package id is `docreview` (and the package name `@openclaw/docreview`) on purpose:
+`openreview.net` is an unrelated academic platform that also answers around this house.
+The user-visible label is **OpenReview**.
+
+## Scope
+
+First slice (PR #79):
+
+- plugin entry, manifest, config schema, service with a content-addressed store;
+- ingestion with a magic-byte format check and a root allow-list;
+- the annotation model: tool palette, anchors (pdf rect, text quote, office range),
+  origin, session offset, triage (`pending|accepted|rejected|edited`), resolution
+  (`open|done`), reply threads and append-only history;
+- agent pre-annotation through the same service path as human annotations;
+- review session clock and the speech mapping (word level preferred, segment fallback,
+  honest "no timestamps" result instead of a guessed mapping);
+- verdict as one record (`accept|rework|reject|hold`) that names open annotations;
+- revision creation and text/markdown write-back with a diff, plus Markdown/JSON export,
+  the feedback text and a delivery proposal that never sends on its own;
+- agent tools and operator-scoped Gateway methods for the same operations.
+
+Second slice (this change):
+
+- the Control UI page: manifest `uiCapabilities: ["page", "navigation"]`, a tab descriptor
+  and a plugin-served page (`/plugins/docreview`) with the first tool wave (highlight,
+  underline, strikethrough, comment, note, text-box), a selection-driven editor surface,
+  per-remark triage of agent pre-annotations (accept / reject / edit) and the write-back button;
+- the speech toggle: `off` | `dictation` (per-mark) | `session` (record, then align), stored on
+  the review and recorded on every speech session;
+- Word write-back through OOXML: tracked changes (`w:ins`/`w:del`), Word comments
+  (`w:comment` + content type + relationship) and the wave-one run formatting
+  (`w:highlight`/`w:u`/`w:strike`);
+- the annotated PDF copy through `pdf-lib` (see below);
+- chat ingress as a Gateway method (`docreview.ingest.link`) and an agent tool
+  (`docreview_ingest`) that turn a handed-over file into a review link;
+- retention enforcement for speech sessions.
+
+Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
+
+## Write-back
+
+| Format     | Path                                                  |
+| ---------- | ----------------------------------------------------- |
+| txt/md/tex | in-place text edits, unified diff                     |
+| docx       | OOXML: `w:ins`/`w:del`, Word comments, run formatting |
+| pdf        | annotated copy via pdf-lib                            |
+
+A remark the writer cannot place safely is reported as skipped with a reason; an accepted
+remark is never applied in the wrong spot and never silently dropped.
+
+### PDF library choice
+
+`clawpdf` 0.3.2 in this tree reads and renders through PDFium and has no writer. The annotated
+copy is therefore written with **pdf-lib 1.17.1 (MIT)** — pure JavaScript/TypeScript, no
+native build, and it can add annotation dictionaries to existing pages. Side effects: the file
+is re-serialised on load/save, so interactive form fields and digital signatures are not
+preserved (documented, not silent); encrypted or password-protected PDFs are refused with a
+named reason rather than written as a damaged file. Alternatives considered: `mupdf`
+(AGPL/native), `muhammara`/`hummus` (native build), `pdfkit` (new documents only, no
+incremental annotation). Coordinates are PDF user space (origin bottom-left, y up).
+
+## Speech
+
+`dictation` attaches one remark per mark while the operator speaks; `session` records the
+whole review and aligns the transcript to the marks afterwards. Both go through
+`alignSpeechToMarks`; a transcript without timestamps yields no claimed mapping. Sessions
+carry `retentionDays`; `enforceSpeechRetention` (and every `recordSpeech`) deletes expired
+sessions and their buffered audio, and never touches files outside the store root.
+
+## Access control
+
+The Gateway methods (`docreview.*`) are scoped: read methods need `operator.read`, methods that
+write need `operator.write`, so a read-only connection can read but cannot triage, decide or
+write back.
+
+The Control UI page and the JSON endpoints it uses (`<basePath>/api/...`) are registered as an
+HTTP route with `auth: "gateway"` (see `index.ts`). They inherit the **gateway token check
+only** and are deliberately _not_ gated by `operator.read`/`operator.write`: any client that
+already holds the gateway token can POST to the write endpoints (`/api/annotations`,
+`/api/triage`, ...). This is a conscious property of this slice — the page runs in a browser
+that carries the token, not an operator scope — so it is documented here rather than worked
+around. Narrowing the HTTP surface to operator scopes is stage-2 work.
+
+## Data
+
+```text
+<dataDir>/index.json                                  document list (atomic replace)
+<dataDir>/documents/<documentId>/document.json         identity, hashes, sources
+<dataDir>/documents/<documentId>/originals/<sha256>…    immutable original bytes
+<dataDir>/documents/<documentId>/events.jsonl           append-only review log
+<dataDir>/documents/<documentId>/revisions/<id>/…       one directory per revision
+<dataDir>/documents/<documentId>/speech/<id>.json       speech sessions (retention-bound)
+```
+
+Nothing is overwritten: a new revision gets a new directory, and the log only appends.
+The original bytes are read-only inputs; every write-back produces a separate artifact.
