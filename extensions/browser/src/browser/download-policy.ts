@@ -1,4 +1,4 @@
-import type { Browser } from "playwright-core";
+import type { Browser, CDPSession } from "playwright-core";
 import { normalizeCdpUrl } from "./pw-session-state.js";
 
 // Hard download-deny for a profile, enforced at the CDP transport, independent
@@ -11,10 +11,24 @@ import { normalizeCdpUrl } from "./pw-session-state.js";
 // the policy alone does NOT block plugin-driven downloads (finding N-3).
 //
 // Profiles that must never write downloads to the host mark their CDP endpoint
-// here; every fresh connection then re-asserts `Browser.setDownloadBehavior
+// here; every connection then re-asserts `Browser.setDownloadBehavior
 // { behavior: "deny" }`, which overrides Playwright's per-context "allowAndName".
+//
+// The deny is owned by a live CDP session: Chromium clears a session's download
+// override when that session is disposed, so the session is kept alive for the
+// whole connection lifetime and never detached here (verified against Chrome
+// 153: detaching the session re-opened the download, keeping it denied it).
 const downloadDenyByCdpUrl = new Set<string>();
-const enforcedBrowsers = new WeakSet<Browser>();
+const denySessionByBrowser = new WeakMap<Browser, CDPSession>();
+
+/** Raised when a deny-marked endpoint cannot be forced to "deny"; the CDP
+ * connection must not be reused, or a download could slip through. */
+export class DownloadDenyEnforcementError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DownloadDenyEnforcementError";
+  }
+}
 
 /** Record whether the profile at this CDP endpoint must hard-deny downloads. */
 export function setDownloadDenyForCdpUrl(cdpUrl: string, deny: boolean): void {
@@ -40,27 +54,33 @@ export function clearDownloadDenyRegistry(): void {
 }
 
 /**
- * Force Chrome's download behavior to "deny" for the default context of this
- * browser. Fails closed: a browser that cannot accept the command must not keep
- * a connection that would silently allow downloads.
+ * Force Chrome's download behavior to "deny" and keep the owning CDP session
+ * alive so Chromium does not clear the override. Idempotent per browser: the
+ * first successful enforcement wins for the lifetime of the connection.
  */
 export async function enforceDownloadDeny(browser: Browser): Promise<void> {
+  if (denySessionByBrowser.has(browser)) {
+    return;
+  }
   const session = await browser.newBrowserCDPSession();
   try {
     await session.send("Browser.setDownloadBehavior", { behavior: "deny" });
-  } finally {
+  } catch (error) {
     await session.detach().catch(() => {});
+    throw new DownloadDenyEnforcementError("Could not force CDP download deny", {
+      cause: error,
+    });
   }
+  denySessionByBrowser.set(browser, session);
 }
 
-/**
- * Idempotent per-browser wrapper: the deny is asserted at most once per
- * connection, even when the cached connection is reused by later operations.
- */
-export async function ensureDownloadDeny(browser: Browser): Promise<void> {
-  if (enforcedBrowsers.has(browser)) {
+/** Enforce the deny for the profile at this endpoint when it is registered. */
+export async function ensureDownloadDenyForCdpUrl(
+  cdpUrl: string,
+  browser: Browser,
+): Promise<void> {
+  if (!isDownloadDenyEnabledForCdpUrl(cdpUrl)) {
     return;
   }
   await enforceDownloadDeny(browser);
-  enforcedBrowsers.add(browser);
 }

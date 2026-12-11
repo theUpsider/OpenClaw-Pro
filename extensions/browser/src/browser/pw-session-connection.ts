@@ -18,7 +18,10 @@ import {
 } from "./cdp.helpers.js";
 import { getChromeWebSocketEndpoint } from "./chrome.js";
 import { isExtensionRelayCdpUrl } from "./config.js";
-import { ensureDownloadDeny, isDownloadDenyEnabledForCdpUrl } from "./download-policy.js";
+import {
+  DownloadDenyEnforcementError,
+  ensureDownloadDenyForCdpUrl,
+} from "./download-policy.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { BrowserTabNotFoundError } from "./errors.js";
@@ -364,9 +367,7 @@ export async function connectBrowser(
     if (engine && (cached.engine ?? "chromium") !== engine) {
       throw new Error("Browser engine changed; stop this profile before connecting again.");
     }
-    if (isDownloadDenyEnabledForCdpUrl(normalized)) {
-      await ensureDownloadDeny(cached.browser);
-    }
+    await ensureDownloadDenyForCdpUrl(normalized, cached.browser);
     return cached;
   }
   // Run SSRF policy check only on cache miss so transient DNS failures
@@ -374,6 +375,7 @@ export async function connectBrowser(
   const configuredPin = await assertCdpEndpointAllowed(normalized, cdpPolicy);
   const connectedDuringPolicyCheck = cachedByCdpUrl.get(normalized);
   if (connectedDuringPolicyCheck) {
+    await ensureDownloadDenyForCdpUrl(normalized, connectedDuringPolicyCheck.browser);
     return connectedDuringPolicyCheck;
   }
   const connecting = connectingByCdpUrl.get(normalized);
@@ -464,6 +466,16 @@ export async function connectBrowser(
         };
         // Listen before the awaited setup below, so a browser lost meanwhile is not cached.
         browser.on("disconnected", onDisconnected);
+        if (!relay) {
+          try {
+            await ensureDownloadDenyForCdpUrl(normalized, browser);
+          } catch (error) {
+            // Never keep a connection whose deny could not be enforced: a later
+            // operation on it could download despite the profile requirement.
+            await browser.close().catch(() => {});
+            throw error;
+          }
+        }
         const engineAdapter = resolveBrowserEngine(engine);
         if (engineAdapter.descriptor.sessionScope === "connection") {
           markConnectionScopedBrowser(browser, engineAdapter.closePageClosesConnection === true);
@@ -482,9 +494,6 @@ export async function connectBrowser(
           browser.off("disconnected", onDisconnected);
           throw new Error("Browser disconnected while connecting.");
         }
-        if (!relay && isDownloadDenyEnabledForCdpUrl(normalized)) {
-          await ensureDownloadDeny(browser);
-        }
         const connected: ConnectedBrowser = {
           browser,
           onDisconnected,
@@ -500,9 +509,14 @@ export async function connectBrowser(
         if (relay) {
           break;
         }
-        // Don't retry rate-limit errors; retrying worsens the 429.
+        // Don't retry rate-limit errors; retrying worsens the 429. A failed
+        // download-deny enforcement is terminal too.
         const errMsg = formatErrorMessage(err);
-        if (err instanceof UnresponsiveCdpTargetError || errMsg.includes("rate limit")) {
+        if (
+          err instanceof UnresponsiveCdpTargetError ||
+          err instanceof DownloadDenyEnforcementError ||
+          errMsg.includes("rate limit")
+        ) {
           break;
         }
         await sleepWithAbort(250 + attempt * 250);

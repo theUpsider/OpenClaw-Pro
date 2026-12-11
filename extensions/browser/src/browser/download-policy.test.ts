@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearDownloadDenyRegistry,
   enforceDownloadDeny,
-  ensureDownloadDeny,
+  ensureDownloadDenyForCdpUrl,
   isDownloadDenyEnabledForCdpUrl,
   setDownloadDenyForCdpUrl,
 } from "./download-policy.js";
@@ -14,7 +14,7 @@ function makeBrowser() {
     sent.push({ method, params });
   });
   const newBrowserCDPSession = vi.fn(async () => ({ send, detach }));
-  return { browser: { newBrowserCDPSession }, sent, detach, newBrowserCDPSession };
+  return { browser: { newBrowserCDPSession } as never, sent, detach, newBrowserCDPSession };
 }
 
 afterEach(() => {
@@ -35,19 +35,23 @@ describe("browser download deny policy", () => {
     expect(isDownloadDenyEnabledForCdpUrl("")).toBe(false);
   });
 
-  it("forces Chrome download behavior to deny over the browser CDP session", async () => {
+  it("forces Chrome download behavior to deny and keeps the owning session alive", async () => {
     const fixture = makeBrowser();
-    await enforceDownloadDeny(fixture.browser as never);
+    await enforceDownloadDeny(fixture.browser);
     expect(fixture.sent).toEqual([
       { method: "Browser.setDownloadBehavior", params: { behavior: "deny" } },
     ]);
-    expect(fixture.detach).toHaveBeenCalledOnce();
+    // Detaching the session lets Chromium clear the override, so it must stay open.
+    expect(fixture.detach).not.toHaveBeenCalled();
   });
 
-  it("asserts the deny at most once per browser connection", async () => {
+  it("only enforces for registered endpoints and only once per browser", async () => {
     const fixture = makeBrowser();
-    await ensureDownloadDeny(fixture.browser as never);
-    await ensureDownloadDeny(fixture.browser as never);
+    await ensureDownloadDenyForCdpUrl("http://127.0.0.1:9223", fixture.browser);
+    expect(fixture.newBrowserCDPSession).not.toHaveBeenCalled();
+    setDownloadDenyForCdpUrl("http://127.0.0.1:9223", true);
+    await ensureDownloadDenyForCdpUrl("http://127.0.0.1:9223/", fixture.browser);
+    await ensureDownloadDenyForCdpUrl("http://127.0.0.1:9223", fixture.browser);
     expect(fixture.newBrowserCDPSession).toHaveBeenCalledOnce();
   });
 });

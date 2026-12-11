@@ -107,6 +107,17 @@ const browserProfilesSchema = z.util.cached(() =>
           message:
             'Profile cdpUrl is not supported with driver="extension" (the relay owns the endpoint)',
         })
+        .refine(
+          (value) =>
+            value.denyDownloads === undefined ||
+            value.driver === undefined ||
+            value.driver === "openclaw" ||
+            value.driver === "clawd",
+          {
+            message:
+              'Profile denyDownloads is only supported with the "openclaw" CDP driver',
+          },
+        )
         .superRefine((value, ctx) => {
           if (value.engine !== "lightpanda" && value.engine !== "kitesurf") {
             return;
@@ -141,6 +152,7 @@ const browserProfilesSchema = z.util.cached(() =>
             "mcpArgs",
             "headless",
             "executablePath",
+            "denyDownloads",
           ] as const) {
             if (value[key] !== undefined) {
               ctx.addIssue({
