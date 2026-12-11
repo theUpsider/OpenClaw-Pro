@@ -1,0 +1,91 @@
+{
+  "id": "docreview",
+  "name": "OpenReview",
+  "description": "Dokumenten-Review: Markierungen mit Agent-Vorannotation, Triage je Vermerk, Sprach-Zuordnung und versionierte Ueberarbeitung.",
+  "version": "2026.12.7",
+  "categories": [
+    "productivity"
+  ],
+  "enabledByDefault": false,
+  "activation": {
+    "onStartup": true
+  },
+  "uiCapabilities": [],
+  "contracts": {
+    "tools": [
+      "docreview_list",
+      "docreview_read",
+      "docreview_annotate",
+      "docreview_triage",
+      "docreview_verdict",
+      "docreview_export"
+    ]
+  },
+  "toolMetadata": {
+    "docreview_list": {
+      "optional": true
+    },
+    "docreview_read": {
+      "optional": true
+    },
+    "docreview_annotate": {
+      "optional": true
+    },
+    "docreview_triage": {
+      "optional": true
+    },
+    "docreview_verdict": {
+      "optional": true
+    },
+    "docreview_export": {
+      "optional": true
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "dataDir": {
+        "type": "string",
+        "description": "Absolute directory for the versioned document store. Defaults to <state>/docreview."
+      },
+      "fileRoots": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Absolute roots that ingestion may read from. A path outside every root is refused."
+      },
+      "defaultAuthor": {
+        "type": "string",
+        "description": "Author recorded for annotations created without an explicit author."
+      },
+      "preAnnotationRequired": {
+        "type": "boolean",
+        "description": "When true, a review whose document has no agent pre-annotation is reported as not prepared."
+      }
+    }
+  },
+  "uiHints": {
+    "dataDir": {
+      "label": "Store Directory",
+      "help": "Absolute directory holding originals, revisions and the append-only review log."
+    },
+    "fileRoots": {
+      "label": "Ingestion Roots",
+      "help": "Only files below one of these absolute roots can be opened for review."
+    },
+    "defaultAuthor": {
+      "label": "Default Author",
+      "help": "Author label recorded when a caller does not name one."
+    },
+    "preAnnotationRequired": {
+      "label": "Require Agent Pre-Annotation",
+      "help": "Report a review as not prepared until the agent has pre-annotated the document."
+    }
+  },
+  "recommendedPrompts": [
+    "Prepare a document for review: ingest it and pre-annotate the passages that need a decision.",
+    "List the open annotations of a review and accept, reject or edit each one."
+  ]
+}
