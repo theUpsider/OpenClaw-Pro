@@ -37,6 +37,7 @@ import {
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
+  assertCronRequesterOwnerMatchesAgent,
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
@@ -193,6 +194,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       runtimeAuthority !== undefined,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
+    assertCronRequesterOwnerMatchesAgent(jobCreate);
     await assertValidCronCreateDelivery(
       cfg,
       { ...jobCreate, createdActor: creatorOptions.createdActor },

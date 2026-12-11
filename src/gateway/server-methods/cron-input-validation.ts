@@ -30,6 +30,7 @@ import {
 } from "../../cron/isolated-agent/delivery-target.js";
 import { resolveCronAgentSessionKey } from "../../cron/isolated-agent/session-key.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
+import { assertCronRequesterOwnerMatchesAgent } from "../../cron/requester-owner-scope.js";
 import {
   resolveCronRunAdmissionSource,
   resolveCronSessionWorkspaceOwnershipError,
@@ -96,6 +97,10 @@ export function requiresExplicitAgentRuntimeToolsAllow(params: {
     params.job.payload.toolsAllow === undefined
   );
 }
+
+// The rule itself lives beside the store mutation (../../cron/requester-owner-scope.js) so the
+// plugin and Template writers enforce it too; the Gateway checks it first for an interactive refusal.
+export { assertCronRequesterOwnerMatchesAgent };
 
 // Published clients send "deliver"; translate only the already-snapshotted request.
 function normalizeCronRequestDeliveryMode(input: CronJobPatch | null): void {
@@ -231,6 +236,17 @@ export async function assertValidCronUpdatePatch(params: {
       owner: nextJob,
       defaultAgentId: params.defaultAgentId,
     });
+  }
+  // A disable/toggle/rename must stay possible for an already-mismatched job; only edits
+  // that can change what runs or who owns it are checked.
+  if (
+    "agentId" in params.patch ||
+    "sessionKey" in params.patch ||
+    "sessionTarget" in params.patch ||
+    "owner" in params.patch ||
+    "payload" in params.patch
+  ) {
+    assertCronRequesterOwnerMatchesAgent(nextJob);
   }
   return nextJob;
 }

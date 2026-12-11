@@ -34,6 +34,7 @@ import { createReadService } from "./cron-read.test-support.js";
 import {
   cronAccountPolicy as policy,
   expectCronReply,
+  expectResponseError,
   createCronCallerClient,
   createCronJob,
   createCronTestContext,
@@ -702,4 +703,52 @@ describe("cron ownership access matrix", () => {
     expect((await scratchRace.cron.readScratch(scratchRace.id)).scratch).toBeUndefined();
     expect(await scratchRace.stored()).toMatchObject({ scheduledToolPolicy: trusted });
   });
+});
+
+// The create/update boundary refuses a requester owner whose conversation belongs to another
+// agent than the automation runs as, instead of letting the first run fail admission.
+const CROSS_AGENT_CONFIG = {
+  agents: { entries: { ops: {}, worker: {} } },
+} as OpenClawConfig;
+
+it("refuses a create whose requester owner conversation belongs to another agent", async () => {
+  getRuntimeConfig.mockReturnValue(CROSS_AGENT_CONFIG);
+  const context = createCronTestContext(undefined, getRuntimeConfig);
+  const { respond } = await invokeCron(
+    "cron.add",
+    {
+      name: "cross-agent probe",
+      agentId: "worker",
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      owner: { agentId: "ops", sessionKey: "agent:ops:main" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      payload: { kind: "agentTurn", message: "m" },
+    },
+    { context, client: null },
+  );
+  expect(context.cron.add).not.toHaveBeenCalled();
+  expectResponseError(respond, {
+    code: "INVALID_REQUEST",
+    messageIncludes: "owned by agent ops",
+  });
+});
+
+it("accepts a create whose requester owner matches the agent it runs as", async () => {
+  getRuntimeConfig.mockReturnValue(CROSS_AGENT_CONFIG);
+  const context = createCronTestContext(undefined, getRuntimeConfig);
+  const { respond } = await invokeCron(
+    "cron.add",
+    {
+      name: "matching probe",
+      agentId: "ops",
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      owner: { agentId: "ops", sessionKey: "agent:ops:main" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      payload: { kind: "agentTurn", message: "m" },
+    },
+    { context, client: null },
+  );
+  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ id: "cron-1" }), undefined);
 });
