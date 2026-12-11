@@ -21,8 +21,48 @@ export function hasZipSignature(bytes: Uint8Array): boolean {
   );
 }
 
+/**
+ * Reads the ZIP central directory and returns the entry names. A substring scan would
+ * mistake a stray "word/document.xml" byte run for a Word part; the directory is parsed
+ * instead. Returns undefined when the archive is not a plain (non-Zip64) ZIP.
+ */
+export function readZipEntryNames(bytes: Uint8Array): string[] | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minimum = Math.max(0, bytes.byteLength - 65_557);
+  let eocd = -1;
+  for (let i = bytes.byteLength - 22; i >= minimum; i -= 1) {
+    if (view.getUint32(i, true) === 0x0605_4b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) {
+    return undefined;
+  }
+  const count = view.getUint16(eocd + 10, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+  if (centralOffset === 0xffff_ffff) {
+    return undefined;
+  }
+  const names: string[] = [];
+  let cursor = centralOffset;
+  for (let index = 0; index < count; index += 1) {
+    if (cursor + 46 > bytes.byteLength || view.getUint32(cursor, true) !== 0x0201_4b50) {
+      return undefined;
+    }
+    const nameLength = view.getUint16(cursor + 28, true);
+    const extraLength = view.getUint16(cursor + 30, true);
+    const commentLength = view.getUint16(cursor + 32, true);
+    const nameStart = cursor + 46;
+    names.push(Buffer.from(bytes.subarray(nameStart, nameStart + nameLength)).toString("utf8"));
+    cursor = nameStart + nameLength + extraLength + commentLength;
+  }
+  return names;
+}
+
 export function hasDocxParts(bytes: Uint8Array): boolean {
-  return Buffer.from(bytes).includes("word/document.xml", 0, "latin1");
+  const names = readZipEntryNames(bytes);
+  return names !== undefined && names.includes("word/document.xml");
 }
 
 function extensionOf(name: string): string {

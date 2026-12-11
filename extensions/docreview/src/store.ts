@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Annotation } from "./domain/model.js";
-import type { SpeechAlignment, SpeechMarkRef, SpeechSegment } from "./domain/speech.js";
+import type { SpeechAlignment, SpeechMarkRef, SpeechMode, SpeechSegment } from "./domain/speech.js";
 import type { Verdict } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
 import { sha256Hex } from "./hash.js";
@@ -57,6 +57,8 @@ export type SpeechSessionRecord = {
   alignment: SpeechAlignment;
   /** Local audio is buffered for the revision and removed after this window. */
   retentionDays: number;
+  /** Which capture mode produced this session; older sessions carry no mode. */
+  mode?: SpeechMode;
   audioPath?: string;
 };
 
@@ -64,6 +66,8 @@ export type DocumentSnapshot = {
   documentId: string;
   updatedAt: string;
   sessionStartedAt?: string;
+  /** How speech is captured for this review: per-mark dictation or a session recording. */
+  speechMode?: SpeechMode;
   annotations: Annotation[];
   verdicts: Verdict[];
   speech: SpeechSessionRecord[];
@@ -358,6 +362,54 @@ export class DocReviewStore {
     });
   }
 
+  /**
+   * Deletes speech sessions whose retention window has passed: the session file, and the
+   * buffered audio when it lives inside the store. Nothing outside the store root is removed.
+   */
+  async pruneSpeechSessions(
+    documentId: string,
+    now: Date,
+  ): Promise<{ removed: string[]; files: string[] }> {
+    const snapshot = await this.readSnapshot(documentId, now.toISOString());
+    const kept: SpeechSessionRecord[] = [];
+    const expired: SpeechSessionRecord[] = [];
+    for (const session of snapshot.speech) {
+      const created = Date.parse(session.createdAt);
+      const expiry = created + session.retentionDays * 24 * 60 * 60 * 1000;
+      if (Number.isFinite(created) && expiry <= now.getTime()) {
+        expired.push(session);
+      } else {
+        kept.push(session);
+      }
+    }
+    if (expired.length === 0) {
+      return { removed: [], files: [] };
+    }
+    const files: string[] = [];
+    const speechDir = path.join(this.documentDir(documentId), "speech");
+    for (const session of expired) {
+      const sessionFile = path.join(speechDir, `${session.id}.json`);
+      await fs.rm(sessionFile, { force: true });
+      files.push(sessionFile);
+      if (session.audioPath) {
+        const audio = path.resolve(session.audioPath);
+        if (audio === this.root || audio.startsWith(`${this.root}${path.sep}`)) {
+          await fs.rm(audio, { force: true });
+          files.push(audio);
+        }
+      }
+    }
+    snapshot.speech = kept;
+    snapshot.updatedAt = now.toISOString();
+    await this.writeSnapshot(documentId, snapshot);
+    await this.appendEvent(documentId, {
+      type: "speech.retention",
+      at: snapshot.updatedAt,
+      removed: expired.map((session) => session.id),
+    });
+    return { removed: expired.map((session) => session.id), files };
+  }
+
   async setSessionStartedAt(documentId: string, startedAt: string): Promise<void> {
     const snapshot = await this.readSnapshot(documentId, startedAt);
     if (snapshot.sessionStartedAt) {
@@ -367,6 +419,18 @@ export class DocReviewStore {
     snapshot.updatedAt = startedAt;
     await this.writeSnapshot(documentId, snapshot);
     await this.appendEvent(documentId, { type: "review.session-started", at: startedAt });
+  }
+
+  async setSpeechMode(documentId: string, mode: SpeechMode): Promise<void> {
+    const snapshot = await this.readSnapshot(documentId, new Date().toISOString());
+    snapshot.speechMode = mode;
+    snapshot.updatedAt = new Date().toISOString();
+    await this.writeSnapshot(documentId, snapshot);
+    await this.appendEvent(documentId, {
+      type: "review.speech-mode",
+      at: snapshot.updatedAt,
+      mode,
+    });
   }
 
   /** Points the document at its newest revision without touching older revisions. */

@@ -31,6 +31,20 @@ export type SpeechAlignment = {
   notes: string[];
 };
 
+export const SPEECH_MODES = ["off", "dictation", "session"] as const;
+/**
+ * `dictation` records one remark at a time while a mark is placed; `session` records the
+ * whole review and aligns the transcript to the marks afterwards. `off` leaves the
+ * document without a speech track.
+ */
+export type SpeechMode = (typeof SPEECH_MODES)[number];
+
+export function parseSpeechMode(value: unknown): SpeechMode | undefined {
+  return typeof value === "string" && (SPEECH_MODES as readonly string[]).includes(value)
+    ? (value as SpeechMode)
+    : undefined;
+}
+
 export const DEFAULT_ALIGNMENT_WINDOW_MS = 12_000;
 
 /**

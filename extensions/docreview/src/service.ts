@@ -34,10 +34,13 @@ import {
   alignSpeechToMarks,
   type SpeechGranularity,
   type SpeechMarkRef,
+  type SpeechMode,
   type SpeechSegment,
 } from "./domain/speech.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
+import { applyDocxAnnotations, extractDocxText } from "./formats/docx.js";
+import { annotatePdf } from "./formats/pdf.js";
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
@@ -51,6 +54,9 @@ import {
 } from "./store.js";
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
+
+/** Control UI mount point of the OpenReview page (see registerHttpRoute in index.ts). */
+export const REVIEW_UI_PATH = "/plugins/docreview";
 
 export type DocReviewServiceOptions = Partial<DocReviewConfig> & { dataDir: string };
 
@@ -194,7 +200,11 @@ export class DocReviewService {
   }> {
     const document = await this.store.getDocument(documentId);
     const bytes = await this.store.readOriginalBytes(document, document.originSha256);
-    const text = TEXT_FORMATS.has(document.format) ? decodeText(bytes) : undefined;
+    const text = TEXT_FORMATS.has(document.format)
+      ? decodeText(bytes)
+      : document.format === "docx"
+        ? (await extractDocxText(bytes)).text
+        : undefined;
     return {
       document,
       sha256: document.originSha256,
@@ -442,6 +452,9 @@ export class DocReviewService {
   }): Promise<RevisionRecord> {
     return this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
+      if (document.format === "docx" || document.format === "pdf") {
+        return this.prepareBinaryRevision(document, input);
+      }
       if (!TEXT_FORMATS.has(document.format)) {
         throw new DocReviewError(
           "unsupported-format",
@@ -525,11 +538,17 @@ export class DocReviewService {
     segments: SpeechSegment[];
     marks?: SpeechMarkRef[];
     granularity?: SpeechGranularity;
+    mode?: SpeechMode;
     retentionDays?: number;
     audioPath?: string;
   }): Promise<SpeechSessionRecord> {
     return this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
+      await this.store.pruneSpeechSessions(document.id, this.now());
+      const mode =
+        input.mode ??
+        (await this.store.readSnapshot(document.id, this.timestamp())).speechMode ??
+        "off";
       const annotations = await this.listAnnotations(document.id);
       const marks: SpeechMarkRef[] =
         input.marks ??
@@ -551,11 +570,144 @@ export class DocReviewService {
         marks,
         alignment,
         retentionDays: input.retentionDays ?? 30,
+        mode,
         ...(input.audioPath === undefined ? {} : { audioPath: input.audioPath }),
       };
       await this.store.saveSpeechSession(document.id, session);
       return session;
     });
+  }
+
+  /** Write-back for the binary formats: Word through OOXML, PDF as an annotated copy. */
+  private async prepareBinaryRevision(
+    document: DocumentRecord,
+    input: { documentId: string; author?: string; note?: string },
+  ): Promise<RevisionRecord> {
+    const revisions = await this.store.listRevisions(document.id);
+    const base = revisions[revisions.length - 1];
+    if (!base) {
+      throw new DocReviewError("not-found", `${document.id} has no base revision`);
+    }
+    const payload = await this.store.readRevisionPayload(document.id, base);
+    const annotations = await this.listAnnotations(document.id);
+    const contributors = annotations.filter(contributesToRevision);
+    const at = this.timestamp();
+    const author = input.author ?? this.defaultAuthor;
+    let bytes: Uint8Array;
+    let applied: string[];
+    let skipped: { annotationId: string; reason: string }[];
+    let diff: RevisionRecord["diff"];
+    if (document.format === "docx") {
+      const result = await applyDocxAnnotations(payload, contributors, { author, date: at });
+      bytes = result.bytes;
+      applied = result.applied;
+      skipped = result.skipped;
+      if (applied.length > 0) {
+        diff = {
+          patch: "",
+          added: 0,
+          removed: 0,
+          hunks: 0,
+          coarse: `tracked changes: ${applied.length} remark(s), ${result.comments} Word comment(s)`,
+        };
+      }
+    } else {
+      const rectangles = contributors.filter((annotation) => annotation.anchor.kind === "pdf-rect");
+      const result = await annotatePdf(payload, rectangles, { author, dateIso: at });
+      bytes = result.bytes;
+      applied = result.applied;
+      skipped = [
+        ...result.skipped,
+        ...contributors
+          .filter((annotation) => annotation.anchor.kind !== "pdf-rect")
+          .map((annotation) => ({
+            annotationId: annotation.id,
+            reason: `a ${annotation.anchor.kind} anchor carries no page rectangle to draw`,
+          })),
+      ];
+      if (applied.length > 0) {
+        diff = {
+          patch: "",
+          added: 0,
+          removed: 0,
+          hunks: 0,
+          coarse: `annotated PDF copy: ${applied.length} annotation(s)`,
+        };
+      }
+    }
+    const revision: RevisionRecord = {
+      id: `rev_${sha256Hex(bytes).slice(0, 12)}_${newId("r").slice(2, 10)}`,
+      documentId: document.id,
+      kind: "revision",
+      createdAt: at,
+      author,
+      baseSha256: base.sha256,
+      sha256: sha256Hex(bytes),
+      format: document.format,
+      payloadName: document.name,
+      appliedAnnotationIds: applied,
+      skipped,
+      ...(diff === undefined ? {} : { diff }),
+      ...(input.note === undefined ? {} : { note: input.note }),
+    };
+    await this.store.saveRevision(document.id, revision, bytes);
+    await this.store.setCurrentRevision(document.id, revision.id);
+    await this.store.appendEvent(document.id, {
+      type: "revision.created",
+      at,
+      revisionId: revision.id,
+      sha256: revision.sha256,
+      applied: revision.appliedAnnotationIds.length,
+      skipped: revision.skipped.length,
+    });
+    await this.store.appendEvent(document.id, {
+      type: "revision.write-back",
+      at,
+      format: document.format,
+      skipped: revision.skipped.length,
+    });
+    return revision;
+  }
+
+  /** How speech is captured for this review: per-mark dictation or a whole-session recording. */
+  async speechMode(documentId: string): Promise<SpeechMode> {
+    const stored = await this.store.readSnapshot(documentId, this.timestamp());
+    return stored.speechMode ?? "off";
+  }
+
+  async setSpeechMode(input: { documentId: string; mode: SpeechMode }): Promise<{
+    documentId: string;
+    mode: SpeechMode;
+  }> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      await this.store.setSpeechMode(document.id, input.mode);
+      return { documentId: document.id, mode: input.mode };
+    });
+  }
+
+  /** Deletes speech sessions past their retention window; see the stored retentionDays. */
+  async enforceSpeechRetention(
+    documentId: string,
+  ): Promise<{ removed: string[]; files: string[] }> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(documentId);
+      return this.store.pruneSpeechSessions(document.id, this.now());
+    });
+  }
+
+  /** Chat ingress: a file handed over in a conversation becomes a review with a link. */
+  async ingestFromChat(input: { path: string; reference?: string }): Promise<{
+    document: DocumentRecord;
+    revision: RevisionRecord;
+    link: string;
+  }> {
+    const { document, revision } = await this.ingestFromPath({
+      path: input.path,
+      kind: "chat",
+      ...(input.reference === undefined ? {} : { reference: input.reference }),
+    });
+    return { document, revision, link: `${REVIEW_UI_PATH}?documentId=${document.id}` };
   }
 
   async snapshot(documentId: string): Promise<ReviewSnapshot> {

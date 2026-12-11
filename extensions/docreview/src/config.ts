@@ -21,6 +21,12 @@ function optionalString(value: unknown, field: string): string | undefined {
 }
 
 /** Reads `plugins.entries.docreview.config` without trusting its shape. */
+/**
+ * One schema for both the entry and the manifest properties: the runtime parse and
+ * the documented config describe the same keys, so the entry schema cannot drift.
+ */
+export const docReviewConfigSchema = { parse: parseDocReviewConfig };
+
 export function parseDocReviewConfig(raw: unknown): DocReviewConfig {
   if (raw === undefined || raw === null) {
     return { fileRoots: [], defaultAuthor: DEFAULT_AUTHOR, preAnnotationRequired: true };

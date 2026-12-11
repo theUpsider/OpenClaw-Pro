@@ -9,9 +9,9 @@ The package id is `docreview` (and the package name `@openclaw/docreview`) on pu
 `openreview.net` is an unrelated academic platform that also answers around this house.
 The user-visible label is **OpenReview**.
 
-## Scope of this change
+## Scope
 
-Delivered here:
+First slice (PR #79):
 
 - plugin entry, manifest, config schema, service with a content-addressed store;
 - ingestion with a magic-byte format check and a root allow-list;
@@ -26,13 +26,53 @@ Delivered here:
   the feedback text and a delivery proposal that never sends on its own;
 - agent tools and operator-scoped Gateway methods for the same operations.
 
-Deliberately left to the next change (named, not implied):
+Second slice (this change):
 
-1. the Control UI page/navigation/widget bundle (`package.json#openclaw.controlUi`) —
-   `uiCapabilities` is therefore declared as `[]` here and flips with that change;
-2. docx write-back as track changes (`w:ins`/`w:del`) plus Word comments, and the
-   annotated PDF copy (PDFium bindings in this tree read and render, they do not write);
-3. OCR for scanned PDFs (stage 2).
+- the Control UI page: manifest `uiCapabilities: ["page", "navigation"]`, a tab descriptor
+  and a plugin-served page (`/plugins/docreview`) with the first tool wave (highlight,
+  underline, strikethrough, comment, note, text-box), a selection-driven editor surface,
+  per-remark triage of agent pre-annotations (accept / reject / edit) and the write-back button;
+- the speech toggle: `off` | `dictation` (per-mark) | `session` (record, then align), stored on
+  the review and recorded on every speech session;
+- Word write-back through OOXML: tracked changes (`w:ins`/`w:del`), Word comments
+  (`w:comment` + content type + relationship) and the wave-one run formatting
+  (`w:highlight`/`w:u`/`w:strike`);
+- the annotated PDF copy through `pdf-lib` (see below);
+- chat ingress as a Gateway method (`docreview.ingest.link`) and an agent tool
+  (`docreview_ingest`) that turn a handed-over file into a review link;
+- retention enforcement for speech sessions.
+
+Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
+
+## Write-back
+
+| Format     | Path                                                  |
+| ---------- | ----------------------------------------------------- |
+| txt/md/tex | in-place text edits, unified diff                     |
+| docx       | OOXML: `w:ins`/`w:del`, Word comments, run formatting |
+| pdf        | annotated copy via pdf-lib                            |
+
+A remark the writer cannot place safely is reported as skipped with a reason; an accepted
+remark is never applied in the wrong spot and never silently dropped.
+
+### PDF library choice
+
+`clawpdf` 0.3.2 in this tree reads and renders through PDFium and has no writer. The annotated
+copy is therefore written with **pdf-lib 1.17.1 (MIT)** — pure JavaScript/TypeScript, no
+native build, and it can add annotation dictionaries to existing pages. Side effects: the file
+is re-serialised on load/save, so interactive form fields and digital signatures are not
+preserved (documented, not silent); encrypted or password-protected PDFs are refused with a
+named reason rather than written as a damaged file. Alternatives considered: `mupdf`
+(AGPL/native), `muhammara`/`hummus` (native build), `pdfkit` (new documents only, no
+incremental annotation). Coordinates are PDF user space (origin bottom-left, y up).
+
+## Speech
+
+`dictation` attaches one remark per mark while the operator speaks; `session` records the
+whole review and aligns the transcript to the marks afterwards. Both go through
+`alignSpeechToMarks`; a transcript without timestamps yields no claimed mapping. Sessions
+carry `retentionDays`; `enforceSpeechRetention` (and every `recordSpeech`) deletes expired
+sessions and their buffered audio, and never touches files outside the store root.
 
 ## Data
 
@@ -42,6 +82,7 @@ Deliberately left to the next change (named, not implied):
 <dataDir>/documents/<documentId>/originals/<sha256>…    immutable original bytes
 <dataDir>/documents/<documentId>/events.jsonl           append-only review log
 <dataDir>/documents/<documentId>/revisions/<id>/…       one directory per revision
+<dataDir>/documents/<documentId>/speech/<id>.json       speech sessions (retention-bound)
 ```
 
 Nothing is overwritten: a new revision gets a new directory, and the log only appends.

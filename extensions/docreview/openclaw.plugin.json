@@ -10,11 +10,12 @@
   "activation": {
     "onStartup": true
   },
-  "uiCapabilities": [],
+  "uiCapabilities": ["page", "navigation"],
   "contracts": {
     "tools": [
       "docreview_list",
       "docreview_read",
+      "docreview_ingest",
       "docreview_annotate",
       "docreview_triage",
       "docreview_verdict",
@@ -26,6 +27,9 @@
       "optional": true
     },
     "docreview_read": {
+      "optional": true
+    },
+    "docreview_ingest": {
       "optional": true
     },
     "docreview_annotate": {

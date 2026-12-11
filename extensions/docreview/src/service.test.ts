@@ -152,11 +152,13 @@ describe("OpenReview service", () => {
     expect(snapshot.revisions).toHaveLength(3);
   });
 
-  it("names the formats it cannot write yet instead of writing a lossy file", async () => {
+  it("refuses a PDF it cannot parse instead of writing a lossy file", async () => {
     const { document } = await ingest("bericht.pdf", "%PDF-1.7\n%%EOF\n");
     expect(document.format).toBe("pdf");
+    // PDF write-back runs through pdf-lib now: a file that only carries the signature is
+    // refused with a named reason rather than written as a damaged annotated copy.
     await expect(service.prepareRevision({ documentId: document.id })).rejects.toThrow(
-      /write-back for pdf is not in this change yet/,
+      /annotated PDF copy/,
     );
   });
 

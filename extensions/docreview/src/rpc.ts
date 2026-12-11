@@ -1,7 +1,12 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { AnnotationOrigin, ResolutionState, TriageState } from "./domain/model.js";
-import type { SpeechGranularity, SpeechMarkRef, SpeechSegment } from "./domain/speech.js";
+import {
+  parseSpeechMode,
+  type SpeechGranularity,
+  type SpeechMarkRef,
+  type SpeechSegment,
+} from "./domain/speech.js";
 import type { VerdictDecision } from "./domain/verdict.js";
 import { docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
@@ -66,6 +71,10 @@ export function registerDocReviewMethods(
   read("docreview.review.snapshot", async (params) =>
     service().snapshot(stringParam(params, "documentId")),
   );
+  read("docreview.speech.mode.get", async (params) => {
+    const documentId = stringParam(params, "documentId");
+    return { documentId, mode: await service().speechMode(documentId) };
+  });
 
   write("docreview.document.ingest", async (params) => {
     const path = stringParam(params, "path");
@@ -132,6 +141,30 @@ export function registerDocReviewMethods(
         : {}),
       ...(typeof params.retentionDays === "number" ? { retentionDays: params.retentionDays } : {}),
       ...(typeof params.audioPath === "string" ? { audioPath: params.audioPath } : {}),
+    }),
+  );
+  write("docreview.ingest.link", async (params) => {
+    const path = stringParam(params, "path");
+    return service().ingestFromChat({
+      path,
+      ...(typeof params.reference === "string" ? { reference: params.reference } : {}),
+    });
+  });
+  write("docreview.speech.mode.set", async (params) => {
+    const mode = parseSpeechMode(params.mode);
+    if (!mode) {
+      throw new Error("mode must be one of off, dictation, session");
+    }
+    return service().setSpeechMode({ documentId: stringParam(params, "documentId"), mode });
+  });
+  write("docreview.speech.prune", async (params) =>
+    service().enforceSpeechRetention(stringParam(params, "documentId")),
+  );
+  write("docreview.writeback.copy", async (params) =>
+    service().prepareRevision({
+      documentId: stringParam(params, "documentId"),
+      ...(typeof params.author === "string" ? { author: params.author } : {}),
+      ...(typeof params.note === "string" ? { note: params.note } : {}),
     }),
   );
   write("docreview.export", async (params) =>

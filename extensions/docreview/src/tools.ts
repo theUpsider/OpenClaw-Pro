@@ -238,5 +238,30 @@ export function createDocReviewTools(service: () => DocReviewService): AnyAgentT
     },
   };
 
-  return [list, read, annotate, triage, verdict, exportTool];
+  const ingest: AnyAgentTool = {
+    name: "docreview_ingest",
+    label: "OpenReview",
+    description:
+      "Ingest a document from a path (for example an attachment handed over in chat) and return the review link.",
+    parameters: parameters({
+      type: "object",
+      properties: {
+        path: { type: "string", minLength: 1 },
+        reference: { type: "string" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    }),
+    async execute(_id, input) {
+      const params = asRecord(input) ?? {};
+      return textResult(
+        await service().ingestFromChat({
+          path: requireString(params, "path"),
+          ...(typeof params.reference === "string" ? { reference: params.reference } : {}),
+        }),
+      );
+    },
+  };
+
+  return [list, read, ingest, annotate, triage, verdict, exportTool];
 }

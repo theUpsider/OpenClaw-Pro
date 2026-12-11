@@ -1,5 +1,5 @@
 import { DocReviewError } from "../errors.js";
-import type { Annotation } from "./model.js";
+import { isOpen, type Annotation } from "./model.js";
 
 export const VERDICT_DECISIONS = ["accept", "rework", "reject", "hold"] as const;
 export type VerdictDecision = (typeof VERDICT_DECISIONS)[number];
@@ -25,10 +25,13 @@ export function parseDecision(value: unknown): VerdictDecision {
   return value as VerdictDecision;
 }
 
+/**
+ * A remark is unresolved only while it is open *and* not rejected: a rejected remark is
+ * a decision, not an open item. This matches `isOpen`, which the status counts use, so the
+ * verdict and the status agree on what "open" means.
+ */
 export function unresolvedFrom(annotations: readonly Annotation[]): string[] {
-  return annotations
-    .filter((annotation) => annotation.resolution === "open")
-    .map((annotation) => annotation.id);
+  return annotations.filter((annotation) => isOpen(annotation)).map((annotation) => annotation.id);
 }
 
 function parseHashes(value: unknown): Record<string, string> {
