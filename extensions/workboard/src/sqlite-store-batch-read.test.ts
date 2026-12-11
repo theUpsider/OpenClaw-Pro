@@ -23,6 +23,7 @@ import {
 import { runPostgresGroupedRollback } from "./test/postgres-fixture.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
+import { SCHEMA_VERSION } from "./workboard-schema.js";
 
 const sqliteStatements = vi.hoisted(() => ({
   count: 0,
@@ -659,8 +660,8 @@ describe("Workboard SQLite schema admission", () => {
     ).toEqual({ strict: 1 });
     expect(
       migrated
-        .prepare("SELECT 1 AS found FROM workboard_schema_migrations WHERE id = 'schema-4'")
-        .get(),
+        .prepare("SELECT 1 AS found FROM workboard_schema_migrations WHERE id = ?")
+        .get(`schema-${SCHEMA_VERSION}`),
     ).toEqual({ found: 1 });
   });
 });
