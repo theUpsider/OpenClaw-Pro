@@ -3,12 +3,12 @@ import { buildCronRunAdmissionError } from "./run-admission-error.js";
 
 it("names the mismatched agents and the fix for a cross-agent owner/store refusal", () => {
   const message = buildCronRunAdmissionError(
-    "SQLite session store path belongs to agent claire; requested agent main.",
+    "SQLite session store path belongs to agent worker; requested agent main.",
   );
   expect(message).toContain("This automation's access could not be admitted");
-  expect(message).toContain("runs as agent claire");
+  expect(message).toContain("runs as agent worker");
   expect(message).toContain("recorded owner session belongs to agent main");
-  expect(message).toContain("Recreate the automation from agent claire's conversation");
+  expect(message).toContain("Recreate the automation from agent worker's conversation");
   expect(message).not.toContain("from a chat that still has access");
 });
 

@@ -14,18 +14,18 @@ it("rejects a requester owner conversation that belongs to another agent", () =>
   expect(() =>
     assertCronRequesterOwnerMatchesAgent(
       job({
-        agentId: "claire",
+        agentId: "worker",
         owner: { agentId: "main", sessionKey: "agent:main:dashboard:creator" },
       }),
     ),
-  ).toThrow(/owned by agent main's conversation but runs as agent claire/);
+  ).toThrow(/owned by agent main's conversation but runs as agent worker/);
 });
 
 it("rejects an account tool policy pinned to another agent's session", () => {
   expect(() =>
     assertCronRequesterOwnerMatchesAgent(
       job({
-        agentId: "claire",
+        agentId: "worker",
         scheduledToolPolicy: {
           version: 1,
           mode: "account",
@@ -40,13 +40,13 @@ it("rejects an account tool policy pinned to another agent's session", () => {
 it("accepts an owner conversation on the agent the automation runs as", () => {
   expect(() =>
     assertCronRequesterOwnerMatchesAgent(
-      job({ agentId: "claire", owner: { agentId: "claire", sessionKey: "agent:claire:main" } }),
+      job({ agentId: "worker", owner: { agentId: "worker", sessionKey: "agent:worker:main" } }),
     ),
   ).not.toThrow();
 });
 
 it("accepts an operator automation that records no requester session", () => {
-  expect(() => assertCronRequesterOwnerMatchesAgent(job({ agentId: "claire" }))).not.toThrow();
+  expect(() => assertCronRequesterOwnerMatchesAgent(job({ agentId: "worker" }))).not.toThrow();
 });
 
 it("accepts a job that inherits the configured default agent", () => {

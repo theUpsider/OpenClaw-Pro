@@ -708,7 +708,7 @@ describe("cron ownership access matrix", () => {
 // The create/update boundary refuses a requester owner whose conversation belongs to another
 // agent than the automation runs as, instead of letting the first run fail admission.
 const CROSS_AGENT_CONFIG = {
-  agents: { entries: { ops: {}, claire: {} } },
+  agents: { entries: { ops: {}, worker: {} } },
 } as OpenClawConfig;
 
 it("refuses a create whose requester owner conversation belongs to another agent", async () => {
@@ -718,7 +718,7 @@ it("refuses a create whose requester owner conversation belongs to another agent
     "cron.add",
     {
       name: "cross-agent probe",
-      agentId: "claire",
+      agentId: "worker",
       sessionTarget: "isolated",
       wakeMode: "now",
       owner: { agentId: "ops", sessionKey: "agent:ops:main" },

@@ -37,8 +37,8 @@ function add(input: CronJobCreate, options = {}) {
 function seededStore(): CronStoreFile {
   const plan = add(
     jobInput({
-      agentId: "claire",
-      owner: { agentId: "claire", sessionKey: "agent:claire:main" },
+      agentId: "worker",
+      owner: { agentId: "worker", sessionKey: "agent:worker:main" },
     }),
   );
   const stored = plan.job;
@@ -72,19 +72,19 @@ function withForeignOwner(store: CronStoreFile): CronStoreFile {
 
 it("refuses an add that records another agent's requester conversation", () => {
   expect(() =>
-    add(jobInput({ agentId: "claire", owner: { agentId: "ops", sessionKey: "agent:ops:main" } })),
-  ).toThrow(/owned by agent ops's conversation but runs as agent claire/);
+    add(jobInput({ agentId: "worker", owner: { agentId: "ops", sessionKey: "agent:ops:main" } })),
+  ).toThrow(/owned by agent ops's conversation but runs as agent worker/);
 });
 
 it("accepts an add whose requester conversation belongs to the agent it runs as", () => {
   const plan = add(
-    jobInput({ agentId: "claire", owner: { agentId: "claire", sessionKey: "agent:claire:main" } }),
+    jobInput({ agentId: "worker", owner: { agentId: "worker", sessionKey: "agent:worker:main" } }),
   );
-  expect(plan.job?.owner).toEqual({ agentId: "claire", sessionKey: "agent:claire:main" });
+  expect(plan.job?.owner).toEqual({ agentId: "worker", sessionKey: "agent:worker:main" });
 });
 
 it("accepts an operator add that records no requester conversation", () => {
-  const plan = add(jobInput({ agentId: "claire" }));
+  const plan = add(jobInput({ agentId: "worker" }));
   expect(plan.job?.owner).toBeUndefined();
 });
 
@@ -93,7 +93,7 @@ it("keeps the existing account-policy binding pinned to the persisted owner", ()
   // when it matches the persisted owner, so a foreign account-policy session cannot be attached to
   // a new automation at all.
   expect(() =>
-    add(jobInput({ agentId: "claire", owner: { agentId: "ops", sessionKey: "agent:ops:main" } }), {
+    add(jobInput({ agentId: "worker", owner: { agentId: "ops", sessionKey: "agent:ops:main" } }), {
       scheduledToolPolicy: {
         version: 1,
         mode: "account",
@@ -108,7 +108,7 @@ it("refuses an automation whose owner, policy and execution agent disagree", () 
   expect(() =>
     add(
       jobInput({
-        agentId: "claire",
+        agentId: "worker",
         owner: { agentId: "ops", sessionKey: "agent:ops:main", accountId: "default" },
         payload: { kind: "agentTurn", message: "Handle it", toolsAllow: ["*"] },
       }),
@@ -121,12 +121,12 @@ it("refuses an automation whose owner, policy and execution agent disagree", () 
         },
       },
     ),
-  ).toThrow(/owned by agent ops's conversation but runs as agent claire/);
+  ).toThrow(/owned by agent ops's conversation but runs as agent worker/);
 });
 
 it("refuses an update that retargets an automation while it keeps a foreign requester", () => {
-  expect(() => update(withForeignOwner(seededStore()), { agentId: "claire2" })).toThrow(
-    /owned by agent ops's conversation but runs as agent claire2/,
+  expect(() => update(withForeignOwner(seededStore()), { agentId: "worker2" })).toThrow(
+    /owned by agent ops's conversation but runs as agent worker2/,
   );
 });
 
@@ -142,7 +142,7 @@ it("refuses a payload edit while the requester conversation still mismatches", (
     update(withForeignOwner(seededStore()), {
       payload: { kind: "agentTurn", message: "Edited" },
     }),
-  ).toThrow(/owned by agent ops's conversation but runs as agent claire/);
+  ).toThrow(/owned by agent ops's conversation but runs as agent worker/);
 });
 
 it("accepts an update that leaves the requester scope alone", () => {
