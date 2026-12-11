@@ -473,29 +473,40 @@ describe("buildAgentSystemPrompt", () => {
   });
 
   it.each([
-    { codeModeActive: true, search: true, listed: false },
-    { codeModeActive: true, search: false, listed: true },
-    { codeModeActive: false, search: true, listed: true },
-  ])("keeps skill discovery without redundant Code Mode catalogs: %j", (scenario) => {
-    const onRenderedSkillsPrompt = vi.fn();
-    const prompt = renderPrompt({
-      codeModeActive: scenario.codeModeActive,
-      toolNames: scenario.codeModeActive ? ["exec", "wait"] : ["read"],
-      capabilityToolNames: ["skills_read", ...(scenario.search ? ["skills_search"] : [])],
-      skillsPrompt: SKILLS,
-      onRenderedSkillsPrompt,
-    });
-    expect(prompt.includes("<available_skills>")).toBe(scenario.listed);
-    expect(onRenderedSkillsPrompt).toHaveBeenCalledWith(
-      scenario.listed ? '<available_skills>\n- "demo"\n</available_skills>' : "",
-    );
-    expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
-    if (!scenario.listed) {
-      expect(prompt).toContain("For specialized, unfamiliar, or reusable workflows");
-      expect(prompt).toContain("search with `skills.search(query)` inside `exec`");
-      expect(prompt).toContain('`skills.read("<name>")` inside `exec`');
-    }
-  });
+    { codeModeActive: true, search: true, listed: true, inject: undefined },
+    { codeModeActive: true, search: true, listed: false, inject: false },
+    { codeModeActive: true, search: false, listed: true, inject: undefined },
+    { codeModeActive: false, search: true, listed: true, inject: undefined },
+  ])(
+    "keeps the skill catalog discoverable in Code Mode unless injection is disabled: %j",
+    (scenario) => {
+      const onRenderedSkillsPrompt = vi.fn();
+      const prompt = renderPrompt({
+        codeModeActive: scenario.codeModeActive,
+        toolNames: scenario.codeModeActive ? ["exec", "wait"] : ["read"],
+        capabilityToolNames: ["skills_read", ...(scenario.search ? ["skills_search"] : [])],
+        skillsPrompt: SKILLS,
+        skillsPromptInjectInCodeMode: scenario.inject,
+        onRenderedSkillsPrompt,
+      });
+      expect(prompt.includes("<available_skills>")).toBe(scenario.listed);
+      expect(onRenderedSkillsPrompt).toHaveBeenCalledWith(
+        scenario.listed ? '<available_skills>\n- "demo"\n</available_skills>' : "",
+      );
+      expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
+      if (scenario.search) {
+        expect(prompt).toContain("For specialized, unfamiliar, or reusable workflows");
+        expect(prompt).toContain(
+          scenario.codeModeActive
+            ? "search with `skills.search(query)` inside `exec`"
+            : "search with `skills_search`",
+        );
+      }
+      if (scenario.codeModeActive) {
+        expect(prompt).toContain('`skills.read("<name>")` inside `exec`');
+      }
+    },
+  );
 
   it("keeps CLI-backend skills when the external harness owns file tools", () => {
     const prompt = renderPrompt({
