@@ -517,6 +517,9 @@ export function applyJobPatch(
     job.state.streamLastStartedAtMs = undefined;
     job.state.streamLastExitAtMs = undefined;
   }
+  // A retarget onto another agent must not keep a requester owner whose session belongs to
+  // the old agent, or admission fails resolving that session inside the new agent's store.
+  convergeAgentMismatchedRequesterOwner(job);
   validateFullJob(
     job,
     {
@@ -640,6 +643,8 @@ export function applyDeclarativeJobSpec(
     toolsAllowProvenance: opts.toolsAllowProvenance,
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
+  // Owner is otherwise outside declaration convergence; only a foreign requester owner and
+  // its account policy are dropped, so a re-declared job converges into a startable state.
   convergeAgentMismatchedRequesterOwner(job);
   const delivery = resolveInitialCronDelivery(input);
   if (delivery) {

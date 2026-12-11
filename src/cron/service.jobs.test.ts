@@ -537,6 +537,31 @@ it("drops a cross-agent requester owner and its tool ceiling during declarative 
   expect(current.scheduledToolPolicy).toBeUndefined();
 });
 
+it("drops a foreign requester owner when a patch retargets the automation", () => {
+  const current = agentJob(
+    { mode: "none" },
+    {
+      agentId: "main",
+      owner: {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:creator",
+        accountId: "default",
+      },
+      scheduledToolPolicy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: "agent:main:dashboard:creator",
+        ownerAccountId: "default",
+      },
+      payload: agentPayload({ toolsAllow: ["*"] }),
+    },
+  );
+  applyJobPatch(current, { agentId: "claire" }, { defaultAgentId: "main" });
+  expect(current.agentId).toBe("claire");
+  expect(current.owner).toBeUndefined();
+  expect(current.scheduledToolPolicy).toBeUndefined();
+});
+
 it("keeps a same-agent requester owner during declarative convergence", () => {
   const owner = { agentId: "claire", sessionKey: "agent:claire:main", accountId: "default" };
   const current = agentJob(
