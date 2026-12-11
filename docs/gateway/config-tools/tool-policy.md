@@ -360,10 +360,13 @@ Semantics:
   guarantee.
 - A child run must carry the requesting run's rules. The spawn gate compares both sets and refuses a
   child whose own provider does not cover every path the requester hides, so unrelated entries are
-  not mistaken for protection. An ACP child is refused while rules are active, because that runtime
-  does not enforce them - unless its agent id is listed in `acp.pathScopeEnforcingAgents` and
-  `tools.pathScopes.byModel["acp-<id>"]` covers every path the requester hides (see [ACP children under path rules](#acp-children-under-path-rules)). The gate resolves the same effective config the run's own model and rules
-  come from, so it does not go unarmed merely because a call path hands the tool no pinned copy.
+  not mistaken for protection. An ACP child is admitted from any session by default; the strict
+  check - refuse an ACP child while rules are active unless its agent id is listed in
+  `acp.pathScopeEnforcingAgents` and `tools.pathScopes.byModel["acp-<id>"]` covers every path the
+  requester hides - is opt-in via `acp.enforcePathScopesOnSpawn` (see [ACP children under path
+  rules](#acp-children-under-path-rules)). The gate resolves the same effective config the run's own
+  model and rules come from, so it does not go unarmed merely because a call path hands the tool no
+  pinned copy.
 - `sessions_send` to another session is **not** gated this way: that session keeps its own rules, so
   treat it as a known gap alongside search and the memory index.
 - A **worker-placed** run reads the model rules from the agent's configured model, because that call
@@ -383,12 +386,15 @@ Semantics:
 
 ### ACP children under path rules
 
-OpenClaw cannot enforce path rules inside an external ACP harness, so a session with active rules is
-refused every ACP child by default. When a harness enforces the rules itself (for example a
-sandboxed launcher), the operator can attest that by listing its ACP agent id in
-`acp.pathScopeEnforcingAgents`. The spawn is then admitted only if the global
-`tools.pathScopes.byModel["acp-<id>"]` entries cover every path the requester hides, at least as
-strongly (`deny+conceal` needs `deny+conceal`).
+OpenClaw cannot enforce path rules inside an external ACP harness. The strict check is **opt-in**:
+with `acp.enforcePathScopesOnSpawn: true` a session with active rules is refused every ACP child
+unless the harness enforces the rules itself, so **by default (switch off) an ACP child is admitted
+from any session** and carries no path rules. Turn the switch on to close that gap.
+
+When the switch is on and a harness enforces the rules itself (for example a sandboxed launcher),
+the operator attests that by listing its ACP agent id in `acp.pathScopeEnforcingAgents`. The spawn
+is then admitted only if the global `tools.pathScopes.byModel["acp-<id>"]` entries cover every path
+the requester hides, at least as strongly (`deny+conceal` needs `deny+conceal`).
 
 - The target is resolved the way the ACP spawn resolves it: the requested `agentId`, else
   `acp.defaultAgent`. A config agent with `runtime.type: "acp"` maps to the harness in
@@ -406,7 +412,11 @@ strongly (`deny+conceal` needs `deny+conceal`).
 
 ```json5
 {
-  acp: { allowedAgents: ["sandboxed-harness"], pathScopeEnforcingAgents: ["sandboxed-harness"] },
+  acp: {
+    allowedAgents: ["sandboxed-harness"],
+    pathScopeEnforcingAgents: ["sandboxed-harness"],
+    enforcePathScopesOnSpawn: true,
+  },
   tools: {
     pathScopes: {
       byModel: {

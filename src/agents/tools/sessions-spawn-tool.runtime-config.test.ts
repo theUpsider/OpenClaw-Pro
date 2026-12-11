@@ -21,6 +21,8 @@ let acpRuntimeRegistry: typeof import("../../acp/runtime/registry.js");
 
 /** One `deny+conceal` rule on `restricted`, and nothing on `unguarded`. */
 const RESTRICTED_CONFIG = {
+  // The ACP path-scope check is opt-in; this fixture keeps it on so the ACP case stays meaningful.
+  acp: { enforcePathScopesOnSpawn: true },
   agents: {
     defaults: { model: "restricted/primary" },
     entries: { b: {} },
