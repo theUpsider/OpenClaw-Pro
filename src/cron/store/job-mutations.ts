@@ -14,6 +14,7 @@ import {
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
+import { assertCronRequesterOwnerMatchesAgent } from "../requester-owner-scope.js";
 import { declarativeFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
@@ -30,7 +31,7 @@ import {
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
-import type { CronStoredJob, CronStoreFile } from "../types.js";
+import type { CronJobPatch, CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
@@ -74,6 +75,13 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
   // structuredClone preserves undefined fields and would change declaration equality.
   // eslint-disable-next-line unicorn/prefer-structured-clone
   return JSON.parse(JSON.stringify(definition));
+}
+
+/** Only an edit that can change what runs or who owns it must satisfy the requester-owner rule. */
+function cronUpdateTouchesRequesterOwnerScope(patch: CronJobPatch): boolean {
+  return ["agentId", "sessionKey", "sessionTarget", "owner", "payload"].some(
+    (field) => field in patch,
+  );
 }
 
 /** Both preparation and commit use this owner; only committed results are published. */
@@ -311,6 +319,11 @@ export function planCronJobMutation(
       }
     }
     if (previousJob?.pluginCommand !== undefined) {
+      // A plugin command schedule is created outside the Gateway handler; hold it to the same
+      // requester-owner rule before it can be published.
+      if (mutation.kind === "add" || cronUpdateTouchesRequesterOwnerScope(mutation.patch)) {
+        assertCronRequesterOwnerMatchesAgent(nextJob);
+      }
       // Disable preserves the original envelope, requester authority, and attempt count.
       plan.job = nextJob;
       plan.created = false;
@@ -394,6 +407,15 @@ export function planCronJobMutation(
       throw new TypeError(
         "Re-enable this stream from an authenticated turn before editing its source.",
       );
+    }
+    // A requester conversation must belong to the agent the job runs as: a run resolves it inside
+    // that agent's own session store, so a foreign one fails the first run with "SQLite session
+    // store path belongs to agent B; requested agent A." Every writer shares this mutation plan --
+    // the Gateway handler, the plugin cron API and the Template gateway -- so the rule is enforced
+    // here and not only at one handler. An edit that cannot change what runs or who owns it (a
+    // disable, a rename, a schedule change) stays possible for an automation that already mismatches.
+    if (mutation.kind === "add" || cronUpdateTouchesRequesterOwnerScope(mutation.patch)) {
+      assertCronRequesterOwnerMatchesAgent(nextJob);
     }
     plan.created = !previousJob;
     plan.updated =

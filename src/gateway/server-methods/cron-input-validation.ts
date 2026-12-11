@@ -30,6 +30,7 @@ import {
 } from "../../cron/isolated-agent/delivery-target.js";
 import { resolveCronAgentSessionKey } from "../../cron/isolated-agent/session-key.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
+import { assertCronRequesterOwnerMatchesAgent } from "../../cron/requester-owner-scope.js";
 import {
   resolveCronRunAdmissionSource,
   resolveCronSessionWorkspaceOwnershipError,
@@ -97,42 +98,9 @@ export function requiresExplicitAgentRuntimeToolsAllow(params: {
   );
 }
 
-/**
- * A requester owner is a conversation. When it belongs to a different agent than the automation
- * runs as, admission resolves that session inside the job's store and refuses the first run.
- * Reject it here, at the shared add/update boundary, instead of at the first run.
- */
-export function assertCronRequesterOwnerMatchesAgent(
-  input: Pick<CronJobCreate, "owner" | "agentId"> &
-    Partial<Pick<CronStoredJob, "scheduledToolPolicy">>,
-): void {
-  const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
-  const policySessionKey =
-    input.scheduledToolPolicy?.mode === "account"
-      ? input.scheduledToolPolicy.ownerSessionKey
-      : undefined;
-  const requesterSessionKey = ownerSessionKey ?? policySessionKey;
-  if (!requesterSessionKey) {
-    return;
-  }
-  const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
-  // Only an explicit execution agent can disagree with the requester conversation; a job that
-  // inherits the configured default keeps its owner and is left alone.
-  const effectiveAgentId = tryResolveCronJobEffectiveAgentId(input, undefined);
-  if (!requesterAgentId || !effectiveAgentId) {
-    return;
-  }
-  const requester = normalizeAgentId(requesterAgentId);
-  const effective = normalizeAgentId(effectiveAgentId);
-  if (requester === effective) {
-    return;
-  }
-  throw new TypeError(
-    `This automation is owned by agent ${requester}'s conversation but runs as agent ${effective}; ` +
-      `a session store is per agent, so its first run would be refused. Create it in agent ${effective}'s ` +
-      `conversation, or let agent ${requester} own the automation it runs as.`,
-  );
-}
+// The rule itself lives beside the store mutation (../../cron/requester-owner-scope.js) so the
+// plugin and Template writers enforce it too; the Gateway checks it first for an interactive refusal.
+export { assertCronRequesterOwnerMatchesAgent };
 
 // Published clients send "deliver"; translate only the already-snapshotted request.
 function normalizeCronRequestDeliveryMode(input: CronJobPatch | null): void {
