@@ -348,7 +348,7 @@ export function createWorkboardTools(params: {
       name: "workboard_create",
       label: "Workboard Create",
       description:
-        "Create a Workboard card, optionally with parent dependencies, tenant, skills, workspace, and key to prevent duplicate requests. Labels come from the board's palette of at most 10 classifications (workboard_boards lists it; the result returns it): reuse a listed name, a new name takes a free slot, and on a full board pass replaces to overwrite one. The parallelizable label is exempt. Set dispatchMode external when a controller outside this Gateway owns the card's placement; the local dispatcher then never claims or starts it. Sessions boards do not hold cards; use workboard_sessions_board_read/update/move for them.",
+        "Create a Workboard card, optionally with parent dependencies, tenant, skills, workspace, and key to prevent duplicate requests. Labels come from the board's palette of classifications (up to the operator-configured limit, 10 by default; workboard_boards lists it; the result returns it): reuse a listed name, a new name takes a free slot, and on a full board pass replaces to overwrite one. The parallelizable label is exempt. Set dispatchMode external when a controller outside this Gateway owns the card's placement; the local dispatcher then never claims or starts it. Sessions boards do not hold cards; use workboard_sessions_board_read/update/move for them.",
       parameters: toolSchemas.create,
       execute: async (_toolCallId, rawParams) => {
         const record = withWorkboardOperatorAsk(
@@ -612,7 +612,7 @@ export function createWorkboardTools(params: {
       name: "workboard_update",
       label: "Workboard Update",
       description:
-        "Set a Workboard card's priority, dispatch mode, decision options, or operator ask, or add/remove labels by name; other labels stay. Added labels follow the board's classification palette (at most 10, listed by workboard_boards and returned here); on a full board pass replaces to overwrite one. Use ask with askKind when the card waits on the operator for an answer (input) or on something external, and decisionOptions with the decision label for a multiple-choice call. Claimed cards require matching claim scope.",
+        "Set a Workboard card's priority, dispatch mode, decision options, or operator ask, or add/remove labels by name; other labels stay. Added labels follow the board's classification palette (up to the configured limit, 10 by default; listed by workboard_boards and returned here); on a full board pass replaces to overwrite one. Use ask with askKind when the card waits on the operator for an answer (input) or on something external, and decisionOptions with the decision label for a multiple-choice call. Claimed cards require matching claim scope.",
       parameters: strictObject({
         id: boundCardIdField(),
         token: ScopedClaimTokenField,

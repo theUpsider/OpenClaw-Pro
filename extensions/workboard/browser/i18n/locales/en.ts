@@ -342,7 +342,7 @@ export default {
     classificationReplaceConfirm: "Replace “{name}” with “{next}”",
     classificationPaletteTitle: "Classification palette",
     classificationPaletteHelp:
-      "Up to 10 classifications card labels draw from. Renaming or removing one leaves the labels already on cards in place; new labels pick from this list.",
+      "Classifications card labels draw from, up to the operator-configured limit (10 by default). Renaming or removing one leaves the labels already on cards in place; new labels pick from this list.",
     classificationPaletteEmpty: "No classifications yet — add the first one below.",
     classificationPaletteName: "Name",
     classificationPaletteNameFor: "Classification name: {name}",

@@ -258,6 +258,13 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
+      "maxClassifications": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 30,
+        "default": 10,
+        "description": "Maximum classifications (label slots) one Cards board may hold. An integer from 10 to 30; 10 keeps today's behaviour. Values outside the range are ignored: the default is used and a warning is logged. Existing boards stay valid at any limit (the limit is an upper bound, not a migration)."
+      },
       "maxDispatchStartFailures": {
         "type": "integer",
         "minimum": 1,

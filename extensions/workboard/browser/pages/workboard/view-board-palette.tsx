@@ -60,8 +60,8 @@ export function readBoardPaletteDraft(draft: BoardPaletteDraft): {
 }
 
 /**
- * The board editor's classification palette: up to ten slots, each a name plus a
- * named session color. It only edits the draft; Save writes it through
+ * The board editor's classification palette: up to the configured slot limit, each a name
+ * plus a named session color. It only edits the draft; Save writes it through
  * `workboard.boards.classifications`. Existing cards keep their labels; a name
  * removed here leaves those chips as plain labels, as after a `replaces`.
  */
@@ -71,17 +71,20 @@ export function BoardPaletteEditor(props: {
   saving: boolean;
   requestUpdate: () => void;
   revision?: number;
+  /** The board's effective slot limit from the server; falls back to the default. */
+  slots?: number;
 }) {
   const entries = () => {
     void props.revision;
     return props.draft.entries;
   };
+  const limit = () => props.slots ?? WORKBOARD_CLASSIFICATION_SLOTS;
   const disabled = () => {
     void props.revision;
     return props.saving || !props.canWrite;
   };
   const resolveColor = () => workboardHost().components.resolveAppearanceColor;
-  const atLimit = () => entries().length >= WORKBOARD_CLASSIFICATION_SLOTS;
+  const atLimit = () => entries().length >= limit();
   const error = () => {
     void props.revision;
     return props.draft.error;
@@ -233,7 +236,7 @@ export function BoardPaletteEditor(props: {
         <span class="workboard-palette-editor__count" aria-live="polite">
           {t("workboard.classificationPaletteCount", {
             count: String(entries().length),
-            total: String(WORKBOARD_CLASSIFICATION_SLOTS),
+            total: String(limit()),
           })}
         </span>
       </div>

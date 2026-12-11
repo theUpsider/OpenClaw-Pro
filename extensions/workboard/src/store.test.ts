@@ -1139,7 +1139,9 @@ describe("WorkboardStore", () => {
     await expectRejected(store.move(child.id, "done", child.position), /dependencies/);
     await expectRejected(store.update(child.id, { status: "ready" }), /dependencies/);
     await expectRejected(store.update(child.id, { status: "done" }), /dependencies/);
-    await expectRejected(store.complete(child.id, { summary: "Too early." }), /dependencies/);
+    // A worker's completion records finished work as `review` even while parents are open
+    // (dependencies never hide finished work); operator acceptance to `done` stays gated.
+    await expectRejected(store.complete(child.id, { summary: "Too early." }, null), /dependencies/);
 
     const linked = await store.update(child.id, {
       metadata: {

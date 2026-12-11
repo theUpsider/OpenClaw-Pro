@@ -54,6 +54,8 @@ export type BoardDraft = {
   create?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
   palette: BoardPaletteDraft;
+  /** The board's effective slot limit from the server; undefined keeps the UI fallback. */
+  slots?: number;
   /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
   /** Opens the board's filters, which otherwise start collapsed under Advanced. */
@@ -100,6 +102,9 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
         }
       : {}),
     palette: createBoardPaletteDraft(board.classifications ?? []),
+    ...(typeof board.classificationsLimit === "number"
+      ? { slots: board.classificationsLimit }
+      : {}),
   };
   originals.set(draft, {
     ...fields,
@@ -108,7 +113,7 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
   return draft;
 }
 
-export function createNewBoardDraft(): BoardDraft {
+export function createNewBoardDraft(slots?: number): BoardDraft {
   const draft: BoardDraft = {
     id: `board-${crypto.randomUUID()}`,
     name: "",
@@ -118,6 +123,7 @@ export function createNewBoardDraft(): BoardDraft {
     create: true,
     palette: createBoardPaletteDraft([]),
     scope: {},
+    ...(slots === undefined ? {} : { slots }),
   };
   originals.set(draft, { name: "", icon: "", color: "" });
   return draft;
@@ -260,17 +266,17 @@ export function BoardModal(props: {
       if (clearAppearance.length > 0) {
         input.clearAppearance = clearAppearance;
       }
-    // Sessions boards keep no palette; a cards board's list is validated before any write.
-    const paletteChange =
-      initialDraft.kind === "cards"
-        ? readBoardPaletteDraft(initialDraft.palette)
-        : { changed: false };
-    if (paletteChange.error) {
-      initialDraft.palette.error = paletteChange.error;
-      props.onChange();
-      return;
-    }
-    initialDraft.palette.error = null;
+      // Sessions boards keep no palette; a cards board's list is validated before any write.
+      const paletteChange =
+        initialDraft.kind === "cards"
+          ? readBoardPaletteDraft(initialDraft.palette)
+          : { changed: false };
+      if (paletteChange.error) {
+        initialDraft.palette.error = paletteChange.error;
+        props.onChange();
+        return;
+      }
+      initialDraft.palette.error = null;
       const { board } = await client.request<{ board: WorkboardBoardMetadata }>(
         "workboard.boards.upsert",
         input,
@@ -465,6 +471,7 @@ export function BoardModal(props: {
                 saving={saving()}
                 requestUpdate={props.onChange}
                 revision={props.revision}
+                slots={draft().slots}
               />
             ) : undefined}
             {draft().sessions && (

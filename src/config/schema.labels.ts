@@ -395,6 +395,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "acp.defaultAgent": "ACP Default Agent",
   "acp.allowedAgents": "ACP Allowed Agents",
   "acp.pathScopeEnforcingAgents": "ACP Agents Enforcing Path Rules",
+  "acp.enforcePathScopesOnSpawn": "ACP Enforce Path Rules On Spawn",
   "acp.stream": "ACP Stream",
   "acp.stream.repeatSuppression": "ACP Stream Repeat Suppression",
   "acp.stream.deliveryMode": "ACP Stream Delivery Mode",

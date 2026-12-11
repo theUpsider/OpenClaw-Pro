@@ -1,9 +1,10 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
+import { resolveLivePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveLivePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { definePluginEntry } from "./api.js";
 import { registerWorkboardGatewayMethods, WorkboardStore } from "./runtime-api.js";
 import { createWorkboardAutomationNudgeService } from "./src/automation-nudge.js";
@@ -22,6 +23,7 @@ import {
 } from "./src/lifecycle-sync.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
+import { resolveWorkboardClassificationsLimit } from "./src/store-constants.js";
 import { registerWorkboardStoreLifecycle } from "./src/store-lifecycle.js";
 import { strictObject } from "./src/tools-card-mutations.js";
 import { sessionsBoardScopeField } from "./src/tools-sessions-board-scope.js";
@@ -32,6 +34,8 @@ import {
   WORKBOARD_CARD_TOOL_NAMES,
   WORKBOARD_SESSIONS_BOARD_TOOL_NAMES,
 } from "./src/workspace-access.js";
+
+const log = createSubsystemLogger("workboard");
 
 const boardIdField = Type.Optional(
   Type.String({
@@ -101,6 +105,37 @@ export default definePluginEntry({
   name: "Workboard",
   description: "Dashboard workboard for agent-owned issues and sessions.",
   register(api) {
+    // `maxClassifications` is operator configuration, read live so a change applies to
+    // the next write without a plugin restart (mirrors the fileRoots read below).
+    let lastInvalidClassificationsLimit: string | undefined;
+    const readClassificationsLimit = (): number => {
+      // The runtime config can be unprepared early in the lifecycle (and in
+      // registration-only tests); fall back to the startup plugin config so the
+      // default limit applies instead of failing the write.
+      let pluginConfig: unknown;
+      try {
+        pluginConfig = resolveLivePluginConfigObject(
+          // SAFETY: the SDK types the live config accessor as unknown; it yields the resolved OpenClawConfig.
+          () => api.runtime.config.current() as OpenClawConfig,
+          "workboard",
+          api.pluginConfig,
+        );
+      } catch {
+        pluginConfig = api.pluginConfig;
+      }
+      const raw = asNonArrayRecord(pluginConfig)?.maxClassifications;
+      const { limit, invalid } = resolveWorkboardClassificationsLimit(raw);
+      if (invalid !== undefined) {
+        const key = typeof invalid === "string" ? invalid : JSON.stringify(invalid);
+        if (key !== lastInvalidClassificationsLimit) {
+          lastInvalidClassificationsLimit = key;
+          log.warn(
+            `workboard: ignoring invalid plugins.entries.workboard.config.maxClassifications ${key}; using ${limit}.`,
+          );
+        }
+      }
+      return limit;
+    };
     api.registerCli(
       async ({ program }) => {
         const { registerWorkboardCli } = await import("./src/cli.js");
@@ -109,6 +144,7 @@ export default definePluginEntry({
           withStore: async (action) => {
             const cliStore = WorkboardStore.openSqlite(
               resolveWorkboardSqliteWorkerModuleUrl(api.runtimeSource),
+              { classificationLimit: readClassificationsLimit },
             );
             try {
               return await action(cliStore);
@@ -133,7 +169,10 @@ export default definePluginEntry({
     }
     const store = WorkboardStore.openSqlite(
       resolveWorkboardSqliteWorkerModuleUrl(api.runtimeSource),
-      { lazy: api.registrationMode === "tool-discovery" },
+      {
+        lazy: api.registrationMode === "tool-discovery",
+        classificationLimit: readClassificationsLimit,
+      },
     );
     const resourceServices: Array<{ stop(): void | Promise<void> }> = [];
     registerWorkboardStoreLifecycle(api, store, async () => {

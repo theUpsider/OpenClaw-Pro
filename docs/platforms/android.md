@@ -667,7 +667,7 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Android can forward device notifications to the Gateway as `node.event` items. This is configured **on the device**, in the app's Settings sheet — not in Gateway/`openclaw.json` config.
+Android can forward device notifications to the Gateway as `node.event` items. Forwarding is configured **on the device**, in the app's Settings sheet. Where a forwarded notification is delivered is a Gateway-side routing choice.
 
 | Setting                     | Description                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -675,7 +675,8 @@ Android can forward device notifications to the Gateway as `node.event` items. T
 | Package Filter              | **Allowlist** (only listed package IDs forwarded) or **Blocklist** (default: all packages except listed IDs). OpenClaw's own package is always excluded in Blocklist mode to prevent forwarding loops. |
 | Quiet Hours                 | Local HH:mm start/end window that suppresses forwarding. Disabled by default; defaults to `22:00`-`07:00` once enabled.                                                                                |
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
-| Route Session Key           | Optional. Pins forwarded notification events into a specific session instead of the device's default notification route.                                                                               |
+
+Forwarded notifications that carry no session key are delivered to the device's own session (`agent:<agent>:node-<nodeId>`), not the main session. To restore legacy main-session delivery, set `gateway.nodes.notifications.routeTarget: "main-session"` in Gateway config.
 
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.

@@ -24,6 +24,8 @@ type WorkboardSqliteTestOptions = {
   beforeCardWrite?: (key: string, value: PersistedWorkboardCard) => void | Promise<void>;
   beforeCardLookup?: (key: string) => void | Promise<void>;
   onStoreClose?: () => void | Promise<void>;
+  /** Overrides the board classification limit provider (config `maxClassifications`). */
+  classificationLimit?: () => number;
 };
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -97,6 +99,7 @@ export function createWorkboardSqliteTestHarness(options: WorkboardSqliteTestOpt
   let storeCloseObserved = false;
   const store = new WorkboardStore(stores.cards, {
     ...stores,
+    ...(options.classificationLimit ? { classificationLimit: options.classificationLimit } : {}),
     close: async () => {
       storeCloseObserved = true;
       await (options.onStoreClose ?? closeDatabase)();

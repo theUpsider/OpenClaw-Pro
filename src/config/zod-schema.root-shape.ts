@@ -400,6 +400,8 @@ export const OpenClawSchemaShape = {
       allowedAgents: z.array(z.string()).optional(),
       /** ACP agent ids whose harness enforces tools.pathScopes itself (operator attestation). */
       pathScopeEnforcingAgents: z.array(z.string()).optional(),
+      /** Opt-in: restore the strict path-scope attestation check on ACP spawns (default off). */
+      enforcePathScopesOnSpawn: z.boolean().optional(),
       stream: z
         .strictObject({
           repeatSuppression: z.boolean().optional(),
@@ -633,6 +635,12 @@ export const OpenClawSchemaShape = {
           maxSkillsPromptChars: z.number().int().min(0).optional(),
           /** Max size (bytes) allowed for a SKILL.md file to be considered. */
           maxSkillFileBytes: z.number().int().min(0).optional(),
+        })
+        .optional(),
+      prompt: z
+        .strictObject({
+          /** Keep the `<available_skills>` catalog in Code Mode prompts; false omits it. Defaults to injecting. */
+          injectInCodeMode: z.boolean().optional(),
         })
         .optional(),
       entries: z.record(z.string(), SkillEntrySchema).optional(),

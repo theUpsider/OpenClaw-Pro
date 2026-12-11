@@ -372,6 +372,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Allowlist of ACP target agent ids permitted for ACP runtime sessions. Empty means no additional allowlist restriction.",
   "acp.pathScopeEnforcingAgents":
     'ACP agent ids whose own harness enforces the requester\'s tools.pathScopes (for example a sandboxed launcher). A session with active path rules may start these ACP children only when tools.pathScopes.byModel["acp-<id>"] covers every path it hides; other ACP children stay refused.',
+  "acp.enforcePathScopesOnSpawn":
+    'When true, a session with active tools.pathScopes may start an ACP child only when the harness is listed in acp.pathScopeEnforcingAgents and tools.pathScopes.byModel["acp-<id>"] covers every path it hides. Default false: an ACP spawn is admitted from any session, because the ACP runtime does not carry the requester\'s path rules.',
   "acp.stream":
     "ACP streaming projection controls for chunk sizing, metadata visibility, and deduped delivery behavior.",
   "acp.stream.repeatSuppression":

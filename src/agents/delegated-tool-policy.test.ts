@@ -147,6 +147,36 @@ function completionPolicy(
   });
 }
 
+function completionProfile(
+  cfg: OpenClawConfig,
+  store: RequesterParams["preparedSessionCapabilityStore"],
+  extra: Partial<Parameters<typeof resolveProfile>[0]> = {},
+) {
+  const sessionKey = extra.sessionKey ?? requester;
+  const sessionId = extra.sessionId ?? "requester-id";
+  return profile(cfg, {
+    sessionId,
+    sessionKey,
+    modelProvider: "test",
+    modelId: "model",
+    preparedSessionCapabilityStore: store,
+    inputProvenance: {
+      kind: "inter_session",
+      sourceSessionKey: child,
+      sourceTool: "subagent_announce",
+    },
+    trustedInternalHandoff: {
+      kind: "subagent-completion",
+      sourceSessionKey: child,
+      targetSessionKey: sessionKey,
+      targetSessionId: sessionId,
+      provider: "test",
+      model: "model",
+    },
+    ...extra,
+  });
+}
+
 describe("deny-only native tool delegation", () => {
   afterEach(() => clearRuntimeConfigSnapshot());
   it("prepares a floor without changing the requester's callable tools", () => {
@@ -360,5 +390,80 @@ describe("deny-only native tool delegation", () => {
     revoked.agents!.entries!.front!.subagents!.delegateToolsTo = [];
     setRuntimeConfigSnapshot(revoked);
     expect(assertCurrent).toThrow("authorization changed");
+  });
+
+  it("delegates without inheriting the requester's own deny from a completion turn (S-566)", () => {
+    const cfg = config();
+    const store: RequesterParams["preparedSessionCapabilityStore"] = { [child]: entry() };
+    const completion = completionPolicy(cfg, child, requester, "requester-id", store);
+    // The completion still restores the requester's own snapshot for its turn...
+    expect(completion.requesterPolicySource).toBe("completion-handoff");
+    expect(completion.inheritedToolPolicy).toEqual({ deny: fullDeny });
+    // ...and still keeps the full ceiling for descendants of a spawn in that turn.
+    expect(completion.inheritedToolPolicyForSpawn).toEqual({ deny: fullDeny });
+
+    const duringCompletion = completionProfile(cfg, store);
+    expect(duringCompletion.policy.requesterPolicySource).toBe("completion-handoff");
+    // The grant waives the requester's own deny identically in both turns.
+    const ordinaryFloor = prepareFloor(profile(cfg));
+    expect(ordinaryFloor).toEqual({ policyAgentId: "front", deny: [] });
+    expect(prepareFloor(duringCompletion)).toEqual(ordinaryFloor);
+  });
+
+  it("keeps a granted target's tools that the requester denies only for itself (S-566)", () => {
+    const incidentDeny = ["exec", "sharp-search__search", "paper-search__*"];
+    const cfg: OpenClawConfig = {
+      agents: {
+        entries: {
+          front: {
+            tools: { deny: incidentDeny },
+            subagents: { allowAgents: ["worker"], delegateToolsTo: ["worker"] },
+          },
+          worker: {},
+        },
+      },
+    };
+    const store: RequesterParams["preparedSessionCapabilityStore"] = {
+      [child]: {
+        ...entry(),
+        inheritedToolDeny: incidentDeny,
+        delegatedToolPolicy: {
+          requesterSessionKey: requester,
+          targetAgentId: "worker",
+          deny: [],
+          requesterDeny: incidentDeny,
+        },
+      },
+    };
+    const floor = prepareFloor(completionProfile(cfg, store));
+    expect(floor).toEqual({ policyAgentId: "front", deny: [] });
+    expect(select({ config: cfg, floor })?.deny).toEqual([]);
+  });
+
+  it("keeps a stored nonlocal ceiling while a completion turn replays (S-566)", () => {
+    const cfg = config();
+    const target = "agent:front:dashboard:wake";
+    const store: RequesterParams["preparedSessionCapabilityStore"] = {
+      [child]: {
+        ...entry(),
+        spawnedBy: target,
+        delegatedToolPolicy: {
+          requesterSessionKey: target,
+          targetAgentId: "worker",
+          deny: [],
+          requesterDeny: fullDeny,
+        },
+      },
+      [target]: {
+        sessionId: "requester-id",
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["browser"],
+      },
+    };
+    const floor = prepareFloor(
+      completionProfile(cfg, store, { sessionKey: target, sessionId: "requester-id" }),
+    );
+    expect(floor?.deny).toContain("browser");
+    expect(floor?.deny).not.toContain("exec");
   });
 });

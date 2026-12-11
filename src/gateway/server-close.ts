@@ -61,6 +61,9 @@ const HTTP_CLOSE_FORCE_WAIT_MS = 5_000;
 const RUNTIME_CLOSE_GRACE_MS = 5_000;
 const PERSISTENCE_CLOSE_GRACE_MS = 3_000;
 const REGISTRY_CLOSE_GRACE_MS = 10_000;
+// Caps plugin-service shutdown so a single stalled plugin cannot hold close open until the
+// hard-exit watchdog SIGKILLs the process (S-552: plugin-services hung 324s, then SIGKILL).
+const PLUGIN_SERVICES_CLOSE_BUDGET_MS = 20_000;
 type ShutdownResult = {
   durationMs: number;
   warnings: string[];
@@ -393,7 +396,11 @@ async function closeGatewayResources(
     if (params.pluginServices) {
       const cleanup = cleanupWork.track(() =>
         Promise.resolve().then(async () => {
-          const result = await params.pluginServices!.stop();
+          // Bound plugin-service shutdown and name any plugin that exceeds the budget; otherwise a
+          // stalled plugin stop holds the close scope open until the hard-exit watchdog (S-552).
+          const result = await params.pluginServices!.stop({
+            deadlineAtMs: Date.now() + PLUGIN_SERVICES_CLOSE_BUDGET_MS,
+          });
           if (result?.errors.length) {
             recordShutdownWarning(warnings, "plugin-services");
           }

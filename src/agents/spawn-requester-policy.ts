@@ -34,9 +34,11 @@ const ACP_NOT_ENFORCED_REFUSAL =
  *
  * A child passes only when its own rules cover every path the requester hides. Unrelated entries on
  * the child's provider are not coverage: they would look like protection while the parent's path
- * stays readable for the child. ACP children cannot be verified to enforce the rules, so a
- * restricted requester spawns one only when the operator lists its harness id in
- * `acp.pathScopeEnforcingAgents` and the rules declared for it cover the requester's set.
+ * stays readable for the child. ACP children cannot be verified to enforce the rules, so the
+ * strict check is opt-in: with `acp.enforcePathScopesOnSpawn` enabled a restricted requester
+ * spawns one only when the operator lists its harness id in `acp.pathScopeEnforcingAgents` and the
+ * rules declared for it cover the requester's set. The gate is off by default, so an ACP spawn
+ * carries no path rules unless the operator asks for the check.
  */
 export function resolvePathScopeSpawnRefusal(params: {
   /** Live spawn options name this field `config`, not `cfg`. */
@@ -83,6 +85,14 @@ export function resolvePathScopeSpawnRefusal(params: {
   }
 
   if (params.agentRuntime === "acp") {
+    // Opt-in gate. OpenClaw cannot enforce path rules inside an ACP harness, so this refusal is the
+    // only protection; it stays off unless the operator asks for it, because a session that hides
+    // paths should still be able to hand work to an ACP harness by default. Set
+    // `acp.enforcePathScopesOnSpawn` to true to restore the strict attestation check below. The
+    // native-child path is unaffected and keeps its fail-closed comparison.
+    if (cfg.acp?.enforcePathScopesOnSpawn !== true) {
+      return undefined;
+    }
     return resolveAcpPathScopeRefusal(
       cfg,
       parentPolicy,
@@ -145,6 +155,9 @@ export function resolvePathScopeSpawnRefusal(params: {
 
 /**
  * Gate an ACP child of a restricted requester.
+ *
+ * Runs only when `acp.enforcePathScopesOnSpawn` is enabled; the caller checks the switch before
+ * calling, so the default (off) never reaches here.
  *
  * OpenClaw cannot enforce path rules inside an ACP harness. The operator may attest that a harness
  * enforces them itself (for example a sandboxed launcher) by listing its id in

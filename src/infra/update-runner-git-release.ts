@@ -29,6 +29,7 @@ import {
 } from "./package-release-slot.js";
 import { isPathStrictlyInside } from "./path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "./update-channels.js";
+import { resolveDevUpdateBranchGuard } from "./update-dev-branch.js";
 import {
   readBuiltGatewayBuildId,
   readBuiltRuntimeCommit,
@@ -175,6 +176,33 @@ export async function updateGitRelease(params: {
   }
   if (head.code !== 0 || !beforeSha || !runningSha) {
     return result("error", "git-root-unresolved");
+  }
+  // Refuse before fetching or building anything: a dev update must not silently retarget the
+  // install away from the branch it is on (a fork whose line is not the default would
+  // otherwise be replaced by the upstream mirror or a release tag).
+  const branch = await readBranchName(runCommand, gitRoot, timeoutMs);
+  const updateBranchRefusal = await resolveDevUpdateBranchGuard({
+    channel,
+    hasDevTarget: opts.devTarget !== undefined,
+    currentBranch: branch,
+    readGitConfig: async (key) => {
+      const configResult = await runCommand(["git", "-C", gitRoot, "config", "--get", key], {
+        cwd: gitRoot,
+        timeoutMs,
+      });
+      return configResult.code === 0 ? configResult.stdout.trim() || null : null;
+    },
+  });
+  if (updateBranchRefusal) {
+    steps.push({
+      name: "update-branch-guard",
+      command: "git rev-parse --abbrev-ref HEAD",
+      cwd: gitRoot,
+      durationMs: 0,
+      exitCode: 1,
+      stderrTail: updateBranchRefusal.message,
+    });
+    return result("error", updateBranchRefusal.reason);
   }
   const fetched = await fetchGitUpdateTarget({
     root: gitRoot,
@@ -419,7 +447,6 @@ export async function updateGitRelease(params: {
     previousRelease = current.releaseRoot;
   }
 
-  const branch = await readBranchName(runCommand, gitRoot, timeoutMs);
   const target = await buildRelease((release, common, retainCleanup) =>
     selectGitInspectionTarget({
       ...common,

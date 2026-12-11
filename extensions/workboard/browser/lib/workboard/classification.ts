@@ -11,11 +11,33 @@ export type WorkboardCardClassification = {
 };
 
 /**
- * Slots on one board. The Gateway store owns the limit (`MAX_WORKBOARD_CLASSIFICATIONS`,
- * not in the shared contract); the editor only counts against it and opens the overwrite
+ * Fallback slot count when a board summary carries no `classificationsLimit` (older
+ * payloads, or before the board list has loaded). The Gateway owns the effective limit
+ * (`plugins.entries.workboard.config.maxClassifications`) and reports it per board in
+ * `boards.list`/`cards.list`; the editor only counts against it and opens the overwrite
  * step at the limit. The write itself is still refused or accepted by the Gateway.
  */
 export const WORKBOARD_CLASSIFICATION_SLOTS = 10;
+
+/** The board's effective slot limit: the server-reported value, else the fallback. */
+export function classificationSlots(board?: { classificationsLimit?: number }): number {
+  const limit = board?.classificationsLimit;
+  return typeof limit === "number" && Number.isFinite(limit)
+    ? limit
+    : WORKBOARD_CLASSIFICATION_SLOTS;
+}
+
+/** The first server-reported slot limit among the board summaries, else the fallback. */
+export function classificationSlotsFromBoards(
+  boards: readonly { classificationsLimit?: number }[],
+): number {
+  for (const board of boards) {
+    if (typeof board.classificationsLimit === "number") {
+      return board.classificationsLimit;
+    }
+  }
+  return WORKBOARD_CLASSIFICATION_SLOTS;
+}
 
 /** The palette of the card's board; empty until boards load or while the board is unseeded. */
 export function boardClassifications(
