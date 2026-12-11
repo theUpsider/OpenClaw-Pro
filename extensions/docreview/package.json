@@ -1,0 +1,19 @@
+{
+  "name": "@openclaw/docreview",
+  "version": "2026.12.7",
+  "private": true,
+  "description": "OpenReview: document review surface with annotations, agent pre-annotation, speech mapping and versioned write-back.",
+  "type": "module",
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "dependencies": {
+    "jszip": "3.10.2",
+    "pdf-lib": "1.17.1"
+  }
+}
