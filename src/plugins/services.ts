@@ -8,6 +8,7 @@ import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js"
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createPluginServiceGatewayEvents } from "./gateway-events.js";
 import { withPluginHttpRouteRegistry } from "./http-registry.js";
@@ -179,6 +180,10 @@ async function startPreparedPluginServices({
           ? error.message
           : `rejected: ${formatErrorMessage(error)}`
       }`;
+      if (error instanceof PluginServiceTimeoutError) {
+        // Name the plugin/service that blocked shutdown (S-552: close held to watchdog SIGKILL).
+        log.warn(message);
+      }
       failures.push(
         error instanceof PluginServiceTimeoutError && entry.stopping
           ? new PluginServiceStopPendingError(
@@ -250,7 +255,17 @@ async function startPreparedPluginServices({
         const cleanupPromise = entry.stopping;
         // Track custody separately: an async wrapper can change a zero-budget deadline race.
         // The deadline path already reports the original cleanup rejection.
-        void trackAsyncWork(() => cleanupPromise).catch(() => {});
+        // A deadline-bounded stop must not leave its custody pending past that deadline, or a
+        // stalled plugin cleanup would keep a shutdown work scope (e.g. the Gateway close scope)
+        // from draining and hang close until the hard-exit watchdog SIGKILLs the process (S-552).
+        void trackAsyncWork(() =>
+          deadline === undefined
+            ? cleanupPromise
+            : settlesWithin(cleanupPromise, Math.max(0, deadline - performance.now())).then(
+                () => {},
+                () => {},
+              ),
+        ).catch(() => {});
         return cleanupPromise;
       };
       await runBeforeDeadline(
@@ -327,7 +342,8 @@ async function startPreparedPluginServices({
         );
       } catch (error) {
         log.warn(`plugin diagnostic event drain failed (${owners}): ${formatErrorMessage(error)}`);
-        if (!strict && !oneShotTimeouts) {
+        // An unbounded caller still owns the drain rejection; a bounded stop records it and continues.
+        if (!strict && !oneShotTimeouts && deadline === undefined) {
           throw error;
         }
         failures?.push(error);
@@ -430,8 +446,10 @@ async function startPreparedPluginServices({
         beginServiceStop(entry);
       }
       const strict = options?.strict === true;
+      // A caller-supplied deadline bounds the stop even when it is not strict, so the Gateway
+      // close can cap plugin-service shutdown instead of hanging until the watchdog (S-552).
       const deadline =
-        strict && options?.deadlineAtMs !== undefined
+        options?.deadlineAtMs !== undefined
           ? performance.now() + Math.max(0, options.deadlineAtMs - Date.now())
           : undefined;
       return Promise.resolve().then(async () => {
