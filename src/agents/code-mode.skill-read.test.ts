@@ -148,7 +148,9 @@ it("reads local skill companions through the worker without exposing escaped, bi
     capabilityToolNames: tools.map((tool) => tool.name),
     skillsPrompt: snapshot.prompt,
   });
-  expect(prompt).not.toContain("<available_skills>");
+  // Code Mode keeps the catalog so a known name can be matched before searching.
+  expect(prompt).toContain("<available_skills>");
+  expect(prompt).toContain('- "guide"');
   const result = await h.complete(`
     const found = await skills.search("guide");
     const whole = await skills.read("guide");
