@@ -629,6 +629,18 @@ export const GatewayConfigSchema = z
             enabled: z.boolean().optional(),
           })
           .optional(),
+        /** Delivery policy for node notifications. */
+        notifications: z
+          .strictObject({
+            /**
+             * Delivery target for node notifications that carry no sessionKey.
+             * "node-session" (default) delivers to the node's own session
+             * (agent:<agent>:node-<nodeId>), keeping device noise out of the ambient
+             * main session. "main-session" restores the legacy routing.
+             */
+            routeTarget: z.union([z.literal("node-session"), z.literal("main-session")]).optional(),
+          })
+          .optional(),
         /** Accept node-published skill descriptors (default: true). */
         allowSkills: z.boolean().optional(),
         commands: z

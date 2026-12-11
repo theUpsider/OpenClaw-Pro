@@ -177,6 +177,8 @@ export type AgentSystemPromptParams = {
   bootstrapCompleted?: boolean;
   bootstrapTruncationNotice?: string;
   skillsPrompt?: string;
+  /** Keeps the catalog in Code Mode prompts unless explicitly disabled via config. */
+  skillsPromptInjectInCodeMode?: boolean;
   /** Records the catalog selected by the renderer without changing prompt bytes. */
   onRenderedSkillsPrompt?: (skillsPrompt: string) => void;
   codeModeActive?: boolean;
@@ -392,6 +394,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     visibleTools,
     availableTools,
     deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
+    injectInCodeMode: params.skillsPromptInjectInCodeMode,
   });
   params.onRenderedSkillsPrompt?.(renderedSkillsPrompt);
   const memorySection =

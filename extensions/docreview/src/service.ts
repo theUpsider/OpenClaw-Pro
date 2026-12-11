@@ -1,0 +1,843 @@
+import { DEFAULT_AUTHOR, type DocReviewConfig } from "./config.js";
+import {
+  countByTriage,
+  createAnnotation,
+  editAnnotation,
+  replyToAnnotation,
+  setResolution,
+  triageAnnotation,
+} from "./domain/annotations.js";
+import { newId } from "./domain/ids.js";
+import {
+  contributesToRevision,
+  isOpen,
+  type Annotation,
+  type AnnotationAnchor,
+  type AnnotationOrigin,
+  type AnnotationProposal,
+  type AnnotationSeverity,
+  type AnnotationTool,
+  type AnnotationVia,
+  type ResolutionState,
+  type TriageState,
+} from "./domain/model.js";
+import {
+  buildFeedbackText,
+  planDelivery,
+  renderReviewMarkdown,
+  type DeliveryPlan,
+  type DeliveryRecipient,
+  type ReviewSnapshot,
+} from "./domain/review.js";
+import { offsetMsAt } from "./domain/session.js";
+import {
+  alignSpeechToMarks,
+  type SpeechGranularity,
+  type SpeechMarkRef,
+  type SpeechMode,
+  type SpeechSegment,
+} from "./domain/speech.js";
+import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
+import { DocReviewError } from "./errors.js";
+import { applyDocxAnnotations, extractDocxText } from "./formats/docx.js";
+import { annotatePdf } from "./formats/pdf.js";
+import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
+import { sha256Hex } from "./hash.js";
+import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
+import { asNonEmptyString } from "./json.js";
+import {
+  DocReviewStore,
+  type DocumentRecord,
+  type RevisionRecord,
+  type SpeechSessionRecord,
+  type DocumentSourceKind,
+} from "./store.js";
+
+const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
+
+/** Control UI mount point of the OpenReview page (see registerHttpRoute in index.ts). */
+export const REVIEW_UI_PATH = "/plugins/docreview";
+
+export type DocReviewServiceOptions = Partial<DocReviewConfig> & { dataDir: string };
+
+export type CreateAnnotationRequest = {
+  documentId: string;
+  tool: string;
+  body?: string;
+  color?: string;
+  stamp?: string;
+  quote?: string;
+  range?: { start: number; end: number };
+  page?: number;
+  rect?: { x: number; y: number; width: number; height: number };
+  quadPoints?: number[];
+  part?: string;
+  start?: number;
+  end?: number;
+  severity?: string;
+  proposal?: { replacement: string; note?: string };
+  author?: string;
+  origin?: AnnotationOrigin;
+  via?: AnnotationVia;
+  agentRunId?: string;
+  at?: string;
+};
+
+export type ReviewStatus = {
+  documentId: string;
+  format: DocumentFormat;
+  revisionId: string;
+  prepared: boolean;
+  preAnnotated: boolean;
+  annotations: number;
+  triage: Record<TriageState, number>;
+  openAnnotations: number;
+  verdicts: number;
+};
+
+/**
+ * The one path both the agent and the Control UI use. Every operation ends in the same
+ * record shape, which is what makes an agent remark editable with the human tools.
+ */
+export class DocReviewService {
+  private readonly store: DocReviewStore;
+  private readonly roots: string[];
+  private readonly defaultAuthor: string;
+  private readonly preAnnotationRequired: boolean;
+  private readonly now: () => Date;
+  private writeQueue: Promise<unknown> = Promise.resolve();
+
+  constructor(options: DocReviewServiceOptions & { now?: () => Date }) {
+    this.store = new DocReviewStore(options.dataDir);
+    this.roots = options.fileRoots ?? [];
+    this.defaultAuthor = options.defaultAuthor ?? DEFAULT_AUTHOR;
+    this.preAnnotationRequired = options.preAnnotationRequired ?? true;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async init(): Promise<void> {
+    await this.store.init();
+  }
+
+  /** Serializes writes so two annotations cannot lose each other in a snapshot rewrite. */
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(work, work);
+    this.writeQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  private timestamp(at?: string): string {
+    return at ? new Date(Date.parse(at)).toISOString() : this.now().toISOString();
+  }
+
+  async listDocuments(): Promise<
+    { id: string; name: string; format: DocumentFormat; createdAt: string; revisionId: string }[]
+  > {
+    const documents = await this.store.listDocuments();
+    return documents.map((document) => ({
+      id: document.id,
+      name: document.name,
+      format: document.format,
+      createdAt: document.createdAt,
+      revisionId: document.currentRevisionId,
+    }));
+  }
+
+  async ingestFromPath(input: {
+    path: string;
+    kind?: DocumentSourceKind;
+    reference?: string;
+    declaredMime?: string;
+  }): Promise<{ document: DocumentRecord; revision: RevisionRecord }> {
+    const resolved = await resolveWithinRoots(this.roots, input.path);
+    const { readFile } = await import("node:fs/promises");
+    const bytes = new Uint8Array(await readFile(resolved));
+    return this.ingestBytes({
+      name: resolved.split("/").pop() ?? "document",
+      bytes,
+      ...(input.declaredMime === undefined ? {} : { declaredMime: input.declaredMime }),
+      kind: input.kind ?? "path",
+      reference: input.reference ?? resolved,
+    });
+  }
+
+  async ingestBytes(input: {
+    name: string;
+    bytes: Uint8Array;
+    declaredMime?: string;
+    kind?: DocumentSourceKind;
+    reference?: string;
+  }): Promise<{ document: DocumentRecord; revision: RevisionRecord }> {
+    const name = asNonEmptyString(input.name);
+    if (!name) {
+      throw new DocReviewError("invalid-input", "an ingested document needs a file name");
+    }
+    const format = sniffFormat({
+      name,
+      ...(input.declaredMime === undefined ? {} : { declaredMime: input.declaredMime }),
+      bytes: input.bytes,
+    });
+    const at = this.timestamp();
+    return this.store.createDocument({
+      name,
+      format,
+      bytes: input.bytes,
+      at,
+      source: {
+        kind: input.kind ?? "upload",
+        reference: input.reference ?? name,
+        sha256: sha256Hex(input.bytes),
+        at,
+      },
+    });
+  }
+
+  async readDocument(documentId: string): Promise<{
+    document: DocumentRecord;
+    sha256: string;
+    text?: string;
+    bytes: number;
+  }> {
+    const document = await this.store.getDocument(documentId);
+    const bytes = await this.store.readOriginalBytes(document, document.originSha256);
+    const text = TEXT_FORMATS.has(document.format)
+      ? decodeText(bytes)
+      : document.format === "docx"
+        ? (await extractDocxText(bytes)).text
+        : undefined;
+    return {
+      document,
+      sha256: document.originSha256,
+      bytes: bytes.byteLength,
+      ...(text === undefined ? {} : { text }),
+    };
+  }
+
+  async listAnnotations(documentId: string): Promise<Annotation[]> {
+    // Index check first: a read must name a document the store actually holds, exactly
+    // like the write paths, so a crafted id cannot reach a snapshot outside the root.
+    const document = await this.store.getDocument(documentId);
+    const snapshot = await this.store.readSnapshot(document.id, this.timestamp());
+    return snapshot.annotations;
+  }
+
+  private anchorFrom(request: CreateAnnotationRequest, sha256: string): AnnotationAnchor {
+    if (request.page !== undefined || request.rect !== undefined) {
+      if (request.page === undefined || request.rect === undefined) {
+        throw new DocReviewError(
+          "invalid-input",
+          "a page annotation needs both a page and a rectangle",
+        );
+      }
+      return request.quadPoints === undefined
+        ? { kind: "pdf-rect", page: request.page, rect: request.rect }
+        : {
+            kind: "pdf-rect",
+            page: request.page,
+            rect: request.rect,
+            quadPoints: request.quadPoints,
+          };
+    }
+    if (request.quote !== undefined) {
+      return request.range === undefined
+        ? { kind: "text-quote", quote: request.quote, fileSha256: sha256 }
+        : { kind: "text-quote", quote: request.quote, fileSha256: sha256, range: request.range };
+    }
+    if (request.part !== undefined && request.start !== undefined && request.end !== undefined) {
+      return {
+        kind: "office-range",
+        part: request.part,
+        start: request.start,
+        end: request.end,
+        fileSha256: sha256,
+        ...(request.quote === undefined ? {} : { quote: request.quote }),
+      };
+    }
+    throw new DocReviewError(
+      "invalid-input",
+      "an annotation needs an anchor: a quote, a page with a rectangle, or an office range",
+    );
+  }
+
+  async createAnnotation(request: CreateAnnotationRequest): Promise<Annotation> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(request.documentId);
+      const revision = await this.currentRevision(document);
+      const payload = await this.store.readRevisionPayload(document.id, revision);
+      const sha256 = sha256Hex(payload);
+      const at = this.timestamp(request.at);
+      await this.store.setSessionStartedAt(document.id, at);
+      const snapshot = await this.store.readSnapshot(document.id, at);
+      const offsetMs = snapshot.sessionStartedAt
+        ? offsetMsAt(
+            {
+              id: "session",
+              documentId: document.id,
+              revisionId: revision.id,
+              startedAt: snapshot.sessionStartedAt,
+              startedAtMs: Date.parse(snapshot.sessionStartedAt),
+            },
+            at,
+          )
+        : 0;
+      const annotation = createAnnotation({
+        documentId: document.id,
+        revisionId: revision.id,
+        tool: request.tool as AnnotationTool,
+        anchor: this.anchorFrom(request, sha256),
+        body: request.body ?? "",
+        author: request.author ?? this.defaultAuthor,
+        origin: request.origin ?? "human",
+        via: request.via ?? (request.origin === "agent" ? "agent" : "ui"),
+        offsetMs,
+        createdAt: at,
+        ...(request.color === undefined ? {} : { color: request.color }),
+        ...(request.stamp === undefined ? {} : { stamp: request.stamp }),
+        ...(request.severity === undefined
+          ? {}
+          : { severity: request.severity as AnnotationSeverity }),
+        ...(request.agentRunId === undefined ? {} : { agentRunId: request.agentRunId }),
+        ...(request.proposal === undefined ? {} : { proposal: request.proposal }),
+      });
+      await this.store.saveAnnotation(document.id, annotation);
+      return annotation;
+    });
+  }
+
+  async triage(input: {
+    annotationId: string;
+    state: TriageState;
+    by?: string;
+    origin?: AnnotationOrigin;
+    note?: string;
+    body?: string;
+    proposal?: AnnotationProposal;
+  }): Promise<Annotation> {
+    return this.serialize(async () => {
+      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const by = input.by ?? (input.origin === "agent" ? "agent" : this.defaultAuthor);
+      const next =
+        input.state === "edited" && input.body !== undefined
+          ? editAnnotation(annotation, {
+              body: input.body,
+              by,
+              origin: input.origin ?? "human",
+              at: this.timestamp(),
+              ...(input.note === undefined ? {} : { note: input.note }),
+              ...(input.proposal === undefined ? {} : { proposal: input.proposal }),
+            })
+          : triageAnnotation(annotation, {
+              state: input.state,
+              by,
+              origin: input.origin ?? "human",
+              at: this.timestamp(),
+              ...(input.note === undefined ? {} : { note: input.note }),
+              ...(input.body === undefined ? {} : { body: input.body }),
+              ...(input.proposal === undefined ? {} : { proposal: input.proposal }),
+            });
+      await this.store.saveAnnotation(document.id, next);
+      return next;
+    });
+  }
+
+  async reply(input: {
+    annotationId: string;
+    body: string;
+    author?: string;
+    origin?: AnnotationOrigin;
+  }): Promise<Annotation> {
+    return this.serialize(async () => {
+      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const at = this.timestamp();
+      const snapshot = await this.store.readSnapshot(document.id, at);
+      const offsetMs = snapshot.sessionStartedAt
+        ? Math.max(0, Date.parse(at) - Date.parse(snapshot.sessionStartedAt))
+        : 0;
+      const next = replyToAnnotation(annotation, {
+        author: input.author ?? this.defaultAuthor,
+        origin: input.origin ?? "human",
+        body: input.body,
+        createdAt: at,
+        offsetMs,
+      });
+      await this.store.saveAnnotation(document.id, next);
+      return next;
+    });
+  }
+
+  async resolve(input: {
+    annotationId: string;
+    resolution: ResolutionState;
+    by?: string;
+    origin?: AnnotationOrigin;
+    note?: string;
+  }): Promise<Annotation> {
+    return this.serialize(async () => {
+      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const next = setResolution(annotation, {
+        resolution: input.resolution,
+        by: input.by ?? this.defaultAuthor,
+        origin: input.origin ?? "human",
+        at: this.timestamp(),
+        ...(input.note === undefined ? {} : { note: input.note }),
+      });
+      await this.store.saveAnnotation(document.id, next);
+      return next;
+    });
+  }
+
+  private async currentRevision(document: DocumentRecord): Promise<RevisionRecord> {
+    const revisions = await this.store.listRevisions(document.id);
+    const current = revisions.find((revision) => revision.id === document.currentRevisionId);
+    const fallback = revisions[revisions.length - 1];
+    if (!current && !fallback) {
+      throw new DocReviewError("not-found", `${document.id} has no revision`);
+    }
+    return current ?? (fallback as RevisionRecord);
+  }
+
+  private async findAnnotation(
+    annotationId: string,
+  ): Promise<{ document: DocumentRecord; annotation: Annotation }> {
+    const documents = await this.store.listDocuments();
+    for (const document of documents) {
+      const snapshot = await this.store.readSnapshot(document.id, this.timestamp());
+      const annotation = snapshot.annotations.find((candidate) => candidate.id === annotationId);
+      if (annotation) {
+        return { document, annotation };
+      }
+    }
+    throw new DocReviewError("not-found", `no annotation ${annotationId}`);
+  }
+
+  async recordVerdict(input: {
+    documentId: string;
+    decision: VerdictDecision;
+    decidedBy?: string;
+    acknowledgedOpenAnnotations?: boolean;
+    note?: string;
+    feedback?: string;
+  }): Promise<Verdict> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      const annotations = await this.listAnnotations(document.id);
+      const revisions = await this.store.listRevisions(document.id);
+      const current = revisions[revisions.length - 1];
+      const hashes: Record<string, string> = { [document.name]: document.originSha256 };
+      if (current) {
+        hashes[`${document.name}#${current.id}`] = current.sha256;
+      }
+      const verdict = createVerdict({
+        decision: input.decision,
+        documentHashes: hashes,
+        decidedBy: input.decidedBy ?? this.defaultAuthor,
+        decidedAt: this.timestamp(),
+        annotations,
+        ...(input.acknowledgedOpenAnnotations === undefined
+          ? {}
+          : { acknowledgedOpenAnnotations: input.acknowledgedOpenAnnotations }),
+        ...(input.note === undefined ? {} : { note: input.note }),
+        ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+      });
+      await this.store.saveVerdict(document.id, verdict);
+      return verdict;
+    });
+  }
+
+  /**
+   * Builds the edited revision for the formats this change writes back. PDF and docx are
+   * named as not-yet-writable instead of producing a file that silently lost its content.
+   */
+  async prepareRevision(input: {
+    documentId: string;
+    author?: string;
+    note?: string;
+  }): Promise<RevisionRecord> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      if (document.format === "docx" || document.format === "pdf") {
+        return this.prepareBinaryRevision(document, input);
+      }
+      if (!TEXT_FORMATS.has(document.format)) {
+        throw new DocReviewError(
+          "unsupported-format",
+          `write-back for ${document.format} is not in this change yet; the accepted remarks and the export remain available`,
+        );
+      }
+      const revisions = await this.store.listRevisions(document.id);
+      const base = revisions[revisions.length - 1];
+      if (!base) {
+        throw new DocReviewError("not-found", `${document.id} has no base revision`);
+      }
+      const payload = await this.store.readRevisionPayload(document.id, base);
+      const source = decodeText(payload);
+      const annotations = await this.listAnnotations(document.id);
+      const edits: TextEdit[] = [];
+      const skipped: { annotationId: string; reason: string }[] = [];
+      for (const annotation of annotations) {
+        if (!contributesToRevision(annotation)) {
+          continue;
+        }
+        const replacement = annotation.proposal?.replacement;
+        if (replacement === undefined) {
+          skipped.push({ annotationId: annotation.id, reason: "no change proposal was recorded" });
+          continue;
+        }
+        const anchor = annotation.anchor;
+        if (anchor.kind === "text-quote") {
+          edits.push({
+            id: annotation.id,
+            replacement,
+            ...(anchor.range === undefined ? { quote: anchor.quote } : { range: anchor.range }),
+          });
+          continue;
+        }
+        skipped.push({
+          annotationId: annotation.id,
+          reason: `a ${anchor.kind} anchor does not address text in this format`,
+        });
+      }
+      const applied = applyTextEdits(source, edits);
+      const diff = unifiedDiff(source, applied.text, {
+        fromFile: base.payloadName,
+        toFile: document.name,
+      });
+      const bytes = new TextEncoder().encode(applied.text);
+      const at = this.timestamp();
+      const revision: RevisionRecord = {
+        id: `rev_${sha256Hex(bytes).slice(0, 12)}_${newId("r").slice(2, 10)}`,
+        documentId: document.id,
+        kind: "revision",
+        createdAt: at,
+        author: input.author ?? this.defaultAuthor,
+        baseSha256: base.sha256,
+        sha256: sha256Hex(bytes),
+        format: document.format,
+        payloadName: document.name,
+        appliedAnnotationIds: applied.applied,
+        skipped: [
+          ...skipped,
+          ...applied.skipped.map((entry) => ({ annotationId: entry.id, reason: entry.reason })),
+        ],
+        diff,
+        ...(input.note === undefined ? {} : { note: input.note }),
+      };
+      await this.store.saveRevision(document.id, revision, bytes);
+      await this.store.setCurrentRevision(document.id, revision.id);
+      await this.store.appendEvent(document.id, {
+        type: "revision.created",
+        at,
+        revisionId: revision.id,
+        sha256: revision.sha256,
+        applied: revision.appliedAnnotationIds.length,
+        skipped: revision.skipped.length,
+      });
+      return revision;
+    });
+  }
+
+  async recordSpeech(input: {
+    documentId: string;
+    segments: SpeechSegment[];
+    marks?: SpeechMarkRef[];
+    granularity?: SpeechGranularity;
+    mode?: SpeechMode;
+    retentionDays?: number;
+    audioPath?: string;
+  }): Promise<SpeechSessionRecord> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      await this.store.pruneSpeechSessions(document.id, this.now());
+      const mode =
+        input.mode ??
+        (await this.store.readSnapshot(document.id, this.timestamp())).speechMode ??
+        "off";
+      const annotations = await this.listAnnotations(document.id);
+      const marks: SpeechMarkRef[] =
+        input.marks ??
+        annotations.map((annotation) => ({
+          annotationId: annotation.id,
+          offsetMs: annotation.offsetMs,
+        }));
+      const alignment = alignSpeechToMarks({
+        segments: input.segments,
+        marks,
+        ...(input.granularity === undefined ? {} : { granularity: input.granularity }),
+      });
+      const session: SpeechSessionRecord = {
+        id: newId("spk"),
+        documentId: document.id,
+        createdAt: this.timestamp(),
+        granularity: alignment.granularity,
+        segments: input.segments,
+        marks,
+        alignment,
+        retentionDays: input.retentionDays ?? 30,
+        mode,
+        ...(input.audioPath === undefined ? {} : { audioPath: input.audioPath }),
+      };
+      await this.store.saveSpeechSession(document.id, session);
+      return session;
+    });
+  }
+
+  /** Write-back for the binary formats: Word through OOXML, PDF as an annotated copy. */
+  private async prepareBinaryRevision(
+    document: DocumentRecord,
+    input: { documentId: string; author?: string; note?: string },
+  ): Promise<RevisionRecord> {
+    const revisions = await this.store.listRevisions(document.id);
+    const base = revisions[revisions.length - 1];
+    if (!base) {
+      throw new DocReviewError("not-found", `${document.id} has no base revision`);
+    }
+    const payload = await this.store.readRevisionPayload(document.id, base);
+    const annotations = await this.listAnnotations(document.id);
+    const contributors = annotations.filter(contributesToRevision);
+    const at = this.timestamp();
+    const author = input.author ?? this.defaultAuthor;
+    let bytes: Uint8Array;
+    let applied: string[];
+    let skipped: { annotationId: string; reason: string }[];
+    let diff: RevisionRecord["diff"];
+    if (document.format === "docx") {
+      const result = await applyDocxAnnotations(payload, contributors, { author, date: at });
+      bytes = result.bytes;
+      applied = result.applied;
+      skipped = result.skipped;
+      if (applied.length > 0) {
+        diff = {
+          patch: "",
+          added: 0,
+          removed: 0,
+          hunks: 0,
+          coarse: `tracked changes: ${applied.length} remark(s), ${result.comments} Word comment(s)`,
+        };
+      }
+    } else {
+      const rectangles = contributors.filter((annotation) => annotation.anchor.kind === "pdf-rect");
+      const result = await annotatePdf(payload, rectangles, { author, dateIso: at });
+      bytes = result.bytes;
+      applied = result.applied;
+      skipped = [
+        ...result.skipped,
+        ...contributors
+          .filter((annotation) => annotation.anchor.kind !== "pdf-rect")
+          .map((annotation) => ({
+            annotationId: annotation.id,
+            reason: `a ${annotation.anchor.kind} anchor carries no page rectangle to draw`,
+          })),
+      ];
+      if (applied.length > 0) {
+        diff = {
+          patch: "",
+          added: 0,
+          removed: 0,
+          hunks: 0,
+          coarse: `annotated PDF copy: ${applied.length} annotation(s)`,
+        };
+      }
+    }
+    const revision: RevisionRecord = {
+      id: `rev_${sha256Hex(bytes).slice(0, 12)}_${newId("r").slice(2, 10)}`,
+      documentId: document.id,
+      kind: "revision",
+      createdAt: at,
+      author,
+      baseSha256: base.sha256,
+      sha256: sha256Hex(bytes),
+      format: document.format,
+      payloadName: document.name,
+      appliedAnnotationIds: applied,
+      skipped,
+      ...(diff === undefined ? {} : { diff }),
+      ...(input.note === undefined ? {} : { note: input.note }),
+    };
+    await this.store.saveRevision(document.id, revision, bytes);
+    await this.store.setCurrentRevision(document.id, revision.id);
+    await this.store.appendEvent(document.id, {
+      type: "revision.created",
+      at,
+      revisionId: revision.id,
+      sha256: revision.sha256,
+      applied: revision.appliedAnnotationIds.length,
+      skipped: revision.skipped.length,
+    });
+    await this.store.appendEvent(document.id, {
+      type: "revision.write-back",
+      at,
+      format: document.format,
+      skipped: revision.skipped.length,
+    });
+    return revision;
+  }
+
+  /** How speech is captured for this review: per-mark dictation or a whole-session recording. */
+  async speechMode(documentId: string): Promise<SpeechMode> {
+    const document = await this.store.getDocument(documentId);
+    const stored = await this.store.readSnapshot(document.id, this.timestamp());
+    return stored.speechMode ?? "off";
+  }
+
+  async setSpeechMode(input: { documentId: string; mode: SpeechMode }): Promise<{
+    documentId: string;
+    mode: SpeechMode;
+  }> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      await this.store.setSpeechMode(document.id, input.mode);
+      return { documentId: document.id, mode: input.mode };
+    });
+  }
+
+  /** Deletes speech sessions past their retention window; see the stored retentionDays. */
+  async enforceSpeechRetention(
+    documentId: string,
+  ): Promise<{ removed: string[]; files: string[] }> {
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(documentId);
+      return this.store.pruneSpeechSessions(document.id, this.now());
+    });
+  }
+
+  /** Chat ingress: a file handed over in a conversation becomes a review with a link. */
+  async ingestFromChat(input: { path: string; reference?: string }): Promise<{
+    document: DocumentRecord;
+    revision: RevisionRecord;
+    link: string;
+  }> {
+    const { document, revision } = await this.ingestFromPath({
+      path: input.path,
+      kind: "chat",
+      ...(input.reference === undefined ? {} : { reference: input.reference }),
+    });
+    return { document, revision, link: `${REVIEW_UI_PATH}?documentId=${document.id}` };
+  }
+
+  async snapshot(documentId: string): Promise<ReviewSnapshot> {
+    const document = await this.store.getDocument(documentId);
+    const stored = await this.store.readSnapshot(documentId, this.timestamp());
+    const revisions = await this.store.listRevisions(documentId);
+    const latestSpeech = stored.speech[stored.speech.length - 1];
+    const latestVerdict = stored.verdicts[stored.verdicts.length - 1];
+    return {
+      document: {
+        id: document.id,
+        name: document.name,
+        format: document.format,
+        sha256: document.originSha256,
+      },
+      revisionId: document.currentRevisionId,
+      annotations: stored.annotations,
+      ...(latestVerdict === undefined ? {} : { verdict: latestVerdict }),
+      ...(latestSpeech === undefined
+        ? {}
+        : {
+            speech: {
+              sessionId: latestSpeech.id,
+              granularity: latestSpeech.granularity,
+              links: latestSpeech.alignment.links,
+              notes: latestSpeech.alignment.notes,
+            },
+          }),
+      revisions: revisions.map((revision) => ({
+        id: revision.id,
+        sha256: revision.sha256,
+        createdAt: revision.createdAt,
+        appliedAnnotationIds: revision.appliedAnnotationIds,
+      })),
+    };
+  }
+
+  async exportReview(input: { documentId: string; format?: "markdown" | "json" }): Promise<{
+    format: "markdown" | "json";
+    content: string;
+    path?: string;
+  }> {
+    const snapshot = await this.snapshot(input.documentId);
+    const format = input.format ?? "markdown";
+    const content =
+      format === "json" ? `${JSON.stringify(snapshot, null, 2)}\n` : renderReviewMarkdown(snapshot);
+    const directory = this.store.documentDir(input.documentId);
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const exportsDir = join(directory, "exports");
+    await mkdir(exportsDir, { recursive: true, mode: 0o700 });
+    const path = join(exportsDir, format === "json" ? "review.json" : "review.md");
+    await writeFile(path, content, { mode: 0o600 });
+    await this.store.appendEvent(input.documentId, {
+      type: "review.exported",
+      at: this.timestamp(),
+      format,
+      path,
+    });
+    return { format, content, path };
+  }
+
+  async feedback(input: {
+    documentId: string;
+    note?: string;
+  }): Promise<{ text: string; decision: Verdict["decision"] }> {
+    const document = await this.store.getDocument(input.documentId);
+    const stored = await this.store.readSnapshot(input.documentId, this.timestamp());
+    const verdict = stored.verdicts[stored.verdicts.length - 1];
+    if (!verdict) {
+      throw new DocReviewError("invalid-input", "the feedback text needs a recorded verdict first");
+    }
+    return {
+      decision: verdict.decision,
+      text: buildFeedbackText({
+        documentName: document.name,
+        decision: verdict.decision,
+        annotations: stored.annotations,
+        ...(input.note === undefined ? {} : { note: input.note }),
+      }),
+    };
+  }
+
+  async deliveryPlan(input: {
+    documentId: string;
+    recipients: DeliveryRecipient[];
+    supportedChannels: string[];
+    note?: string;
+  }): Promise<DeliveryPlan> {
+    const { text } = await this.feedback({
+      documentId: input.documentId,
+      ...(input.note === undefined ? {} : { note: input.note }),
+    });
+    const revisions = await this.store.listRevisions(input.documentId);
+    const latest = revisions[revisions.length - 1];
+    const attachments = latest
+      ? [{ name: latest.payloadName, path: this.store.revisionDir(input.documentId, latest.id) }]
+      : [];
+    return planDelivery({
+      recipients: input.recipients,
+      feedbackText: text,
+      attachments,
+      supportedChannels: input.supportedChannels,
+    });
+  }
+
+  async status(documentId: string): Promise<ReviewStatus> {
+    const document = await this.store.getDocument(documentId);
+    const stored = await this.store.readSnapshot(documentId, this.timestamp());
+    const preAnnotated = stored.annotations.some((annotation) => annotation.origin === "agent");
+    return {
+      documentId: document.id,
+      format: document.format,
+      revisionId: document.currentRevisionId,
+      prepared: this.preAnnotationRequired ? preAnnotated : true,
+      preAnnotated,
+      annotations: stored.annotations.length,
+      triage: countByTriage(stored.annotations),
+      openAnnotations: stored.annotations.filter(isOpen).length,
+      verdicts: stored.verdicts.length,
+    };
+  }
+}
+
+export function createDocReviewService(
+  options: DocReviewServiceOptions & { now?: () => Date },
+): DocReviewService {
+  return new DocReviewService(options);
+}
