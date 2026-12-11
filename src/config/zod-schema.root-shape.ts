@@ -637,6 +637,12 @@ export const OpenClawSchemaShape = {
           maxSkillFileBytes: z.number().int().min(0).optional(),
         })
         .optional(),
+      prompt: z
+        .strictObject({
+          /** Keep the `<available_skills>` catalog in Code Mode prompts; false omits it. Defaults to injecting. */
+          injectInCodeMode: z.boolean().optional(),
+        })
+        .optional(),
       entries: z.record(z.string(), SkillEntrySchema).optional(),
     })
     .optional(),
