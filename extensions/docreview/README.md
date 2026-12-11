@@ -74,6 +74,20 @@ whole review and aligns the transcript to the marks afterwards. Both go through
 carry `retentionDays`; `enforceSpeechRetention` (and every `recordSpeech`) deletes expired
 sessions and their buffered audio, and never touches files outside the store root.
 
+## Access control
+
+The Gateway methods (`docreview.*`) are scoped: read methods need `operator.read`, methods that
+write need `operator.write`, so a read-only connection can read but cannot triage, decide or
+write back.
+
+The Control UI page and the JSON endpoints it uses (`<basePath>/api/...`) are registered as an
+HTTP route with `auth: "gateway"` (see `index.ts`). They inherit the **gateway token check
+only** and are deliberately _not_ gated by `operator.read`/`operator.write`: any client that
+already holds the gateway token can POST to the write endpoints (`/api/annotations`,
+`/api/triage`, ...). This is a conscious property of this slice — the page runs in a browser
+that carries the token, not an operator scope — so it is documented here rather than worked
+around. Narrowing the HTTP surface to operator scopes is stage-2 work.
+
 ## Data
 
 ```text

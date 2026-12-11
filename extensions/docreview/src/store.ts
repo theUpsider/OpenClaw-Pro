@@ -96,6 +96,28 @@ async function readJson<T>(file: string): Promise<T | undefined> {
 }
 
 /**
+ * Document ids are opaque store tokens, never paths. Rejecting separators, relative
+ * segments and empty values keeps every path built from an id inside the store root, so a
+ * read path that reaches the store without the service's index check fails closed instead
+ * of opening <root>/documents/<id>/snapshot.json somewhere else on disk.
+ */
+function assertSafeDocumentId(documentId: string): void {
+  const invalid =
+    typeof documentId !== "string" ||
+    documentId.length === 0 ||
+    documentId !== documentId.trim() ||
+    documentId === "." ||
+    documentId === ".." ||
+    documentId.includes("..") ||
+    documentId.includes("/") ||
+    documentId.includes("\\") ||
+    documentId.includes("\0");
+  if (invalid) {
+    throw new DocReviewError("invalid-input", "invalid document id " + JSON.stringify(documentId));
+  }
+}
+
+/**
  * Content-addressed review store. Originals and revisions are immutable files, the
  * per-document review log only appends, and derived snapshots are replaced atomically.
  */
@@ -111,7 +133,17 @@ export class DocReviewStore {
   }
 
   documentDir(documentId: string): string {
-    return path.join(this.root, "documents", documentId);
+    assertSafeDocumentId(documentId);
+    const directory = path.join(this.root, "documents", documentId);
+    const resolved = path.resolve(directory);
+    const prefix = this.root + path.sep;
+    if (resolved !== this.root && !resolved.startsWith(prefix)) {
+      throw new DocReviewError(
+        "path-outside-roots",
+        "document id " + documentId + " escapes the store root",
+      );
+    }
+    return directory;
   }
 
   revisionDir(documentId: string, revisionId: string): string {
@@ -135,6 +167,7 @@ export class DocReviewStore {
   }
 
   async getDocument(documentId: string): Promise<DocumentRecord> {
+    assertSafeDocumentId(documentId);
     const documents = await this.listDocuments();
     const document = documents.find((candidate) => candidate.id === documentId);
     if (!document) {

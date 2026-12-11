@@ -214,7 +214,10 @@ export class DocReviewService {
   }
 
   async listAnnotations(documentId: string): Promise<Annotation[]> {
-    const snapshot = await this.store.readSnapshot(documentId, this.timestamp());
+    // Index check first: a read must name a document the store actually holds, exactly
+    // like the write paths, so a crafted id cannot reach a snapshot outside the root.
+    const document = await this.store.getDocument(documentId);
+    const snapshot = await this.store.readSnapshot(document.id, this.timestamp());
     return snapshot.annotations;
   }
 
@@ -671,7 +674,8 @@ export class DocReviewService {
 
   /** How speech is captured for this review: per-mark dictation or a whole-session recording. */
   async speechMode(documentId: string): Promise<SpeechMode> {
-    const stored = await this.store.readSnapshot(documentId, this.timestamp());
+    const document = await this.store.getDocument(documentId);
+    const stored = await this.store.readSnapshot(document.id, this.timestamp());
     return stored.speechMode ?? "off";
   }
 
