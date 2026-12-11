@@ -5,7 +5,7 @@ import {
 import type { Command } from "commander";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
-import { sanitizeAgentId } from "../../routing/session-key.js";
+import { parseAgentSessionKey, sanitizeAgentId } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
@@ -344,6 +344,16 @@ export function registerCronAddCommand(cron: Command) {
             const pacingMax = parseCronStringOption(opts.pacingMax, "--pacing-max");
 
             const sessionKey = normalizeOptionalString(opts.sessionKey);
+            // An automation runs as its --agent, so its routing session must belong to that same
+            // agent. Catching the mismatch here reports it before the first run fails admission.
+            const sessionAgentId = sessionKey
+              ? parseAgentSessionKey(sessionKey)?.agentId
+              : undefined;
+            if (agentId && sessionAgentId && sanitizeAgentId(sessionAgentId) !== agentId) {
+              throw new CronCliError(
+                `--session-key belongs to agent ${sessionAgentId}, but --agent is ${agentId}; an automation cannot run as one agent in another agent's conversation.`,
+              );
+            }
             const triggerScriptPath = readNonBlankString(opts.triggerScript);
             if ((opts.triggerOnce || opts.triggerScript !== undefined) && !triggerScriptPath) {
               throw new CronCliError(

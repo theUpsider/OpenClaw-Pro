@@ -26,13 +26,14 @@ import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
+  cronCreateAssignsAnotherAgent,
   cronCreateMatchesCallerScope,
   cronJobMatchesDeclarationScope,
   readCronCallerScope,
+  resolveCronCreateScheduledToolPolicy,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
   resolveCronMutationCommitGuard,
-  resolveCronScheduledToolPolicyForCaller,
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
@@ -328,11 +329,15 @@ export const cronAddHandler: GatewayRequestHandler = async ({
             }),
           ...(cronJobUsesToolRuntime(jobCreate)
             ? {
-                scheduledToolPolicy: resolveCronScheduledToolPolicyForCaller(callerScope),
-                ...(callerScope?.toolsAllowProvenance
+                scheduledToolPolicy: resolveCronCreateScheduledToolPolicy(jobCreate, callerScope),
+                // A cross-agent create is operator-owned: the caller's requester provenance and
+                // exec pin describe a different agent's turn, so they must not travel with the job.
+                ...(!cronCreateAssignsAnotherAgent(jobCreate, callerScope) &&
+                callerScope?.toolsAllowProvenance
                   ? { toolsAllowProvenance: callerScope.toolsAllowProvenance }
                   : {}),
-                ...(callerScope?.toolsAllowExecTarget
+                ...(!cronCreateAssignsAnotherAgent(jobCreate, callerScope) &&
+                callerScope?.toolsAllowExecTarget
                   ? { toolsAllowExecTarget: callerScope.toolsAllowExecTarget }
                   : {}),
               }

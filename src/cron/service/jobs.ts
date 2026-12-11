@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
@@ -529,6 +530,30 @@ export function applyJobPatch(
   );
 }
 
+/**
+ * A requester owner belongs to the creator conversation. A declaration that converges a job
+ * onto another effective agent (a cross-agent automation) must not keep that foreign owner:
+ * admission resolves the owner session inside the job's agent store and refuses every run.
+ * Drop the stale owner and its account-scoped tool ceiling so the job runs operator-owned.
+ */
+function convergeAgentMismatchedRequesterOwner(job: CronStoredJob): void {
+  const ownerSessionKey = normalizeOptionalString(job.owner?.sessionKey);
+  if (!ownerSessionKey) {
+    return;
+  }
+  const ownerAgentId = parseAgentSessionKey(ownerSessionKey)?.agentId;
+  const effectiveAgentId = normalizeOptionalAgentId(job.agentId);
+  if (
+    !ownerAgentId ||
+    !effectiveAgentId ||
+    normalizeAgentId(ownerAgentId) === normalizeAgentId(effectiveAgentId)
+  ) {
+    return;
+  }
+  delete job.owner;
+  delete job.scheduledToolPolicy;
+}
+
 /** Converges the declared schedule, payload, delivery, and display label only. */
 export function applyDeclarativeJobSpec(
   job: CronStoredJob,
@@ -615,6 +640,7 @@ export function applyDeclarativeJobSpec(
     toolsAllowProvenance: opts.toolsAllowProvenance,
     toolsAllowExecTarget: opts.toolsAllowExecTarget,
   });
+  convergeAgentMismatchedRequesterOwner(job);
   const delivery = resolveInitialCronDelivery(input);
   if (delivery) {
     job.delivery = structuredClone(delivery);

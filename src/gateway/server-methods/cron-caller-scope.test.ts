@@ -3,9 +3,10 @@ import { expect, it } from "vitest";
 import { observeCronJobCommits } from "../../../test/helpers/cron/runtime-mutation.js";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
-import type { CronStoredJob } from "../../cron/types.js";
+import type { CronJobCreate, CronStoredJob } from "../../cron/types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
@@ -15,10 +16,14 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import {
+  applyCronCreateCallerScopeDefault,
+  cronCreateAssignsAnotherAgent,
   cronJobMatchesCallerScope,
   readCronCallerScope,
+  resolveCronCreateScheduledToolPolicy,
   resolveCronCreatorAuthorityCapture,
   resolveCronRequesterProvenanceForJob,
+  type CronCallerScope,
 } from "./cron-caller-scope.js";
 import {
   createCronCallerClient,
@@ -226,4 +231,62 @@ it("uses a scoped session key before the configured default", () => {
       defaultAgentId: "main",
     });
   expect([matches("main"), matches("ops")]).toEqual([false, true]);
+});
+
+const callerScope = (overrides: Partial<CronCallerScope> = {}): CronCallerScope => ({
+  kind: "agentTool",
+  agentId: "main",
+  sessionKey: "agent:main:dashboard:creator",
+  accountId: "default",
+  ...overrides,
+});
+
+const createInput = (overrides: Partial<CronJobCreate> = {}): CronJobCreate => ({
+  name: "sysstatus",
+  schedule: { kind: "every", everyMs: 3_600_000 },
+  sessionTarget: "isolated",
+  wakeMode: "now",
+  payload: { kind: "agentTurn", message: "tick" },
+  ...overrides,
+});
+
+it("stamps the caller as owner when it creates for its own agent", () => {
+  const next = applyCronCreateCallerScopeDefault(createInput(), callerScope());
+  expect(next.agentId).toBe("main");
+  expect(next.owner).toEqual({
+    agentId: "main",
+    sessionKey: "agent:main:dashboard:creator",
+    accountId: "default",
+  });
+  expect(cronCreateAssignsAnotherAgent(createInput(), callerScope())).toBe(false);
+});
+
+it("never records the caller as owner when it assigns another agent", () => {
+  const input = createInput({ agentId: "claire" });
+  const next = applyCronCreateCallerScopeDefault(input, callerScope());
+  // The job runs as claire, so main's session store must not be pinned as the owner.
+  expect(next.agentId).toBe("claire");
+  expect(next.owner).toBeUndefined();
+  expect(cronCreateAssignsAnotherAgent(input, callerScope())).toBe(true);
+});
+
+it("uses operator (trusted) tool policy for a cross-agent create", () => {
+  expect(
+    resolveCronCreateScheduledToolPolicy(createInput({ agentId: "claire" }), callerScope()),
+  ).toEqual(createTrustedCronScheduledToolPolicy());
+  expect(resolveCronCreateScheduledToolPolicy(createInput(), callerScope())).toEqual({
+    version: 1,
+    mode: "account",
+    ownerSessionKey: "agent:main:dashboard:creator",
+    ownerAccountId: "default",
+  });
+});
+
+it("leaves an operator (no caller scope) create untouched", () => {
+  const input = createInput({
+    agentId: "claire",
+    owner: { agentId: "claire", sessionKey: "agent:claire:main" },
+  });
+  expect(applyCronCreateCallerScopeDefault(input, undefined)).toEqual(input);
+  expect(cronCreateAssignsAnotherAgent(input, undefined)).toBe(false);
 });
