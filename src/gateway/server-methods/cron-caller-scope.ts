@@ -553,8 +553,8 @@ export function applyCronCreateCallerScopeDefault(
     // The caller's session belongs to a different agent than this job runs as. Stamping it as
     // the owner pins a foreign session store, so the first run fails admission with a
     // store/owner mismatch. A cross-agent automation is operator-owned: keep the requested
-    // agent and record no requester owner.
-    return { ...job, agentId: job.agentId?.trim() };
+    // agent and record no owner at all, not even one the request supplied.
+    return { ...job, agentId: job.agentId?.trim(), owner: undefined };
   }
   return {
     ...job,

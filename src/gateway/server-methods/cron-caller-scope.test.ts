@@ -270,6 +270,14 @@ it("never records the caller as owner when it assigns another agent", () => {
   expect(cronCreateAssignsAnotherAgent(input, callerScope())).toBe(true);
 });
 
+it("drops even a request-supplied owner on a cross-agent create", () => {
+  const input = createInput({
+    agentId: "claire",
+    owner: { agentId: "main", sessionKey: "agent:main:dashboard:creator" },
+  });
+  expect(applyCronCreateCallerScopeDefault(input, callerScope()).owner).toBeUndefined();
+});
+
 it("uses operator (trusted) tool policy for a cross-agent create", () => {
   expect(
     resolveCronCreateScheduledToolPolicy(createInput({ agentId: "claire" }), callerScope()),

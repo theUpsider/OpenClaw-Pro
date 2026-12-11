@@ -19,6 +19,6 @@ export function buildCronRunAdmissionError(cause: string): string {
     `${introduction} It runs as agent ${storeAgentId}, but its recorded owner session belongs ` +
     `to agent ${requestedAgentId}; a session store is per agent, so that owner session cannot ` +
     `be resolved where the run starts. Recreate the automation from agent ${storeAgentId}'s ` +
-    `conversation, or clear its recorded owner so it runs as an operator automation.`
+    `conversation so it carries no foreign owner.`
   );
 }
