@@ -607,7 +607,7 @@ describe("notifications changed events", () => {
     expect(handoff).toHaveBeenCalledTimes(1);
   });
   it.each([
-    ["removed", undefined, "agent:ops:main", "ops", "com.example.mail", "notification:notif"],
+    ["removed", undefined, "agent:ops:node-node", "ops", "com.example.mail", "notification:notif"],
     // Posted updates are keyed by hex node id and key, so the queue's lowercasing keeps them apart.
     [
       "posted",
