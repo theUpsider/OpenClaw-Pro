@@ -105,7 +105,6 @@ export function requiresExplicitAgentRuntimeToolsAllow(params: {
 export function assertCronRequesterOwnerMatchesAgent(
   input: Pick<CronJobCreate, "owner" | "agentId"> &
     Partial<Pick<CronStoredJob, "scheduledToolPolicy">>,
-  defaultAgentId?: string,
 ): void {
   const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
   const policySessionKey =
@@ -117,7 +116,9 @@ export function assertCronRequesterOwnerMatchesAgent(
     return;
   }
   const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
-  const effectiveAgentId = tryResolveCronJobEffectiveAgentId(input, defaultAgentId);
+  // Only an explicit execution agent can disagree with the requester conversation; a job that
+  // inherits the configured default keeps its owner and is left alone.
+  const effectiveAgentId = tryResolveCronJobEffectiveAgentId(input, undefined);
   if (!requesterAgentId || !effectiveAgentId) {
     return;
   }
@@ -268,7 +269,17 @@ export async function assertValidCronUpdatePatch(params: {
       defaultAgentId: params.defaultAgentId,
     });
   }
-  assertCronRequesterOwnerMatchesAgent(nextJob, params.defaultAgentId);
+  // A disable/toggle/rename must stay possible for an already-mismatched job; only edits
+  // that can change what runs or who owns it are checked.
+  if (
+    "agentId" in params.patch ||
+    "sessionKey" in params.patch ||
+    "sessionTarget" in params.patch ||
+    "owner" in params.patch ||
+    "payload" in params.patch
+  ) {
+    assertCronRequesterOwnerMatchesAgent(nextJob);
+  }
   return nextJob;
 }
 

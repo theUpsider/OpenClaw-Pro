@@ -194,7 +194,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       runtimeAuthority !== undefined,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
-    assertCronRequesterOwnerMatchesAgent(jobCreate, context.cron.getDefaultAgentId());
+    assertCronRequesterOwnerMatchesAgent(jobCreate);
     await assertValidCronCreateDelivery(
       cfg,
       { ...jobCreate, createdActor: creatorOptions.createdActor },
