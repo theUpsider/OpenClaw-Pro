@@ -345,7 +345,10 @@ export function prepareDelegatedToolDenyFloor(
         policy.senderPolicy,
         policy.sandboxPolicy,
         policy.subagentPolicy,
-        continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
+        // A completion handoff replays the requester's own snapshot as its execution
+        // ceiling. That replay is a local fact, not a nonlocal restriction, so it must
+        // never reach a target's delegateToolsTo grant.
+        continuation ? policy.inheritedToolPolicy : policy.sessionInheritedToolPolicy,
         policy.runtimeToolPolicyForInheritance,
       ]),
       ...additionalDeny,
