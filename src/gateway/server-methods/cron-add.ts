@@ -26,18 +26,18 @@ import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
-  cronCreateAssignsAnotherAgent,
   cronCreateMatchesCallerScope,
   cronJobMatchesDeclarationScope,
   readCronCallerScope,
-  resolveCronCreateScheduledToolPolicy,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
   resolveCronMutationCommitGuard,
+  resolveCronScheduledToolPolicyForCaller,
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
+  assertCronRequesterOwnerMatchesAgent,
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
   normalizeCronAddRequest,
@@ -194,6 +194,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       runtimeAuthority !== undefined,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
+    assertCronRequesterOwnerMatchesAgent(jobCreate, context.cron.getDefaultAgentId());
     await assertValidCronCreateDelivery(
       cfg,
       { ...jobCreate, createdActor: creatorOptions.createdActor },
@@ -329,15 +330,11 @@ export const cronAddHandler: GatewayRequestHandler = async ({
             }),
           ...(cronJobUsesToolRuntime(jobCreate)
             ? {
-                scheduledToolPolicy: resolveCronCreateScheduledToolPolicy(jobCreate, callerScope),
-                // A cross-agent create is operator-owned: the caller's requester provenance and
-                // exec pin describe a different agent's turn, so they must not travel with the job.
-                ...(!cronCreateAssignsAnotherAgent(jobCreate, callerScope) &&
-                callerScope?.toolsAllowProvenance
+                scheduledToolPolicy: resolveCronScheduledToolPolicyForCaller(callerScope),
+                ...(callerScope?.toolsAllowProvenance
                   ? { toolsAllowProvenance: callerScope.toolsAllowProvenance }
                   : {}),
-                ...(!cronCreateAssignsAnotherAgent(jobCreate, callerScope) &&
-                callerScope?.toolsAllowExecTarget
+                ...(callerScope?.toolsAllowExecTarget
                   ? { toolsAllowExecTarget: callerScope.toolsAllowExecTarget }
                   : {}),
               }

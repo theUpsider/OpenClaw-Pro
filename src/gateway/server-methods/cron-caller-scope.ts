@@ -345,21 +345,6 @@ export function resolveCronScheduledToolPolicyForCaller(
   }
   return policy;
 }
-
-/**
- * Selects the create-time scheduled tool policy. A cross-agent create is operator-owned: the
- * caller's account-scoped ceiling pins the caller's own session, which the job's agent stores
- * cannot resolve, so it must not travel with the job.
- */
-export function resolveCronCreateScheduledToolPolicy(
-  job: Pick<CronJobCreate, "agentId">,
-  callerScope: CronCallerScope | undefined,
-): CronScheduledToolPolicy {
-  return cronCreateAssignsAnotherAgent(job, callerScope)
-    ? createTrustedCronScheduledToolPolicy()
-    : resolveCronScheduledToolPolicyForCaller(callerScope);
-}
-
 function parseAgentIdFromSessionRef(
   value: string | undefined | null,
   fallbackAgentId?: string,
@@ -526,35 +511,12 @@ export function cronCreateMatchesCallerScope(params: {
   return cronPatchSessionRefsMatchCaller(params.job, params.callerScope);
 }
 
-/**
- * Whether this create assigns an effective agent other than the caller's own. A Control UI
- * administrator or configured owner may retarget an automation to another agent
- * (`automation-agent-admin-only`); the job then runs as that agent, not as the caller.
- */
-export function cronCreateAssignsAnotherAgent(
-  job: Pick<CronJobCreate, "agentId">,
-  callerScope: CronCallerScope | undefined,
-): boolean {
-  if (!callerScope) {
-    return false;
-  }
-  const requestedAgentId = job.agentId?.trim();
-  return Boolean(requestedAgentId) && normalizeAgentId(requestedAgentId) !== callerScope.agentId;
-}
-
 export function applyCronCreateCallerScopeDefault(
   job: CronJobCreate,
   callerScope: CronCallerScope | undefined,
 ): CronJobCreate {
   if (!callerScope) {
     return job;
-  }
-  if (cronCreateAssignsAnotherAgent(job, callerScope)) {
-    // The caller's session belongs to a different agent than this job runs as. Stamping it as
-    // the owner pins a foreign session store, so the first run fails admission with a
-    // store/owner mismatch. A cross-agent automation is operator-owned: keep the requested
-    // agent and record no owner at all, not even one the request supplied.
-    return { ...job, agentId: job.agentId?.trim(), owner: undefined };
   }
   return {
     ...job,

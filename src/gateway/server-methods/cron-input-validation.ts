@@ -97,6 +97,42 @@ export function requiresExplicitAgentRuntimeToolsAllow(params: {
   );
 }
 
+/**
+ * A requester owner is a conversation. When it belongs to a different agent than the automation
+ * runs as, admission resolves that session inside the job's store and refuses the first run.
+ * Reject it here, at the shared add/update boundary, instead of at the first run.
+ */
+export function assertCronRequesterOwnerMatchesAgent(
+  input: Pick<CronJobCreate, "owner" | "agentId"> &
+    Partial<Pick<CronStoredJob, "scheduledToolPolicy">>,
+  defaultAgentId?: string,
+): void {
+  const ownerSessionKey = normalizeOptionalString(input.owner?.sessionKey);
+  const policySessionKey =
+    input.scheduledToolPolicy?.mode === "account"
+      ? input.scheduledToolPolicy.ownerSessionKey
+      : undefined;
+  const requesterSessionKey = ownerSessionKey ?? policySessionKey;
+  if (!requesterSessionKey) {
+    return;
+  }
+  const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
+  const effectiveAgentId = tryResolveCronJobEffectiveAgentId(input, defaultAgentId);
+  if (!requesterAgentId || !effectiveAgentId) {
+    return;
+  }
+  const requester = normalizeAgentId(requesterAgentId);
+  const effective = normalizeAgentId(effectiveAgentId);
+  if (requester === effective) {
+    return;
+  }
+  throw new TypeError(
+    `This automation is owned by agent ${requester}'s conversation but runs as agent ${effective}; ` +
+      `a session store is per agent, so its first run would be refused. Create it in agent ${effective}'s ` +
+      `conversation, or let agent ${requester} own the automation it runs as.`,
+  );
+}
+
 // Published clients send "deliver"; translate only the already-snapshotted request.
 function normalizeCronRequestDeliveryMode(input: CronJobPatch | null): void {
   const delivery = input?.delivery;
@@ -232,6 +268,7 @@ export async function assertValidCronUpdatePatch(params: {
       defaultAgentId: params.defaultAgentId,
     });
   }
+  assertCronRequesterOwnerMatchesAgent(nextJob, params.defaultAgentId);
   return nextJob;
 }
 
