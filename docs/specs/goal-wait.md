@@ -61,13 +61,13 @@ before it writes state.
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Top-level session with its own active goal                                               | Allowed.                                                                                                                                                                                                                        |
 | Visible spawned session (dashboard key, verified spawn lineage) with its own active goal | Allowed; the session can take the wake turn, and the wake is the same session-event path a top-level session uses.                                                                                                              |
-| Hidden one-shot subagent run (`agent:<id>:subagent:<uuid>`)                              | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
+| Hidden one-shot run (`agent:<id>:subagent:<uuid>` or `agent:<id>:cron:<job>:run:<id>`)   | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
 | ACP child                                                                                | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
 
 The refusal text:
 
 ```text
-goal_wait is not available in a one-shot subagent run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
 Reachability needs three facts to agree, and the first two were missing before this

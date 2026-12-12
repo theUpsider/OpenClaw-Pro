@@ -387,17 +387,17 @@ goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "dep
 A wait belongs to the session that owns the goal _and_ can be woken. The tool checks
 that at call time, before it writes any state:
 
-| Run that calls `goal_wait`                                       | Result                                                                                                       |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Top-level session with its own active goal                       | Allowed.                                                                                                     |
-| Visible spawned session (dashboard key) with its own active goal | Allowed; its session can take the wake turn.                                                                 |
-| Hidden one-shot subagent run (`agent:<id>:subagent:<uuid>`)      | Refused. No wait is stored and no timer is armed.                                                            |
-| ACP child                                                        | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
+| Run that calls `goal_wait`                                                             | Result                                                                                                       |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Top-level session with its own active goal                                             | Allowed.                                                                                                     |
+| Visible spawned session (dashboard key) with its own active goal                       | Allowed; its session can take the wake turn.                                                                 |
+| Hidden one-shot run (`agent:<id>:subagent:<uuid>` or `agent:<id>:cron:<job>:run:<id>`) | Refused. No wait is stored and no timer is armed.                                                            |
+| ACP child                                                                              | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
 
 The refusal is deliberately actionable, because the work is still real:
 
 ```text
-goal_wait is not available in a one-shot subagent run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
 **Known limitation (open).** The wake path clears the persisted wait before the wake

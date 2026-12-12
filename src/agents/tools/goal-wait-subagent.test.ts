@@ -1,6 +1,7 @@
 // The wait belongs to the session that owns the goal and can be woken. A one-shot
-// subagent run settles with its result, so it must be refused before any wait state
-// is written; a visible spawned session that owns its own goal may wait.
+// run (hidden subagent or cron run) settles with its result, so it must be refused
+// before any wait state is written; a visible spawned session that owns its own goal
+// may wait.
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -110,6 +111,20 @@ describe("goal_wait in spawned sessions", () => {
 
     expect(result.details).toMatchObject({ status: "error", code: "goal-wait-oneshot-run" });
     expect(s.readGoal()).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses a cron run that owns an active goal", async () => {
+    const s = scope("agent:ops:cron:backup:run:abc123", { goal: makeGoal() });
+    await s.seed();
+    const result = await s.tool().execute("call-cron", { seconds: 60, reason: "waiting for CI" });
+
+    expect(result.details).toMatchObject({
+      status: "error",
+      code: "goal-wait-oneshot-run",
+      error: GOAL_WAIT_ONESHOT_REFUSAL,
+    });
+    expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
   });
 
