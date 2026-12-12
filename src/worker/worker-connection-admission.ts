@@ -12,7 +12,10 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
-import { validateWorkerAdmissionResponseFrameTolerant as validateAdmissionResponse } from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
+import {
+  type WorkerAdmissionResponseValidation,
+  validateWorkerAdmissionResponseFrameTolerant as validateAdmissionResponse,
+} from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
 import { validateWorkerProtocolCloseReason as validateCloseReason } from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import {
   WorkerAdmissionError,
@@ -63,6 +66,11 @@ function matchesAdmission(connectParams: WorkerConnectParams, hello: WorkerHello
   );
 }
 
+/** Render one value for a diagnostic warning without dumping a payload-sized object. */
+function renderDiagnosticValue(value: unknown): string {
+  return JSON.stringify(value) ?? String(value);
+}
+
 function warnAdmissionRejection(detail: string | undefined): void {
   process.emitWarning(
     detail
@@ -72,38 +80,64 @@ function warnAdmissionRejection(detail: string | undefined): void {
 }
 
 /**
+ * A valid frame is only accepted for the admission request this attempt sent. The Gateway masks the
+ * wire reason, so the response id delta has to be named here to stay diagnosable.
+ */
+export function describeAdmissionRejection(
+  validated: WorkerAdmissionResponseValidation,
+  admissionId: string,
+): string | undefined {
+  if (!validated.ok) {
+    return validated.error;
+  }
+  if (validated.frame.id === admissionId) {
+    return undefined;
+  }
+  return `id expected ${renderDiagnosticValue(admissionId)} got ${renderDiagnosticValue(validated.frame.id)}`;
+}
+
+/**
  * The worker rejects the whole admission on any field delta and the Gateway masks the wire reason,
  * so this local warning is the only place where the failing field becomes visible.
  */
-function describeAdmissionMismatch(
+export function describeAdmissionMismatch(
   connectParams: WorkerConnectParams,
   hello: WorkerHelloOk,
 ): string {
   const expected = connectParams.admission;
   const problems: string[] = [];
+  const reportDelta = (field: string, want: unknown, got: unknown) => {
+    problems.push(
+      `${field} expected ${renderDiagnosticValue(want)} got ${renderDiagnosticValue(got)}`,
+    );
+  };
   if (hello.environmentId !== expected.environmentId) {
-    problems.push("environmentId");
+    reportDelta("environmentId", expected.environmentId, hello.environmentId);
   }
   if (hello.sessionId !== expected.sessionId) {
-    problems.push("sessionId");
+    reportDelta("sessionId", expected.sessionId, hello.sessionId);
   }
   if (hello.ownerEpoch !== expected.ownerEpoch) {
-    problems.push("ownerEpoch");
+    reportDelta("ownerEpoch", expected.ownerEpoch, hello.ownerEpoch);
   }
   if (hello.rpcSetVersion !== expected.rpcSetVersion) {
-    problems.push("rpcSetVersion");
+    reportDelta("rpcSetVersion", expected.rpcSetVersion, hello.rpcSetVersion);
   }
   const expectedFeatures = expected.handshake.protocolFeatures;
   if (hello.protocolFeatures.length !== expectedFeatures.length) {
     problems.push(
-      `protocolFeatures count ${hello.protocolFeatures.length} != ${expectedFeatures.length}`,
+      `protocolFeatures count expected ${expectedFeatures.length} got ${hello.protocolFeatures.length}`,
     );
+  }
+  const missing = expectedFeatures.filter((feature) => !hello.protocolFeatures.includes(feature));
+  if (missing.length > 0) {
+    problems.push(`protocolFeatures missing from the hello: ${missing.join(", ")}`);
   }
   const unexpected = hello.protocolFeatures.filter(
     (feature) => !expectedFeatures.includes(feature),
   );
   if (unexpected.length > 0) {
-    problems.push(`protocolFeatures not in the launch descriptor: ${unexpected.join(",")}`);
+    problems.push(`protocolFeatures not in the launch descriptor: ${unexpected.join(", ")}`);
   }
   return problems.length > 0 ? problems.join("; ") : "no field delta found";
 }
@@ -208,13 +242,13 @@ export function connectWorkerConnectionAttempt(
       const frame = parsed.frame;
       if (admission === "pending") {
         const validated = validateAdmissionResponse(frame);
-        const accepted = validated.ok ? validated.frame : undefined;
-        if (!accepted || accepted.id !== admissionId) {
-          warnAdmissionRejection(validated.ok ? undefined : validated.error);
+        if (!validated.ok || validated.frame.id !== admissionId) {
+          warnAdmissionRejection(describeAdmissionRejection(validated, admissionId));
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
+        const accepted = validated.frame;
         if (validated.ignoredKeys.length > 0) {
           // Optional hello fields announced by a newer Gateway are ignored, never required.
           process.emitWarning(
@@ -247,8 +281,9 @@ export function connectWorkerConnectionAttempt(
           clearTimeout(attemptTimeout);
           attemptTimeout = undefined;
         }
-        options.onReady(frame.payload);
-        resolve(frame.payload);
+        // Only the pruned payload reaches the worker state, so unknown hello keys stay out of it.
+        options.onReady(accepted.payload);
+        resolve(accepted.payload);
         return;
       }
       options.onReadyFrame(frame, socket);

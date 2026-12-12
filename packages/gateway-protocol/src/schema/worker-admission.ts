@@ -217,6 +217,11 @@ export const WORKER_HELLO_OK_PAYLOAD_KEYS: readonly string[] = Object.freeze(
   Object.keys(WorkerHelloOkSchema.properties),
 );
 
+/** Nested hello object that a forward-running Gateway may extend; see the note above. */
+export const WORKER_HELLO_OK_POLICY_KEYS: readonly string[] = Object.freeze(
+  Object.keys(WorkerHelloOkSchema.properties.policy.properties),
+);
+
 export const WorkerAdmissionResponseFrameSchema = workerResponseSchema(WorkerHelloOkSchema);
 
 const WorkerStatusSchema = Type.Union([
