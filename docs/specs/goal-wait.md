@@ -51,6 +51,51 @@ Add a model-facing tool `goal_wait` together with a persisted wait state on the 
 
 Switch off by default and inert when off; the tool schema is built statically from config (prompt-prefix stability must stay green); no new owner beside the follow-up queue; the existing goal, goal-operation receipt and verification suites stay green with the switch off (`goals-operations.test.ts`), and `pnpm tsgo:core` stays green.
 
+## Waits in spawned runs (implemented rule)
+
+A wait belongs to the session that owns the goal **and** can be woken. The tool
+applies that rule at call time, after the switch check, and refuses anything else
+before it writes state.
+
+| Run                                                                                      | `goal_wait`                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level session with its own active goal                                               | Allowed.                                                                                                                                                                                                                        |
+| Visible spawned session (dashboard key, verified spawn lineage) with its own active goal | Allowed; the session can take the wake turn, and the wake is the same session-event path a top-level session uses.                                                                                                              |
+| Hidden one-shot subagent run (`agent:<id>:subagent:<uuid>`)                              | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
+| ACP child                                                                                | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
+
+The refusal text:
+
+```text
+goal_wait is not available in a one-shot subagent run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+```
+
+Reachability needs three facts to agree, and the first two were missing before this
+change: the tool is built only with the switch on, `goal_wait` must be in the
+`agents` catalog section facts (it carries the shared `coding` profile, exactly
+like `update_goal`), and the sandbox default allowlist must admit it. A run with no
+resolved config of its own now reads the switch from the live runtime config instead
+of silently dropping the tool.
+
+### Durability finding (open)
+
+The merged wake path clears the persisted wait **before** the wake it dispatches is
+durably accepted: `reconcileGoalWait` (`src/auto-reply/reply/goal-wait.ts`) calls
+`clearSessionGoalWait` and only then `params.wake(...)`, whose session-event receipt
+is discarded; the turn-end owner (`enqueueGoalContinuation`) clears the due wait
+before several later checks can still return `false`. A process death or a failed
+dispatch inside that window loses the wake permanently: the next reconciliation finds
+no wait, so the goal stalls silently - the exact failure class this ADR removes.
+
+Measured on this line with the real reconcile path, a real session store and a wake
+that dies in the window: `waitStillStored: false`, restart outcome
+`{scanned: 0, pending: 0, woke: 0}`, `modelTurnsEnqueued: 0`. Closing it needs a
+wait instance identity that the durable input owner can recognize on replay, so the
+clear can move behind durable acceptance without turning the at-most-once guarantee
+into a double wake. That is a storage-contract change and is deliberately out of
+scope here; this change therefore keeps spawned-session support at what the queue
+path already proves and does not claim crash-safe wake delivery.
+
 ## Non-goals
 
-Condition scripts/watchers (`expect` is text only), waits in subagent/ACP runs, replacing cron/standing orders, and any behavior change for goals while the switch is off.
+Condition scripts/watchers (`expect` is text only), replacing cron/standing orders, and any behavior change for goals while the switch is off.

@@ -64,6 +64,7 @@ import {
   operations,
   retainedGoal,
 } from "./goal-continuation.test-support.js";
+import { GOAL_WAIT_WAKE_MARKER } from "./goal-wait.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
@@ -1040,5 +1041,53 @@ describe("Goal wait cancellation", () => {
     delete f.params.base.run.internalEventExecution;
     f.params.base.goalContinuation = { ...identity };
     expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(false);
+  });
+});
+
+// The deadline decides the wake, and the wake is the internal session event the
+// wait exists for: while the deadline is in the future the gate enqueues nothing
+// for the goal, and a due wait enqueues exactly one wait-marked continuation.
+describe("Goal wait wake", () => {
+  const armWait = (f: ReturnType<typeof fixture>, untilMs: number) => {
+    f.params.base.run.config = {
+      agents: { defaults: { experimental: { goalWait: true } } },
+    } as ReturnType<typeof fixture>["params"]["base"]["run"]["config"];
+    // The wake is an internal session event, not a new user turn.
+    f.params.base.run.internalEventExecution = {};
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue({
+      ...entry(),
+      goal: {
+        ...entry().goal!,
+        wait: {
+          untilMs,
+          reason: "waiting for CI",
+          kind: "duration" as const,
+          setAtMs: 900,
+          waitCount: 1,
+          totalWaitMs: 60_000,
+        },
+        waitCount: 1,
+        totalWaitMs: 60_000,
+      },
+    });
+    return f;
+  };
+
+  it("enqueues nothing for the goal while the wait is still pending", async () => {
+    const f = armWait(fixture(), Date.now() + 600_000);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+
+  it("wakes exactly one wait-marked turn once the deadline has passed", async () => {
+    const f = armWait(fixture(), Date.now() - 1_000);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+    expect(goalStore.clearWait).toHaveBeenCalledTimes(1);
+    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    expect(queued.prompt).toContain(GOAL_WAIT_WAKE_MARKER);
+    expect(queued.prompt).toContain("waiting for CI");
+    expect(queued.goalContinuation).toEqual(identity);
   });
 });

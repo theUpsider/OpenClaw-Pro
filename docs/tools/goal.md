@@ -382,6 +382,31 @@ tool reports the wait it actually stored.
 goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "deploy green")
 ```
 
+### Who can wait
+
+A wait belongs to the session that owns the goal _and_ can be woken. The tool checks
+that at call time, before it writes any state:
+
+| Run that calls `goal_wait`                                       | Result                                                                                                       |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Top-level session with its own active goal                       | Allowed.                                                                                                     |
+| Visible spawned session (dashboard key) with its own active goal | Allowed; its session can take the wake turn.                                                                 |
+| Hidden one-shot subagent run (`agent:<id>:subagent:<uuid>`)      | Refused. No wait is stored and no timer is armed.                                                            |
+| ACP child                                                        | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
+
+The refusal is deliberately actionable, because the work is still real:
+
+```text
+goal_wait is not available in a one-shot subagent run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+```
+
+**Known limitation (open).** The wake path clears the persisted wait before the wake
+it dispatches is durably accepted. A process death or a failed dispatch inside that
+window loses the wake: the wait is already gone, so startup reconciliation finds
+nothing to resume and the goal stays quietly active. The window is measured in the
+PR that added spawned-session support; closing it needs a stable wake identity that
+the durable input owner can recognize on replay, which is not part of this change.
+
 ## Control UI
 
 Select **Goal** from the command picker with Enter, Tab, or a click, then type

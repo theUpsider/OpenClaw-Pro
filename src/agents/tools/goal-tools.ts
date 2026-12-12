@@ -25,7 +25,11 @@ import {
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isSubagentSessionKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
   type AnyAgentTool,
@@ -202,6 +206,14 @@ const GoalWaitToolSchema = Type.Object({
 });
 
 /**
+ * A wait belongs to the session that owns the goal and can be woken. A one-shot
+ * subagent run ends with its result, so a wait stored there could never resume:
+ * the check below refuses it before any state changes and names the fix.
+ */
+export const GOAL_WAIT_ONESHOT_REFUSAL =
+  "goal_wait is not available in a one-shot subagent run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+
+/**
  * The explicit, durable wait. Waiting is a deliberate choice, never a way to
  * dodge a blocker: the goal stays active, exactly one wake resumes it, and the
  * waits are counted and budgeted per goal.
@@ -217,6 +229,19 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const scope = resolveGoalSessionScope(options);
+      // Reachability is not enough: this run must also be able to receive the
+      // wake. A hidden subagent run settles with its result, so refusing here
+      // keeps the caller from storing a wait that nothing can resume. No wait is
+      // written and no timer is armed on this path.
+      if (isSubagentSessionKey(scope.sessionKey)) {
+        return jsonResult({
+          status: "error",
+          code: "goal-wait-oneshot-run",
+          error: GOAL_WAIT_ONESHOT_REFUSAL,
+          nextAction:
+            "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
+        });
+      }
       const settings = resolveGoalWaitSettings(options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
