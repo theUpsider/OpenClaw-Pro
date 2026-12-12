@@ -147,8 +147,9 @@ describe("goal_wait run eligibility", () => {
     const result = await s.tool().execute("call-hidden", { seconds: 60, reason: "waiting for CI" });
 
     expect(result.details).toMatchObject(refusal);
-    expect((result.details as { error: string }).error).toContain(
-      "report the external condition to the session that owns the goal",
+    // The refusal text is pinned verbatim, not only through the shared constant.
+    expect((result.details as { error: string }).error).toBe(
+      "goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
     );
     expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
