@@ -94,6 +94,7 @@ function sendWorkerHello(
   socket: WebSocket,
   id: string,
   admission: WorkerConnectParams["admission"],
+  overrides: Record<string, unknown> = {},
 ) {
   reply(socket, id, {
     type: "worker-hello-ok",
@@ -104,6 +105,7 @@ function sendWorkerHello(
     protocolFeatures: [...admission.handshake.protocolFeatures],
     credentialExpiresAtMs: Date.now() + 60_000,
     policy: { heartbeatIntervalMs: 60_000, maxPayload: 25 * 1024 * 1024 },
+    ...overrides,
   });
 }
 
@@ -125,7 +127,7 @@ async function listeningEndpoint(server: WebSocketServer | net.Server, secure = 
   };
 }
 
-function acceptHello(server: WebSocketServer) {
+function acceptHello(server: WebSocketServer, overrides: Record<string, unknown> = {}) {
   const admitted = createDeferred<WebSocket>();
   server.once("connection", (peer) => {
     peer.once("message", (data) => {
@@ -134,7 +136,27 @@ function acceptHello(server: WebSocketServer) {
         if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
           throw new Error("expected the worker admission request");
         }
-        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission);
+        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission, overrides);
+        admitted.resolve(peer);
+      } catch (error) {
+        admitted.reject(error);
+      }
+    });
+  });
+  return admitted.promise;
+}
+
+/** Answer the admission request with a hello that carries a foreign response id. */
+function acceptHelloWithForeignId(server: WebSocketServer) {
+  const admitted = createDeferred<WebSocket>();
+  server.once("connection", (peer) => {
+    peer.once("message", (data) => {
+      try {
+        const frame: unknown = JSON.parse(rawDataToString(data));
+        if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
+          throw new Error("expected the worker admission request");
+        }
+        sendWorkerHello(peer, `${frame.id}-foreign`, FRAME_CONNECT_PARAMS.admission);
         admitted.resolve(peer);
       } catch (error) {
         admitted.reject(error);
@@ -792,6 +814,57 @@ describe("WorkerConnection inference callback isolation", () => {
       expect(observed).toEqual([1, 2]);
     },
   );
+});
+
+it("admits a Gateway that announces an unknown optional hello field", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { futureHelloField: "v2" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response carried unknown hello fields: futureHelloField",
+  );
+});
+
+it("still rejects a hello whose known field has the wrong type", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { ownerEpoch: "1" });
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  await expect(connection.waitForExit()).resolves.toMatchObject({ kind: "failed" });
+  await admitted;
+});
+
+it("admits a Gateway that announces an unknown field inside the hello policy", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, {
+    policy: { heartbeatIntervalMs: 60_000, maxPayload: 25 * 1024 * 1024, futurePolicyKey: true },
+  });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response carried unknown hello fields: policy.futurePolicyKey",
+  );
+});
+
+it("names the expected and the answered response id on an id mismatch", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHelloWithForeignId(server);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: id expected "),
+  );
+  await admitted;
 });
 
 registerWorkerGatewayToolTransportTests(FRAME_CONNECT_PARAMS);
