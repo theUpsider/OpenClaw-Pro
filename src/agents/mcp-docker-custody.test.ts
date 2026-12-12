@@ -10,14 +10,18 @@ const mocks = vi.hoisted(() => ({
   stateDir: "",
 }));
 
+// mock-isolation: Docker exec is captured so custody decisions are asserted without spawning processes.
 vi.mock("../process/exec.js", () => ({
   runExec: mocks.runExec,
   runUtf8CommandWithTimeout: vi.fn(),
 }));
+// mock-isolation: The state directory is injected so custody paths stay inside the test fixture.
 vi.mock("../config/state-dir.js", () => ({ resolveStateDir: () => mocks.stateDir }));
+// mock-isolation: The state SQLite path is derived from the injected fixture directory, not the real state root.
 vi.mock("../state/openclaw-state-db.paths.js", () => ({
   resolveOpenClawStateSqlitePath: () => path.join(mocks.stateDir, "state.sqlite"),
 }));
+// mock-isolation: Gateway state-owner custody is faked so release/assert behaviour is observed directly.
 vi.mock("../infra/gateway-state-owner.js", () => ({
   captureGatewayStateOwner: () => ({ ownerId: "owner-1", assertCurrent: () => {} }),
   tryBorrowGatewayStateOwner: () => ({ assertCurrent: () => {}, release: mocks.release }),
@@ -34,6 +38,7 @@ vi.mock("../infra/gateway-lock-payload.js", async (importOriginal) => ({
 vi.mock("@openclaw/proc-safe/identity", () => ({
   readProcessIdentity: (pid: number) => ({ pid, startTimeMicros: 1, exited: false }),
 }));
+// mock-isolation: Executable resolution is pinned to a fake docker path so the launch never probes the host.
 vi.mock("../infra/executable-path.js", () => ({
   resolveExecutablePath: () => "/usr/bin/docker",
 }));

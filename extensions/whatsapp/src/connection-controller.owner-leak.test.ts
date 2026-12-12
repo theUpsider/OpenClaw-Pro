@@ -32,6 +32,7 @@ const runtimeContextMocks = vi.hoisted(() => ({
   register: vi.fn(),
 }));
 
+// mock-isolation: Channel runtime contexts are supplied directly so no plugin SDK state is loaded.
 vi.mock("openclaw/plugin-sdk/channel-runtime-context", () => {
   return {
     getChannelRuntimeContext: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("openclaw/plugin-sdk/channel-runtime-context", () => {
   };
 });
 
+// mock-isolation: The WhatsApp channel runtime is injected so the owner-leak case controls its lifetime.
 vi.mock("./runtime.js", () => ({
   getWhatsAppChannelRuntime: () => runtimeContextMocks.channelRuntime,
 }));

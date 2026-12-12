@@ -72,8 +72,7 @@ vi.mock("../../agents/embedded-agent-runner/run/attempt.js", () => ({
 }));
 
 const coordinator = vi.hoisted(() => ({ decide: vi.fn() }));
-// mock-isolation: This owner test forces the coordinator's bookkeeping to fail
-// without standing up a session store, decision model, or verifier.
+// mock-isolation: This owner test forces the coordinator's bookkeeping to fail without a real session store, decision model, or verifier.
 vi.mock("./goal-verification-coordinator.js", () => ({
   decideGoalTurnEndContinuation: coordinator.decide,
 }));

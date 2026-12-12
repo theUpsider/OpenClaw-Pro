@@ -21,7 +21,9 @@ import {
 const mocks = vi.hoisted(() => ({
   evaluate: vi.fn<typeof evaluateDecisionInRegistry>(),
 }));
+// mock-isolation: Decision evaluation is stubbed so the goal verifier runs on recorded outcomes.
 vi.mock("../../decisions/runtime.js", () => ({ evaluateDecisionInRegistry: mocks.evaluate }));
+// mock-isolation: Plugin registry lookup is stubbed because these cases do not load plugin state.
 vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
 }));
@@ -30,6 +32,7 @@ const isolated = vi.hoisted(() => ({
   runIsolatedCompletion: vi.fn(),
   resolveSimpleCompletionSelectionForAgent: vi.fn(),
 }));
+// mock-isolation: Isolated completions are stubbed so the verifier never calls the summary model runtime.
 vi.mock("../../transcripts/summary-model.runtime.js", () => ({
   runIsolatedCompletion: isolated.runIsolatedCompletion,
   resolveSimpleCompletionSelectionForAgent: isolated.resolveSimpleCompletionSelectionForAgent,
