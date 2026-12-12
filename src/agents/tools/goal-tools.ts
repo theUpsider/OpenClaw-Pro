@@ -24,10 +24,16 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { isOneShotRunSessionKey } from "../../sessions/session-key-utils.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { stringEnum } from "../schema/typebox.js";
+import {
+  isSubagentEnvelopeSession,
+  isVisibleSpawnedSession,
+} from "../subagents/spawn/subagent-capabilities.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -212,6 +218,45 @@ export const GOAL_WAIT_ONESHOT_REFUSAL =
   "goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
 /**
+ * Whether this session can take the wake that a stored wait would arm.
+ *
+ * The rule is the dispatcher's own classification, not a second notion of
+ * "session": a wait belongs to the session that owns the goal *and* can be
+ * woken. Refused are cron runs and hidden subagent-envelope sessions that are
+ * neither a visible spawn (dashboard key with stored spawn lineage) nor bound to
+ * an active conversation - those settle with their result and nothing resumes
+ * them. Everything else may wait, including a bound subagent session that owns
+ * an active goal, because the dispatcher starts later turns on an active binding.
+ */
+async function canWakeGoalWaitSession(params: {
+  sessionKey: string;
+  agentId: string;
+  storePath: string;
+  cfg: OpenClawConfig;
+}): Promise<boolean> {
+  const { sessionKey, cfg } = params;
+  if (isCronRunSessionKey(sessionKey)) {
+    return false;
+  }
+  // The dispatcher's own entry read (session-event-target uses the same helper),
+  // so "subagent envelope" and "visible spawn" are the same facts the routing uses.
+  const entry = await readSessionEntryReadOnlyInWorker({
+    sessionKey,
+    agentId: params.agentId,
+    storePath: params.storePath,
+  });
+  if (
+    !isSubagentEnvelopeSession(sessionKey, { cfg, entry }) ||
+    isVisibleSpawnedSession(sessionKey, { cfg, entry })
+  ) {
+    return true;
+  }
+  return (await listSessionBindingsBySessionAsync(sessionKey)).some(
+    (binding) => binding.status === "active",
+  );
+}
+
+/**
  * The explicit, durable wait. Waiting is a deliberate choice, never a way to
  * dodge a blocker: the goal stays active, exactly one wake resumes it, and the
  * waits are counted and budgeted per goal.
@@ -227,19 +272,6 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const scope = resolveGoalSessionScope(options);
-      // Reachability is not enough: this run must also be able to receive the
-      // wake. A one-shot run (hidden subagent or cron run) settles with its
-      // result, so refusing here keeps the caller from storing a wait that
-      // nothing can resume. No wait is written and no timer is armed here.
-      if (isOneShotRunSessionKey(scope.sessionKey)) {
-        return jsonResult({
-          status: "error",
-          code: "goal-wait-oneshot-run",
-          error: GOAL_WAIT_ONESHOT_REFUSAL,
-          nextAction:
-            "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
-        });
-      }
       const settings = resolveGoalWaitSettings(options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
@@ -249,6 +281,26 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           error:
             "goal_wait is disabled: agents.defaults.experimental.goalWait is not true. No wait was stored.",
           nextAction: "Continue the goal normally; do not wait.",
+        });
+      }
+      // Reachability is not enough: this run must also be able to receive the
+      // wake. A refused run settles with its result, so refusing here keeps the
+      // caller from storing a wait that nothing can resume. No wait is written
+      // and no timer is armed here.
+      if (
+        !(await canWakeGoalWaitSession({
+          sessionKey: scope.sessionKey,
+          agentId: scope.agentId,
+          storePath: scope.storePath,
+          cfg: options.config ?? {},
+        }))
+      ) {
+        return jsonResult({
+          status: "error",
+          code: "goal-wait-oneshot-run",
+          error: GOAL_WAIT_ONESHOT_REFUSAL,
+          nextAction:
+            "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
         });
       }
       const reason = readToolStringParam(params, "reason", { required: true });

@@ -3,7 +3,7 @@
 // before any wait state is written; a visible spawned session that owns its own goal
 // may wait.
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelGoalWaitTimer,
   disposeGoalWaitTimers,
@@ -24,6 +24,24 @@ const tempDirs = useSessionStoreTempDirs(
   "openclaw-goal-wait-subagent-",
 );
 afterAll(() => disposeGoalWaitTimers());
+
+// A session that still holds an active conversation binding is the one case the
+// dispatcher can start a later turn in even though its key is a subagent
+// envelope: the binding lookup is the dispatcher's own source for that fact.
+const bindingState = vi.hoisted(() => ({ active: new Set<string>() }));
+vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>();
+  return {
+    ...actual,
+    listSessionBindingsBySessionAsync: async (sessionKey: string) =>
+      bindingState.active.has(sessionKey)
+        ? ([{ status: "active" }] as Awaited<
+            ReturnType<typeof actual.listSessionBindingsBySessionAsync>
+          >)
+        : [],
+  };
+});
 
 function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>> = {}) {
   return {
@@ -150,5 +168,30 @@ describe("goal_wait in spawned sessions", () => {
     expect(cancelGoalWaitTimer(s.sessionKey)).toBe(true);
     expect(cancelGoalWaitTimer(s.sessionKey)).toBe(false);
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("stores the wait for a bound subagent session that owns an active goal", async () => {
+    // A thread-bound child keeps its subagent key but holds an active binding, so
+    // the dispatcher can start a later turn there: the wait belongs to it.
+    const s = scope("agent:ops:subagent:child-bound", { goal: makeGoal() });
+    await s.seed();
+    bindingState.active.add(s.sessionKey);
+    try {
+      const result = await s.tool().execute("call-bound", {
+        seconds: 900,
+        reason: "waiting for the deploy",
+      });
+      expect(result.details).toMatchObject({
+        status: "waiting",
+        reason: "waiting for the deploy",
+      });
+      const stored = s.readGoal()?.wait;
+      expect(stored?.reason).toBe("waiting for the deploy");
+      expect(peekGoalWaitTimer(s.sessionKey)).toBe(stored?.untilMs);
+      expect(cancelGoalWaitTimer(s.sessionKey)).toBe(true);
+      expect(cancelGoalWaitTimer(s.sessionKey)).toBe(false);
+    } finally {
+      bindingState.active.delete(s.sessionKey);
+    }
   });
 });
