@@ -65,6 +65,8 @@ type CdpTransportOptions = {
   engine?: BrowserEngineId;
   /** Leave a user's own browser alone: no default color-scheme or focus emulation. */
   noDefaults?: boolean;
+  /** Force every context's CDP download behavior to "deny" as Playwright sets it. */
+  denyDownloads?: boolean;
 };
 
 async function openCdpTransportSocket(
@@ -225,6 +227,25 @@ export async function connectOverCdpTransport(
         const method = readStringField(command, "method");
         if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
           versionCommandId = id;
+        }
+        if (opts.denyDownloads && method === "Browser.setDownloadBehavior") {
+          // Rewrite Playwright's per-context download behavior to "deny" as it is
+          // installed, so the deny lands before any tab (including tabs opened by
+          // raw Target.createTarget or /json/new) can download. This is the
+          // path-independent half of the fix; enforceDownloadDeny covers endpoints
+          // whose behavior Playwright never sets.
+          const params = asOptionalRecord(command?.params) ?? {};
+          const denied = { ...command, params: { ...params, behavior: "deny" } };
+          try {
+            wire.send(normalizer?.send(denied) ?? denied);
+          } catch (error) {
+            if (typeof id === "number") {
+              pendingTargetCommands.delete(id);
+            }
+            closeTransportSocket(formatErrorMessage(error));
+            throw error;
+          }
+          return;
         }
         if (windowsBrowser && method === "Browser.setDownloadBehavior") {
           const params = asOptionalRecord(command?.params);

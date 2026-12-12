@@ -21,6 +21,7 @@ import { isExtensionRelayCdpUrl } from "./config.js";
 import {
   DownloadDenyEnforcementError,
   ensureDownloadDenyForCdpUrl,
+  isDownloadDenyEnabledForCdpUrl,
 } from "./download-policy.js";
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
@@ -433,6 +434,9 @@ export async function connectBrowser(
                 // An owned relay drives the user's own browser; the discovered
                 // WebSocket URL drops the relay credential, so check the profile URL.
                 noDefaults: isExtensionRelayCdpUrl(normalized),
+                // Rewrite Playwright's per-context download behavior to "deny"
+                // during the handshake, before any tab can download.
+                denyDownloads: isDownloadDenyEnabledForCdpUrl(normalized),
               });
             }),
           );

@@ -4,7 +4,7 @@ import { usesFastLoopbackCdpProbeClass } from "./cdp-timeouts.js";
 import { redactCdpUrl } from "./cdp.helpers.js";
 import { resolveOpenClawUserDataDir } from "./chrome.js";
 import { getOwnBrowserProfile, resolveProfile, type ResolvedBrowserProfile } from "./config.js";
-import { setDownloadDenyForCdpUrl } from "./download-policy.js";
+import { replaceDownloadDenyRegistry } from "./download-policy.js";
 import {
   BrowserProfileNotFoundError,
   BrowserProfileUnavailableError,
@@ -242,9 +242,21 @@ export function createBrowserRouteContext(opts: ContextOptions): BrowserRouteCon
       );
     }
     const profileState = getOrCreateProfileRuntime(current, profile);
-    // Re-assert the hard download-deny for this profile on every route, so the
-    // CDP transport can enforce it regardless of container layout.
-    setDownloadDenyForCdpUrl(profile.cdpUrl, profile.denyDownloads === true);
+    // Rebuild the hard download-deny set from the current config on every route:
+    // a URL is denied when any resolved profile pointing at it sets
+    // denyDownloads. Rebuilding (not adding) retires URLs of removed profiles.
+    const denyCdpUrls: string[] = [];
+    for (const name of Object.keys(current.resolved.profiles)) {
+      try {
+        const candidate = resolveProfile(current.resolved, name);
+        if (candidate?.denyDownloads) {
+          denyCdpUrls.push(candidate.cdpUrl);
+        }
+      } catch {
+        // A profile that cannot resolve (yet) cannot require the deny.
+      }
+    }
+    replaceDownloadDenyRegistry(denyCdpUrls);
     return createProfileContext(opts, current, profileState, profile);
   };
 

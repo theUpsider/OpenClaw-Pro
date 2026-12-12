@@ -138,3 +138,41 @@ it("gives Windows Chrome a Windows download path from WSL2", async () => {
   expect(JSON.parse(send.mock.lastCall![0]).params.downloadPath).toBe(windowsPath);
   expect(params.downloadPath).toBe(localPath);
 });
+
+it("rewrites Playwright's download behavior to deny when the profile denies downloads", async () => {
+  const wire: ConnectOverCDPTransport = { send: vi.fn(), close: vi.fn() };
+  let playwrightTransport: ConnectOverCDPTransport | undefined;
+  connectOverCdpSpy.mockImplementationOnce((async (transport: ConnectOverCDPTransport) => {
+    playwrightTransport = transport;
+    return {};
+  }) as never);
+
+  await connectOverCdpTransport("http://127.0.0.1:18799", {
+    timeout: 1000,
+    headers: {},
+    preparedTransport: wire,
+    denyDownloads: true,
+  });
+
+  playwrightTransport!.send({
+    id: 5,
+    method: "Browser.setDownloadBehavior",
+    params: {
+      behavior: "allowAndName",
+      browserContextId: "ctx-1",
+      downloadPath: "/tmp/x",
+      eventsEnabled: true,
+    },
+  });
+
+  const forwarded = vi
+    .mocked(wire.send)
+    .mock.calls.map(([message]) => message as Record<string, unknown>);
+  expect(forwarded).toContainEqual(
+    expect.objectContaining({
+      id: 5,
+      method: "Browser.setDownloadBehavior",
+      params: expect.objectContaining({ behavior: "deny", browserContextId: "ctx-1" }),
+    }),
+  );
+});

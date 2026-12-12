@@ -4,6 +4,7 @@ import {
   enforceDownloadDeny,
   ensureDownloadDenyForCdpUrl,
   isDownloadDenyEnabledForCdpUrl,
+  replaceDownloadDenyRegistry,
   setDownloadDenyForCdpUrl,
 } from "./download-policy.js";
 
@@ -28,6 +29,14 @@ describe("browser download deny policy", () => {
     expect(isDownloadDenyEnabledForCdpUrl("http://127.0.0.1:9223")).toBe(true);
     setDownloadDenyForCdpUrl("http://127.0.0.1:9223", false);
     expect(isDownloadDenyEnabledForCdpUrl("http://127.0.0.1:9223/")).toBe(false);
+  });
+
+  it("rebuilds the registry so removed endpoints stop denying", () => {
+    setDownloadDenyForCdpUrl("http://127.0.0.1:9223", true);
+    setDownloadDenyForCdpUrl("http://127.0.0.1:9224", true);
+    replaceDownloadDenyRegistry(["http://127.0.0.1:9223/"]);
+    expect(isDownloadDenyEnabledForCdpUrl("http://127.0.0.1:9223")).toBe(true);
+    expect(isDownloadDenyEnabledForCdpUrl("http://127.0.0.1:9224")).toBe(false);
   });
 
   it("ignores empty endpoints", () => {

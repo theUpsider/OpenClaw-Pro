@@ -54,6 +54,26 @@ export function clearDownloadDenyRegistry(): void {
 }
 
 /**
+ * Replace the whole registration set from the current config, so URLs of
+ * profiles that were removed or changed no longer deny. A URL is registered
+ * when any of the supplied endpoints requires the deny (fail-closed when two
+ * profiles share one endpoint).
+ */
+export function replaceDownloadDenyRegistry(cdpUrls: Iterable<string>): void {
+  const next = new Set<string>();
+  for (const cdpUrl of cdpUrls) {
+    const key = normalizeCdpUrl(cdpUrl);
+    if (key) {
+      next.add(key);
+    }
+  }
+  downloadDenyByCdpUrl.clear();
+  for (const key of next) {
+    downloadDenyByCdpUrl.add(key);
+  }
+}
+
+/**
  * Force Chrome's download behavior to "deny" and keep the owning CDP session
  * alive so Chromium does not clear the override. Idempotent per browser: the
  * first successful enforcement wins for the lifetime of the connection.
