@@ -36,6 +36,7 @@ import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+import { createGoalWaitTool } from "./tools/goal-tools.js";
 import * as inProcessGateway from "./tools/in-process-gateway.js";
 
 vi.mock("./openclaw-plugin-tools.js", () => ({
@@ -1004,14 +1005,27 @@ describe("openclaw-tools goal wait gating", () => {
     }
   });
 
-  it("reads the switch from the live runtime config when a run carries no resolved config", () => {
-    // The tool must not be dropped silently just because this run has no resolved
-    // config of its own; the live runtime config is still the session's config.
+  it("advertises no goal_wait that the handler would refuse (no resolved config)", async () => {
+    // Factory and handler read the same config. A run without a resolved config of
+    // its own must therefore advertise no goal_wait: the handler would answer
+    // "is disabled" - a tool that only refuses is worse than an absent one.
     setRuntimeConfigSnapshot({
       agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
       tools: { profile: "coding" },
     });
-    expect(hasTool(codingTools(), "goal_wait")).toBe(true);
+    const tools = codingTools();
+    expect(hasTool(tools, "goal_wait")).toBe(false);
+    // The invariant the absence encodes, taken straight from the handler.
+    const bare = createGoalWaitTool({
+      agentSessionKey: "agent:main:main",
+      runSessionKey: "agent:main:main",
+      sessionAgentId: "main",
+    });
+    const result = await bare.execute("call-no-config", { seconds: 60, reason: "waiting for CI" });
+    expect(result.details).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("goal_wait is disabled"),
+    });
   });
 
   it("keeps a run-specific false authoritative over the live runtime config", () => {

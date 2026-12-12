@@ -618,11 +618,10 @@ function* createOpenClawToolsSteps(
       createTool({ ...options, sessionAgentId }),
     ),
     // The explicit wait is opt-in: with the switch off the tool is absent, so the
-    // surface advertises no behavior the gate would not apply.
-    // Read the switch from the effective config. A run that carries no resolved
-    // config (internal completions, wake turns) still reflects the live runtime
-    // config instead of silently dropping the tool the operator enabled.
-    isGoalWaitEnabled(resolvedConfig ?? getRuntimeConfig())
+    // surface advertises no behavior the gate would not apply. The factory and the
+    // handler read the same config (the run's own resolved config): a run without
+    // one advertises nothing, so no tool can appear that the handler would refuse.
+    isGoalWaitEnabled(resolvedConfig ?? {})
       ? createGoalWaitTool({ ...options, sessionAgentId })
       : null,
     options?.skillLibraryAuthoring ? createSkillLibraryTool(options.skillLibraryAuthoring) : null,
