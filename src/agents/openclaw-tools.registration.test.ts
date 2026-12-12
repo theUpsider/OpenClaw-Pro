@@ -975,3 +975,58 @@ describe("gateway client capability tool filtering", () => {
     ).toBe(false);
   });
 });
+
+describe("openclaw-tools goal wait gating", () => {
+  const plan = createOpenClawOnlyToolConstructionPlan();
+  const codingTools = (config?: OpenClawConfig) =>
+    createOpenClawCodingTools({
+      ...(config ? { config } : {}),
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      wrapBeforeToolCallHook: false,
+      toolConstructionPlan: plan,
+    });
+
+  it("exposes goal_wait to a coding-profile run only while the switch is on", () => {
+    const enabled: OpenClawConfig = {
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    };
+    const on = codingTools(enabled);
+    const off = codingTools({
+      agents: { entries: { main: {} } },
+      tools: { profile: "coding" },
+    });
+    expect(hasTool(on, "goal_wait")).toBe(true);
+    expect(hasTool(off, "goal_wait")).toBe(false);
+    for (const name of ["get_goal", "create_goal", "update_goal"]) {
+      expect(hasTool(on, name), name).toBe(true);
+    }
+  });
+
+  it("reads the switch from the live runtime config when a run carries no resolved config", () => {
+    // The tool must not be dropped silently just because this run has no resolved
+    // config of its own; the live runtime config is still the session's config.
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    });
+    expect(hasTool(codingTools(), "goal_wait")).toBe(true);
+  });
+
+  it("keeps a run-specific false authoritative over the live runtime config", () => {
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: true } } },
+      tools: { profile: "coding" },
+    });
+    const off = codingTools({
+      agents: { entries: { main: {} }, defaults: { experimental: { goalWait: false } } },
+      tools: { profile: "coding" },
+    });
+    expect(hasTool(off, "goal_wait")).toBe(false);
+  });
+
+  it("allows goal_wait in the default sandbox policy", () => {
+    expect(resolveSandboxToolPolicyForAgent(undefined, "main").allow).toContain("goal_wait");
+  });
+});
