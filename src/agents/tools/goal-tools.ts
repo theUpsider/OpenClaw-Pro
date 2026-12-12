@@ -206,15 +206,14 @@ const GoalWaitToolSchema = Type.Object({
 
 /**
  * A wait belongs to the session that owns the goal *and* can take the wake it
- * would arm. Both measured wake-path defects close every run that does not own
- * its own wake: a timer armed from a spawned run inherits the arming invocation
- * (the dispatcher then rejects the wake once that invocation ends), and the
- * stored wait is cleared before its wake is durably accepted. Either way nothing
- * resumes the wait, so the check below refuses such a run before any state
- * changes and names the fix.
+ * would arm. The wake path is now replay-safe and invocation-independent for an
+ * ordinary conversation turn, but a spawned or scheduled run is still not a
+ * place a wait can be taken over: this check refuses such a run before any state
+ * changes (no wait, no timer, no budget), so a caller never stores a wait that
+ * its own run cannot serve.
  */
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
-  "goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+  "goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
 /**
  * Whether this session can take the wake that a stored wait would arm.
@@ -222,10 +221,10 @@ export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
  * The rule is the dispatcher's own classification, not a second notion of
  * "session": refused are cron runs and *every* subagent-envelope session -
  * hidden, nested, incognito, a visible spawn and a child with an active binding
- * alike. A visible spawn and a bound child are refused on measurement, not on
- * shape: their wake cannot be delivered today (see the ADR's open wake-path
- * limitations), so a wait stored there would be cleared with nothing to resume
- * it. Only a top-level session that owns the goal may wait.
+ * alike. Today the classification is key-shaped: an in-session automation that
+ * runs under its conversation's own key is not yet distinguished here, which is
+ * a known gap recorded in the ADR. Only a top-level session that owns the goal
+ * may wait.
  */
 async function canTakeGoalWaitWake(params: {
   sessionKey: string;

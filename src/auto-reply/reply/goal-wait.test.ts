@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  getGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "../../agents/tools/gateway-caller-context.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   clearSessionGoalWait,
@@ -380,5 +384,107 @@ describe("goal wait timer switch at fire time", () => {
     await vi.waitFor(() => expect(woken).toEqual(["waiting for CI"]), { timeout: 4_000 });
     expect(await readWait()).toBeUndefined();
     expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
+  });
+});
+// The wake must survive the run that armed it. Two measured defects used to close
+// this path for every session: the timer inherited the arming invocation's caller
+// identity (its capture fence then rejected the wake once that run ended), and the
+// stored wait was cleared before its wake was durably accepted.
+describe("goal wait wake acceptance", () => {
+  const fixture = useTempSessionsFixture("openclaw-goal-wait-accept-");
+  const sessionKey = "agent:main:test:goal-wait-accept";
+  const scope = () => ({ sessionKey, storePath: fixture.storePath() });
+
+  const seedWait = async (untilMs: number) => {
+    await upsertSessionEntryCore(scope(), {
+      sessionId: "session-accept",
+      createdAt: 1,
+      updatedAt: 1,
+      totalTokens: 10,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    } as SessionEntry);
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs,
+      kind: "duration",
+      reason: "waiting for CI",
+      now: Date.now(),
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    return goal;
+  };
+
+  afterEach(() => {
+    disposeGoalWaitTimers();
+  });
+
+  it("keeps the wait stored when the wake is not accepted, then wakes on retry", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    await seedWait(now + 1);
+    const rejected = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 5_000,
+      wake: () => false,
+    });
+    expect(rejected).toBe("unaccepted");
+    const stillStored = (await getSessionGoal({ ...scope(), persist: false })).goal?.wait;
+    expect(stillStored?.reason).toBe("waiting for CI");
+    // The rejected pass re-arms a bounded retry; cancel it so the test owns the next attempt.
+    cancelGoalWaitTimer(sessionKey);
+    const accepted = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 6_000,
+      wake: () => true,
+    });
+    expect(accepted).toBe("woke");
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
+  });
+
+  it("does not clear a wait observed on another incarnation", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    const goal = await seedWait(now + 1);
+    const cleared = await clearSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      expectedSetAtMs: now,
+      expectedSessionId: "some-other-incarnation",
+    });
+    expect(cleared.cleared).toBe(false);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeDefined();
+  });
+
+  it("fires the deadline outside the arming invocation's caller identity", async () => {
+    const untilMs = Date.now() + 200;
+    await seedWait(untilMs);
+    const observed: Array<unknown> = [];
+    // The arming run owns an admitted caller identity; the timer is created inside it.
+    await withGatewayToolCallerIdentity({ agentId: "main", sessionKey }, () => {
+      armGoalWaitForSession({
+        sessionKey,
+        storePath: fixture.storePath(),
+        agentId: "main",
+        untilMs,
+        // The switch is a separate concern here; this test proves the deadline
+        // fires outside the arming invocation.
+        isEnabled: () => true,
+        wake: (input) => {
+          observed.push(getGatewayToolCallerIdentity() ?? undefined);
+          return true;
+        },
+      });
+    });
+    // The arming invocation is over before the deadline; the callback must not inherit it.
+    expect(getGatewayToolCallerIdentity()).toBeUndefined();
+    await vi.waitFor(() => expect(observed).toHaveLength(1), { timeout: 4_000 });
+    expect(observed[0]).toBeUndefined();
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
   });
 });

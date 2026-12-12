@@ -362,11 +362,16 @@ tool reports the wait it actually stored.
 
 - The goal stays `active`; automatic goal turns are suppressed until the deadline,
   and a wait is never recorded as a failure or a stall.
-- At the deadline exactly one wake resumes the goal with the objective, the
-  reason and the expectation; the wait is cleared in the same write, so a
-  restart cannot wake the same wait twice. After a restart the persisted waits are
-  reconciled at gateway startup (one scan per session store) and again on every
-  turn that reaches the continuation gate.
+- At the deadline one wake resumes the goal with the objective, the reason and the
+  expectation. The wake is accepted first; the wait is cleared only afterwards,
+  bound to the exact incarnation, goal and timestamps, so a restart cannot wake the
+  same wait twice. The guarantee is at-least-once discovery, exactly one durable
+  acceptance, and at most one independently admitted wake per wait identity.
+  After a restart the persisted waits are reconciled at gateway startup (one scan
+  per session store) and again on every turn that reaches the continuation gate.
+  The timer is created outside the arming run's caller identity and its
+  reconciliation runs as Gateway-owned detached work, so a wake is not rejected
+  when the run that armed the wait has ended.
 - A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
   operator pause or `/goal resume` cancels the wait (the turn that armed the wait and
   the wake turn itself do not). `/goal resume` also resets the wait budget.
@@ -397,16 +402,18 @@ dispatcher's own classification of the session:
 The refusal is deliberately actionable, because the work is still real:
 
 ```text
-goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
-**Known limitation (open).** A spawned run cannot take the wake today, and both
-reasons are measured: the timer it arms is bound to the invocation that armed it
-(the dispatcher then answers `Session event producer no longer owns its
-invocation`), and the stored wait is cleared before its wake is durably accepted,
-so a failure in that window leaves the next reconciliation nothing to resume.
-Closing this needs replayable wake acceptance plus invocation-independent arming;
-until then only a top-level session may wait.
+**Known limitations (open).** The wake path itself is replay-safe and
+invocation-independent now: the timer carries no arming-invocation identity, and
+the wait is cleared only after the wake is durably accepted. What remains open:
+the refusal still classifies by session-key shape, so an in-session automation
+running under its conversation's own key is not yet distinguished; the turn-end
+gate still clears a due wait before its queued continuation is admitted; and a
+process crash exactly between the durable input commit and the clear is covered
+only by the input owner's restart recovery. Until the classification is
+invocation-shaped, only a top-level session may wait.
 
 ## Control UI
 

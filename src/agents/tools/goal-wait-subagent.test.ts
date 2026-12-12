@@ -149,7 +149,7 @@ describe("goal_wait run eligibility", () => {
     expect(result.details).toMatchObject(refusal);
     // The refusal text is pinned verbatim, not only through the shared constant.
     expect((result.details as { error: string }).error).toBe(
-      "goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
+      "goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
     );
     expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();

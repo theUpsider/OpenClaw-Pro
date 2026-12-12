@@ -8,14 +8,16 @@
 // pending wait and wakes exactly one continuation for every wait whose deadline
 // already passed.
 //
-// It is idempotent by construction: `reconcileGoalWait` clears a due wait with a
-// conditional claim bound to the observed `setAtMs`/`untilMs`, so a second pass
-// (or the turn-end gate) finds no wait and cannot double-wake. With the global
-// switch off the whole pass is skipped, so a stored wait stays inert and startup
-// costs nothing for the default configuration.
+// It is idempotent by construction: `reconcileGoalWait` accepts the wake first
+// and clears the due wait only afterwards, with a conditional clear bound to the
+// observed incarnation and `setAtMs`/`untilMs`. A second pass therefore either
+// finds the wait still stored (the wake never landed - retry) or its identity
+// already accepted (the durable input owner replays it, never a second turn).
+// With the global switch off the whole pass is skipped, so a stored wait stays
+// inert and startup costs nothing for the default configuration.
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";
-import type { SessionGoal, SessionGoalWait } from "../../config/sessions/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { GoalWaitWakeInput } from "./goal-wait.js";
 import { reconcileGoalWait, wakeGoalWait } from "./goal-wait.js";
 
 const log = createSubsystemLogger("auto-reply/goal-wait");
@@ -43,7 +45,7 @@ export async function reconcileGoalWaitsForStore(params: {
   enabled: boolean;
   now?: number;
   /** Test seam; defaults to the durable session-event wake. */
-  wake?: (input: { goal: SessionGoal; wait: SessionGoalWait }) => Promise<void> | void;
+  wake?: (input: GoalWaitWakeInput) => Promise<boolean | void> | boolean | void;
 }): Promise<GoalWaitStartupOutcome> {
   const outcome: GoalWaitStartupOutcome = { scanned: 0, pending: 0, woke: 0 };
   if (!params.enabled) {
@@ -68,6 +70,7 @@ export async function reconcileGoalWaitsForStore(params: {
     const result = await reconcileGoalWait({
       sessionKey,
       storePath: params.storePath,
+      agentId: params.agentId,
       enabled: true,
       ...(params.now !== undefined ? { now: params.now } : {}),
       wake: params.wake ?? ((input) => wakeGoalWait(input, params.agentId, sessionKey)),
