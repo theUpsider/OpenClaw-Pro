@@ -207,6 +207,16 @@ const WorkerHelloOkSchema = closedObject({
   }),
 });
 
+/**
+ * Payload fields of the worker admission response this build understands. Workers validate the
+ * Gateway hello against this list and ignore unknown keys (see `worker-hello-tolerance.ts`), so a
+ * Gateway that runs ahead of an installed worker bundle cannot turn an added optional hello field
+ * into a terminal `invalid-handshake`.
+ */
+export const WORKER_HELLO_OK_PAYLOAD_KEYS: readonly string[] = Object.freeze(
+  Object.keys(WorkerHelloOkSchema.properties),
+);
+
 export const WorkerAdmissionResponseFrameSchema = workerResponseSchema(WorkerHelloOkSchema);
 
 const WorkerStatusSchema = Type.Union([

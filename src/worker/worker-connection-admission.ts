@@ -12,10 +12,8 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.js";
-import {
-  validateWorkerAdmissionResponseFrame as validateAdmissionResponse,
-  validateWorkerProtocolCloseReason as validateCloseReason,
-} from "../../packages/gateway-protocol/src/worker-response-validators.js";
+import { validateWorkerAdmissionResponseFrameTolerant as validateAdmissionResponse } from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
+import { validateWorkerProtocolCloseReason as validateCloseReason } from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import {
   WorkerAdmissionError,
   WorkerConnectionInterruptedError,
@@ -63,6 +61,51 @@ function matchesAdmission(connectParams: WorkerConnectParams, hello: WorkerHello
     hello.protocolFeatures.length === expected.handshake.protocolFeatures.length &&
     hello.protocolFeatures.every((feature) => expected.handshake.protocolFeatures.includes(feature))
   );
+}
+
+function warnAdmissionRejection(detail: string | undefined): void {
+  process.emitWarning(
+    detail
+      ? `worker admission response rejected: ${detail}`
+      : "worker admission response rejected without a diagnosable field",
+  );
+}
+
+/**
+ * The worker rejects the whole admission on any field delta and the Gateway masks the wire reason,
+ * so this local warning is the only place where the failing field becomes visible.
+ */
+function describeAdmissionMismatch(
+  connectParams: WorkerConnectParams,
+  hello: WorkerHelloOk,
+): string {
+  const expected = connectParams.admission;
+  const problems: string[] = [];
+  if (hello.environmentId !== expected.environmentId) {
+    problems.push("environmentId");
+  }
+  if (hello.sessionId !== expected.sessionId) {
+    problems.push("sessionId");
+  }
+  if (hello.ownerEpoch !== expected.ownerEpoch) {
+    problems.push("ownerEpoch");
+  }
+  if (hello.rpcSetVersion !== expected.rpcSetVersion) {
+    problems.push("rpcSetVersion");
+  }
+  const expectedFeatures = expected.handshake.protocolFeatures;
+  if (hello.protocolFeatures.length !== expectedFeatures.length) {
+    problems.push(
+      `protocolFeatures count ${hello.protocolFeatures.length} != ${expectedFeatures.length}`,
+    );
+  }
+  const unexpected = hello.protocolFeatures.filter(
+    (feature) => !expectedFeatures.includes(feature),
+  );
+  if (unexpected.length > 0) {
+    problems.push(`protocolFeatures not in the launch descriptor: ${unexpected.join(",")}`);
+  }
+  return problems.length > 0 ? problems.join("; ") : "no field delta found";
 }
 
 export function isRetryableWorkerCloseReason(reason: WorkerProtocolCloseReason): boolean {
@@ -164,23 +207,37 @@ export function connectWorkerConnectionAttempt(
       }
       const frame = parsed.frame;
       if (admission === "pending") {
-        if (!validateAdmissionResponse(frame) || frame.id !== admissionId) {
+        const validated = validateAdmissionResponse(frame);
+        const accepted = validated.ok ? validated.frame : undefined;
+        if (!accepted || accepted.id !== admissionId) {
+          warnAdmissionRejection(validated.ok ? undefined : validated.error);
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
         }
-        if (!frame.ok) {
-          const reason = frame.error.details.reason;
+        if (validated.ignoredKeys.length > 0) {
+          // Optional hello fields announced by a newer Gateway are ignored, never required.
+          process.emitWarning(
+            `worker admission response carried unknown hello fields: ${validated.ignoredKeys.join(", ")}`,
+          );
+        }
+        if (!accepted.ok) {
+          const reason = accepted.error.details.reason;
           rejectAttempt(
             new WorkerAdmissionError(
               reason,
-              frame.error.retryable === true && isRetryableWorkerCloseReason(reason),
+              accepted.error.retryable === true && isRetryableWorkerCloseReason(reason),
             ),
           );
           socket.terminate();
           return;
         }
-        if (!matchesAdmission(connectionOptions.connectParams, frame.payload)) {
+        if (!matchesAdmission(connectionOptions.connectParams, accepted.payload)) {
+          const mismatch = describeAdmissionMismatch(
+            connectionOptions.connectParams,
+            accepted.payload,
+          );
+          process.emitWarning(`worker admission response mismatch: ${mismatch}`);
           closeInvalidWorkerFrame(socket);
           rejectAttempt(new WorkerAdmissionError("invalid-handshake", false));
           return;
