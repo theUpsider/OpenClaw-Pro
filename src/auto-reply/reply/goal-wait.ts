@@ -15,6 +15,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 // the session-event dispatch, which is the existing owner of starting a turn in
 // a session). There is no second scheduler and no second queue.
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { registerGoalWaitAdmittedStores } from "./goal-wait-admitted-stores.js";
 
 const log = createSubsystemLogger("auto-reply/goal-wait");
 
@@ -239,6 +240,12 @@ export function armGoalWaitForSession(params: {
   wake?: GoalWaitWake;
 }): void {
   const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
+  if (params.storePath) {
+    // Record the store that now holds a wait. The off -> on switch repair later
+    // reconciles exactly the stores the Gateway admitted; recording one is inert
+    // and keeps that set correct even when the store was admitted after startup.
+    registerGoalWaitAdmittedStores([{ storePath: params.storePath, agentId: params.agentId }]);
+  }
   armGoalWaitTimer({
     sessionKey: params.sessionKey,
     untilMs: params.untilMs,

@@ -153,6 +153,19 @@ export function activateGatewayAgentDatabaseStartup(params: {
               await params.waitForPostReadyWork();
               const { runGatewaySessionStartupMaintenance } =
                 await import("./server-startup-session-migration.js");
+              // The admitted stores are also the set the off -> on switch repair may
+              // touch later: an operator who enables the feature mid-process must
+              // repair the same stores a restart would have. Registration is a union
+              // over every startup phase, and recording a path list is inert work -
+              // no timer, no scan and no wake happens while the switch is off.
+              const { registerGoalWaitAdmittedStores } =
+                await import("../auto-reply/reply/goal-wait-startup.js");
+              registerGoalWaitAdmittedStores(
+                databases.map(({ database }) => ({
+                  storePath: database.path,
+                  agentId: database.agentId,
+                })),
+              );
               await runGatewaySessionStartupMaintenance({
                 databases,
                 signal,

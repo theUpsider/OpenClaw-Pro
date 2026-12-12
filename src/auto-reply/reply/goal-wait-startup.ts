@@ -1,3 +1,4 @@
+import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 // Startup reconciliation for persisted goal waits.
 //
 // The in-process timer that targets a due wait dies with the process, but the
@@ -17,6 +18,8 @@
 // inert and startup costs nothing for the default configuration.
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { runWithGatewayDetachedWorkAdmission } from "../../process/gateway-work-admission.js";
+import { listGoalWaitAdmittedStores } from "./goal-wait-admitted-stores.js";
 import type { GoalWaitWakeInput } from "./goal-wait.js";
 import { reconcileGoalWait, wakeGoalWait } from "./goal-wait.js";
 
@@ -82,4 +85,74 @@ export async function reconcileGoalWaitsForStore(params: {
     }
   }
   return outcome;
+}
+
+// The admitted-store registry lives in its own module so the arming path can
+// record a store without importing this one (and without a cycle). Re-exported
+// here because this module is where the startup and switch-repair callers look.
+export {
+  listGoalWaitAdmittedStores,
+  registerGoalWaitAdmittedStores,
+  resetGoalWaitAdmittedStores,
+  type GoalWaitAdmittedStore,
+} from "./goal-wait-admitted-stores.js";
+
+export type GoalWaitSwitchEnableRepair = {
+  stores: number;
+  pending: number;
+  woke: number;
+};
+
+/**
+ * The off -> on repair. The switch is read from the applied runtime configuration
+ * everywhere, so turning the feature off leaves a stored wait inert (no wake, no
+ * polling) and turning it back on must not require a restart or fresh chat
+ * traffic. This runs only the goal-wait portion of startup reconciliation -
+ * re-arm a wait still in the future, deliver a due one through the one
+ * accept-then-clear handoff - over the admitted stores, as Gateway-owned detached
+ * work so the wake's capture fence is never bound to the reload transaction's
+ * caller.
+ *
+ * Never throws: a store that cannot be reconciled is logged and left to the next
+ * pass, exactly like the startup pass.
+ */
+export async function repairGoalWaitsForSwitchEnable(
+  params: {
+    now?: number;
+    /** Test seam; defaults to the durable session-event wake. */
+    wake?: (input: GoalWaitWakeInput) => Promise<boolean | void> | boolean | void;
+  } = {},
+): Promise<GoalWaitSwitchEnableRepair> {
+  const repair: GoalWaitSwitchEnableRepair = { stores: 0, pending: 0, woke: 0 };
+  const stores = listGoalWaitAdmittedStores();
+  if (stores.length === 0) {
+    return repair;
+  }
+  await runWithGatewayDetachedWorkAdmission(
+    () =>
+      withoutGatewayToolCallerIdentity(async () => {
+        for (const store of stores) {
+          try {
+            const outcome = await reconcileGoalWaitsForStore({
+              storePath: store.storePath,
+              agentId: store.agentId,
+              enabled: true,
+              ...(params.now !== undefined ? { now: params.now } : {}),
+              ...(params.wake ? { wake: params.wake } : {}),
+            });
+            repair.stores += 1;
+            repair.pending += outcome.pending;
+            repair.woke += outcome.woke;
+          } catch (error) {
+            log.warn("goal wait switch repair could not reconcile a store", {
+              storePath: store.storePath,
+              agentId: store.agentId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }),
+    "goal-wait:switch-repair",
+  );
+  return repair;
 }
