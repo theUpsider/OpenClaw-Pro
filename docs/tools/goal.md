@@ -369,7 +369,10 @@ tool reports the wait it actually stored.
   acceptance, and at most one independently admitted wake per wait identity.
   After a restart the persisted waits are reconciled at gateway startup (one scan
   per session store) and again on every turn that reaches the continuation gate.
-  The timer is created outside the arming run's caller identity and its
+  The deadline has exactly one handoff: the arming timer, the end-of-turn gate and
+  the startup scan all stage the same wake identity through the same accept-then-clear
+  step, so a due wait never produces an ordinary continuation nudge and never a
+  second turn. The timer is created outside the arming run's caller identity and its
   reconciliation runs as Gateway-owned detached work, so a wake is not rejected
   when the run that armed the wait has ended.
 - A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
@@ -405,15 +408,20 @@ The refusal is deliberately actionable, because the work is still real:
 goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
-**Known limitations (open).** The wake path itself is replay-safe and
-invocation-independent now: the timer carries no arming-invocation identity, and
-the wait is cleared only after the wake is durably accepted. What remains open:
-the refusal still classifies by session-key shape, so an in-session automation
-running under its conversation's own key is not yet distinguished; the turn-end
-gate still clears a due wait before its queued continuation is admitted; and a
-process crash exactly between the durable input commit and the clear is covered
-only by the input owner's restart recovery. Until the classification is
-invocation-shaped, only a top-level session may wait.
+**Known limitations (open).** A wait whose deadline passes across a restart
+survives it, but the startup pass does not yet deliver that wake: an immediate
+reconciliation (a turn, the timer, or `reconcileGoalWait`) does (measured
+2026-12-12 on the isolated Gateway). The wake path itself is replay-safe and
+invocation-independent now: the timer carries no arming-invocation identity,
+every producer (timer, turn gate, startup scan) hands off through one
+accept-then-clear step, and the wait is cleared only after the wake is durably
+accepted. What remains open: the refusal still classifies by session-key shape,
+so an in-session automation running under its conversation's own key is not yet
+distinguished; turning the switch back on repairs a wait whose timer expired while
+it was off only on the next turn or restart; and a process crash exactly between
+the durable input commit and the clear is covered only by the input owner's
+restart recovery. Until the classification is invocation-shaped, only a
+top-level session may wait.
 
 ## Control UI
 

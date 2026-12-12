@@ -100,9 +100,13 @@ Both are repaired:
    caller identity; the reconciliation itself runs through
    `runWithGatewayDetachedWorkAdmission` so it is Gateway-owned detached work and a
    late callback cannot cancel a newer arm.
-2. **Accept before clear.** `reconcileGoalWait` enqueues the wake first and awaits
-   the session-event receipt's `accepted`; only a confirmed acceptance clears the
-   wait, with a conditional clear that also binds the session incarnation
+2. **Accept before clear, one path for every producer.** `deliverGoalWaitWake`
+   (`src/auto-reply/reply/goal-wait.ts`) is the single handoff: the arming timer,
+   the end-of-turn gate (`enqueueGoalContinuation`) and the startup scan all call
+   it, so a due wait is never cleared by the gate before its wake was accepted and
+   never becomes an ordinary continuation nudge. It enqueues the wake first and
+   awaits the session-event receipt's `accepted`; only a confirmed acceptance clears
+   the wait, with a conditional clear that also binds the session incarnation
    (`clearSessionGoalWait(..., expectedSessionId)`). A rejected or undeliverable
    wake leaves the wait stored and re-arms a bounded retry. The wake carries a
    versioned wait identity as its `sourceTurnId`
@@ -115,9 +119,14 @@ Remaining, named gaps (not covered by the statement above):
   session-key shape (`isCronRunSessionKey`, `isSubagentEnvelopeSession`). An
   in-session automation that runs under its conversation's own key is therefore
   not yet distinguished; classifying from the admitted run's facts is open.
-- **Turn-gate producer.** The turn-end gate (`enqueueGoalContinuation`) still
-  clears a due wait before its queued continuation is admitted; folding it onto
-  the same accept-then-clear path is open.
+- **Startup pass does not deliver a due wake (measured 2026-12-12).** On the
+  isolated Gateway a wait whose deadline passes across a restart survives (the goal
+  stays active and the wait is still stored) but the startup maintenance pass
+  produces no wake turn; a direct `reconcileGoalWait` immediately afterwards returns
+  `woke`, so the wake path itself is sound and the startup scan is the open gap.
+- **Switch off -> on repair.** A wait whose timer expired while the switch was off
+  is repaired only by the next turn or restart; running just the goal-wait part of
+  startup reconciliation on an applied `false -> true` edge is open.
 - **Crash after durable input commit, before clear.** The wait and the committed
   input both survive and the input owner's restart recovery re-admits the row; the
   timer path proves acceptance, not a process crash at that exact instant.
