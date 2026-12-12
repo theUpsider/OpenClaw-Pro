@@ -51,16 +51,13 @@ export function buildGoalWaitWakePrompt(params: {
     .join(" ");
 }
 
-/** Bounded operator/inbound line: "waiting until X — reason", never the objective. */
-export function buildGoalWaitVisibilityLine(
-  goal: SessionGoal | undefined,
-  now: number,
-): string | undefined {
-  if (!goal?.wait || goal.status !== "active") {
-    return undefined;
-  }
-  const state = isGoalWaitPending(goal, now) ? "waiting until" : "wait due since";
-  return `${state} ${new Date(goal.wait.untilMs).toISOString()} — ${goal.wait.reason}`;
+/**
+ * True only when automation stopped because the wait budget itself ran out. A
+ * different attention kind (continuation budget, verification attempts) must not
+ * tell the model that its wait budget is spent.
+ */
+export function isWaitBudgetExhausted(goal: SessionGoal | undefined): boolean {
+  return goal?.attention?.reason === "wait-budget";
 }
 
 type GoalWaitTimerHandle = ReturnType<typeof setTimeout> & { unref?: () => void };
@@ -162,7 +159,7 @@ export async function wakeGoalWait(
   const prompt = buildGoalWaitWakePrompt({
     goal: input.goal,
     wait: input.wait,
-    budgetExhausted: Boolean(input.goal.attention),
+    budgetExhausted: isWaitBudgetExhausted(input.goal),
   });
   const woke = await wakeGoalWaitThroughSessionEvent({ agentId, sessionKey, prompt });
   if (!woke) {

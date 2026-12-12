@@ -246,21 +246,24 @@ export function buildSessionGoalWait(
       "a wait for the same reason was already used; call goal_wait again only for a NEW reason with new evidence",
     );
   }
-  if (accounted.waitCount >= options.maxWaitCount) {
+  // Goals persisted before the opt-in wait existed carry neither counter.
+  const priorWaitCount = accounted.waitCount ?? 0;
+  const priorTotalWaitMs = accounted.totalWaitMs ?? 0;
+  if (priorWaitCount >= options.maxWaitCount) {
     throw new SessionGoalWaitRejectionError(
       "count-budget",
-      `wait budget reached: ${accounted.waitCount} of ${options.maxWaitCount} waits already used`,
+      `wait budget reached: ${priorWaitCount} of ${options.maxWaitCount} waits already used`,
     );
   }
   const waitMs = Math.max(0, options.untilMs - now);
-  if (accounted.totalWaitMs + waitMs > options.maxTotalWaitMs) {
+  if (priorTotalWaitMs + waitMs > options.maxTotalWaitMs) {
     throw new SessionGoalWaitRejectionError(
       "time-budget",
-      `wait budget reached: ${accounted.totalWaitMs + waitMs}ms total exceeds the ${options.maxTotalWaitMs}ms cap`,
+      `wait budget reached: ${priorTotalWaitMs + waitMs}ms total exceeds the ${options.maxTotalWaitMs}ms cap`,
     );
   }
-  const waitCount = accounted.waitCount + 1;
-  const totalWaitMs = accounted.totalWaitMs + waitMs;
+  const waitCount = priorWaitCount + 1;
+  const totalWaitMs = priorTotalWaitMs + waitMs;
   return {
     ...accounted,
     updatedAt: now,

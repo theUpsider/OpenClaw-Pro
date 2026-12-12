@@ -109,7 +109,7 @@ export function formatSessionGoalStatus(goal: SessionGoal | undefined): string {
     : "";
   // Explicit waits are visible on the operator surface, never the awaited objective.
   const waiting = goal.wait
-    ? `Waiting until ${new Date(goal.wait.untilMs).toISOString()} — ${goal.wait.reason} (waited: ${goal.waitCount}x / total ${formatWaitDuration(goal.totalWaitMs)})`
+    ? `Waiting until ${new Date(goal.wait.untilMs).toISOString()} — ${goal.wait.reason} (waited: ${goal.waitCount ?? 0}x / total ${formatWaitDuration(goal.totalWaitMs ?? 0)})`
     : "";
   const commands = resolveGoalCommandHint(goal.status);
   return [

@@ -18,13 +18,13 @@ import {
 import {
   armGoalWaitForSession,
   armGoalWaitTimer,
-  buildGoalWaitVisibilityLine,
   buildGoalWaitWakePrompt,
   cancelGoalWaitTimer,
   disposeGoalWaitTimers,
   GOAL_WAIT_BUDGET_MARKER,
   GOAL_WAIT_WAKE_MARKER,
   isGoalWaitPending,
+  isWaitBudgetExhausted,
   peekGoalWaitTimer,
   reconcileGoalWait,
   resolveDueGoalWait,
@@ -89,16 +89,28 @@ describe("goal wait state", () => {
     expect(budgeted).toContain(GOAL_WAIT_BUDGET_MARKER);
   });
 
-  it("renders a bounded visibility line and drops it without a wait", () => {
-    const goal = goalState({ wait: waitState() });
-    expect(buildGoalWaitVisibilityLine(goal, 1_500)).toBe(
-      "waiting until 1970-01-01T00:00:02.000Z — waiting for the deploy",
+  it("marks the wake as budget-spent only when the wait budget itself ran out", () => {
+    const spentGoal = goalState({ attention: { reason: "wait-budget", at: 1 } });
+    const spent = buildGoalWaitWakePrompt({
+      goal: spentGoal,
+      wait: waitState(),
+      budgetExhausted: isWaitBudgetExhausted(spentGoal),
+    });
+    expect(spent).toContain(GOAL_WAIT_BUDGET_MARKER);
+    const unrelatedGoal = goalState({ attention: { reason: "continuation-budget", at: 1 } });
+    const unrelated = buildGoalWaitWakePrompt({
+      goal: unrelatedGoal,
+      wait: waitState(),
+      budgetExhausted: isWaitBudgetExhausted(unrelatedGoal),
+    });
+    expect(unrelated).not.toContain(GOAL_WAIT_BUDGET_MARKER);
+    expect(isWaitBudgetExhausted(goalState({ attention: { reason: "wait-budget", at: 1 } }))).toBe(
+      true,
     );
-    expect(buildGoalWaitVisibilityLine(goal, 2_500)).toBe(
-      "wait due since 1970-01-01T00:00:02.000Z — waiting for the deploy",
-    );
-    expect(buildGoalWaitVisibilityLine(goalState(), 1_500)).toBeUndefined();
-    expect(buildGoalWaitVisibilityLine(goalState({ waitCount: 0 }), 1_500)).toBeUndefined();
+    expect(
+      isWaitBudgetExhausted(goalState({ attention: { reason: "verification-attempts", at: 1 } })),
+    ).toBe(false);
+    expect(isWaitBudgetExhausted(goalState())).toBe(false);
   });
 });
 

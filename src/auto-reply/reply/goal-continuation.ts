@@ -45,6 +45,7 @@ import {
   buildGoalWaitWakePrompt,
   cancelGoalWaitTimer,
   isGoalWaitPending,
+  isWaitBudgetExhausted,
   resolveDueGoalWait,
 } from "./goal-wait.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
@@ -193,6 +194,26 @@ function isGoalContinuationOutcome(result: EmbeddedAgentRunResult): boolean {
     !result.didSendDeterministicApprovalPrompt &&
     !result.payloads?.some((payload) => payload.isError)
   );
+}
+
+/**
+ * True when this admitted turn is a genuine later user turn that supersedes a
+ * pending wait.
+ *
+ * Arming the wait is part of the turn that called `goal_wait`: its `setAtMs` is
+ * the arming turn's clock, at or after that turn's `enqueuedAt`, so the gate at
+ * the end of that very turn must not clear the wait it just armed. A wait is
+ * cleared only by a turn admitted afterwards. Internal session-event turns (the
+ * wake itself) and automatic goal continuations are never user turns.
+ */
+export function doesTurnSupersedeGoalWait(base: FollowupRun, wait: SessionGoalWait): boolean {
+  if (base.goalContinuation !== undefined) {
+    return false;
+  }
+  if (base.run.internalEventExecution !== undefined || base.run.sessionEventOrigin !== undefined) {
+    return false;
+  }
+  return wait.setAtMs < base.enqueuedAt;
 }
 
 /** Queue custody, not a second scheduler, owns every automatic Goal turn. */
@@ -398,9 +419,10 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   let goalWaitWake: SessionGoalWait | undefined;
   if (resolveGoalWaitSettings(params.base.run.config ?? {}).enabled && entry.goal.wait) {
     const waitNow = Date.now();
-    if (params.base.goalContinuation === undefined) {
-      // Any admitted non-internal turn cancels the wait and its armed wake: the
-      // person (or the child result) just changed the situation the wait assumed.
+    if (doesTurnSupersedeGoalWait(params.base, entry.goal.wait)) {
+      // A genuine later user turn cancels the wait and its armed wake: the person
+      // just changed the situation the wait assumed. The turn that armed the wait
+      // and the internal wake turn are not that, so they leave it in place.
       await clearSessionGoalWait({
         sessionKey: params.sessionKey,
         storePath: params.storePath,
@@ -506,7 +528,7 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
       ? buildGoalWaitWakePrompt({
           goal: entry.goal,
           wait: goalWaitWake,
-          budgetExhausted: Boolean(entry.goal.attention),
+          budgetExhausted: isWaitBudgetExhausted(entry.goal),
         })
       : "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
     sourceTool: goalWaitWake ? "session_goal_wait_wake" : "session_goal_continue",

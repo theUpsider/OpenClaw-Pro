@@ -85,6 +85,14 @@ export const SessionGoalSchema = closedObject({
   tokensUsed: Type.Number(),
   tokenBudget: Type.Optional(Type.Number()),
   continuationTurns: Type.Number(),
+  /**
+   * Waits counted against this goal's automation window; reset by an explicit
+   * resume. Optional: goals persisted before the opt-in wait existed carry
+   * neither counter, and the receipts embedding them must stay readable.
+   */
+  waitCount: Type.Optional(Type.Number()),
+  /** Total waited milliseconds of this automation window; reset by a resume. */
+  totalWaitMs: Type.Optional(Type.Number()),
   /** Per-goal opt-in for adversarial completion verification; set at creation only. */
   verifyCompletion: Type.Optional(Type.Boolean()),
   /** Latest verifier outcome, or absent when verification never ran. */

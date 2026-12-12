@@ -274,8 +274,8 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
         status: "waiting",
         until: new Date(until).toISOString(),
         reason: texts.reason,
-        waitCount: result.goal.waitCount,
-        totalWaitMs: result.goal.totalWaitMs,
+        waitCount: result.goal.waitCount ?? 0,
+        totalWaitMs: result.goal.totalWaitMs ?? 0,
         nextAction:
           "End your turn now without further tool calls. The goal stays active and exactly one wake resumes it at the deadline. Do not poll and do not busy-loop.",
       });
