@@ -30,9 +30,38 @@ export const SessionGoalVerificationSchema = closedObject({
   attempts: Type.Number(),
 });
 
+/**
+ * Explicit, durable wait recorded on an active goal (opt-in `goal_wait`).
+ *
+ * The goal stays `active` while `untilMs` is in the future: the continuation
+ * gate suppresses automatic turns until then and enqueues exactly one wake
+ * after, clearing the wait in the same write. The counters are the wait budget
+ * of the current automation window; an explicit resume starts a fresh window.
+ */
+export const SessionGoalWaitSchema = closedObject({
+  /** Absolute deadline, epoch milliseconds. */
+  untilMs: Type.Number(),
+  /** Why the agent is waiting; bounded single line, never the objective. */
+  reason: Type.String({ minLength: 1, maxLength: 200 }),
+  /** Free-text awaited condition, echoed in the wake prompt. */
+  expect: Type.Optional(Type.String({ maxLength: 200 })),
+  /** How the deadline was supplied: an absolute instant or a bounded duration. */
+  kind: Type.Union([Type.Literal("until"), Type.Literal("duration")]),
+  /** When the wait was set. */
+  setAtMs: Type.Number(),
+  /** Waits counted against this goal's automation window. */
+  waitCount: Type.Number(),
+  /** Total waited milliseconds within this automation window. */
+  totalWaitMs: Type.Number(),
+});
+
 /** One-time "needs attention" marker recorded when automation stops on its own. */
 export const SessionGoalAttentionSchema = closedObject({
-  reason: Type.Union([Type.Literal("continuation-budget"), Type.Literal("verification-attempts")]),
+  reason: Type.Union([
+    Type.Literal("continuation-budget"),
+    Type.Literal("verification-attempts"),
+    Type.Literal("wait-budget"),
+  ]),
   at: Type.Number(),
   detail: Type.Optional(Type.String()),
 });
@@ -62,6 +91,10 @@ export const SessionGoalSchema = closedObject({
   verification: Type.Optional(SessionGoalVerificationSchema),
   /** Present once automatic continuation stopped and a human should decide. */
   attention: Type.Optional(SessionGoalAttentionSchema),
+  /** Active explicit wait, when the model is deliberately waiting on a condition. */
+  wait: Type.Optional(SessionGoalWaitSchema),
+  /** Reason of the immediately preceding wait; rejects a chained wait without new evidence. */
+  lastWaitReason: Type.Optional(Type.String({ maxLength: 200 })),
   lastStatusNote: Type.Optional(Type.String()),
   pausedAt: Type.Optional(Type.Number()),
   blockedAt: Type.Optional(Type.Number()),
@@ -71,6 +104,7 @@ export const SessionGoalSchema = closedObject({
 });
 
 export type SessionGoal = Static<typeof SessionGoalSchema>;
+export type SessionGoalWait = Static<typeof SessionGoalWaitSchema>;
 export type SessionGoalVerification = Static<typeof SessionGoalVerificationSchema>;
 export type SessionGoalAttention = Static<typeof SessionGoalAttentionSchema>;
 export type SessionGoalStatus = SessionGoal["status"];
