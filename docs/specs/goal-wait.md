@@ -1,6 +1,6 @@
 # ADR: `goal_wait` — an explicit, durable wait for session goals (fork, opt-in)
 
-Status: proposed · Scope: fork `OpenClaw-Pro`, branch `feat/goal-wait` (base `pro/main` @ a251dc43aec) · Default: off (`agents.defaults.experimental.goalWait`)
+Status: proposed · Scope: fork `OpenClaw-Pro`, branch `feat/goal-wait-subagents` (PR #88, base `pro/main`) · Default: off (`agents.defaults.experimental.goalWait`)
 
 ## Context (measured on this line)
 
@@ -14,26 +14,26 @@ Add a model-facing tool `goal_wait` together with a persisted wait state on the 
 
 ### Semantics (normative)
 
-1. **Input**: exactly one of `until` (ISO-8601 with UTC offset) or `seconds` (positive integer, <= 86400); `reason` (required, 1..200 chars, no newlines); optional `max_wait` (duration like "4h"; default from config; hard cap 24h — the wait is clamped to it); optional `expect` (free text <= 200 chars, the condition being awaited, echoed in the wake prompt).
+1. **Input**: exactly one of `until` (ISO-8601 with UTC offset) or `seconds` (positive integer, <= 86400); `reason` (required, 1..200 chars, no newlines); optional `max_wait` (duration like "4h"; when given it **replaces** the configured default ceiling, otherwise the default applies — the wait is clamped to that ceiling; hard cap 24h); optional `expect` (free text <= 200 chars, the condition being awaited, echoed in the wake prompt).
 2. **Effect**: goal status stays `active`, objective and revision unchanged; the goal gains `wait = { untilMs, reason, expect?, kind: "until"|"duration", setAtMs, waitCount, totalWaitMs }` plus the goal-level counters `waitCount`/`totalWaitMs` of the current automation window, written through the existing goal write path so it survives restarts (goals are session state in the store). Both counter fields are optional in `SessionGoalSchema` so goals and goal-operation receipts persisted before this feature stay readable; absent counters count as `0`.
 3. **Suppression**: while the wait has not expired and the switch is on, the goal continuation gate must not enqueue a continuation turn for that goal, and that must not be recorded as a failure/stall outcome.
-4. **Exactly one wake**: when the wait has expired, one continuation turn is enqueued for that goal with the wait-aware prompt (5). The wake is accepted **first** and the wait is cleared only afterwards, with a conditional clear bound to the observed incarnation, goal and timestamps. Reconciliation is idempotent: a second pass either finds the wait still stored (the wake never landed - retry) or meets the same wait identity already accepted by the durable input owner (replay onto one input, never a second turn).
+4. **Exactly one wake**: when the wait has expired, one continuation turn is enqueued for that goal with the wait-aware prompt (5). The wake is accepted **first** and the wait is cleared only afterwards, with a conditional clear bound to the observed incarnation, goal and timestamps. Reconciliation is idempotent **within one process run**: a second pass either finds the wait still stored (the wake never landed - retry) or finds the wait already cleared (the accepted input owns the wake). Only an **active** goal with a due wait is ever delivered; a non-active goal (`budget_limited`, `paused`, `usage_limited`, `complete`, `blocked`) is never woken whatever wait it still carries - the stored wait is left for an explicit resume to clear. The cross-restart replay case is **bounded, not proven**; see "Remaining, named gaps".
 5. **Wake prompt**: objective verbatim + "You waited on purpose via goal_wait (reason: ..., expected: ...); this is not a stall. Check whether the awaited condition holds now and finish the remaining work. Call goal_wait again only for a NEW reason with new evidence; waits are counted and budgeted." + the existing completion/verification requirement.
-6. **Cancellation**: a user turn admitted _after_ the wait was armed clears the wait and cancels the armed wake (the turn that armed the wait and the internal wake turn do not); `update_goal complete|blocked`, operator `paused`/`budget_limited`/`usage_limited` and `/goal` clear it. A wait never revives a non-active goal. `/goal resume` clears the wait and resets `waitCount`/`totalWaitMs` (fresh automation window).
-7. **Budget / anti-chain**: `waitCount` (per wait) and `totalWaitMs` (sum) live on the goal and are returned by `get_goal`. Defaults: `maxWaitCount: 3`, `maxTotalWaitMs: 12h`. Beyond a limit the tool fails loudly (error names the limit), the goal gets the existing one-time attention marker (`kind: "wait-budget"`), and the pending wake fires immediately with "make progress, do not wait". A wait whose `reason` equals the immediately preceding wait's reason is rejected (no chained wait without new evidence).
-8. **Durable wake (restart)**: the persisted goal is the anchor. While the process runs, one in-process timer targets the earliest due wait; after a restart (or when the deadline was missed) a reconciliation pass finds due waits and enqueues one continuation through the same follow-up queue (queue custody unchanged, no second scheduler). The timer is created outside the arming invocation's caller identity and its reconciliation runs as Gateway-owned detached work, so a wake is not rejected when the run that armed the wait has ended.
+6. **Cancellation**: a user turn admitted _after_ the wait was armed clears the wait and cancels the armed wake (the turn that armed the wait and the internal wake turn do not); `update_goal complete|blocked`, an operator `/goal pause|complete|block` and `/goal resume` clear it (every explicit status write deletes `wait`). A plain `/goal` **status query** only reads and leaves a pending wait standing. The accounting-driven limited states (`budget_limited`, `usage_limited`) are stamped by token accounting, not by a status write, so they do **not** themselves clear a stored wait; a wait never revives a non-active goal, so such a goal is simply never woken (see the reconciliation rule below) and `/goal resume` is what clears the leftover wait. `/goal resume` also resets `waitCount`/`totalWaitMs` (fresh automation window).
+7. **Budget / anti-chain**: `waitCount` (per wait) and `totalWaitMs` (sum) live on the goal and are returned by `get_goal`. Defaults: `maxWaitCount: 3`, `maxTotalWaitMs: 12h`. Beyond a count/time limit the tool fails loudly (error names the limit), no wait is stored, and the goal gets the existing one-time attention marker (`kind: "wait-budget"`). The refusal does **not** itself enqueue an immediate wake: the marker is surfaced on the next turn, where the budget-exhausted wake prompt says "make progress, do not wait". A `same-reason` refusal (a wait whose `reason` equals the immediately preceding wait's reason, no chained wait without new evidence) stores no wait either but stamps **no** budget marker.
+8. **Durable wake (restart)**: the persisted goal is the anchor. While the process runs, one in-process timer **per session key** targets that session's due wait (at most one wait exists per goal at a time); after a restart (or when the deadline was missed) a reconciliation pass finds due waits and enqueues one continuation through the same follow-up queue (queue custody unchanged, no second scheduler). The timer is created outside the arming invocation's caller identity and its reconciliation runs as Gateway-owned detached work, so a wake is not rejected when the run that armed the wait has ended.
 
 The guarantee is **at-least-once discovery, exactly one durable acceptance, and at most one independently admitted wake per wait identity**. Discovery may repeat (timer, turn gate, startup scan); acceptance is one durable input, keyed by a versioned identity of `(agent, canonical session key, incarnation, goal, setAtMs, untilMs)`; a wake needs one admitted turn. Reconciliation runs at gateway startup (one scan per admitted session store, `reconcileGoalWaitsForStore` in `src/auto-reply/reply/goal-wait-startup.ts`, wired into `runGatewaySessionStartupMaintenance`) and on every admitted turn that reaches the continuation gate. 9. **Failure**: if the wait cannot be persisted, `goal_wait` fails loudly (never a silent no-op); likewise if no wake path can be armed or reconciled. 10. **Audit / visibility**: `goal_changed` session-state event on set and clear (existing recorder, summary `goal waiting until <ISO>` / `goal wait cleared`), `get_goal` returns `wait`, and the operator surfaces show "waiting until X — reason" plus "waited: Nx / total". The wait text never carries the objective.
 
 ### Config
 
-`agents.defaults.experimental.goalWait` (boolean, default **false**) gates the tool's presence in the catalog (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals.
+`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. The static Gateway inventory (`tools.catalog`, built from static core tool sections) still lists the `goal_wait` label/description/profile while the switch is off - the switch removes the tool from the _agent's advertised_ surface, not from that static inventory. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals.
 
 ## Touched surfaces (verify each on this base)
 
 | Surface                                                             | Change                                                                                                        |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `src/agents/tools/goal-tools.ts`                                    | new `goal_wait` tool builder, catalog-visible only with the switch on                                         |
+| `src/agents/tools/goal-tools.ts`                                    | new `goal_wait` tool builder, advertised on the run's agent-facing surface only with the switch on            |
 | goal tool registration / descriptor / tool catalog                  | register next to the existing goal tools (name the exact file on this line)                                   |
 | `packages/gateway-protocol/src/schema/sessions-goal.ts`             | optional `wait` shape, goal-level wait counters, attention kind                                               |
 | config schema (experimental flags owner)                            | `goalWait`                                                                                                    |
@@ -150,11 +150,22 @@ Both are repaired:
 
 Remaining, named gaps (not covered by the guarantee above):
 
-- **Crash after durable input commit, before clear.** The wait and the committed
-  input both survive and the input owner's restart recovery re-admits the row; the
-  executed restart-after-clear case covers the boundary, but no test injects a
-  process death at that exact instant (it would need a fault-injection seam the
-  Gateway test fixture does not have).
+- **Crash after durable input commit, before clear - the replay is bounded, not
+  proven.** The wait and the committed input both survive, but the wake handoff
+  mints a **fresh occurrence id as the run id** for the same wake identity (the
+  `sourceTurnId`/`input_id` stay stable, the run id does not), and the pending-input
+  owner rejects the same input id when it arrives with a different run id ("Pending
+  input idempotency key conflicts with the accepted input",
+  `src/config/sessions/session-accessor.pending-inputs.ts`). A restart that re-reads
+  the store and replays the same wait identity therefore can **fail** instead of
+  cleanly collapsing onto the committed input. Proven by execution: discovery and
+  accept-then-clear within one process, and a restart that re-reads the store
+  **after** the wait was cleared (no second wake). Not proven: a process death
+  between durable acceptance and the clear followed by a replay with a new run id;
+  the restart recovery also recognises only an internal owed type of `exec`
+  (`src/gateway/queued-chat-inputs.ts`), so a lost ack between clear and model start
+  is not exercised either. No test injects a process death at that instant: the
+  Gateway test fixture has no fault-injection seam for it.
 - **The goal-wait wake is not an exactly-once external model execution.** SQLite
   cannot establish that across an ambiguous provider response; the guarantee is
   at-least-once discovery, exactly one durable acceptance, and at most one

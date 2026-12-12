@@ -298,6 +298,127 @@ describe("goal wait reconciliation", () => {
     expect(outcome).toBe("none");
     expect(woken).toEqual([]);
   });
+
+  it("keeps a newer wait's timer when a stale pass finishes its delayed wake", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    const goal = await armExpiredWait(now);
+    let signalWake: () => void = () => {};
+    const wakeStarted = new Promise<void>((resolve) => {
+      signalWake = resolve;
+    });
+    let acceptWake: (value: boolean) => void = () => {};
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 5_000,
+      wake: () => {
+        // This pass has already read wait A and is now awaiting its acceptance, so
+        // the newer wait B below is guaranteed to be stored after that read.
+        signalWake();
+        return new Promise<boolean>((resolve) => {
+          acceptWake = resolve;
+        });
+      },
+    });
+    await wakeStarted;
+    // A newer wait replaces wait A in the store and arms its own timer.
+    const newerSetAt = now + 10_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 600_000,
+      kind: "duration",
+      reason: "waiting for the reviewer",
+      now: newerSetAt,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitTimer({
+      sessionKey,
+      untilMs: now + 600_000,
+      setAtMs: newerSetAt,
+      fire: () => {},
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    // The delayed acceptance lands after the store moved on: the stale pass must
+    // NOT clear the newer wait's timer.
+    acceptWake(true);
+    expect(await stalePass).toBe("stale");
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
+      "waiting for the reviewer",
+    );
+    cancelGoalWaitTimer(sessionKey);
+  });
+
+  it("never delivers a stored wait of an inactive goal and disarms its timer", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    await seed();
+    // A wait stored while active survives the transition to budget_limited; its
+    // deadline is still in the future, yet an inactive goal must never be woken.
+    await upsertSessionEntryCore(scope(), {
+      goal: goalState({
+        status: "budget_limited",
+        wait: {
+          untilMs: now + 600_000,
+          reason: "waiting for CI",
+          kind: "duration",
+          setAtMs: now,
+          waitCount: 1,
+          totalWaitMs: 0,
+        },
+      }),
+    } as SessionEntry);
+    armGoalWaitTimer({ sessionKey, untilMs: now + 600_000, setAtMs: now, fire: () => {} });
+    const woken: unknown[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 1_000,
+      wake: (input) => woken.push(input),
+    });
+    expect(outcome).toBe("inactive");
+    expect(woken).toEqual([]);
+    const stored = (await getSessionGoal({ ...scope(), persist: false })).goal;
+    expect(stored?.status).toBe("budget_limited");
+    // The wait is left in place for an explicit /goal resume to clear.
+    expect(stored?.wait?.reason).toBe("waiting for CI");
+    expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
+  });
+
+  it("never delivers a stored wait of a paused goal with a future deadline", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    await seed();
+    await upsertSessionEntryCore(scope(), {
+      goal: goalState({
+        status: "paused",
+        wait: {
+          untilMs: now + 600_000,
+          reason: "waiting for CI",
+          kind: "duration",
+          setAtMs: now,
+          waitCount: 1,
+          totalWaitMs: 0,
+        },
+      }),
+    } as SessionEntry);
+    const woken: unknown[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 1_000,
+      wake: (input) => woken.push(input),
+    });
+    expect(outcome).toBe("inactive");
+    expect(woken).toEqual([]);
+    const stored = (await getSessionGoal({ ...scope(), persist: false })).goal;
+    expect(stored?.status).toBe("paused");
+    expect(stored?.wait?.reason).toBe("waiting for CI");
+    expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
+  });
 });
 
 // The armed timer outlives the run that armed it, so it must read the switch when
@@ -475,7 +596,7 @@ describe("goal wait wake acceptance", () => {
         // The switch is a separate concern here; this test proves the deadline
         // fires outside the arming invocation.
         isEnabled: () => true,
-        wake: (input) => {
+        wake: () => {
           observed.push(getGatewayToolCallerIdentity() ?? undefined);
           return true;
         },

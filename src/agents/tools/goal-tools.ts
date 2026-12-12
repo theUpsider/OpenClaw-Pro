@@ -349,6 +349,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
         storePath: scope.storePath,
         agentId: scope.agentId,
         untilMs: until,
+        ...(result.goal.wait ? { setAtMs: result.goal.wait.setAtMs } : {}),
       });
       return jsonResult({
         status: "waiting",

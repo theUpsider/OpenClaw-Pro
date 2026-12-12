@@ -351,13 +351,17 @@ for the trigger gates and the full truth table.
 
 An active goal can wait on purpose for an external condition instead of polling it.
 `agents.defaults.experimental.goalWait` (default `false`) arms the feature; with the
-switch off the tool is absent from the catalog and a stored wait is inert.
+switch off the tool is absent from the run's agent-facing surface and a stored wait
+is inert. (The static Gateway inventory `tools.catalog` is built from static core
+tool sections, so it still lists the `goal_wait` label and profile with the switch
+off; the switch governs whether an agent's tool surface advertises it.)
 
 The model calls `goal_wait` with exactly one deadline (`until`, ISO-8601 with a UTC
 offset, or `seconds`, a positive integer up to 86400) plus a required `reason`
 (1..200 characters, single line), an optional `expect` (the awaited condition) and an
-optional `max_wait` duration such as `4h`. The accepted deadline is clamped to the
-configured ceiling (`goalWaitDefaultMs`, 4h by default) and to the 24h hard cap; the
+optional `max_wait` duration such as `4h`. When `max_wait` is given it **replaces**
+the configured ceiling; otherwise the default (`goalWaitDefaultMs`, 4h) applies. The
+accepted deadline is clamped to that effective ceiling and to the 24h hard cap; the
 tool reports the wait it actually stored.
 
 - The goal stays `active`; automatic goal turns are suppressed until the deadline,
@@ -376,11 +380,19 @@ tool reports the wait it actually stored.
   reconciliation runs as Gateway-owned detached work, so a wake is not rejected
   when the run that armed the wait has ended.
 - A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
-  operator pause or `/goal resume` cancels the wait (the turn that armed the wait and
-  the wake turn itself do not). `/goal resume` also resets the wait budget.
+  operator `/goal pause|complete|block` and `/goal resume` cancel the wait (the turn
+  that armed the wait and the wake turn itself do not). A plain `/goal` status query
+  only reads and leaves a pending wait in place. The accounting-driven `budget_limited`
+  / `usage_limited` states do not clear a stored wait themselves; such an inactive goal
+  is simply never woken, and `/goal resume` clears the leftover wait. `/goal resume`
+  also resets the wait budget.
 - Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
-  window, and a wait whose reason repeats the previous one is refused. A refusal
-  fails loudly and marks the goal `wait-budget`; no wait is stored.
+  window, and a wait whose reason repeats the previous one is refused. A count/time
+  refusal fails loudly, stores no wait, and marks the goal `wait-budget` (the
+  `same-reason` refusal stores no wait and marks nothing). The refusal does not enqueue
+  an immediate wake; the marker is surfaced on the next turn.
+- Only an **active** goal with a due wait is ever delivered. A wait left on a
+  non-active goal never wakes it.
 - While a wait is pending, `/goal` shows `Waiting until <time> — <reason>` with the
   counts. Setting and clearing the wait each record a `goal_changed` session-state
   event (`goal waiting until <ISO>` / `goal wait cleared`); the objective is never
@@ -432,10 +444,16 @@ conversation's own key), every spawned run and any run the host cannot classify.
 **Known limitations (open).** The guarantee is at-least-once discovery, exactly one
 durable acceptance, and at most one independently admitted wake per wait identity -
 SQLite cannot establish exactly-once external model execution across an ambiguous
-provider response. A process crash exactly between the durable input commit and the
-clear is covered by the input owner's restart recovery, but no test injects a
-process death at that instant: the Gateway test fixture has no fault-injection seam
-for it.
+provider response. The guarantee holds **within one process run** and for a restart
+that re-reads the store **after** the wait was cleared. A process crash exactly
+between the durable input commit and the clear is **not** proven: the wake handoff
+mints a fresh occurrence id as the run id for the same stable input id, and the
+pending-input owner rejects the same input id under a different run id
+("Pending input idempotency key conflicts with the accepted input"), so a replay can
+fail rather than cleanly collapse; the restart recovery also recognises only an
+internal owed type of `exec`, so a lost ack between clear and model start is not
+exercised. No test injects a process death at that instant: the Gateway test fixture
+has no fault-injection seam for it.
 
 ## Control UI
 

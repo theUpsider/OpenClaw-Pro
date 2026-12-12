@@ -82,7 +82,19 @@ export function isWaitBudgetExhausted(goal: SessionGoal | undefined): boolean {
 }
 
 type GoalWaitTimerHandle = ReturnType<typeof setTimeout> & { unref?: () => void };
-type GoalWaitTimer = { sessionKey: string; untilMs: number; handle: GoalWaitTimerHandle };
+// One timer per session key, but each entry remembers the wait *instance* it was
+// armed for (`setAtMs`). Cancellation is bound to that instance: a stale pass that
+// lost the conditional clear must never cancel a newer wait's timer.
+type GoalWaitTimer = {
+  sessionKey: string;
+  untilMs: number;
+  /** Identity of the wait this timer belongs to (`wait.setAtMs`). */
+  setAtMs?: number;
+  handle: GoalWaitTimerHandle;
+};
+
+/** Identity of one stored wait, as the timer records it. */
+export type GoalWaitTimerIdentity = { setAtMs?: number };
 
 const timers = resolveGlobalSingleton(
   Symbol.for("openclaw.goalWaitTimers"),
@@ -104,8 +116,13 @@ const timers = resolveGlobalSingleton(
 export function armGoalWaitTimer(params: {
   sessionKey: string;
   untilMs: number;
+  /** The wait this arm belongs to; recorded so a later cancel can be bound to it. */
+  setAtMs?: number;
   fire: () => void;
 }): void {
+  // Re-arming always replaces the session's timer, so the previous arm is cleared
+  // unconditionally here. (Only a *standalone* cancel is identity-bound: a pass
+  // that might have lost the race to a newer wait must not tear that one down.)
   cancelGoalWaitTimer(params.sessionKey);
   const delay = Math.max(0, Math.min(params.untilMs - Date.now(), 2_147_483_647));
   // The timeout is created outside the tool-caller identity on purpose: a timer
@@ -136,12 +153,27 @@ export function armGoalWaitTimer(params: {
   );
   // A pending timer must never hold the process open on its own.
   handle.unref?.();
-  timers.set(params.sessionKey, { sessionKey: params.sessionKey, untilMs: params.untilMs, handle });
+  timers.set(params.sessionKey, {
+    sessionKey: params.sessionKey,
+    untilMs: params.untilMs,
+    ...(params.setAtMs !== undefined ? { setAtMs: params.setAtMs } : {}),
+    handle,
+  });
 }
 
-export function cancelGoalWaitTimer(sessionKey: string): boolean {
+/**
+ * Cancels the session's timer, but only when it belongs to the expected wait
+ * instance. A pass that observed wait A and lost the conditional clear to a newer
+ * wait B must not tear down B's timer: with an expected `setAtMs` given, an entry
+ * armed for a different wait is left standing. Without an expectation the session
+ * timer is cancelled unconditionally (the "no wait at all" path).
+ */
+export function cancelGoalWaitTimer(sessionKey: string, expected?: GoalWaitTimerIdentity): boolean {
   const existing = timers.get(sessionKey);
   if (!existing) {
+    return false;
+  }
+  if (expected?.setAtMs !== undefined && existing.setAtMs !== expected.setAtMs) {
     return false;
   }
   clearTimeout(existing.handle);
@@ -234,6 +266,8 @@ export function armGoalWaitForSession(params: {
   storePath?: string;
   agentId: string;
   untilMs: number;
+  /** Identity of the stored wait this arm belongs to (`wait.setAtMs`). */
+  setAtMs?: number;
   /** Test seam; defaults to the live runtime switch. */
   isEnabled?: () => boolean;
   /** Test seam; defaults to the durable session-event wake. */
@@ -249,6 +283,7 @@ export function armGoalWaitForSession(params: {
   armGoalWaitTimer({
     sessionKey: params.sessionKey,
     untilMs: params.untilMs,
+    ...(params.setAtMs !== undefined ? { setAtMs: params.setAtMs } : {}),
     fire: () => {
       runGoalWaitDetached(
         () =>
@@ -300,7 +335,10 @@ export type GoalWaitReconcileOutcome =
   // The wake was attempted but not durably accepted; the wait stays stored.
   | "unaccepted"
   // Another discovery pass cleared the same wait first; it owns the delivery.
-  | "stale";
+  | "stale"
+  // The goal is not active: a wait never revives a stopped goal, so nothing is
+  // delivered and no timer is armed (the stored wait is left for an explicit resume).
+  | "inactive";
 
 /** Outcome of one accept-then-clear handoff. */
 export type GoalWaitDeliveryOutcome =
@@ -363,6 +401,7 @@ export async function deliverGoalWaitWake(params: {
     armGoalWaitTimer({
       sessionKey: params.sessionKey,
       untilMs: Date.now() + GOAL_WAIT_WAKE_RETRY_MS,
+      setAtMs: params.wait.setAtMs,
       fire: () => {
         runGoalWaitDetached(
           () =>
@@ -387,7 +426,10 @@ export async function deliverGoalWaitWake(params: {
     expectedUntilMs: params.wait.untilMs,
     ...(params.sessionId ? { expectedSessionId: params.sessionId } : {}),
   });
-  cancelGoalWaitTimer(params.sessionKey);
+  // Cancel only this wait's timer. A pass that lost the conditional clear to a
+  // newer wait must not tear down that newer wait's timer: the cancel is bound to
+  // the observed instance, so the replacement keeps its armed deadline.
+  cancelGoalWaitTimer(params.sessionKey, { setAtMs: params.wait.setAtMs });
   // A pass that lost the conditional clear left the winner owning delivery.
   return cleared ? "accepted" : "stale";
 }
@@ -430,6 +472,15 @@ export async function reconcileGoalWait(params: {
     cancelGoalWaitTimer(params.sessionKey);
     return "none";
   }
+  if (goal.status !== "active") {
+    // A wait never revives a non-active goal (budget_limited, paused, usage_limited,
+    // complete, blocked). Such a goal must never be woken: disarm any timer and
+    // leave the stored wait untouched (an explicit /goal resume clears it, exactly
+    // as the ADR says). Without this guard a stored wait on an inactive goal fell
+    // straight through to delivery and woke an inactive goal.
+    cancelGoalWaitTimer(params.sessionKey);
+    return "inactive";
+  }
   if (isGoalWaitPending(goal, now)) {
     if (params.wake) {
       // While the process runs, one timer targets the earliest due wait. The
@@ -439,6 +490,7 @@ export async function reconcileGoalWait(params: {
       armGoalWaitTimer({
         sessionKey: params.sessionKey,
         untilMs: goal.wait.untilMs,
+        setAtMs: goal.wait.setAtMs,
         fire: () => {
           runGoalWaitDetached(
             () => reconcileGoalWait({ ...params, enabled: isEnabled() }),

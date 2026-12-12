@@ -21,7 +21,11 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { classifyGoalWaitInvocation, type GoalWaitInvocation } from "../goal-wait-invocation.js";
+import {
+  classifyGoalWaitInvocation,
+  isGoalWaitInvocationEligible,
+  type GoalWaitInvocation,
+} from "../goal-wait-invocation.js";
 import { GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL, createGoalWaitTool } from "./goal-tools.js";
 
 // The rule never consults session bindings: an active binding must not make a
@@ -252,7 +256,13 @@ describe("goal_wait run eligibility", () => {
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
   });
 
-  for (const invocation of ["scheduler", "cron", "scheduled-origin", "subagent"] as const) {
+  for (const invocation of [
+    "scheduler",
+    "cron",
+    "scheduled-origin",
+    "subagent",
+    "unclassified",
+  ] as const) {
     it(`refuses an invocation the host classified as ${invocation}`, async () => {
       // An in-session automation runs under its conversation's own key, so the
       // classification - not the key shape - has to refuse it.
@@ -292,8 +302,7 @@ describe("goal_wait run eligibility", () => {
 });
 
 describe("goal_wait invocation classification", () => {
-  it("classifies only an unremarkable turn as eligible and narrows on every host fact", () => {
-    expect(classifyGoalWaitInvocation({})).toBe("conversation");
+  it("narrows eligibility on every host fact", () => {
     expect(classifyGoalWaitInvocation({ admissionSource: "operator-schedule" })).toBe("scheduler");
     expect(classifyGoalWaitInvocation({ admissionSource: "requester-schedule" })).toBe("scheduler");
     expect(classifyGoalWaitInvocation({ trigger: "cron" })).toBe("cron");
@@ -306,6 +315,26 @@ describe("goal_wait invocation classification", () => {
     expect(classifyGoalWaitInvocation({ trigger: "user" })).toBe("conversation");
     expect(
       classifyGoalWaitInvocation({ trigger: "event", sessionEventScheduledOrigin: false }),
+    ).toBe("conversation");
+  });
+
+  it("is fail-closed: empty or unreadable facts are refused, never a conversation", () => {
+    // No trustworthy facts at all must not read as an eligible turn.
+    expect(classifyGoalWaitInvocation({})).toBe("unclassified");
+    // An internal continuation or a manual run must not widen eligibility either.
+    expect(classifyGoalWaitInvocation({ trigger: "memory" })).toBe("unclassified");
+    expect(classifyGoalWaitInvocation({ trigger: "overflow" })).toBe("unclassified");
+    expect(classifyGoalWaitInvocation({ trigger: "manual" })).toBe("unclassified");
+    expect(isGoalWaitInvocationEligible("unclassified")).toBe(false);
+    // A fully populated conversation fact set stays eligible.
+    expect(
+      classifyGoalWaitInvocation({
+        admissionSource: undefined,
+        trigger: "user",
+        spawnedBy: null,
+        operatorOriginStartGrant: undefined,
+        sessionEventScheduledOrigin: false,
+      }),
     ).toBe("conversation");
   });
 });

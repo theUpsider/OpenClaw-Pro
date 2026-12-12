@@ -52,7 +52,16 @@ export function classifyGoalWaitInvocation(facts: GoalWaitInvocationFacts): Goal
   if (facts.sessionEventScheduledOrigin === true) {
     return "scheduled-origin";
   }
-  return "conversation";
+  // Fail closed: only a run the host affirmatively identified as an interactive
+  // conversation turn is eligible. A user turn ("user") and an unscheduled session
+  // event ("event", which is the goal wake turn itself) qualify; every other or
+  // absent trigger - an empty fact set, a compaction/overflow continuation, a
+  // memory flush, a manual run - is `unclassified` and refused exactly like an
+  // explicitly ineligible run. A missing fact never widens eligibility.
+  if (facts.trigger === "user" || facts.trigger === "event") {
+    return "conversation";
+  }
+  return "unclassified";
 }
 
 /** True only for the one eligible classification. */

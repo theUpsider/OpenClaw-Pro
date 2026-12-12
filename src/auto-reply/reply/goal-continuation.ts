@@ -428,7 +428,7 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
         goalId: entry.goal.id,
         expectedSetAtMs: entry.goal.wait.setAtMs,
       });
-      cancelGoalWaitTimer(params.sessionKey);
+      cancelGoalWaitTimer(params.sessionKey, { setAtMs: entry.goal.wait.setAtMs });
       delete entry.goal.wait;
     } else if (isGoalWaitPending(entry.goal, waitNow)) {
       return false;
