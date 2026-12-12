@@ -57,12 +57,18 @@ A wait belongs to the session that owns the goal **and** can be woken. The tool
 applies that rule at call time, after the switch check, and refuses anything else
 before it writes state.
 
-| Run                                                                                      | `goal_wait`                                                                                                                                                                                                                     |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top-level session with its own active goal                                               | Allowed.                                                                                                                                                                                                                        |
-| Visible spawned session (dashboard key, verified spawn lineage) with its own active goal | Allowed; the session can take the wake turn, and the wake is the same session-event path a top-level session uses.                                                                                                              |
-| Hidden one-shot run (`agent:<id>:subagent:<uuid>` or `agent:<id>:cron:<job>:run:<id>`)   | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
-| ACP child                                                                                | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
+The classification is the dispatcher's own, not a second notion of "session": the
+tool asks `isSubagentEnvelopeSession` / `isVisibleSpawnedSession` and the active
+session bindings (`listSessionBindingsBySessionAsync`) exactly as the session-event
+routing in `src/auto-reply/reply/session-event-target.ts` does.
+
+| Run                                                                                                                                         | `goal_wait`                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level session with its own active goal                                                                                                  | Allowed.                                                                                                                                                                                                                        |
+| Visible spawned session (dashboard key, verified spawn lineage) with its own active goal                                                    | Allowed; the session can take the wake turn, and the wake is the same session-event path a top-level session uses.                                                                                                              |
+| Bound subagent session (subagent key with an **active** session binding) that owns an active goal                                           | Allowed; session-event routing starts later turns on an active binding, so the wake has a destination.                                                                                                                          |
+| Hidden one-shot run: a cron run (`agent:<id>:cron:<job>:run:<id>`) or a subagent-envelope session that is neither visible-spawned nor bound | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
+| ACP child                                                                                                                                   | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
 
 The refusal text:
 
@@ -73,9 +79,14 @@ goal_wait is not available in a one-shot run: this run ends with its result and 
 Reachability needs three facts to agree, and the first two were missing before this
 change: the tool is built only with the switch on, `goal_wait` must be in the
 `agents` catalog section facts (it carries the shared `coding` profile, exactly
-like `update_goal`), and the sandbox default allowlist must admit it. A run with no
-resolved config of its own now reads the switch from the live runtime config instead
-of silently dropping the tool.
+like `update_goal`), and the sandbox default allowlist must admit it. Factory and
+handler read the _same_ config: the tool is built from the run's own resolved config,
+and a run that carries no resolved config of its own advertises no `goal_wait` at
+all - the factory never advertises a tool that the handler would then refuse.
+
+With the switch off a stored wait stays inert even when a timer was armed while it
+was on: the timer resolves the switch when it fires
+(`resolveGoalWaitRuntimeSwitch`), never at arm time.
 
 ### Durability finding (open)
 
