@@ -66,6 +66,7 @@ const settledLeaseFences: SettledLeaseFence[] = [
   suspendFence("prepared"),
 ];
 
+// mock-isolation: Diagnostic logging is stubbed so admission decisions are asserted without log output.
 vi.mock("../logging/diagnostic-runtime.js", () => ({
   logLaneEnqueue: vi.fn(),
   logLaneDequeue: vi.fn(),

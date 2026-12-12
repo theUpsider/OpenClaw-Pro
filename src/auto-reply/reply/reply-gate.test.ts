@@ -19,7 +19,9 @@ import {
 } from "./reply-gate.js";
 
 const mocks = vi.hoisted(() => ({ evaluate: vi.fn<typeof evaluateDecisionInRegistry>() }));
+// mock-isolation: Decision evaluation is stubbed so the reply gate runs against recorded outcomes.
 vi.mock("../../decisions/runtime.js", () => ({ evaluateDecisionInRegistry: mocks.evaluate }));
+// mock-isolation: Plugin registry lookup is stubbed because these cases do not load plugin state.
 vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
 }));

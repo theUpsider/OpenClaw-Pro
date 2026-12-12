@@ -41,6 +41,7 @@ afterEach(() => fixture.cleanup());
 // generator resolves installed bootstrap dependencies from the checkout, which a
 // temporary fixture has none of. The branch under test is cap propagation, not
 // declaration generation, so the generator is stubbed for the whole file.
+// mock-isolation: The Kysely generator is stubbed because a temporary fixture has no installed bootstrap deps.
 vi.mock("../../scripts/generate-kysely-types.mts", () => ({
   ensureKyselyTypes: vi.fn(async () => {}),
 }));

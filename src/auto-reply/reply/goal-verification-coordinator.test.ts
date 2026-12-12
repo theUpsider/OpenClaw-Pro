@@ -18,7 +18,9 @@ import { GOAL_CLAIM_QUESTION_ID } from "./goal-verification.js";
 const mocks = vi.hoisted(() => ({
   evaluate: vi.fn<typeof evaluateDecisionInRegistry>(),
 }));
+// mock-isolation: Decision evaluation is stubbed so coordinator bookkeeping runs on recorded outcomes.
 vi.mock("../../decisions/runtime.js", () => ({ evaluateDecisionInRegistry: mocks.evaluate }));
+// mock-isolation: Plugin registry lookup is stubbed because these cases do not load plugin state.
 vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
 }));
@@ -30,6 +32,7 @@ vi.mock("./goal-verification.js", async (importOriginal) => ({
 }));
 
 const approvals = vi.hoisted(() => ({ list: vi.fn() }));
+// mock-isolation: Pending approvals are supplied directly instead of reading the operator approval store.
 vi.mock("../../gateway/operator-approval-store.js", () => ({
   listPendingOperatorApprovals: approvals.list,
 }));
@@ -40,6 +43,7 @@ const store = vi.hoisted(() => ({
   advance: vi.fn(),
   attention: vi.fn(),
 }));
+// mock-isolation: Session goal bookkeeping is captured directly instead of touching a real session store.
 vi.mock("../../config/sessions/goals.js", () => ({
   recordSessionGoalVerification: store.record,
   clearSessionGoalVerification: store.clear,
@@ -47,8 +51,8 @@ vi.mock("../../config/sessions/goals.js", () => ({
   markSessionGoalAttention: store.attention,
 }));
 
-// mock-isolation: The coordinator's post-drop re-read is supplied without a real session store.
 const readEntry = vi.hoisted(() => ({ current: vi.fn() }));
+// mock-isolation: The coordinator's post-drop re-read is supplied without a real session store.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: readEntry.current,
 }));

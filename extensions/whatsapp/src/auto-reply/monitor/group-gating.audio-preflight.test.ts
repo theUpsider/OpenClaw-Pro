@@ -1,6 +1,7 @@
 // Whatsapp tests cover group gating.audio preflight plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// mock-isolation: Group activation is stubbed so audio-preflight cases stay offline from the real activation store.
 vi.mock("./group-activation.js", () => ({
   resolveGroupActivationFor: vi.fn(async () => "mention"),
 }));

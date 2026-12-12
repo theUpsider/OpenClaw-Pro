@@ -33,11 +33,15 @@ const runtime = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Runtime config is injected so the diagnostic envelope is tested without loading config.
 vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
+// mock-isolation: Runtime config IO is injected so no real config owner is started.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
+// mock-isolation: HTTP connect authorization is faked so the failure envelope can be driven directly.
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: runtime.authorize }));
 // mock-isolation: Keep the tool registry inert; these cases only exercise the failure envelope.
 vi.mock("../agents/openclaw-tools.js", () => ({ createOpenClawToolsAsync: runtime.createTools }));
+// mock-isolation: The before-tool-call hook is faked so only the error envelope under test runs.
 vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   runBeforeToolCallHook: runtime.beforeHook,
 }));

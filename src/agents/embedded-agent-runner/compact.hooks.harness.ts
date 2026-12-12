@@ -775,6 +775,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
 
   mockCompactHooksSkills(resolveSkillsPromptMock);
 
+  // mock-isolation: Compiled agent-scope facts are supplied for the harness instead of the real scope module.
   vi.doMock("../agent-scope.js", async () => {
     const { listAgentIds } = await import("../agent-scope-config.js");
     return {

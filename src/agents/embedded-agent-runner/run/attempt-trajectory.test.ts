@@ -19,6 +19,7 @@ const hoisted = vi.hoisted(() => ({
   resolveAttemptTrajectorySessionFile: vi.fn(async () => "/tmp/trajectory.jsonl"),
 }));
 
+// mock-isolation: Run metadata is stubbed so the trajectory recorder contract is exercised in isolation.
 vi.mock("../../../trajectory/metadata.js", () => ({
   buildTrajectoryRunMetadata: hoisted.buildTrajectoryRunMetadata,
 }));
@@ -26,6 +27,7 @@ vi.mock("../../../trajectory/metadata.js", () => ({
 vi.mock("../../../trajectory/runtime.js", () => ({
   createTrajectoryRuntimeRecorder: hoisted.createTrajectoryRuntimeRecorder,
 }));
+// mock-isolation: Transcript helper resolution is stubbed so no real trajectory session file is created.
 vi.mock("./attempt-transcript-helpers.js", () => ({
   resolveAttemptTrajectorySessionFile: hoisted.resolveAttemptTrajectorySessionFile,
 }));
