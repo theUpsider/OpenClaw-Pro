@@ -28,6 +28,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { isGoalWaitInvocationEligible, type GoalWaitInvocation } from "../goal-wait-invocation.js";
 import { stringEnum } from "../schema/typebox.js";
 import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
@@ -44,6 +45,12 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  /**
+   * Host classification of the run that assembled this tool surface. Absent
+   * means the adapter supplied no trustworthy invocation facts, which is
+   * refused exactly like a run the host classified as ineligible.
+   */
+  goalWaitInvocation?: GoalWaitInvocation;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -205,15 +212,20 @@ const GoalWaitToolSchema = Type.Object({
 });
 
 /**
- * A wait belongs to the session that owns the goal *and* can take the wake it
- * would arm. The wake path is now replay-safe and invocation-independent for an
- * ordinary conversation turn, but a spawned or scheduled run is still not a
- * place a wait can be taken over: this check refuses such a run before any state
- * changes (no wait, no timer, no budget), so a caller never stores a wait that
+ * A wait belongs to an eligible invocation on the session that owns the goal: the
+ * host classification says the run is a top-level conversation turn, and the
+ * session key plus stored entry say it is neither a cron run nor a subagent
+ * envelope. Both facts are required and both are checked before any state
+ * change (no wait, no timer, no budget), so a caller never stores a wait that
  * its own run cannot serve.
+ *
+ * The classification is the primary gate: an in-session automation runs under
+ * its conversation's own key, so key shape alone cannot decide eligibility. The
+ * key-shape check stays as an independent second gate so a misclassified or
+ * unclassified adapter cannot widen the tool by omitting the classification.
  */
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
-  "goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+  "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
 /**
  * Whether this session can take the wake that a stored wait would arm.
@@ -275,11 +287,12 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           nextAction: "Continue the goal normally; do not wait.",
         });
       }
-      // Reachability is not enough: this session must also be able to take the
-      // wake. A refused run has no wake path today, so refusing here keeps the
-      // caller from storing a wait that nothing can resume. No wait is written
-      // and no timer is armed here.
+      // Reachability is not enough: the invocation must be eligible and the
+      // session must be able to take the wake. Both checks run before any state
+      // change, so a refused run neither stores a wait nor arms a timer nor
+      // spends wait budget.
       if (
+        !isGoalWaitInvocationEligible(options.goalWaitInvocation) ||
         !(await canTakeGoalWaitWake({
           sessionKey: scope.sessionKey,
           agentId: scope.agentId,

@@ -1,10 +1,11 @@
-// The wait belongs to the session that owns the goal *and* can take the wake it
-// would arm. Cron runs and every subagent-envelope session - hidden, nested,
-// incognito, a visible spawn and a child with an active binding - are refused
-// before any wait state is written: both measured wake-path defects (an
-// invocation-bound timer and a clear before durable acceptance) mean their wake
-// cannot be delivered today, so a stored wait would be cleared with nothing to
-// resume it.
+// The wait belongs to an eligible invocation on the session that owns the goal.
+// The host classifies the run first: a scheduler admission, a scheduled-origin
+// successor, a cron envelope and every spawned subagent run are not eligible,
+// and a run the host cannot classify is refused as well. Independently of that,
+// cron-run keys and every subagent-envelope session - hidden, nested, incognito,
+// a visible spawn and a child with an active binding - are refused too. Both
+// checks run before any wait state is written, so a refused run neither stores a
+// wait, nor arms a timer, nor spends wait budget.
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -20,6 +21,7 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { classifyGoalWaitInvocation, type GoalWaitInvocation } from "../goal-wait-invocation.js";
 import { GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL, createGoalWaitTool } from "./goal-tools.js";
 
 // The rule never consults session bindings: an active binding must not make a
@@ -63,7 +65,7 @@ function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>> = {}) {
 function scope(
   sessionKey: string,
   entry: Partial<SessionEntry> = {},
-  options: { goalWait?: boolean } = {},
+  options: { goalWait?: boolean; invocation?: GoalWaitInvocation } = {},
 ) {
   const template = path.join(tempDirs.make(), "{agentId}", "sessions.json");
   const agentId = sessionKey.split(":")[1]!;
@@ -93,6 +95,9 @@ function scope(
         runSessionKey: sessionKey,
         sessionAgentId: agentId,
         config,
+        // The host classification the embedded runner supplies for an ordinary
+        // conversation turn; a case that wants another one passes it explicitly.
+        goalWaitInvocation: options.invocation ?? "conversation",
       }),
     readGoal: () => loadSessionEntry({ storePath, sessionKey })?.goal,
   };
@@ -149,7 +154,7 @@ describe("goal_wait run eligibility", () => {
     expect(result.details).toMatchObject(refusal);
     // The refusal text is pinned verbatim, not only through the shared constant.
     expect((result.details as { error: string }).error).toBe(
-      "goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
+      "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
     );
     expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
@@ -245,5 +250,62 @@ describe("goal_wait run eligibility", () => {
     expect(details.code).toBeUndefined();
     expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  for (const invocation of ["scheduler", "cron", "scheduled-origin", "subagent"] as const) {
+    it(`refuses an invocation the host classified as ${invocation}`, async () => {
+      // An in-session automation runs under its conversation's own key, so the
+      // classification - not the key shape - has to refuse it.
+      const s = scope("agent:ops:main", { goal: makeGoal() }, { invocation });
+      await s.seed();
+      const result = await s.tool().execute(`call-${invocation}`, {
+        seconds: 60,
+        reason: "waiting for CI",
+      });
+
+      expect(result.details).toMatchObject(refusal);
+      expect(s.readGoal()?.wait).toBeUndefined();
+      expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+    });
+  }
+
+  it("refuses a run the host did not classify", async () => {
+    const s = scope("agent:ops:main", { goal: makeGoal() });
+    await s.seed();
+    // An adapter that supplies no classification must not be treated as an
+    // eligible conversation turn.
+    const tool = createGoalWaitTool({
+      agentSessionKey: s.sessionKey,
+      runSessionKey: s.sessionKey,
+      sessionAgentId: "ops",
+      config: s.config,
+    });
+    const result = await tool.execute("call-unclassified", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+});
+
+describe("goal_wait invocation classification", () => {
+  it("classifies only an unremarkable turn as eligible and narrows on every host fact", () => {
+    expect(classifyGoalWaitInvocation({})).toBe("conversation");
+    expect(classifyGoalWaitInvocation({ admissionSource: "operator-schedule" })).toBe("scheduler");
+    expect(classifyGoalWaitInvocation({ admissionSource: "requester-schedule" })).toBe("scheduler");
+    expect(classifyGoalWaitInvocation({ trigger: "cron" })).toBe("cron");
+    expect(classifyGoalWaitInvocation({ operatorOriginStartGrant: "operator.cron" })).toBe("cron");
+    expect(classifyGoalWaitInvocation({ spawnedBy: "agent:ops:main" })).toBe("subagent");
+    expect(classifyGoalWaitInvocation({ sessionEventScheduledOrigin: true })).toBe(
+      "scheduled-origin",
+    );
+    // A plain user turn and a goal wake (an unscheduled session event) stay eligible.
+    expect(classifyGoalWaitInvocation({ trigger: "user" })).toBe("conversation");
+    expect(
+      classifyGoalWaitInvocation({ trigger: "event", sessionEventScheduledOrigin: false }),
+    ).toBe("conversation");
   });
 });

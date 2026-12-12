@@ -236,6 +236,8 @@ describe("goal tools", () => {
     const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
     const tool = createGoalWaitTool({
       ...options,
+      // The host classification of an ordinary conversation turn.
+      goalWaitInvocation: "conversation",
       config: {
         ...options.config,
         agents: { defaults: { experimental: { goalWait: true } } },
@@ -274,6 +276,7 @@ describe("goal tools", () => {
     const withoutGoal = await createStoreConfig("global");
     const missing = await createGoalWaitTool({
       ...withoutGoal.options,
+      goalWaitInvocation: "conversation",
       config: { ...withoutGoal.options.config, ...enabled },
     }).execute("call-missing", { seconds: 60, reason: "waiting for CI" });
     expect(missing.details).toMatchObject({ status: "error", error: "goal not found" });
@@ -283,6 +286,7 @@ describe("goal tools", () => {
     const { options } = await createStoreConfig("global", { goal: makeGoal({}) });
     const tool = createGoalWaitTool({
       ...options,
+      goalWaitInvocation: "conversation",
       config: {
         ...options.config,
         agents: { defaults: { experimental: { goalWait: true } } },
