@@ -26,14 +26,10 @@ import {
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { stringEnum } from "../schema/typebox.js";
-import {
-  isSubagentEnvelopeSession,
-  isVisibleSpawnedSession,
-} from "../subagents/spawn/subagent-capabilities.js";
+import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -209,26 +205,29 @@ const GoalWaitToolSchema = Type.Object({
 });
 
 /**
- * A wait belongs to the session that owns the goal and can be woken. A one-shot
- * run - a hidden subagent or a cron run - ends with its result, so a wait stored
- * there could never resume: the check below refuses it before any state changes
- * and names the fix.
+ * A wait belongs to the session that owns the goal *and* can take the wake it
+ * would arm. Both measured wake-path defects close every run that does not own
+ * its own wake: a timer armed from a spawned run inherits the arming invocation
+ * (the dispatcher then rejects the wake once that invocation ends), and the
+ * stored wait is cleared before its wake is durably accepted. Either way nothing
+ * resumes the wait, so the check below refuses such a run before any state
+ * changes and names the fix.
  */
-export const GOAL_WAIT_ONESHOT_REFUSAL =
-  "goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
+  "goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
 /**
  * Whether this session can take the wake that a stored wait would arm.
  *
  * The rule is the dispatcher's own classification, not a second notion of
- * "session": a wait belongs to the session that owns the goal *and* can be
- * woken. Refused are cron runs and hidden subagent-envelope sessions that are
- * neither a visible spawn (dashboard key with stored spawn lineage) nor bound to
- * an active conversation - those settle with their result and nothing resumes
- * them. Everything else may wait, including a bound subagent session that owns
- * an active goal, because the dispatcher starts later turns on an active binding.
+ * "session": refused are cron runs and *every* subagent-envelope session -
+ * hidden, nested, incognito, a visible spawn and a child with an active binding
+ * alike. A visible spawn and a bound child are refused on measurement, not on
+ * shape: their wake cannot be delivered today (see the ADR's open wake-path
+ * limitations), so a wait stored there would be cleared with nothing to resume
+ * it. Only a top-level session that owns the goal may wait.
  */
-async function canWakeGoalWaitSession(params: {
+async function canTakeGoalWaitWake(params: {
   sessionKey: string;
   agentId: string;
   storePath: string;
@@ -238,22 +237,16 @@ async function canWakeGoalWaitSession(params: {
   if (isCronRunSessionKey(sessionKey)) {
     return false;
   }
-  // The dispatcher's own entry read (session-event-target uses the same helper),
-  // so "subagent envelope" and "visible spawn" are the same facts the routing uses.
+  // A visible spawn carries a dashboard key, and only the stored entry tells it
+  // apart from an interactive dashboard session: this is the dispatcher's own
+  // entry read (session-event-target uses the same helper), and the classifier
+  // needs the entry for exactly that key shape.
   const entry = await readSessionEntryReadOnlyInWorker({
     sessionKey,
     agentId: params.agentId,
     storePath: params.storePath,
   });
-  if (
-    !isSubagentEnvelopeSession(sessionKey, { cfg, entry }) ||
-    isVisibleSpawnedSession(sessionKey, { cfg, entry })
-  ) {
-    return true;
-  }
-  return (await listSessionBindingsBySessionAsync(sessionKey)).some(
-    (binding) => binding.status === "active",
-  );
+  return !isSubagentEnvelopeSession(sessionKey, { cfg, entry });
 }
 
 /**
@@ -283,12 +276,12 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
           nextAction: "Continue the goal normally; do not wait.",
         });
       }
-      // Reachability is not enough: this run must also be able to receive the
-      // wake. A refused run settles with its result, so refusing here keeps the
+      // Reachability is not enough: this session must also be able to take the
+      // wake. A refused run has no wake path today, so refusing here keeps the
       // caller from storing a wait that nothing can resume. No wait is written
       // and no timer is armed here.
       if (
-        !(await canWakeGoalWaitSession({
+        !(await canTakeGoalWaitWake({
           sessionKey: scope.sessionKey,
           agentId: scope.agentId,
           storePath: scope.storePath,
@@ -297,8 +290,8 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       ) {
         return jsonResult({
           status: "error",
-          code: "goal-wait-oneshot-run",
-          error: GOAL_WAIT_ONESHOT_REFUSAL,
+          code: "goal-wait-unwakeable-run",
+          error: GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL,
           nextAction:
             "Do not retry goal_wait here. Report the external condition and end this run; the session that owns the goal can wait.",
         });

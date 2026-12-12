@@ -53,27 +53,25 @@ Switch off by default and inert when off; the tool schema is built statically fr
 
 ## Waits in spawned runs (implemented rule)
 
-A wait belongs to the session that owns the goal **and** can be woken. The tool
-applies that rule at call time, after the switch check, and refuses anything else
-before it writes state.
+A wait belongs to the session that owns the goal **and** can take the wake it
+would arm. The tool applies that rule at call time, after the switch check, and
+refuses every other run before it writes state.
 
 The classification is the dispatcher's own, not a second notion of "session": the
-tool asks `isSubagentEnvelopeSession` / `isVisibleSpawnedSession` and the active
-session bindings (`listSessionBindingsBySessionAsync`) exactly as the session-event
-routing in `src/auto-reply/reply/session-event-target.ts` does.
+tool asks `isSubagentEnvelopeSession` - with the same session-entry read
+`src/auto-reply/reply/session-event-target.ts` uses - and `isCronRunSessionKey`.
 
-| Run                                                                                                                                         | `goal_wait`                                                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top-level session with its own active goal                                                                                                  | Allowed.                                                                                                                                                                                                                        |
-| Visible spawned session (dashboard key, verified spawn lineage) with its own active goal                                                    | Allowed; the session can take the wake turn, and the wake is the same session-event path a top-level session uses.                                                                                                              |
-| Bound subagent session (subagent key with an **active** session binding) that owns an active goal                                           | Allowed; session-event routing starts later turns on an active binding, so the wake has a destination.                                                                                                                          |
-| Hidden one-shot run: a cron run (`agent:<id>:cron:<job>:run:<id>`) or a subagent-envelope session that is neither visible-spawned nor bound | Refused: `code: "goal-wait-oneshot-run"`, no wait stored, no timer armed.                                                                                                                                                       |
-| ACP child                                                                                                                                   | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
+| Run                                                                                                                                                                              | `goal_wait`                                                                                                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level session that owns an active goal                                                                                                                                       | Allowed.                                                                                                                                                                                                                        |
+| Cron run (`agent:<id>:cron:<job>:run:<id>`)                                                                                                                                      | Refused: `code: "goal-wait-unwakeable-run"`, no wait stored, no timer armed.                                                                                                                                                    |
+| Every subagent-envelope session: hidden child, nested grandchild, incognito child, visible spawn (dashboard key with stored spawn lineage), child with an active session binding | Refused, same code, same no-op. A binding changes nothing: the rule never consults session bindings.                                                                                                                            |
+| ACP child                                                                                                                                                                        | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
 
 The refusal text:
 
 ```text
-goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
 Reachability needs three facts to agree, and the first two were missing before this
@@ -88,24 +86,37 @@ With the switch off a stored wait stays inert even when a timer was armed while 
 was on: the timer resolves the switch when it fires
 (`resolveGoalWaitRuntimeSwitch`), never at arm time.
 
-### Durability finding (open)
+### Open wake-path limitations (both measured)
 
-The merged wake path clears the persisted wait **before** the wake it dispatches is
-durably accepted: `reconcileGoalWait` (`src/auto-reply/reply/goal-wait.ts`) calls
-`clearSessionGoalWait` and only then `params.wake(...)`, whose session-event receipt
-is discarded; the turn-end owner (`enqueueGoalContinuation`) clears the due wait
-before several later checks can still return `false`. A process death or a failed
-dispatch inside that window loses the wake permanently: the next reconciliation finds
-no wait, so the goal stalls silently - the exact failure class this ADR removes.
+Spawned runs are refused on measurement, not on session shape. Two independent
+defects close their wake path today:
 
-Measured on this line with the real reconcile path, a real session store and a wake
-that dies in the window: `waitStillStored: false`, restart outcome
-`{scanned: 0, pending: 0, woke: 0}`, `modelTurnsEnqueued: 0`. Closing it needs a
-wait instance identity that the durable input owner can recognize on replay, so the
-clear can move behind durable acceptance without turning the at-most-once guarantee
-into a double wake. That is a storage-contract change and is deliberately out of
-scope here; this change therefore keeps spawned-session support at what the queue
-path already proves and does not claim crash-safe wake delivery.
+1. **The armed timer is bound to the invocation that armed it.** A visible child
+   that returned `waiting` armed a timer; after its caller's invocation closed,
+   the real dispatcher rejected the wake while reconciliation had already cleared
+   the stored wait, so nothing wakes:
+   `{"result":"waiting","armed":true,"error":"Error: Session event producer no longer owns its invocation","waitStillStored":false}`.
+2. **The wait is cleared before its wake is durably accepted.**
+   `reconcileGoalWait` (`src/auto-reply/reply/goal-wait.ts`) calls
+   `clearSessionGoalWait` and only then `params.wake(...)`, whose session-event
+   receipt is discarded; the turn-end owner (`enqueueGoalContinuation`) clears the
+   due wait before several later checks can still return `false`. Injecting a
+   failure before wake acceptance produced
+   `{"failed":true,"waitStillStored":false,"restart":{"scanned":0,"pending":0,"woke":0},"accepted":0}`.
+
+Either way the wait is gone and the next reconciliation finds nothing, so the goal
+stalls silently - the exact failure class this ADR removes. Closing both is a
+storage-contract change and is deliberately out of scope here:
+
+- **Replayable wake acceptance:** a wait-instance identity the durable input owner
+  can recognize on replay, so the clear can move behind durable acceptance without
+  turning the at-most-once guarantee into a double wake.
+- **Invocation-independent arming:** a timer that does not inherit the invocation
+  of the run that armed it.
+
+Spawned-session waits stay closed until both are implemented; until then only a
+top-level session that owns the goal may wait, and this change claims no crash-safe
+wake delivery.
 
 ## Non-goals
 

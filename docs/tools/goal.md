@@ -384,30 +384,29 @@ goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "dep
 
 ### Who can wait
 
-A wait belongs to the session that owns the goal _and_ can be woken. The tool checks
-that at call time, before it writes any state, using the dispatcher's own
-classification of the session:
+A wait belongs to the session that owns the goal _and_ can take the wake it would
+arm. The tool checks that at call time, before it writes any state, using the
+dispatcher's own classification of the session:
 
-| Run that calls `goal_wait`                                                                                 | Result                                                                                                       |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Top-level session with its own active goal                                                                 | Allowed.                                                                                                     |
-| Visible spawned session (dashboard key) with its own active goal                                           | Allowed; its session can take the wake turn.                                                                 |
-| Subagent session that is bound to an active conversation and owns an active goal                           | Allowed; the binding can take a later turn, so the wake has a destination.                                   |
-| Hidden one-shot run (a cron run, or a subagent-envelope session that is neither visible-spawned nor bound) | Refused. No wait is stored and no timer is armed.                                                            |
-| ACP child                                                                                                  | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
+| Run that calls `goal_wait`                                                                                                                   | Result                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Top-level session with its own active goal                                                                                                   | Allowed.                                                                                                     |
+| A cron run, or any subagent-envelope session (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding) | Refused. No wait is stored and no timer is armed.                                                            |
+| ACP child                                                                                                                                    | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
 
 The refusal is deliberately actionable, because the work is still real:
 
 ```text
-goal_wait is not available in a one-shot run: this run ends with its result and cannot be woken. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait is not available in this run: this session cannot take the wake (a cron or spawned run's timer dies with the run, and the wait is cleared before its wake is durably accepted). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
-**Known limitation (open).** The wake path clears the persisted wait before the wake
-it dispatches is durably accepted. A process death or a failed dispatch inside that
-window loses the wake: the wait is already gone, so startup reconciliation finds
-nothing to resume and the goal stays quietly active. The window is measured in the
-PR that added spawned-session support; closing it needs a stable wake identity that
-the durable input owner can recognize on replay, which is not part of this change.
+**Known limitation (open).** A spawned run cannot take the wake today, and both
+reasons are measured: the timer it arms is bound to the invocation that armed it
+(the dispatcher then answers `Session event producer no longer owns its
+invocation`), and the stored wait is cleared before its wake is durably accepted,
+so a failure in that window leaves the next reconciliation nothing to resume.
+Closing this needs replayable wake acceptance plus invocation-independent arming;
+until then only a top-level session may wait.
 
 ## Control UI
 

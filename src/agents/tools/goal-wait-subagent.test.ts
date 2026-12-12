@@ -1,7 +1,10 @@
-// The wait belongs to the session that owns the goal and can be woken. A one-shot
-// run (hidden subagent or cron run) settles with its result, so it must be refused
-// before any wait state is written; a visible spawned session that owns its own goal
-// may wait.
+// The wait belongs to the session that owns the goal *and* can take the wake it
+// would arm. Cron runs and every subagent-envelope session - hidden, nested,
+// incognito, a visible spawn and a child with an active binding - are refused
+// before any wait state is written: both measured wake-path defects (an
+// invocation-bound timer and a clear before durable acceptance) mean their wake
+// cannot be delivered today, so a stored wait would be cleared with nothing to
+// resume it.
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -17,31 +20,29 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { GOAL_WAIT_ONESHOT_REFUSAL, createGoalWaitTool } from "./goal-tools.js";
+import { GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL, createGoalWaitTool } from "./goal-tools.js";
+
+// The rule never consults session bindings: an active binding must not make a
+// subagent-envelope session eligible. The spy proves the lookup is not used.
+const bindingLookups = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>();
+  return {
+    ...actual,
+    listSessionBindingsBySessionAsync: async (sessionKey: string) => {
+      void sessionKey;
+      bindingLookups.count += 1;
+      return [] as Awaited<ReturnType<typeof actual.listSessionBindingsBySessionAsync>>;
+    },
+  };
+});
 
 const tempDirs = useSessionStoreTempDirs(
   (cleanup) => afterAll(cleanup),
   "openclaw-goal-wait-subagent-",
 );
 afterAll(() => disposeGoalWaitTimers());
-
-// A session that still holds an active conversation binding is the one case the
-// dispatcher can start a later turn in even though its key is a subagent
-// envelope: the binding lookup is the dispatcher's own source for that fact.
-const bindingState = vi.hoisted(() => ({ active: new Set<string>() }));
-vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>();
-  return {
-    ...actual,
-    listSessionBindingsBySessionAsync: async (sessionKey: string) =>
-      bindingState.active.has(sessionKey)
-        ? ([{ status: "active" }] as Awaited<
-            ReturnType<typeof actual.listSessionBindingsBySessionAsync>
-          >)
-        : [],
-  };
-});
 
 function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>> = {}) {
   return {
@@ -59,7 +60,11 @@ function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>> = {}) {
   };
 }
 
-function scope(sessionKey: string, entry: Partial<SessionEntry> = {}) {
+function scope(
+  sessionKey: string,
+  entry: Partial<SessionEntry> = {},
+  options: { goalWait?: boolean } = {},
+) {
   const template = path.join(tempDirs.make(), "{agentId}", "sessions.json");
   const agentId = sessionKey.split(":")[1]!;
   const storePath = resolveSessionStorePathCore(template, { agentId });
@@ -75,7 +80,7 @@ function scope(sessionKey: string, entry: Partial<SessionEntry> = {}) {
     } as SessionEntry);
   const config = {
     session: { store: template },
-    agents: { defaults: { experimental: { goalWait: true } } },
+    agents: { defaults: { experimental: { goalWait: options.goalWait ?? true } } },
   } as OpenClawConfig;
   return {
     sessionKey,
@@ -93,68 +98,23 @@ function scope(sessionKey: string, entry: Partial<SessionEntry> = {}) {
   };
 }
 
-beforeEach(() => disposeGoalWaitTimers());
+/** The refusal every unwakeable run shares: code, text, no state change. */
+const refusal = {
+  status: "error",
+  code: "goal-wait-unwakeable-run",
+  error: GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL,
+};
 
-describe("goal_wait in spawned sessions", () => {
-  it("refuses a hidden one-shot subagent run and writes no wait or timer", async () => {
-    const s = scope("agent:ops:subagent:child-1", { goal: makeGoal() });
+beforeEach(() => {
+  bindingLookups.count = 0;
+  disposeGoalWaitTimers();
+});
+
+describe("goal_wait run eligibility", () => {
+  it("allows a top-level session that owns an active goal", async () => {
+    const s = scope("agent:ops:main", { goal: makeGoal() });
     await s.seed();
-    const result = await s.tool().execute("call-oneshot", {
-      seconds: 60,
-      reason: "waiting for CI",
-    });
-
-    expect(result.details).toMatchObject({
-      status: "error",
-      code: "goal-wait-oneshot-run",
-      error: GOAL_WAIT_ONESHOT_REFUSAL,
-    });
-    expect((result.details as { error: string }).error).toContain("cannot be woken");
-    expect((result.details as { error: string }).error).toContain(
-      "report the external condition to the session that owns the goal",
-    );
-    // No state change: the goal stays active, no wait exists, no timer is armed.
-    expect(s.readGoal()).toMatchObject({ id: "goal-1", status: "active" });
-    expect(s.readGoal()?.wait).toBeUndefined();
-    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
-  });
-
-  it("refuses the same one-shot run when it has no goal at all", async () => {
-    const s = scope("agent:ops:subagent:child-no-goal");
-    await s.seed();
-    const result = await s.tool().execute("call-oneshot-missing-goal", {
-      seconds: 60,
-      reason: "waiting for CI",
-    });
-
-    expect(result.details).toMatchObject({ status: "error", code: "goal-wait-oneshot-run" });
-    expect(s.readGoal()).toBeUndefined();
-    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
-  });
-
-  it("refuses a cron run that owns an active goal", async () => {
-    const s = scope("agent:ops:cron:backup:run:abc123", { goal: makeGoal() });
-    await s.seed();
-    const result = await s.tool().execute("call-cron", { seconds: 60, reason: "waiting for CI" });
-
-    expect(result.details).toMatchObject({
-      status: "error",
-      code: "goal-wait-oneshot-run",
-      error: GOAL_WAIT_ONESHOT_REFUSAL,
-    });
-    expect(s.readGoal()?.wait).toBeUndefined();
-    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
-  });
-
-  it("arms exactly one timer for a visible spawned session that owns an active goal", async () => {
-    const s = scope("agent:ops:dashboard:spawned-task", {
-      createdVia: "spawn",
-      spawnedBy: "agent:ops:main",
-      spawnDepth: 1,
-      goal: makeGoal(),
-    });
-    await s.seed();
-    const result = await s.tool().execute("call-visible", {
+    const result = await s.tool().execute("call-top-level", {
       seconds: 900,
       reason: "waiting for the deploy",
       expect: "deploy finished",
@@ -170,28 +130,119 @@ describe("goal_wait in spawned sessions", () => {
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
   });
 
-  it("stores the wait for a bound subagent session that owns an active goal", async () => {
-    // A thread-bound child keeps its subagent key but holds an active binding, so
-    // the dispatcher can start a later turn there: the wait belongs to it.
+  it("refuses a cron run that owns an active goal and changes nothing", async () => {
+    const s = scope("agent:ops:cron:backup:run:abc123", { goal: makeGoal() });
+    await s.seed();
+    const result = await s.tool().execute("call-cron", { seconds: 60, reason: "waiting for CI" });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()).toMatchObject({ id: "goal-1", status: "active" });
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses a hidden subagent run and points the caller at the goal owner", async () => {
+    const s = scope("agent:ops:subagent:child-1", { goal: makeGoal() });
+    await s.seed();
+    const result = await s.tool().execute("call-hidden", { seconds: 60, reason: "waiting for CI" });
+
+    expect(result.details).toMatchObject(refusal);
+    expect((result.details as { error: string }).error).toContain(
+      "report the external condition to the session that owns the goal",
+    );
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses a nested grandchild subagent run", async () => {
+    const s = scope("agent:ops:subagent:child-1:subagent:grand-1", { goal: makeGoal() });
+    await s.seed();
+    const result = await s.tool().execute("call-grandchild", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses an incognito subagent child", async () => {
+    const s = scope("agent:ops:subagent:incognito-private", { goal: makeGoal() });
+    await s.seed();
+    const result = await s.tool().execute("call-incognito", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses a visible spawned session that owns an active goal", async () => {
+    // A visible spawn (dashboard key with stored spawn lineage) was allowed before
+    // this round; it is refused now because its measured wake cannot be delivered.
+    const s = scope("agent:ops:dashboard:spawned-task", {
+      createdVia: "spawn",
+      spawnedBy: "agent:ops:main",
+      spawnDepth: 1,
+      goal: makeGoal(),
+    });
+    await s.seed();
+    const result = await s.tool().execute("call-visible", {
+      seconds: 900,
+      reason: "waiting for the deploy",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses a bound subagent session that owns an active goal and never reads bindings", async () => {
+    // A thread-bound child keeps its subagent key and holds an active binding; the
+    // rule no longer consults bindings, so the binding changes nothing and the
+    // lookup must not even happen.
     const s = scope("agent:ops:subagent:child-bound", { goal: makeGoal() });
     await s.seed();
-    bindingState.active.add(s.sessionKey);
-    try {
-      const result = await s.tool().execute("call-bound", {
-        seconds: 900,
-        reason: "waiting for the deploy",
-      });
-      expect(result.details).toMatchObject({
-        status: "waiting",
-        reason: "waiting for the deploy",
-      });
-      const stored = s.readGoal()?.wait;
-      expect(stored?.reason).toBe("waiting for the deploy");
-      expect(peekGoalWaitTimer(s.sessionKey)).toBe(stored?.untilMs);
-      expect(cancelGoalWaitTimer(s.sessionKey)).toBe(true);
-      expect(cancelGoalWaitTimer(s.sessionKey)).toBe(false);
-    } finally {
-      bindingState.active.delete(s.sessionKey);
-    }
+    const result = await s.tool().execute("call-bound", {
+      seconds: 900,
+      reason: "waiting for the deploy",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+    expect(bindingLookups.count).toBe(0);
+  });
+
+  it("refuses a subagent run that has no goal at all", async () => {
+    const s = scope("agent:ops:subagent:child-no-goal");
+    await s.seed();
+    const result = await s.tool().execute("call-no-goal", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+
+    expect(result.details).toMatchObject(refusal);
+    expect(s.readGoal()).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
+  });
+
+  it("refuses every run while the switch is off and changes nothing", async () => {
+    const s = scope("agent:ops:main", { goal: makeGoal() }, { goalWait: false });
+    await s.seed();
+    const result = await s.tool().execute("call-switch-off", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+
+    const details = result.details as { status: string; error: string; code?: string };
+    expect(details.status).toBe("error");
+    expect(details.error).toContain("goal_wait is disabled");
+    expect(details.code).toBeUndefined();
+    expect(s.readGoal()?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
   });
 });
