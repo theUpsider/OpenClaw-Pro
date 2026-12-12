@@ -41,7 +41,10 @@ The guarantee is **at-least-once discovery, exactly one durable acceptance, and 
 | `src/auto-reply/reply/goal-continuation.ts`                         | wait-aware eligibility (3), prompt (5), one-wake (4)                                                          |
 | `src/auto-reply/reply/agent-runner-result.ts`, `followup-runner.ts` | call sites stay; wait logic lives in the coordinator, no duplicate owner                                      |
 | new `src/auto-reply/reply/goal-wait.ts`                             | wait state, wake prompt, process timer + reconciliation pass                                                  |
-| new `src/auto-reply/reply/goal-wait-startup.ts`                     | startup scan of a store's persisted waits (re-arm / wake)                                                     |
+| new `src/auto-reply/reply/goal-wait-startup.ts`                     | startup scan of a store's persisted waits (re-arm / wake), the admitted-store list and the off -> on repair   |
+| new `src/agents/goal-wait-invocation.ts`                            | host classification of the run for `goal_wait` eligibility (fail-closed)                                      |
+| `src/agents/embedded-agent-runner/run/attempt-tool-prepare.ts`      | resolves that classification once per attempt from host-authored facts                                        |
+| `src/gateway/server-startup-plugins.ts`                             | records the admitted stores and passes the applied switch into the session maintenance phase                  |
 | `src/gateway/server-startup-session-migration.ts`                   | calls the startup scan per admitted store when the switch is on                                               |
 | `src/auto-reply/reply/queue/state.ts`                               | unchanged (wake uses the existing queue)                                                                      |
 | `docs/tools/goal.md`, `docs/specs/goal-wait.md`                     | new section / this ADR                                                                                        |
@@ -53,25 +56,38 @@ Switch off by default and inert when off; the tool schema is built statically fr
 
 ## Waits in spawned runs (implemented rule)
 
-A wait belongs to the session that owns the goal **and** can take the wake it
-would arm. The tool applies that rule at call time, after the switch check, and
-refuses every other run before it writes state.
+A wait belongs to an **eligible invocation** on the session that owns the goal.
+The tool applies that rule at call time, after the switch check, and refuses every
+other run before it writes state: no wait, no timer, no wait budget.
 
-The classification is the dispatcher's own, not a second notion of "session": the
-tool asks `isSubagentEnvelopeSession` - with the same session-entry read
-`src/auto-reply/reply/session-event-target.ts` uses - and `isCronRunSessionKey`.
+Eligibility is the host's classification of the admitted run, resolved once per
+attempt in `src/agents/embedded-agent-runner/run/attempt-tool-prepare.ts` by
+`classifyGoalWaitInvocation` (`src/agents/goal-wait-invocation.ts`) from
+host-authored facts only - the scheduler's ingress admission
+(`admittedRunContext.admissionSource`), the embedded run trigger, spawn
+provenance, the operator start grant (`operator.cron`) and the run registry's
+scheduled-origin flag. Only `conversation` is eligible. Session-key shape
+(`isCronRunSessionKey` and `isSubagentEnvelopeSession`, with the same
+session-entry read `src/auto-reply/reply/session-event-target.ts` uses) is kept
+as an independent second gate, so a misclassified adapter cannot widen the tool.
+The classification is fail-closed: an adapter that supplies no trustworthy
+invocation facts is `unclassified` and is refused.
 
-| Run                                                                                                                                                                              | `goal_wait`                                                                                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top-level session that owns an active goal                                                                                                                                       | Allowed.                                                                                                                                                                                                                        |
-| Cron run (`agent:<id>:cron:<job>:run:<id>`)                                                                                                                                      | Refused: `code: "goal-wait-unwakeable-run"`, no wait stored, no timer armed.                                                                                                                                                    |
-| Every subagent-envelope session: hidden child, nested grandchild, incognito child, visible spawn (dashboard key with stored spawn lineage), child with an active session binding | Refused, same code, same no-op. A binding changes nothing: the rule never consults session bindings.                                                                                                                            |
-| ACP child                                                                                                                                                                        | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
+| Run                                                                                                                               | `goal_wait`                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level conversation turn on the session that owns an active goal                                                               | Allowed.                                                                                                                                                                                                                        |
+| Scheduler admission (`admissionSource` `operator-schedule` or `requester-schedule`)                                               | Refused: `code: "goal-wait-unwakeable-run"`, no wait stored, no timer armed.                                                                                                                                                    |
+| Scheduled-origin successor (run-registry `sessionEventScheduledOrigin`)                                                           | Refused, same code, same no-op.                                                                                                                                                                                                 |
+| Cron envelope - a cron-run key **or** an in-session automation running under its conversation's own key                           | Refused, same code, same no-op. Key shape alone cannot decide this; the classification does.                                                                                                                                    |
+| Every spawned run, including a visible spawn (dashboard key with stored spawn lineage) and a child with an active session binding | Refused, same code, same no-op. A binding changes nothing: the rule never consults session bindings.                                                                                                                            |
+| A run the host cannot classify (an adapter without trustworthy invocation facts)                                                  | Refused, same code, same no-op.                                                                                                                                                                                                 |
+| A normal goal wake turn (an unscheduled session event)                                                                            | Remains eligible to request a genuinely new wait.                                                                                                                                                                               |
+| ACP child                                                                                                                         | Unchanged and unreachable: the ACP child receives no core OpenClaw tool surface (acpx may inject MCP bridges, and the bundled core bridge serves only `cron`/`openclaw`, never the goal tools). No config switch can expose it. |
 
 The refusal text:
 
 ```text
-goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
 Reachability needs three facts to agree; the factory switch gating already existed
@@ -113,26 +129,40 @@ Both are repaired:
    (`buildGoalWaitWakeIdentity`), so a repeated discovery collapses onto the same
    durable input instead of a second turn.
 
-Remaining, named gaps (not covered by the statement above):
+## Startup delivery and the switch (implemented this round)
 
-- **Invocation-shaped eligibility.** The `goal_wait` refusal still classifies by
-  session-key shape (`isCronRunSessionKey`, `isSubagentEnvelopeSession`). An
-  in-session automation that runs under its conversation's own key is therefore
-  not yet distinguished; classifying from the admitted run's facts is open.
-- **Startup pass does not deliver a due wake (measured 2026-12-12).** On the
-  isolated Gateway a wait whose deadline passes across a restart survives (the goal
-  stays active and the wait is still stored) but the startup maintenance pass
-  produces no wake turn; a direct `reconcileGoalWait` immediately afterwards returns
-  `woke`, so the wake path itself is sound and the startup scan is the open gap.
-- **Switch off -> on repair.** A wait whose timer expired while the switch was off
-  is repaired only by the next turn or restart; running just the goal-wait part of
-  startup reconciliation on an applied `false -> true` edge is open.
+- **A due wait is delivered at startup.** `runGatewayPostReadyStartupMaintenance`
+  passes the applied switch value into `runGatewaySessionStartupMaintenance`, whose
+  session phase runs the goal-wait reconciliation per admitted store
+  (`reconcileGoalWaitsForStore`). A due wait therefore goes through the same
+  accept-then-clear handoff the timer uses - no second path, no second scheduler -
+  and a repeat pass adds nothing because the wait is already delivered and cleared.
+  Measured green on the isolated Gateway: a restart with a due wait produces exactly
+  one wake turn, one input identity, and the stored wait disappears only after that
+  input was accepted.
+- **The switch has one owner: the applied runtime configuration.** While it is off a
+  stored wait is inert and nothing polls. The startup phase records the admitted
+  stores, so the applied `false -> true` edge in `startManagedGatewayConfigReloader`
+  can run **only** the goal-wait portion of startup reconciliation over those stores -
+  re-arming a future wait and delivering an overdue one - without a restart and
+  without fresh chat traffic. The edge is read from the applied value, so no other
+  code path owns the switch.
+
+Remaining, named gaps (not covered by the guarantee above):
+
 - **Crash after durable input commit, before clear.** The wait and the committed
   input both survive and the input owner's restart recovery re-admits the row; the
-  timer path proves acceptance, not a process crash at that exact instant.
+  executed restart-after-clear case covers the boundary, but no test injects a
+  process death at that exact instant (it would need a fault-injection seam the
+  Gateway test fixture does not have).
+- **The goal-wait wake is not an exactly-once external model execution.** SQLite
+  cannot establish that across an ambiguous provider response; the guarantee is
+  at-least-once discovery, exactly one durable acceptance, and at most one
+  independently admitted wake per wait identity.
 
-Spawned-session waits stay closed: only a top-level session that owns the goal may
-wait.
+Spawned, scheduled and cron-originated waits stay closed: only an eligible
+conversation turn on the top-level session that owns the goal may wait (see
+"Waits in spawned runs" above).
 
 ## Non-goals
 

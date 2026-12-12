@@ -392,36 +392,50 @@ goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "dep
 
 ### Who can wait
 
-A wait belongs to the session that owns the goal _and_ can take the wake it would
-arm. The tool checks that at call time, before it writes any state, using the
-dispatcher's own classification of the session:
+A wait belongs to an _eligible invocation_ on the session that owns the goal. At
+call time, before it writes any state, the tool requires both facts to agree:
 
-| Run that calls `goal_wait`                                                                                                                   | Result                                                                                                       |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Top-level session with its own active goal                                                                                                   | Allowed.                                                                                                     |
-| A cron run, or any subagent-envelope session (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding) | Refused. No wait is stored and no timer is armed.                                                            |
-| ACP child                                                                                                                                    | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it. |
+- the host classification of this run is a top-level conversation turn - resolved
+  from the scheduler's ingress admission, the run trigger, spawn provenance, the
+  operator start grant and the run registry's scheduled-origin flag, and
+  deliberately fail-closed (a run the host cannot classify is refused); and
+- the session key plus the stored entry say the session is neither a cron run nor a
+  subagent-envelope session.
+
+| Run that calls `goal_wait`                                                                                                                         | Result                                                                                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Top-level conversation turn with its own active goal                                                                                               | Allowed.                                                                                                        |
+| A scheduler admission, a scheduled-origin successor, a cron envelope (a cron run **or** an in-session automation under its conversation's own key) | Refused. No wait is stored, no timer is armed, no wait budget is spent. The key shape alone cannot decide this. |
+| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding)                                    | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                       |
+| A run the host cannot classify (an adapter without trustworthy invocation facts)                                                                   | Refused, same no-op.                                                                                            |
+| A normal goal wake turn                                                                                                                            | Remains eligible to request a genuinely new wait.                                                               |
+| ACP child                                                                                                                                          | Not reachable. The ACP child has no core OpenClaw tool surface, so the switch cannot expose this tool to it.    |
 
 The refusal is deliberately actionable, because the work is still real:
 
 ```text
-goal_wait is not available in this run: this run cannot take the wait wake (only a top-level conversation turn on the session that owns the goal may wait; cron runs and every spawned subagent session are refused). Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
-**Known limitations (open).** A wait whose deadline passes across a restart
-survives it, but the startup pass does not yet deliver that wake: an immediate
-reconciliation (a turn, the timer, or `reconcileGoalWait`) does (measured
-2026-12-12 on the isolated Gateway). The wake path itself is replay-safe and
-invocation-independent now: the timer carries no arming-invocation identity,
-every producer (timer, turn gate, startup scan) hands off through one
-accept-then-clear step, and the wait is cleared only after the wake is durably
-accepted. What remains open: the refusal still classifies by session-key shape,
-so an in-session automation running under its conversation's own key is not yet
-distinguished; turning the switch back on repairs a wait whose timer expired while
-it was off only on the next turn or restart; and a process crash exactly between
-the durable input commit and the clear is covered only by the input owner's
-restart recovery. Until the classification is invocation-shaped, only a
-top-level session may wait.
+**Restart, switch and refusal (implemented).** The startup maintenance pass
+delivers a due wait through the same accept-then-clear handoff the timer uses, so a
+wait whose deadline passed across a restart wakes exactly once and a repeat pass
+adds nothing (proven on the isolated Gateway). The switch has one owner - the
+applied runtime configuration: while it is off a stored wait is inert, and the
+applied `false -> true` edge runs only the goal-wait part of startup
+reconciliation over the admitted stores, so an overdue wait resumes without a
+restart and without fresh chat traffic. The refusal is invocation-shaped: the host
+classifies the run and the tool refuses scheduler admissions, scheduled-origin
+successors, cron envelopes (including an in-session automation under its
+conversation's own key), every spawned run and any run the host cannot classify.
+
+**Known limitations (open).** The guarantee is at-least-once discovery, exactly one
+durable acceptance, and at most one independently admitted wake per wait identity -
+SQLite cannot establish exactly-once external model execution across an ambiguous
+provider response. A process crash exactly between the durable input commit and the
+clear is covered by the input owner's restart recovery, but no test injects a
+process death at that instant: the Gateway test fixture has no fault-injection seam
+for it.
 
 ## Control UI
 
