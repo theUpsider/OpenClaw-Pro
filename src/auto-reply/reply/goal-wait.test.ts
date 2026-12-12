@@ -1,20 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   clearSessionGoalWait,
   createSessionGoal,
   getSessionGoal,
   setSessionGoalWait,
 } from "../../config/sessions/goals.js";
-import {
-  loadSessionEntry,
-  upsertSessionEntryCore,
-} from "../../config/sessions/session-accessor.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import {
   SESSION_TOTAL_TOKENS_VERSION,
   type SessionEntry,
   type SessionGoal,
 } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   armGoalWaitForSession,
   armGoalWaitTimer,
@@ -192,9 +191,9 @@ describe("goal wait reconciliation", () => {
     return goal;
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     disposeGoalWaitTimers();
-    seed();
+    await seed();
   });
 
   it("is inert while the switch is off", async () => {
@@ -294,5 +293,92 @@ describe("goal wait reconciliation", () => {
     });
     expect(outcome).toBe("none");
     expect(woken).toEqual([]);
+  });
+});
+
+// The armed timer outlives the run that armed it, so it must read the switch when
+// it fires: an operator who turns the feature off leaves a stored wait inert (no
+// suppression, no wake, the wait untouched), exactly as the ADR promises.
+describe("goal wait timer switch at fire time", () => {
+  const fixture = useTempSessionsFixture("openclaw-goal-wait-fire-");
+  const sessionKey = "agent:main:test:goal-wait-fire";
+  const scope = () => ({ sessionKey, storePath: fixture.storePath() });
+  const enabledConfig = {
+    agents: { defaults: { experimental: { goalWait: true } } },
+  } as OpenClawConfig;
+  const disabledConfig = {
+    agents: { defaults: { experimental: { goalWait: false } } },
+  } as OpenClawConfig;
+
+  const seedWait = async (untilMs: number) => {
+    await upsertSessionEntryCore(scope(), {
+      sessionId: "session-fire",
+      createdAt: 1,
+      updatedAt: 1,
+      totalTokens: 10,
+      totalTokensFresh: true,
+      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+    } as SessionEntry);
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs,
+      kind: "duration",
+      reason: "waiting for CI",
+      now: Date.now(),
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+  };
+
+  const readWait = async () => (await getSessionGoal({ ...scope(), persist: false })).goal?.wait;
+
+  afterEach(() => {
+    disposeGoalWaitTimers();
+    clearRuntimeConfigSnapshot();
+  });
+
+  it("does not wake after the switch was turned off, and leaves the wait stored", async () => {
+    const untilMs = Date.now() + 200;
+    await seedWait(untilMs);
+    setRuntimeConfigSnapshot(enabledConfig);
+    const woken: string[] = [];
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+      },
+    });
+    // The operator disables the feature while the timer is already armed.
+    setRuntimeConfigSnapshot(disabledConfig);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    expect(woken).toEqual([]);
+    expect((await readWait())?.reason).toBe("waiting for CI");
+    expect((await readWait())?.untilMs).toBe(untilMs);
+  });
+
+  it("wakes exactly once while the switch stays on", async () => {
+    const untilMs = Date.now() + 200;
+    await seedWait(untilMs);
+    setRuntimeConfigSnapshot(enabledConfig);
+    const woken: string[] = [];
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+      },
+    });
+    await vi.waitFor(() => expect(woken).toEqual(["waiting for CI"]), { timeout: 4_000 });
+    expect(await readWait()).toBeUndefined();
+    expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
   });
 });

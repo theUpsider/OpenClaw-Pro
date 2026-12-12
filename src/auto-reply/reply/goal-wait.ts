@@ -1,3 +1,5 @@
+import { getRuntimeConfigSnapshot } from "../../config/config.js";
+import { isGoalWaitEnabled } from "../../config/sessions/goal-wait-config.js";
 import { clearSessionGoalWait, getSessionGoal } from "../../config/sessions/goals.js";
 import type { SessionGoal, SessionGoalWait } from "../../config/sessions/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -17,6 +19,18 @@ const log = createSubsystemLogger("auto-reply/goal-wait");
 export const GOAL_WAIT_WAKE_MARKER = "You waited on purpose via goal_wait";
 /** Message used when the wait budget forced the loop to continue instead. */
 export const GOAL_WAIT_BUDGET_MARKER = "make progress, do not wait";
+
+/**
+ * The global switch as it stands *now*. A timer outlives the run that armed it,
+ * so a wake that is armed outside that run resolves the switch at fire time
+ * instead of freezing the value it was armed with: with the switch off a stored
+ * wait is inert (no suppression, no wake), exactly as the ADR promises. An
+ * unprepared runtime config counts as off - the feature is opt-in.
+ */
+export function resolveGoalWaitRuntimeSwitch(): boolean {
+  const cfg = getRuntimeConfigSnapshot();
+  return cfg ? isGoalWaitEnabled(cfg) : false;
+}
 
 /** True while the goal is active and its wait has not expired. */
 export function isGoalWaitPending(goal: SessionGoal | undefined, now: number): boolean {
@@ -129,13 +143,21 @@ export function disposeGoalWaitTimers(): void {
  * Arms the process-local timer for a freshly stored wait. Its only job is to run
  * the reconciliation pass at the deadline; the persisted wait remains the anchor,
  * so a lost timer (restart, sleep) is repaired by the next reconciliation.
+ *
+ * The switch is resolved at fire time, never at arm time: an operator who turns
+ * the feature off leaves every armed timer inert instead of waking a goal.
  */
 export function armGoalWaitForSession(params: {
   sessionKey: string;
   storePath?: string;
   agentId: string;
   untilMs: number;
+  /** Test seam; defaults to the live runtime switch. */
+  isEnabled?: () => boolean;
+  /** Test seam; defaults to the durable session-event wake. */
+  wake?: (input: { goal: SessionGoal; wait: SessionGoalWait }) => Promise<void> | void;
 }): void {
+  const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
   armGoalWaitTimer({
     sessionKey: params.sessionKey,
     untilMs: params.untilMs,
@@ -143,8 +165,9 @@ export function armGoalWaitForSession(params: {
       void reconcileGoalWait({
         sessionKey: params.sessionKey,
         ...(params.storePath ? { storePath: params.storePath } : {}),
-        enabled: true,
-        wake: (input) => wakeGoalWait(input, params.agentId, params.sessionKey),
+        enabled: isEnabled(),
+        isEnabled,
+        wake: params.wake ?? ((input) => wakeGoalWait(input, params.agentId, params.sessionKey)),
       });
     },
   });
@@ -183,6 +206,8 @@ export async function reconcileGoalWait(params: {
   sessionKey: string;
   storePath?: string;
   enabled: boolean;
+  /** Test seam; defaults to the live runtime switch when this pass re-arms. */
+  isEnabled?: () => boolean;
   now?: number;
   /** Wake hook; the caller supplies the queue-owning path, this module never queues directly. */
   wake?: (input: { goal: SessionGoal; wait: SessionGoalWait }) => Promise<void> | void;
@@ -204,12 +229,15 @@ export async function reconcileGoalWait(params: {
   }
   if (isGoalWaitPending(goal, now)) {
     if (params.wake) {
-      // While the process runs, one timer targets the earliest due wait.
+      // While the process runs, one timer targets the earliest due wait. The
+      // re-armed pass re-resolves the switch when it fires, so the off state also
+      // disarms a timer that an earlier, enabled pass put in place.
+      const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
       armGoalWaitTimer({
         sessionKey: params.sessionKey,
         untilMs: goal.wait.untilMs,
         fire: () => {
-          void reconcileGoalWait(params);
+          void reconcileGoalWait({ ...params, enabled: isEnabled() });
         },
       });
     }
