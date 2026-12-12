@@ -64,7 +64,6 @@ import {
   operations,
   retainedGoal,
 } from "./goal-continuation.test-support.js";
-import { GOAL_WAIT_WAKE_MARKER } from "./goal-wait.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
 
@@ -86,6 +85,13 @@ const goalStore = vi.hoisted(() => ({ clearWait: vi.fn(async () => ({ cleared: t
 vi.mock("../../config/sessions/goals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/goals.js")>()),
   clearSessionGoalWait: goalStore.clearWait,
+}));
+// mock-isolation: The one accept-then-clear handoff is observed here; the real
+// goal-wait module keeps its predicates and prompt builders.
+const goalWaitWake = vi.hoisted(() => ({ deliver: vi.fn(async () => "accepted" as const) }));
+vi.mock("./goal-wait.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./goal-wait.js")>()),
+  deliverGoalWaitWake: goalWaitWake.deliver,
 }));
 // mock-isolation: Child custody is supplied without restoring the process registry.
 vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
@@ -144,6 +150,7 @@ beforeEach(() => {
   workerPlacement.current.mockReset();
   vi.mocked(enqueueFollowupRun).mockClear();
   goalStore.clearWait.mockClear();
+  goalWaitWake.deliver.mockClear().mockResolvedValue("accepted");
   vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
   coordinator.decide.mockReset().mockResolvedValue({ queue: true });
 });
@@ -1044,9 +1051,10 @@ describe("Goal wait cancellation", () => {
   });
 });
 
-// The deadline decides the wake, and the wake is the internal session event the
-// wait exists for: while the deadline is in the future the gate enqueues nothing
-// for the goal, and a due wait enqueues exactly one wait-marked continuation.
+// The deadline decides the wake, and the wake is the one durable session event
+// the wait exists for: while the deadline is in the future the gate enqueues
+// nothing for the goal, and a due wait goes through the same accept-then-clear
+// handoff the timer and the startup scan use instead of an ordinary nudge.
 describe("Goal wait wake", () => {
   const armWait = (f: ReturnType<typeof fixture>, untilMs: number) => {
     f.params.base.run.config = {
@@ -1080,14 +1088,29 @@ describe("Goal wait wake", () => {
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
-  it("wakes exactly one wait-marked turn once the deadline has passed", async () => {
+  it("hands a due wait to the one durable wake without an ordinary nudge", async () => {
     const f = armWait(fixture(), Date.now() - 1_000);
-    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
-    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
-    expect(goalStore.clearWait).toHaveBeenCalledTimes(1);
-    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
-    expect(queued.prompt).toContain(GOAL_WAIT_WAKE_MARKER);
-    expect(queued.prompt).toContain("waiting for CI");
-    expect(queued.goalContinuation).toEqual(identity);
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalWaitWake.deliver).toHaveBeenCalledTimes(1);
+    expect(goalWaitWake.deliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: f.params.sessionKey,
+        agentId: expect.any(String),
+        goal: expect.objectContaining({ id: entry().goal?.id }),
+        wait: expect.objectContaining({ reason: "waiting for CI" }),
+      }),
+    );
+    // The gate hands off once and returns: no ordinary continuation, and the
+    // gate itself never clears the due wait (only the accepted handoff does).
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+  });
+
+  it("keeps a due wait stored when the handoff was not accepted", async () => {
+    const f = armWait(fixture(), Date.now() - 1_000);
+    goalWaitWake.deliver.mockResolvedValueOnce("unaccepted");
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(goalStore.clearWait).not.toHaveBeenCalled();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 });

@@ -7,8 +7,7 @@ import { clearSessionGoalWait } from "../../config/sessions/goals.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
-import type { SessionGoalWait } from "../../config/sessions/types.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { SessionEntry, SessionGoalWait } from "../../config/sessions/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -42,10 +41,9 @@ import {
   type GoalTurnEndDecision,
 } from "./goal-verification-coordinator.js";
 import {
-  buildGoalWaitWakePrompt,
   cancelGoalWaitTimer,
+  deliverGoalWaitWake,
   isGoalWaitPending,
-  isWaitBudgetExhausted,
   resolveDueGoalWait,
 } from "./goal-wait.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
@@ -413,10 +411,11 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   }
   // Explicit durable wait (opt-in). While the deadline is in the future the gate
   // enqueues nothing for this goal: waiting is a decision, not a stall, so it is
-  // never recorded as a failure. When the deadline has passed exactly one wake is
-  // enqueued and the wait is cleared in the same write - the conditional clear is
-  // what makes a restart or a second pass harmless.
-  let goalWaitWake: SessionGoalWait | undefined;
+  // never recorded as a failure. Once the deadline has passed the gate hands the
+  // wait to the one durable accept-then-clear handoff every producer uses and
+  // returns without an ordinary nudge: the gate never clears a due wait itself,
+  // so a restart or a second pass is harmless and a rejected handoff leaves the
+  // wait stored for the next producer.
   if (resolveGoalWaitSettings(params.base.run.config ?? {}).enabled && entry.goal.wait) {
     const waitNow = Date.now();
     if (doesTurnSupersedeGoalWait(params.base, entry.goal.wait)) {
@@ -436,18 +435,18 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
     }
     const due = resolveDueGoalWait(entry.goal, waitNow);
     if (due) {
-      const { cleared } = await clearSessionGoalWait({
+      // The same durable handoff the timer and the startup scan use. A losing
+      // live attempt leaves the winning receipt alone, and the identity makes two
+      // producers collapse onto one input instead of two turns.
+      await deliverGoalWaitWake({
         sessionKey: params.sessionKey,
         storePath: params.storePath,
-        goalId: entry.goal.id,
-        expectedSetAtMs: due.setAtMs,
-        expectedUntilMs: due.untilMs,
+        agentId: params.base.run.agentId,
+        sessionId: entry.sessionId,
+        goal: entry.goal,
+        wait: due,
       });
-      if (!cleared) {
-        // Another pass already claimed this wait: never wake the same wait twice.
-        return false;
-      }
-      goalWaitWake = due;
+      return false;
     }
   }
   const codexPlacement =
@@ -524,14 +523,9 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
     return false;
   }
   return enqueueTranscriptSuccessor(params, {
-    prompt: goalWaitWake
-      ? buildGoalWaitWakePrompt({
-          goal: entry.goal,
-          wait: goalWaitWake,
-          budgetExhausted: isWaitBudgetExhausted(entry.goal),
-        })
-      : "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
-    sourceTool: goalWaitWake ? "session_goal_wait_wake" : "session_goal_continue",
+    prompt:
+      "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete.",
+    sourceTool: "session_goal_continue",
     goalContinuation: continuation,
     planFollowup: undefined,
     summaryLine: "goal-continuation",

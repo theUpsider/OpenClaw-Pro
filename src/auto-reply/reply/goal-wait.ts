@@ -295,6 +295,96 @@ export type GoalWaitReconcileOutcome =
   // Another discovery pass cleared the same wait first; it owns the delivery.
   | "stale";
 
+/** Outcome of one accept-then-clear handoff. */
+export type GoalWaitDeliveryOutcome =
+  // The durable input owner accepted this wake; the matching wait was cleared.
+  | "accepted"
+  // The wake was attempted but not durably accepted; the wait stays stored.
+  | "unaccepted"
+  // Another discovery pass cleared the same wait first; it owns the delivery.
+  | "stale";
+
+/**
+ * The one durable handoff shared by every producer of a due wait: the arming
+ * timer, the end-of-turn gate and the startup scan all stage the same wake and
+ * clear the same wait here.
+ *
+ * The wake is enqueued first and the stored wait is dropped only once the
+ * durable input owner reports the input accepted, with a conditional clear bound
+ * to the exact observed wait and session incarnation. A wake that was not
+ * accepted leaves the wait stored and re-arms a bounded retry, so no producer
+ * ever clears a wait it did not hand off. Every producer of the same wait derives
+ * the same identity, so two passes that both reach this point collapse onto one
+ * durable input instead of starting two turns.
+ */
+export async function deliverGoalWaitWake(params: {
+  sessionKey: string;
+  storePath?: string;
+  agentId: string;
+  sessionId?: string;
+  goal: SessionGoal;
+  wait: SessionGoalWait;
+  /** Test seam; defaults to the durable session-event wake. */
+  wake?: GoalWaitWake;
+  /** Test seam; defaults to the live runtime switch when this pass re-arms. */
+  isEnabled?: () => boolean;
+}): Promise<GoalWaitDeliveryOutcome> {
+  const sourceTurnId = buildGoalWaitWakeIdentity({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    goalId: params.goal.id,
+    wait: params.wait,
+    ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+  });
+  const wake =
+    params.wake ??
+    ((input: GoalWaitWakeInput) => wakeGoalWait(input, params.agentId, params.sessionKey));
+  let accepted: boolean;
+  try {
+    accepted = (await wake({ goal: params.goal, wait: params.wait, sourceTurnId })) !== false;
+  } catch (error) {
+    log.warn("goal wait wake was rejected before acceptance", {
+      sessionKey: params.sessionKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    accepted = false;
+  }
+  if (!accepted) {
+    // Keep the wait and re-arm a bounded retry so this process does not wait for
+    // fresh traffic to try again; the persisted wait remains the durable anchor.
+    const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
+    armGoalWaitTimer({
+      sessionKey: params.sessionKey,
+      untilMs: Date.now() + GOAL_WAIT_WAKE_RETRY_MS,
+      fire: () => {
+        runGoalWaitDetached(
+          () =>
+            reconcileGoalWait({
+              sessionKey: params.sessionKey,
+              ...(params.storePath ? { storePath: params.storePath } : {}),
+              agentId: params.agentId,
+              enabled: isEnabled(),
+              ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
+            }),
+          params.sessionKey,
+        );
+      },
+    });
+    return "unaccepted";
+  }
+  const { cleared } = await clearSessionGoalWait({
+    sessionKey: params.sessionKey,
+    ...(params.storePath ? { storePath: params.storePath } : {}),
+    goalId: params.goal.id,
+    expectedSetAtMs: params.wait.setAtMs,
+    expectedUntilMs: params.wait.untilMs,
+    ...(params.sessionId ? { expectedSessionId: params.sessionId } : {}),
+  });
+  cancelGoalWaitTimer(params.sessionKey);
+  // A pass that lost the conditional clear left the winner owning delivery.
+  return cleared ? "accepted" : "stale";
+}
+
 /**
  * Reconciles one session's persisted wait. Idempotent by construction: the wake
  * is accepted first and the stored wait is cleared only afterwards, with a
@@ -352,62 +442,22 @@ export async function reconcileGoalWait(params: {
     }
     return "waiting";
   }
-  const wait = goal.wait;
+  const goalWait = goal.wait;
   const agentId = params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main";
-  const sourceTurnId = buildGoalWaitWakeIdentity({
-    agentId,
-    sessionKey: params.sessionKey,
-    goalId: goal.id,
-    wait,
-    ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
-  });
-  // Accept, then clear. The wake is enqueued first and the stored wait is only
-  // dropped once the durable owner reports the input accepted; a rejected or
-  // undeliverable wake leaves the wait in place for the next pass. Every
-  // producing pass derives the same sourceTurnId, so two passes that both reach
-  // this point collapse onto one durable input instead of two turns.
-  let accepted = true;
-  if (params.wake) {
-    try {
-      accepted = (await params.wake({ goal, wait, sourceTurnId })) !== false;
-    } catch (error) {
-      log.warn("goal wait wake was rejected before acceptance", {
-        sessionKey: params.sessionKey,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      accepted = false;
-    }
-  }
-  if (!accepted) {
-    // Keep the wait and re-arm a bounded retry so this process does not wait for
-    // fresh traffic to try again; the persisted wait remains the durable anchor.
-    const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
-    armGoalWaitTimer({
-      sessionKey: params.sessionKey,
-      untilMs: Date.now() + GOAL_WAIT_WAKE_RETRY_MS,
-      fire: () => {
-        runGoalWaitDetached(
-          () => reconcileGoalWait({ ...params, enabled: isEnabled() }),
-          params.sessionKey,
-        );
-      },
-    });
-    return "unaccepted";
-  }
-  const { cleared } = await clearSessionGoalWait({
+  // Accept, then clear, through the one handoff every producer uses. The wake is
+  // enqueued first and the stored wait is dropped only once the durable owner has
+  // accepted it; a rejected wake keeps the wait stored and re-arms a bounded retry.
+  const delivery = await deliverGoalWaitWake({
     sessionKey: params.sessionKey,
     ...(params.storePath ? { storePath: params.storePath } : {}),
-    goalId: goal.id,
-    expectedSetAtMs: wait.setAtMs,
-    expectedUntilMs: wait.untilMs,
-    ...(snapshot.sessionId ? { expectedSessionId: snapshot.sessionId } : {}),
+    agentId,
+    ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+    goal,
+    wait: goalWait,
+    ...(params.wake ? { wake: params.wake } : {}),
+    ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
   });
-  cancelGoalWaitTimer(params.sessionKey);
-  if (!cleared) {
-    // Another pass cleared the same wait first; its accepted input owns delivery.
-    return "stale";
-  }
-  return "woke";
+  return delivery === "accepted" ? "woke" : delivery;
 }
 
 /**
