@@ -1070,7 +1070,6 @@ describe("goal wait reconciliation", () => {
       sessionKey,
       untilMs: now + 600_000,
       setAtMs: now,
-      storedSetAtMs: now,
       fire: () => {},
     });
     const woken: unknown[] = [];
