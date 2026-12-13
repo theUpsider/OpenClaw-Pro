@@ -24,7 +24,9 @@ import {
   armGoalWaitTimer,
   buildGoalWaitWakePrompt,
   cancelGoalWaitTimer,
+  deliverGoalWaitWake,
   disposeGoalWaitTimers,
+  fireGoalWaitForStoredInstance,
   GOAL_WAIT_BUDGET_MARKER,
   GOAL_WAIT_WAKE_MARKER,
   isGoalWaitPending,
@@ -34,13 +36,19 @@ import {
   resolveDueGoalWait,
 } from "./goal-wait.js";
 
-// The round-3 review measured the timer defect with a *delayed* response to an older
-// pass's store read (its SQLite probe held the reply of the older run until
-// `/goal resume` had dropped that wait and a newer `goal_wait` had armed its own).
-// This wrapper reproduces exactly that seam in-process: while `delayedRead.current`
-// is set, the next `getSessionGoal` response is held until the test releases it.
+// The round-3 and round-4 reviews measured the timer defects with a *delayed*
+// response to an older pass's store read (their SQLite probes held the reply of the
+// older run until `/goal resume` had dropped that wait and a newer `goal_wait` had
+// armed its own). This wrapper reproduces exactly that seam in-process: while
+// `delayedRead.current` is set, the `holdAt`-th `getSessionGoal` response is held
+// until the test releases it.
 const delayedRead = vi.hoisted(() => ({
-  current: null as null | { seen: () => void; hold: Promise<void> },
+  current: null as null | {
+    holdAt: number;
+    count: number;
+    seen: () => void;
+    hold: Promise<void>;
+  },
 }));
 
 vi.mock("../../config/sessions/goals.js", async (importOriginal) => {
@@ -51,14 +59,35 @@ vi.mock("../../config/sessions/goals.js", async (importOriginal) => {
       const value = await actual.getSessionGoal(options);
       const gate = delayedRead.current;
       if (gate) {
-        delayedRead.current = null;
-        gate.seen();
-        await gate.hold;
+        gate.count += 1;
+        if (gate.count >= gate.holdAt) {
+          delayedRead.current = null;
+          gate.seen();
+          await gate.hold;
+        }
       }
       return value;
     },
   };
 });
+
+/**
+ * Holds the response of the `holdAt`-th `getSessionGoal` call (1 = the next one) until
+ * `release()` runs, reproducing a store read whose response lands after the store moved
+ * on - the seam both review probes used.
+ */
+function holdStoreRead(holdAt = 1) {
+  let seen: () => void = () => {};
+  const seenPromise = new Promise<void>((resolve) => {
+    seen = resolve;
+  });
+  let release: () => void = () => {};
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  delayedRead.current = { holdAt, count: 0, seen, hold };
+  return { seen: seenPromise, release };
+}
 
 const goalState = (overrides: Partial<SessionGoal> = {}): SessionGoal =>
   ({
@@ -149,13 +178,12 @@ describe("goal wait timers", () => {
     vi.useFakeTimers();
     try {
       const fired: string[] = [];
-      // Both arms name the same wait instance ("the store holds it"), so the second
-      // replaces the first - the plain one-timer-per-session path.
+      // Both arms name the same wait instance, so the second refreshes the first -
+      // the plain one-timer-per-session path.
       armGoalWaitTimer({
         sessionKey: "s1",
         untilMs: Date.now() + 1_000,
         setAtMs: 1,
-        storedSetAtMs: 1,
         fire: () => fired.push("first"),
       });
       expect(peekGoalWaitTimer("s1")).toBeDefined();
@@ -163,7 +191,6 @@ describe("goal wait timers", () => {
         sessionKey: "s1",
         untilMs: Date.now() + 5_000,
         setAtMs: 1,
-        storedSetAtMs: 1,
         fire: () => fired.push("second"),
       });
       vi.advanceTimersByTime(2_000);
@@ -175,7 +202,6 @@ describe("goal wait timers", () => {
         sessionKey: "s2",
         untilMs: Date.now() + 1_000,
         setAtMs: 2,
-        storedSetAtMs: 2,
         fire: () => fired.push("cancelled"),
       });
       expect(cancelGoalWaitTimer("s2")).toBe(true);
@@ -187,49 +213,43 @@ describe("goal wait timers", () => {
     }
   });
 
-  it("refuses a superseded arm without touching the stored wait's deadline", () => {
+  it("lets a newer wait take the slot and refuses a strictly older one", () => {
     vi.useFakeTimers();
     try {
       const fired: string[] = [];
-      // Rule 2: the slot holds the stored wait (instance 20).
-      const storedDeadline = Date.now() + 5_000;
+      // Exactly one wait exists per goal, so the slot is forward-only: the newer
+      // instance (20) takes it from whatever stood there, and the superseded instance
+      // (10) - whose arm can be delayed past the newer write - is refused and leaves
+      // the newer deadline standing. This is the round-4 "delayed arm" defect: red
+      // when an arm only had to name the wait it itself had read.
+      const newerDeadline = Date.now() + 5_000;
+      armGoalWaitTimer({
+        sessionKey: "s4",
+        untilMs: Date.now() + 1_000,
+        setAtMs: 10,
+        fire: () => fired.push("older"),
+      });
       expect(
         armGoalWaitTimer({
           sessionKey: "s4",
-          untilMs: storedDeadline,
+          untilMs: newerDeadline,
           setAtMs: 20,
-          storedSetAtMs: 20,
-          fire: () => fired.push("stored"),
+          fire: () => fired.push("newer"),
         }),
       ).toBe(true);
-      expect(peekGoalWaitTimer("s4")).toBe(storedDeadline);
-      // An arm for an older instance whose pass is superseded may neither set the
-      // slot nor block it: refused, the stored wait keeps its deadline.
+      expect(peekGoalWaitTimer("s4")).toBe(newerDeadline);
       expect(
         armGoalWaitTimer({
           sessionKey: "s4",
-          untilMs: storedDeadline + 4_000,
+          untilMs: newerDeadline + 4_000,
           setAtMs: 10,
-          storedSetAtMs: 20,
           fire: () => fired.push("superseded"),
         }),
       ).toBe(false);
-      expect(peekGoalWaitTimer("s4")).toBe(storedDeadline);
-      // Rule 4: an arm that finds the store empty releases the entry that is not the
-      // stored wait, so nothing stale can block a later wait.
-      expect(
-        armGoalWaitTimer({
-          sessionKey: "s4",
-          untilMs: storedDeadline + 4_000,
-          setAtMs: 10,
-          storedSetAtMs: null,
-          fire: () => fired.push("cleared"),
-        }),
-      ).toBe(false);
-      expect(peekGoalWaitTimer("s4")).toBeUndefined();
+      expect(peekGoalWaitTimer("s4")).toBe(newerDeadline);
       vi.advanceTimersByTime(10_000);
-      // The released entry never fires, and neither superseded arm armed one.
-      expect(fired).toEqual([]);
+      // Only the newer wait fires; the superseded arm never armed one.
+      expect(fired).toEqual(["newer"]);
       disposeGoalWaitTimers();
     } finally {
       vi.useRealTimers();
@@ -386,23 +406,28 @@ describe("goal wait reconciliation", () => {
     expect(woken).toEqual([]);
   });
 
-  it("keeps a newer wait's timer when a stale pass finishes its delayed wake", async () => {
+  it("keeps a newer wait's timer when a superseded handoff's acceptance lands after a re-arm", async () => {
     // Real-clock basis: this test arms a real timer, so a fixed instant in the past
     // would fire the moment it is armed instead of waiting for its instance.
     const now = Date.now();
     const goal = await armExpiredWait(now);
+    const observed = (await getSessionGoal({ ...scope(), persist: false })).goal;
+    if (!observed?.wait) {
+      throw new Error("expected a stored wait");
+    }
     let signalWake: () => void = () => {};
     const wakeStarted = new Promise<void>((resolve) => {
       signalWake = resolve;
     });
     let acceptWake: (value: boolean) => void = () => {};
-    const stalePass = reconcileGoalWait({
+    const staleHandoff = deliverGoalWaitWake({
       sessionKey,
       storePath: fixture.storePath(),
-      enabled: true,
-      now: now + 5_000,
+      agentId: "main",
+      goal: observed,
+      wait: observed.wait,
       wake: () => {
-        // This pass has already read wait A and is now awaiting its acceptance, so
+        // This handoff has already read wait A and is now awaiting its acceptance, so
         // the newer wait B below is guaranteed to be stored after that read.
         signalWake();
         return new Promise<boolean>((resolve) => {
@@ -411,7 +436,9 @@ describe("goal wait reconciliation", () => {
       },
     });
     await wakeStarted;
-    // A newer wait replaces wait A in the store and arms its own timer.
+    // `/goal resume` drops wait A and a newer wait B replaces it, armed by its own
+    // write path.
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
     const newerSetAt = now + 10_000;
     await setSessionGoalWait({
       ...scope(),
@@ -423,18 +450,20 @@ describe("goal wait reconciliation", () => {
       maxWaitCount: 3,
       maxTotalWaitMs: 60 * 60 * 1000,
     });
-    armGoalWaitTimer({
+    armGoalWaitForSession({
       sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
       untilMs: now + 600_000,
       setAtMs: newerSetAt,
-      storedSetAtMs: newerSetAt,
-      fire: () => {},
+      isEnabled: () => true,
+      wake: () => true,
     });
     expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
-    // The delayed acceptance lands after the store moved on: the stale pass must
-    // NOT clear the newer wait's timer.
+    // The delayed acceptance lands after the store moved on: the conditional clear
+    // reports stale, and only A's own entry may be released - never B's.
     acceptWake(true);
-    expect(await stalePass).toBe("stale");
+    expect(await staleHandoff).toBe("stale");
     expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
     expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
       "waiting for the reviewer",
@@ -442,22 +471,27 @@ describe("goal wait reconciliation", () => {
     cancelGoalWaitTimer(sessionKey);
   });
 
-  it("keeps a newer wait's timer when a stale pass is rejected", async () => {
+  it("arms no retry and keeps a newer wait's timer when a superseded handoff is rejected", async () => {
     // Same real-clock basis as the accepted case: this test arms a real timer.
     const now = Date.now();
     const goal = await armExpiredWait(now);
+    const observed = (await getSessionGoal({ ...scope(), persist: false })).goal;
+    if (!observed?.wait) {
+      throw new Error("expected a stored wait");
+    }
     let signalWake: () => void = () => {};
     const wakeStarted = new Promise<void>((resolve) => {
       signalWake = resolve;
     });
     let rejectWake: (value: boolean) => void = () => {};
-    const stalePass = reconcileGoalWait({
+    const staleHandoff = deliverGoalWaitWake({
       sessionKey,
       storePath: fixture.storePath(),
-      enabled: true,
-      now: now + 5_000,
+      agentId: "main",
+      goal: observed,
+      wait: observed.wait,
       wake: () => {
-        // This pass has already read wait A and is now awaiting its acceptance, so
+        // This handoff has already read wait A and is now awaiting its acceptance, so
         // the newer wait B below is guaranteed to be stored after that read.
         signalWake();
         return new Promise<boolean>((resolve) => {
@@ -466,7 +500,7 @@ describe("goal wait reconciliation", () => {
       },
     });
     await wakeStarted;
-    // A newer wait replaces wait A in the store and arms its own timer.
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
     const newerSetAt = now + 10_000;
     await setSessionGoalWait({
       ...scope(),
@@ -478,18 +512,21 @@ describe("goal wait reconciliation", () => {
       maxWaitCount: 3,
       maxTotalWaitMs: 60 * 60 * 1000,
     });
-    armGoalWaitTimer({
+    armGoalWaitForSession({
       sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
       untilMs: now + 600_000,
       setAtMs: newerSetAt,
-      storedSetAtMs: newerSetAt,
-      fire: () => {},
+      isEnabled: () => true,
+      wake: () => true,
     });
     expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
     // The delayed *rejection* lands after the store moved on: the bounded retry it
-    // arms belongs to wait A, so it must neither replace nor remove wait B's timer.
+    // would arm belongs to wait A, and a retry only ever re-attempts the instance a
+    // successful read returned - here B, so nothing is armed and B keeps its timer.
     rejectWake(false);
-    expect(await stalePass).toBe("unaccepted");
+    expect(await staleHandoff).toBe("unaccepted");
     expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
     expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
       "waiting for the reviewer",
@@ -576,7 +613,8 @@ describe("goal wait reconciliation", () => {
     // and a newer `goal_wait` B was armed for 1 s, and the older pass then put A's
     // deadline back into the slot - B 287 ms overdue, still stored, zero wakes, the
     // wrong deadline 598 875 ms behind B's. The pass may no longer use the read it
-    // started with: every arm re-reads the store and projects what it finds.
+    // started with: the slot is forward-only, so the wait it read is strictly older
+    // than the entry standing there and its arm is refused.
     const now = Date.now();
     await seed();
     const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
@@ -592,16 +630,8 @@ describe("goal wait reconciliation", () => {
       maxTotalWaitMs: 60 * 60 * 1000,
     });
     const staleWakes: string[] = [];
-    let signalRead: () => void = () => {};
-    const readSeen = new Promise<void>((resolve) => {
-      signalRead = resolve;
-    });
-    let releaseRead: () => void = () => {};
-    const readHeld = new Promise<void>((resolve) => {
-      releaseRead = resolve;
-    });
-    delayedRead.current = { seen: signalRead, hold: readHeld };
     // The older pass reads wait A; its response is held from here on.
+    const held = holdStoreRead(1);
     const stalePass = reconcileGoalWait({
       sessionKey,
       storePath: fixture.storePath(),
@@ -612,7 +642,7 @@ describe("goal wait reconciliation", () => {
         return true;
       },
     });
-    await readSeen;
+    await held.seen;
     // `/goal resume` drops A without cancelling the process timer.
     await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
     // A newer, much shorter wait B is stored and armed by its own write path.
@@ -639,7 +669,7 @@ describe("goal wait reconciliation", () => {
     });
     expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
     // The delayed response of the older pass lands now, after B replaced A.
-    releaseRead();
+    held.release();
     await stalePass;
     // The slot still projects B - never A's superseded deadline.
     expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
@@ -660,6 +690,362 @@ describe("goal wait reconciliation", () => {
     expect(woken).toEqual(["waiting for the deploy"]);
     expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
+  });
+
+  it("does nothing on a fire whose store no longer holds its instance", async () => {
+    const now = Date.now();
+    await seed();
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 600_000,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: now + 1_000,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    // A superseded arm can still slip into an *empty* slot (the newest wait's timer
+    // already fired, say). Its fire then finds the store holding a different instance
+    // and must change nothing at all: no wake, no clear, no store write.
+    let ran = 0;
+    const fired = await fireGoalWaitForStoredInstance({
+      sessionKey,
+      storePath: fixture.storePath(),
+      setAtMs: now,
+      run: async () => {
+        ran += 1;
+      },
+    });
+    expect(fired).toBe(false);
+    expect(ran).toBe(0);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
+      "waiting for the deploy",
+    );
+  });
+
+  it("keeps a newer wait's deadline when a superseded projection read lands after a resume and a re-arm", async () => {
+    // The round-4 probe held the *last* store read before the arm - the projection's own
+    // read - until `/goal resume` had dropped A and a newer `goal_wait` B had armed its
+    // 1 s deadline; the older pass then put A's 600 s deadline back (B 287 ms overdue,
+    // still stored, zero wakes). With the slot forward-only that read can only ever arm a
+    // wait the process has already armed.
+    const now = Date.now();
+    await seed();
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 600_000,
+      kind: "duration",
+      reason: "waiting for CI",
+      now,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    const staleWakes: string[] = [];
+    // Read 1 is the pass's own goal read, read 2 is the projection's.
+    const held = holdStoreRead(2);
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 5_000,
+      wake: (input) => {
+        staleWakes.push(input.wait.reason);
+        return true;
+      },
+    });
+    await held.seen;
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
+    const setB = now + 2_000;
+    const untilB = now + 3_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    held.release();
+    await stalePass;
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    expect(staleWakes).toEqual([]);
+    // B is delivered exactly once, at its own deadline; A is never delivered.
+    const woken: string[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: untilB,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+        return true;
+      },
+    });
+    expect(outcome).toBe("woke");
+    expect(woken).toEqual(["waiting for the deploy"]);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
+  });
+
+  it("refuses an arm whose superseded write reply landed after a newer wait", async () => {
+    // The round-4 probe held the reply of A's own `goal_wait` write (the session-event
+    // record between the commit and the arm) until `/goal resume` and B's real tool call
+    // had run; A's arm then overwrote B's timer. The slot is forward-only now, so that arm
+    // is refused and B keeps the deadline it armed.
+    const now = Date.now();
+    await seed();
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    const setA = now;
+    const untilA = now + 600_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: untilA,
+      kind: "duration",
+      reason: "waiting for CI",
+      now: setA,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
+    const setB = now + 2_000;
+    const untilB = now + 3_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    // A's delayed arm lands now, after B's.
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilA,
+      setAtMs: setA,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    const woken: string[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: untilB,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+        return true;
+      },
+    });
+    expect(outcome).toBe("woke");
+    expect(woken).toEqual(["waiting for the deploy"]);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
+  });
+
+  it("does not disarm a newer wait's timer when a superseded pass read no wait", async () => {
+    const now = Date.now();
+    await seed();
+    await createSessionGoal({ ...scope(), objective: "ship it" });
+    // The pass reads a goal without a wait; its response is held until a newer wait is
+    // stored and armed.
+    const held = holdStoreRead(1);
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now,
+      wake: () => true,
+    });
+    await held.seen;
+    const setB = now + 1_000;
+    const untilB = now + 2_000;
+    const goal = (await getSessionGoal({ ...scope(), persist: false })).goal;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal?.id,
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    held.release();
+    expect(await stalePass).toBe("none");
+    // The newer wait's timer survives, and it is still delivered exactly once.
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    const woken: string[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: untilB,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+        return true;
+      },
+    });
+    expect(outcome).toBe("woke");
+    expect(woken).toEqual(["waiting for the deploy"]);
+  });
+
+  it("does not disarm a newer wait's timer when a superseded pass read an inactive goal", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    await seed();
+    // The state the pass will read: a paused goal that still carries wait A.
+    await upsertSessionEntryCore(scope(), {
+      goal: goalState({
+        status: "paused",
+        wait: {
+          untilMs: now + 600_000,
+          reason: "waiting for CI",
+          kind: "duration",
+          setAtMs: 1,
+          waitCount: 1,
+          totalWaitMs: 0,
+        },
+      }),
+    } as SessionEntry);
+    const held = holdStoreRead(1);
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 1_000,
+      wake: () => true,
+    });
+    await held.seen;
+    // Meanwhile the operator resumes the goal and a newer wait B is stored and armed.
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 2_000 });
+    const setB = now + 3_000;
+    const untilB = now + 600_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: "goal-1",
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    held.release();
+    expect(await stalePass).toBe("inactive");
+    // Only the instance the pass observed may be disarmed - never the newer wait.
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    cancelGoalWaitTimer(sessionKey);
+  });
+
+  it("wakes nothing when the store no longer holds the wait the pass observed", async () => {
+    const now = Date.now();
+    await seed();
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 1,
+      kind: "duration",
+      reason: "waiting for CI",
+      now,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    const staleWakes: string[] = [];
+    // The pass reads wait A (already due) and its response is held until the store holds
+    // the newer wait B.
+    const held = holdStoreRead(1);
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 5_000,
+      wake: (input) => {
+        staleWakes.push(input.wait.reason);
+        return true;
+      },
+    });
+    await held.seen;
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
+    const setB = now + 2_000;
+    const untilB = now + 600_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    held.release();
+    expect(await stalePass).toBe("stale");
+    // No wake for the superseded instance, and the newer wait is untouched.
+    expect(staleWakes).toEqual([]);
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
+      "waiting for the deploy",
+    );
+    cancelGoalWaitTimer(sessionKey);
   });
 
   it("never delivers a stored wait of an inactive goal and disarms its timer", async () => {

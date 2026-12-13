@@ -15,14 +15,17 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 // the session-event dispatch, which is the existing owner of starting a turn in
 // a session). There is no second scheduler and no second queue.
 //
-// One rule runs through everything here: the **persisted wait is the truth**
-// (rule 1). The process timer is only its projection - an acceleration that spares
-// the next turn from noticing the deadline first - so every arm re-reads the store
-// and arms exactly what it finds; a superseded pass can neither set its own
-// outdated deadline into the slot nor block a newer wait from arming. See
-// `armGoalWaitTimer` for the four rules and docs/specs/goal-wait.md for the
-// measured defect (a delayed read of an older pass that put its deadline back after
-// `/goal resume` plus a newer `goal_wait`).
+// Two rules run through everything here. First, the **persisted wait is the truth**:
+// the process timer is only its projection - an acceleration that spares the next turn
+// from noticing the deadline first - so a fire that does not find its own instance in
+// the store does nothing at all. Second, **exactly one wait exists per session goal**
+// (`setSessionGoalWait` refuses a second one), so the slot can be strictly
+// forward-only: a wait instance is never resurrected, every arm names the wait it
+// belongs to, and an arm whose instance is older than the entry standing in the slot
+// is refused instead of overwriting a newer wait's deadline. Together the two rules
+// make the overlap class of the round-4 review impossible by construction: there is
+// never a second concurrent wait to confuse, and a superseded pass can neither set
+// nor tear down a newer wait's deadline. See docs/specs/goal-wait.md.
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { registerGoalWaitAdmittedStores } from "./goal-wait-admitted-stores.js";
 
@@ -92,8 +95,10 @@ export function isWaitBudgetExhausted(goal: SessionGoal | undefined): boolean {
 
 type GoalWaitTimerHandle = ReturnType<typeof setTimeout> & { unref?: () => void };
 // One timer per session key, and each entry records the wait *instance* it belongs
-// to (`setAtMs`). Cancellation is bound to that instance: a superseded pass that
-// lost the conditional clear must never cancel a newer wait's timer (rule 3 below).
+// to (`setAtMs`). Every slot mutation is bound to that instance: an arm may only move
+// the slot forward (or refresh its own instance), and a cancel may only remove the
+// entry of the instance its caller observed. A superseded pass can therefore neither
+// displace nor tear down a newer wait's deadline.
 type GoalWaitTimer = {
   sessionKey: string;
   untilMs: number;
@@ -122,26 +127,23 @@ const timers = resolveGlobalSingleton(
 /**
  * Arms (or re-arms) the single in-process timer for a session. The timer is only a
  * projection of the *stored* wait: an acceleration that saves the next turn from
- * noticing the deadline first, never a second source of truth (rule 1). Every call
- * therefore names two identities: the wait instance this arm belongs to (`setAtMs`)
- * and the instance the store held when the caller last looked (`storedSetAtMs`,
- * `null` = the store held no wait).
+ * noticing the deadline first, never a second source of truth. Every arm names the
+ * wait instance it belongs to (`setAtMs`), and the slot is strictly forward-only:
  *
- * 2. An arm whose instance is not (or no longer) the stored wait may neither *set*
- *    nor *block* the slot: it is refused (`false`) and only ever releases a standing
- *    entry that is not the stored wait. An arm whose instance *is* the stored wait
- *    replaces the entry unconditionally, whatever stood there before. That is what
- *    lets a later, shorter wait arm over an abandoned timer while a superseded pass -
- *    one whose read was delayed until after `/goal resume` and a newer `goal_wait` -
- *    can never put its own outdated deadline back into the slot.
- * 3. A standing entry is only released for its own instance or for a store that no
- *    longer holds it, so a superseded pass never tears down a newer wait's deadline.
- * 4. No path leaves a foreign entry standing that could block a later wait's arm.
- *
- * `storedSetAtMs` is a proof obligation on the caller: it must be read from the store
- * - or be the identity of a wait the caller just committed to it - *after* the
- * caller's last await, so it cannot describe a state the store has already left. A
- * caller that cannot vouch for the stored wait passes `null` and arms nothing.
+ * 1. Exactly one wait exists per goal, and a new wait is always a strictly later
+ *    write, so the wait instances the process sees are totally ordered by `setAtMs`
+ *    and an instance is never resurrected.
+ * 2. An arm naming a newer instance replaces the slot unconditionally, whatever stood
+ *    there before. That is what lets a later, shorter wait arm over an abandoned or
+ *    superseded timer.
+ * 3. An arm naming a *strictly older* instance is refused (`false`) and changes
+ *    nothing. This is the whole point of "exactly one wait": a superseded pass - one
+ *    whose store read was delayed until after `/goal resume` and a newer `goal_wait` -
+ *    can no longer put its own outdated deadline back into the slot and strand the
+ *    newer wait.
+ * 4. Every fire re-reads the store and does nothing at all unless the store still
+ *    holds exactly this instance (`fireGoalWaitForStoredInstance`), so a timer that
+ *    outlives its wait can never wake, clear or move anything.
  *
  * Returns `true` when the timer was armed.
  */
@@ -150,28 +152,20 @@ export function armGoalWaitTimer(params: {
   untilMs: number;
   /** The wait instance this arm belongs to; recorded for a later arm/cancel to bind to. */
   setAtMs: number;
-  /** Identity of the wait the store holds; `null` = the store holds no wait. */
-  storedSetAtMs: number | null;
   fire: () => void;
 }): boolean {
   const standing = timers.get(params.sessionKey);
-  const armIsStored = params.storedSetAtMs !== null && params.storedSetAtMs === params.setAtMs;
-  if (!armIsStored) {
-    // Rule 2: this arm is superseded (or the store holds no wait at all), so it may
-    // not set the slot. Rule 4: a standing entry that is not the stored wait is stale
-    // and is released here, so it can never block the stored wait's own arm.
-    if (standing && standing.setAtMs !== params.storedSetAtMs) {
-      cancelGoalWaitTimer(params.sessionKey);
-    }
+  if (standing && standing.setAtMs > params.setAtMs) {
+    // Rule 3: a strictly older instance never displaces a newer wait's entry.
     log.warn("goal wait arm was refused", {
       sessionKey: params.sessionKey,
       armSetAtMs: params.setAtMs,
-      storedSetAtMs: params.storedSetAtMs,
+      standingSetAtMs: standing.setAtMs,
     });
     return false;
   }
-  // Rule 2: this arm *is* the stored wait, so it replaces the previous entry
-  // unconditionally - the timer only ever projects the wait the store holds.
+  // Rule 2: this arm names the newest wait its caller knows, so it replaces the
+  // previous entry unconditionally - the timer only ever projects the stored wait.
   cancelGoalWaitTimer(params.sessionKey);
   const delay = Math.max(0, Math.min(params.untilMs - Date.now(), 2_147_483_647));
   // The timeout is created outside the tool-caller identity on purpose: a timer
@@ -186,6 +180,8 @@ export function armGoalWaitTimer(params: {
       const current = timers.get(params.sessionKey);
       // A superseded arm must not cancel a newer timer: only the winning handle
       // mutates the map or fires, so a late callback cannot cancel a new arm.
+      // The fire itself then re-reads the store and acts only on its own instance
+      // (rule 4), so even a callback that got here changes nothing for a newer wait.
       if (current && current.handle !== handle) {
         return;
       }
@@ -212,12 +208,57 @@ export function armGoalWaitTimer(params: {
 }
 
 /**
+ * Runs one timer-driven reconciliation, but only while the store still holds exactly
+ * the instance the timer was armed for (rule 4). A timer never establishes that a
+ * deadline exists; it only spares the next turn from noticing it first. A fire whose
+ * instance is gone (cleared, or replaced by a newer wait) therefore does nothing at
+ * all - no wake, no clear, no slot change; its own callback already removed the entry
+ * and a newer wait keeps its own timer.
+ *
+ * A store read that fails says nothing about the wait, so the fire is skipped and the
+ * next reconciliation occasion (a turn, the off -> on edge, a restart) repairs it.
+ *
+ * Returns `true` when the callback ran because the store held the instance.
+ */
+export async function fireGoalWaitForStoredInstance(params: {
+  sessionKey: string;
+  storePath?: string;
+  /** The wait instance this timer was armed for. */
+  setAtMs: number;
+  run: () => Promise<unknown>;
+}): Promise<boolean> {
+  let stored: GoalWaitStoredWait | null;
+  try {
+    stored = await readStoredGoalWait({
+      sessionKey: params.sessionKey,
+      ...(params.storePath ? { storePath: params.storePath } : {}),
+    });
+  } catch (error) {
+    log.warn("goal wait fire could not read the store", {
+      sessionKey: params.sessionKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+  if (!stored || stored.setAtMs !== params.setAtMs) {
+    log.warn("goal wait fire skipped: the stored wait is not this timer's instance", {
+      sessionKey: params.sessionKey,
+      fireSetAtMs: params.setAtMs,
+      storedSetAtMs: stored?.setAtMs ?? null,
+    });
+    return false;
+  }
+  await params.run();
+  return true;
+}
+
+/**
  * Cancels the session's timer, but only when it belongs to the expected wait
- * instance (rule 3). A pass that observed wait A and lost the conditional clear to a
- * newer wait B must not tear down B's timer: with an expected `setAtMs` given, an
- * entry that belongs to a different wait is left standing. Without an expectation the
- * session timer is cancelled unconditionally (the "no stored wait left" path, which
- * the caller has to have confirmed against the store).
+ * instance. A pass that observed wait A and lost the conditional clear to a newer
+ * wait B must not tear down B's timer: with an expected `setAtMs` given, an entry that
+ * belongs to a different wait is left standing. Without an expectation the session
+ * timer is cancelled unconditionally (the caller has to have confirmed that the entry
+ * is its own, or that no wait is stored at all).
  */
 export function cancelGoalWaitTimer(sessionKey: string, expected?: GoalWaitTimerIdentity): boolean {
   const existing = timers.get(sessionKey);
@@ -266,23 +307,27 @@ export async function readStoredGoalWait(params: {
 }
 
 /**
- * Projects the process timer onto the stored wait. The store is read *immediately*
- * before the (synchronous) slot mutation, so a pass whose earlier read was delayed
- * until after `/goal resume` and a newer `goal_wait` projects that newer wait
- * instead of putting its own superseded deadline back into the slot, and a store
- * without a wait releases the slot. A read that fails says nothing about the store,
- * so the standing entry is left alone rather than a deadline being released on a
- * guess.
+ * Projects the process timer onto the stored wait: reads the store and arms exactly
+ * the wait it finds. This is what re-establishes a timer the process lost (a restart,
+ * a reclaimed slot) without inventing a deadline from stale data: the slot is
+ * forward-only, so this read can only ever advance it, never put an outdated deadline
+ * back, and a store that holds no wait is simply left alone (the standing entry is
+ * inert, because the fire re-reads the store).
  *
- * Returns `armed` when a timer for the stored wait is now in place, `cleared` when
- * the store held no wait (the slot was released), and `unknown` when the store could
- * not be read - the standing entry is then left alone rather than released on a guess.
+ * Returns `armed` when a timer for the stored wait is now in place, `cleared` when the
+ * store held no wait, and `unknown` when the store could not be read - the standing
+ * entry is then left alone rather than released on a guess.
  */
 export async function projectGoalWaitTimer(params: {
   sessionKey: string;
   storePath?: string;
   now?: number;
-  fire: () => void;
+  /** Owning agent for a fire; derived from the session key when omitted. */
+  agentId?: string;
+  /** Test seam; defaults to the live runtime switch, resolved at fire time. */
+  isEnabled?: () => boolean;
+  /** Test seam; defaults to the durable session-event wake. */
+  wake?: GoalWaitWake;
 }): Promise<"armed" | "cleared" | "unknown"> {
   let stored: GoalWaitStoredWait | null;
   try {
@@ -299,15 +344,20 @@ export async function projectGoalWaitTimer(params: {
     return "unknown";
   }
   if (!stored) {
-    cancelGoalWaitTimer(params.sessionKey);
     return "cleared";
   }
   return armGoalWaitTimer({
     sessionKey: params.sessionKey,
     untilMs: stored.untilMs,
     setAtMs: stored.setAtMs,
-    storedSetAtMs: stored.setAtMs,
-    fire: params.fire,
+    fire: goalWaitFire({
+      sessionKey: params.sessionKey,
+      ...(params.storePath ? { storePath: params.storePath } : {}),
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+      setAtMs: stored.setAtMs,
+      ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
+      ...(params.wake ? { wake: params.wake } : {}),
+    }),
   })
     ? "armed"
     : "unknown";
@@ -377,18 +427,61 @@ function runGoalWaitDetached(run: () => Promise<unknown>, sessionKey: string): v
 }
 
 /**
- * Arms the process-local timer for a freshly stored wait. Its only job is to run
- * the reconciliation pass at the deadline; the persisted wait remains the anchor
- * (rule 1), so a lost timer (restart, sleep) is repaired by the next reconciliation.
+ * The one timer callback, built by every arm site (the tool's write path, the
+ * reconciliation's own projection and the bounded retry). It runs the reconciliation
+ * as detached Gateway work, and only while the store still holds the wait this timer
+ * was armed for (`fireGoalWaitForStoredInstance`, rule 4): a timer is an accelerator,
+ * never a source of a deadline. The switch is resolved when the callback runs, never
+ * when it was armed, so an operator who turns the feature off leaves a stored wait
+ * inert instead of waking a goal.
+ */
+function goalWaitFire(params: {
+  sessionKey: string;
+  storePath?: string;
+  /** Owning agent; the reconciliation derives it from the session key when omitted. */
+  agentId?: string;
+  /** The wait instance this timer was armed for. */
+  setAtMs: number;
+  /** Test seam; defaults to the live runtime switch, resolved at fire time. */
+  isEnabled?: () => boolean;
+  /** Test seam; defaults to the durable session-event wake. */
+  wake?: GoalWaitWake;
+}): () => void {
+  const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
+  return () => {
+    runGoalWaitDetached(
+      () =>
+        fireGoalWaitForStoredInstance({
+          sessionKey: params.sessionKey,
+          ...(params.storePath ? { storePath: params.storePath } : {}),
+          setAtMs: params.setAtMs,
+          run: () =>
+            reconcileGoalWait({
+              sessionKey: params.sessionKey,
+              ...(params.storePath ? { storePath: params.storePath } : {}),
+              ...(params.agentId ? { agentId: params.agentId } : {}),
+              enabled: isEnabled(),
+              ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
+              ...(params.wake ? { wake: params.wake } : {}),
+            }),
+        }),
+      params.sessionKey,
+    );
+  };
+}
+
+/**
+ * Arms the process-local timer for a freshly stored wait. Its only job is to run the
+ * reconciliation pass at the deadline; the persisted wait remains the anchor, so a
+ * lost timer (restart, sleep) is repaired by the next reconciliation.
  *
- * `setAtMs` is the caller's proof that the store holds this wait: the write path
- * passes the identity of the write that just committed (`setSessionGoalWait`'s own
- * result, with no await in between), which *is* the stored wait by construction. A
- * caller that cannot name the stored wait arms nothing - it neither sets nor blocks
- * the slot (rule 2) and the store stays the only anchor.
+ * `setAtMs` is the instance of the wait that was just written: the write path passes
+ * `setSessionGoalWait`'s own result, with no await in between, so the arm names the
+ * newest wait by construction and always takes the slot (rules 2 and 3). A caller that
+ * cannot name the stored wait arms nothing and the store stays the only anchor.
  *
- * The switch is resolved at fire time, never at arm time: an operator who turns
- * the feature off leaves every armed timer inert instead of waking a goal.
+ * The switch is resolved at fire time, never at arm time: an operator who turns the
+ * feature off leaves every armed timer inert instead of waking a goal.
  */
 export function armGoalWaitForSession(params: {
   sessionKey: string;
@@ -416,26 +509,17 @@ export function armGoalWaitForSession(params: {
     sessionKey: params.sessionKey,
     untilMs: params.untilMs,
     setAtMs: params.setAtMs,
-    // The store holds exactly this instance now (the caller just wrote or observed
-    // it), so a standing timer for another instance is stale: `/goal resume` or a
-    // clear may have dropped its wait without cancelling the process timer, and that
-    // abandoned entry must not block this wait.
-    storedSetAtMs: params.setAtMs,
-    fire: () => {
-      runGoalWaitDetached(
-        () =>
-          reconcileGoalWait({
-            sessionKey: params.sessionKey,
-            ...(params.storePath ? { storePath: params.storePath } : {}),
-            agentId: params.agentId,
-            enabled: isEnabled(),
-            isEnabled,
-            wake:
-              params.wake ?? ((input) => wakeGoalWait(input, params.agentId, params.sessionKey)),
-          }),
-        params.sessionKey,
-      );
-    },
+    // The store holds exactly this instance (the caller just wrote it), so the arm
+    // names the newest wait and takes the slot, replacing whatever an earlier
+    // `/goal resume` or a clear left behind.
+    fire: goalWaitFire({
+      sessionKey: params.sessionKey,
+      ...(params.storePath ? { storePath: params.storePath } : {}),
+      agentId: params.agentId,
+      setAtMs: params.setAtMs,
+      isEnabled,
+      ...(params.wake ? { wake: params.wake } : {}),
+    }),
   });
 }
 
@@ -471,7 +555,8 @@ export type GoalWaitReconcileOutcome =
   | "woke"
   // The wake was attempted but not durably accepted; the wait stays stored.
   | "unaccepted"
-  // Another discovery pass cleared the same wait first; it owns the delivery.
+  // The store no longer holds the wait this pass observed (another pass cleared or
+  // replaced it first); that pass owns the delivery and nothing was woken here.
   | "stale"
   // The goal is not active: a wait never revives a stopped goal, so nothing is
   // delivered and no timer is armed (the stored wait is left for an explicit resume).
@@ -483,13 +568,18 @@ export type GoalWaitDeliveryOutcome =
   | "accepted"
   // The wake was attempted but not durably accepted; the wait stays stored.
   | "unaccepted"
-  // Another discovery pass cleared the same wait first; it owns the delivery.
+  // The store no longer holds the observed wait (cleared, or replaced by a newer one):
+  // nothing was woken, and the state that replaced it owns its own delivery.
   | "stale";
 
 /**
  * The one durable handoff shared by every producer of a due wait: the arming
  * timer, the end-of-turn gate and the startup scan all stage the same wake and
  * clear the same wait here.
+ *
+ * It reads the store once before it stages anything and declines (`stale`) unless the
+ * store still holds the observed instance, so a producer that only ever saw a
+ * superseded wait wakes nothing.
  *
  * The wake is enqueued first and the stored wait is dropped only once the
  * durable input owner reports the input accepted, with a conditional clear bound
@@ -511,6 +601,32 @@ export async function deliverGoalWaitWake(params: {
   /** Test seam; defaults to the live runtime switch when this pass re-arms. */
   isEnabled?: () => boolean;
 }): Promise<GoalWaitDeliveryOutcome> {
+  // No wake for an instance the store no longer holds. This handoff runs for the
+  // timer, the end-of-turn gate and the startup scan alike, so the rule "a superseded
+  // wait produces no wake" is enforced where a wake starts, not only in the timer. A
+  // store that cannot be read is not evidence of a cleared wait, so the handoff then
+  // proceeds and the conditional clear below still decides.
+  let currentWait: GoalWaitStoredWait | null | undefined;
+  try {
+    currentWait = await readStoredGoalWait({
+      sessionKey: params.sessionKey,
+      ...(params.storePath ? { storePath: params.storePath } : {}),
+    });
+  } catch (error) {
+    log.warn("goal wait handoff could not read the store", {
+      sessionKey: params.sessionKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    currentWait = undefined;
+  }
+  if (currentWait !== undefined && currentWait?.setAtMs !== params.wait.setAtMs) {
+    log.warn("goal wait handoff skipped: the stored wait is not the observed instance", {
+      sessionKey: params.sessionKey,
+      observedSetAtMs: params.wait.setAtMs,
+      storedSetAtMs: currentWait?.setAtMs ?? null,
+    });
+    return "stale";
+  }
   const sourceTurnId = buildGoalWaitWakeIdentity({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -553,29 +669,22 @@ export async function deliverGoalWaitWake(params: {
     if (retryWait?.setAtMs !== params.wait.setAtMs) {
       return "unaccepted";
     }
+    // The retry is not a deadline: it re-runs the handoff soon instead of waiting for
+    // a deadline that already passed, and its fire still validates the instance against
+    // the store (rule 4), so a newer wait keeps its own timer and a cleared one retries
+    // nothing. It is armed only after a successful read of the *same* instance above.
     armGoalWaitTimer({
       sessionKey: params.sessionKey,
       untilMs: Date.now() + GOAL_WAIT_WAKE_RETRY_MS,
       setAtMs: retryWait.setAtMs,
-      storedSetAtMs: retryWait.setAtMs,
-      fire: () => {
-        runGoalWaitDetached(
-          () =>
-            reconcileGoalWait({
-              sessionKey: params.sessionKey,
-              ...(params.storePath ? { storePath: params.storePath } : {}),
-              agentId: params.agentId,
-              enabled: isEnabled(),
-              ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
-              // The retry reconciles the *store*, which may already hold a newer wait
-              // than the one this pass observed. It must hand the reconciliation its
-              // wake seam so a still-pending newer wait re-arms its own timer instead
-              // of being left with none.
-              wake,
-            }),
-          params.sessionKey,
-        );
-      },
+      fire: goalWaitFire({
+        sessionKey: params.sessionKey,
+        ...(params.storePath ? { storePath: params.storePath } : {}),
+        agentId: params.agentId,
+        setAtMs: retryWait.setAtMs,
+        isEnabled,
+        wake,
+      }),
     });
     return "unaccepted";
   }
@@ -630,25 +739,30 @@ export async function reconcileGoalWait(params: {
   });
   const goal = snapshot.goal;
   if (!goal?.wait) {
-    cancelGoalWaitTimer(params.sessionKey);
+    // Nothing is stored, so there is nothing to project and nothing to disarm: a
+    // standing entry belongs to a wait the store no longer holds, and it is inert
+    // (its fire re-reads the store) as well as harmless for a later wait (the slot is
+    // forward-only). Cancelling it here would let a pass whose read was delayed tear
+    // down a newer wait's timer - the item the round-4 review measured.
     return "none";
   }
   if (goal.status !== "active") {
     // A wait never revives a non-active goal (budget_limited, paused, usage_limited,
-    // complete, blocked). Such a goal must never be woken: disarm any timer and
-    // leave the stored wait untouched (an explicit /goal resume clears it, exactly
-    // as the ADR says). Without this guard a stored wait on an inactive goal fell
-    // straight through to delivery and woke an inactive goal.
-    cancelGoalWaitTimer(params.sessionKey);
+    // complete, blocked). Such a goal must never be woken: disarm the timer - bound to
+    // the instance this pass observed, so a stale inactivity cannot disarm a newer
+    // wait - and leave the stored wait untouched (an explicit /goal resume clears it,
+    // exactly as the ADR says). Without this guard a stored wait on an inactive goal
+    // fell straight through to delivery and woke an inactive goal.
+    cancelGoalWaitTimer(params.sessionKey, { setAtMs: goal.wait.setAtMs });
     return "inactive";
   }
   if (isGoalWaitPending(goal, now)) {
     if (params.wake) {
       // While the process runs, one timer targets the stored wait. The projection
-      // re-reads the store after this pass's own (possibly long delayed) read and
-      // arms exactly what it finds, so a pass whose read was still in flight while
-      // `/goal resume` dropped its wait and a newer `goal_wait` armed another one
-      // projects that newer wait instead of putting its own stale deadline back. The
+      // re-reads the store after this pass's own (possibly long delayed) read and arms
+      // what it finds; because the slot is forward-only (rule 3), even a projection fed
+      // by a delayed read can only ever arm a wait the process has already seen - it can
+      // never put a superseded deadline back, and it never displaces a newer entry. The
       // re-armed pass re-resolves the switch when it fires, so the off state also
       // disarms a timer that an earlier, enabled pass put in place.
       const isEnabled = params.isEnabled ?? resolveGoalWaitRuntimeSwitch;
@@ -656,12 +770,9 @@ export async function reconcileGoalWait(params: {
         sessionKey: params.sessionKey,
         ...(params.storePath ? { storePath: params.storePath } : {}),
         now,
-        fire: () => {
-          runGoalWaitDetached(
-            () => reconcileGoalWait({ ...params, enabled: isEnabled() }),
-            params.sessionKey,
-          );
-        },
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        isEnabled,
+        ...(params.wake ? { wake: params.wake } : {}),
       });
       // The store no longer holds a wait this pass could project: another pass
       // cleared or replaced it while this read was in flight and owns the delivery.

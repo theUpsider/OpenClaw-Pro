@@ -16,18 +16,19 @@ Add a model-facing tool `goal_wait` together with a persisted wait state on the 
 
 1. **Input**: exactly one of `until` (ISO-8601 with UTC offset) or `seconds` (positive integer, <= 86400); `reason` (required, 1..200 chars, no newlines); optional `max_wait` (duration like "4h"; when given it **replaces** the configured default ceiling, otherwise the default applies — the wait is clamped to that ceiling; hard cap 24h); optional `expect` (free text <= 200 chars, the condition being awaited, echoed in the wake prompt).
 2. **Effect**: goal status stays `active`, objective and revision unchanged; the goal gains `wait = { untilMs, reason, expect?, kind: "until"|"duration", setAtMs, waitCount, totalWaitMs }` plus the goal-level counters `waitCount`/`totalWaitMs` of the current automation window, written through the existing goal write path so it survives restarts (goals are session state in the store). Both counter fields are optional in `SessionGoalSchema` so goals and goal-operation receipts persisted before this feature stay readable; absent counters count as `0`.
+   **Exactly one wait exists per goal.** While a wait is stored, a second `goal_wait` is refused in the same transaction that would have written it: `code: "goal-wait-already-armed"`, loud, with the standing wait named back (its `untilMs` and `reason`), and with **no state change at all** - no wait written, no counter incremented, no attention marker, no timer touched, no wait budget spent. The model clears it first (a user turn, `update_goal`, an operator `/goal pause|complete|block` or `/goal resume`; a delivered wake clears it too) and may then wait again. There is therefore never a second concurrent wait to tell apart, in the store or in the process.
 3. **Suppression**: while the wait has not expired and the switch is on, the goal continuation gate must not enqueue a continuation turn for that goal, and that must not be recorded as a failure/stall outcome.
-4. **One wake per wait**: when the wait has expired, the due wait is handed to the one durable handoff that enqueues one continuation turn with the wait-aware prompt (5); a refused or undeliverable wake stays stored and is retried (bounded) instead of being counted as delivered, and a wait the store no longer holds (cleared, or replaced by a newer one) produces no wake from a pass that only observed the old one. The wake is accepted **first** and the wait is cleared only afterwards, with a conditional clear bound to the observed incarnation, goal and timestamps. Reconciliation is idempotent **within one process run**: a second pass either finds the wait still stored (the wake never landed - retry) or finds the wait already cleared (the accepted input owns the wake). Only an **active** goal with a due wait is ever delivered; a non-active goal (`budget_limited`, `paused`, `usage_limited`, `complete`, `blocked`) is never woken whatever wait it still carries - the stored wait is left for an explicit resume to clear. The cross-restart replay case is **bounded, not proven**: a replay of a wait whose input was already accepted but not yet cleared is refused by the pending-input owner with "Pending input idempotency key conflicts with the accepted input"; see "Remaining, named gaps".
+4. **One wake per wait, under stated conditions**: when the wait has expired, the due wait is handed to the one durable handoff that enqueues one continuation turn with the wait-aware prompt (5). The handoff reads the store once before it stages anything and declines (`stale`, no wake at all) unless the store still holds exactly the observed instance, so a producer that only ever saw a superseded wait wakes nothing. Within those conditions - exactly one wait stored, and a read that reports the stored instance - the wake is enqueued **once**: the wake is accepted **first** and the wait is cleared only afterwards, with a conditional clear bound to the observed incarnation, goal and timestamps. A refused or undeliverable wake stays stored and is retried (bounded), and the retry is armed only after a fresh read reports the _same_ instance still stored. Named residual: a read whose _response_ is delayed can still report a superseded instance (the store is read, then the state moves on, then the response lands); the handoff then declines only if its own pre-wake read catches the change. Measured round-4 probe: with the newer wait B stored and A's delayed read, no wake was handed over for A and B kept its deadline. Reconciliation is idempotent **within one process run**: a second pass either finds the wait still stored (the wake never landed - retry) or finds the wait already cleared (the accepted input owns the wake). Only an **active** goal with a due wait is ever delivered; a non-active goal (`budget_limited`, `paused`, `usage_limited`, `complete`, `blocked`) is never woken whatever wait it still carries - the stored wait is left for an explicit resume to clear. The cross-restart replay case is **bounded, not proven**: a replay of a wait whose input was already accepted but not yet cleared is refused by the pending-input owner with "Pending input idempotency key conflicts with the accepted input"; see "Remaining, named gaps".
 5. **Wake prompt**: objective verbatim + "You waited on purpose via goal_wait (reason: ..., expected: ...); this is not a stall. Check whether the awaited condition holds now and finish the remaining work. Call goal_wait again only for a NEW reason with new evidence; waits are counted and budgeted." + the existing completion/verification requirement.
 6. **Cancellation**: a user turn admitted _after_ the wait was armed clears the wait and cancels the armed wake (the turn that armed the wait and the internal wake turn do not); `update_goal complete|blocked`, an operator `/goal pause|complete|block` and `/goal resume` clear it (every explicit status write deletes `wait`). A plain `/goal` **status query** only reads and leaves a pending wait standing. The accounting-driven limited state `budget_limited` is stamped by token accounting, not by a status write; `usage_limited` is reserved and no code path stamps it yet. Neither clears a stored wait itself; a wait never revives a non-active goal, so such a goal is simply never woken (see the reconciliation rule below) and `/goal resume` is what clears the leftover wait. `/goal resume` clears a pending wait unconditionally, but it resets `waitCount`/`totalWaitMs` only when it starts a fresh automation window - resuming from a non-active status or clearing an attention marker. An active goal without an attention marker keeps its counters (raw: `{"before":1,"after":1,"totalWaitMs":120000,"waitCleared":true}`).
 7. **Budget / anti-chain**: `waitCount` (per wait) and `totalWaitMs` (sum) live on the goal and are returned by `get_goal`. Defaults: `maxWaitCount: 3`, `maxTotalWaitMs: 12h`. Beyond a count/time limit the tool fails loudly (error names the limit), no wait is stored, and the goal gets the existing one-time attention marker (`kind: "wait-budget"`). The refusal does **not** itself enqueue an immediate wake: the marker is surfaced on the next turn, where the budget-exhausted wake prompt says "make progress, do not wait". A `same-reason` refusal (a wait whose `reason` equals the immediately preceding wait's reason, no chained wait without new evidence) stores no wait either but stamps **no** budget marker.
-8. **Durable wake (restart)**: the persisted goal is the anchor. While the process runs, one in-process timer **per session key** targets that session's due wait (at most one wait exists per goal at a time; the timer is only a projection of the stored wait - see "Timer: strictly derived from the stored wait" below); after a restart (or when the deadline was missed) a reconciliation pass finds due waits and enqueues one continuation through the same follow-up queue (queue custody unchanged, no second scheduler). The timer is created outside the arming invocation's caller identity and its reconciliation runs as Gateway-owned detached work, so a wake is not rejected when the run that armed the wait has ended.
+8. **Durable wake (restart)**: the persisted goal is the anchor. While the process runs, one in-process timer **per session key** targets that session's due wait (exactly one wait exists per goal, and the timer never establishes a deadline itself - see "Timer: forward-only, and every fire re-reads the store" below); after a restart (or when the deadline was missed) a reconciliation pass finds due waits and enqueues one continuation through the same follow-up queue (queue custody unchanged, no second scheduler). The process timer is an accelerator, so a lost or refused timer costs nothing but time: the wait is then discovered again by the next reconciliation occasion - an admitted turn that reaches the continuation gate, the applied `false -> true` switch edge, or the next restart - and is delivered there. Discovery is at-least-once **per reconciliation occasion**, not continuous: with no turn, no switch edge and no restart, a stored wait whose timer is gone is delivered when one of those next happens. The timer is created outside the arming invocation's caller identity and its reconciliation runs as Gateway-owned detached work, so a wake is not rejected when the run that armed the wait has ended.
 
-The guarantee is **at-least-once discovery, one durable input per wake, and at most one independently admitted wake per wait identity - within one process run**. Discovery may repeat (timer, turn gate, startup scan); acceptance is one durable input, keyed by a versioned identity of `(agent, canonical session key, incarnation, goal, setAtMs, untilMs)`; a wake needs one admitted turn. A restart replay of that identity is **not** guaranteed to collapse: the handoff mints a fresh run id for the same input id and the pending-input owner refuses it (see "Remaining, named gaps"). Reconciliation runs at gateway startup (one scan per admitted session store, `reconcileGoalWaitsForStore` in `src/auto-reply/reply/goal-wait-startup.ts`, wired into `runGatewaySessionStartupMaintenance`) and on every admitted turn that reaches the continuation gate. 9. **Failure**: if the wait cannot be persisted, `goal_wait` fails loudly (never a silent no-op). A refused arm is logged (`log.warn` with the session key, the arm's instance and the instance the store held) and nothing is surfaced to the model; a reconciliation that throws is logged the same way and left to the next pass. The stored wait stays the anchor in both cases. Only a persistence failure is a visible tool error. 10. **Audit / visibility**: `goal_changed` session-state event on set and clear (existing recorder, summary `goal waiting until <ISO>` / `goal wait cleared`), `get_goal` returns `wait`, and the operator surfaces show "waiting until X — reason" plus "waited: Nx / total". The wait text never carries the objective.
+The guarantee is **at-least-once discovery, one durable input per wake, and at most one independently admitted wake per wait identity - within one process run**. Discovery may repeat (timer, turn gate, startup scan); acceptance is one durable input, keyed by a versioned identity of `(agent, canonical session key, incarnation, goal, setAtMs, untilMs)`; a wake needs one admitted turn. A restart replay of that identity is **not** guaranteed to collapse: the handoff mints a fresh run id for the same input id and the pending-input owner refuses it (see "Remaining, named gaps"). Reconciliation runs at gateway startup (one scan per admitted session store, `reconcileGoalWaitsForStore` in `src/auto-reply/reply/goal-wait-startup.ts`, wired into `runGatewaySessionStartupMaintenance`) and on every admitted turn that reaches the continuation gate. 9. **Failure**: every refusal is a visible tool error - a persistence failure, an ineligible invocation (`goal-wait-unwakeable-run`), a spent wait budget (`count-budget`/`time-budget`, with the one-time marker), a repeated reason (`same-reason`) and a second wait while one stands (`goal-wait-already-armed`). None of them is a silent no-op. A refused arm of the _process timer_ is a different, internal event: it is logged (`log.warn` with the session key, the arm's instance and the entry that was standing) and nothing is surfaced to the model, because the persisted wait stays the anchor and the next reconciliation repairs the timer. A reconciliation that throws is logged the same way and left to the next pass. 10. **Audit / visibility**: `goal_changed` session-state event on set and clear (existing recorder, summary `goal waiting until <ISO>` / `goal wait cleared`), `get_goal` returns `wait`, and the operator surfaces show "waiting until X — reason" plus "waited: Nx / total". The wait text never carries the objective.
 
 ### Config
 
-`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. The static Gateway inventory (`tools.catalog`, built from static core tool sections) still lists the `goal_wait` label/description/profile while the switch is off - the switch removes the tool from the _agent's advertised_ surface, not from that static inventory. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals.
+`agents.defaults.experimental.goalWait` (boolean, default **false**) gates whether a run's agent-facing tool surface advertises `goal_wait` (same pattern as the existing `verify_completion` opt-in in goal-tools.ts) and the gate behavior. With the switch off the tool is absent from the _agent-facing surface_; the static Gateway inventory (`tools.catalog`, built from static core tool sections) still lists the `goal_wait` label/description/profile - it is not absent from that inventory, only from the surface an agent is given. With the switch off a stored `wait` is inert: no suppression, no wake, nothing changes for existing goals.
 
 ## Touched surfaces (verify each on this base)
 
@@ -134,44 +135,56 @@ Both are repaired:
    of the same identity mints a fresh run id and the pending-input owner refuses it
    ("Pending input idempotency key conflicts with the accepted input").
 
-## Timer: strictly derived from the stored wait (implemented this round)
+## Timer: forward-only, and every fire re-reads the store (implemented this round)
 
-The timer is not a second state, it is a _projection_ of the persisted wait. The four
-rules the code implements (`armGoalWaitTimer`, `projectGoalWaitTimer`,
-`readStoredGoalWait` in `src/auto-reply/reply/goal-wait.ts`):
+The timer is not a second state, it is a _projection_ of the persisted wait, and
+"exactly one wait exists per goal" is what makes the projection simple: every wait
+instance is created by its own store write and an instance is never resurrected, so the
+instances the process sees are totally ordered by `setAtMs` - and the slot only ever
+moves forward. The rules the code implements (`armGoalWaitTimer`,
+`fireGoalWaitForStoredInstance`, `readStoredGoalWait`, `projectGoalWaitTimer` in
+`src/auto-reply/reply/goal-wait.ts`):
 
 1. The persisted wait is the truth. The process timer only spares the next turn from
-   noticing the deadline first; a lost, refused or never-armed timer delays the wake
-   until the next reconciliation pass, it never loses the wait.
-2. Every arm names the wait instance it belongs to _and_ the instance the store held
-   when the caller last looked. An arm whose instance is not the stored wait may
-   neither set the slot nor block it: it is refused and only ever releases a standing
-   entry that is not the stored wait. An arm whose instance _is_ the stored wait
-   replaces the entry unconditionally, whatever stood there before.
-3. A cancel or a retry only touches the entry that belongs to its own instance
-   (`cancelGoalWaitTimer(sessionKey, { setAtMs })`), so a superseded pass never tears
-   down a newer wait's deadline.
-4. No path leaves a foreign entry standing that could block a later wait's arm.
+   noticing the deadline first; a lost, refused or never-armed timer delays the wake to
+   the next reconciliation occasion, it never loses the wait.
+2. An arm naming a newer instance takes the slot unconditionally, whatever stood there
+   before. That is what lets a later, shorter wait arm over an abandoned or superseded
+   entry.
+3. An arm naming a _strictly older_ instance is refused (`false`) and changes nothing.
+4. Every fire re-reads the store and does nothing at all - no wake, no clear, no slot
+   change - unless the store still holds exactly its own instance. A store read that
+   fails is not evidence, so the fire is skipped and the next occasion repairs it.
 
-The identity claim is a proof obligation: it must be read from the store after the
-caller's last await. The two arm sites that sit behind an await - reconciliation's
-re-arm and the bounded retry - therefore re-read the store immediately before they
-touch the slot; the tool's write path names the identity of the write that just
-committed, with no await in between. The retry is the one entry whose deadline is
-deliberately not the stored one (it re-runs the handoff soon instead of waiting for a
-deadline that already passed), so it arms only while the store still holds the
-instance that pass observed.
+Rules 3 and 4 are the construction that removes the round-4 overlap class: a
+superseded pass can neither put its own outdated deadline back into the slot (3) nor
+reach a newer wait with a cancel, a clear or a wake (4, plus the instance-bound cancel
+and the handoff's own pre-wake read), and with exactly one wait stored there is no
+second concurrent wait to confuse. The tool's write path names the identity of the
+write that just committed, with no await in between, so it always takes the slot; the
+reconciliation's projection and the bounded retry re-read the store and arm only the
+instance that read returned. The retry (5 s) is the one entry whose deadline is
+deliberately not the stored one: it re-runs the handoff instead of waiting for a
+deadline that already passed, and its fire validates the instance like every other.
 
-**Measured defect (round-3 review, injected read delay).** A waited 600 s; the read
-response of the older reconciliation was held until `/goal resume` had dropped A and a
-newer `goal_wait` B had armed its own 1 s deadline; the older pass then put A's
-deadline back into the slot - B was 287 ms overdue, still stored and had **zero**
-wakes, and the wrong deadline sat 598 875 ms behind B's. The probe is reproduced
-in-process in `src/auto-reply/reply/goal-wait.test.ts` ("keeps a newer wait's deadline
-when an older pass's store read lands after a resume and a re-arm"): red against the
-previous arm logic (A's 600 s deadline back in the slot), green against the projection.
+**Measured defects (round-3 and round-4 reviews, injected read delay).** A waited
+600 s; the read response of an older pass - in round 4 the _last_ read before its arm,
+the projection's own - was held until `/goal resume` had dropped A and a newer
+`goal_wait` B had armed its own 1 s deadline; the older pass then put A's deadline back
+into the slot (B 287 ms overdue, still stored, **zero** wakes, the wrong deadline
+598 875 ms behind B's). The matching write-path probe held the reply of A's own tool
+write (the session-event record between the commit and the arm) until B had run, with
+the same outcome. Both seams are reproduced in-process in
+`src/auto-reply/reply/goal-wait.test.ts` ("keeps a newer wait's deadline when a
+superseded projection read lands after a resume and a re-arm", "refuses an arm whose
+superseded write reply landed after a newer wait"): red against the previous arm
+logic, green against rules 3+4 - the newer wait keeps its deadline and is delivered
+exactly once at its own deadline, and the superseded one is never delivered. The two
+remaining seams of the round-4 probe are covered the same way: a delayed read that
+reports _no wait_ or an _inactive_ goal no longer disarms a newer timer, and a handoff
+whose store moved on wakes nothing.
 
-## Startup reconciliation and the switch (implemented this round)
+## Startup reconciliation and the switch (implemented)
 
 - **A persisted wait is reconciled at startup.** `runGatewayPostReadyStartupMaintenance`
   passes the applied switch value into `runGatewaySessionStartupMaintenance`, whose
@@ -180,10 +193,10 @@ previous arm logic (A's 600 s deadline back in the slot), green against the proj
   through the same accept-then-clear handoff the timer uses - no second path, no
   second scheduler - and a repeat pass adds nothing because the wait is already
   delivered and cleared.
-  Measured on the isolated Gateway: the persisted wait survives the restart and is
-  delivered exactly once afterwards (one wake turn, one input identity, the stored
-  wait disappears only after that input was accepted), and a repeat pass adds
-  nothing. The test does **not** isolate the delivering producer: it neither
+  Measured on the isolated Gateway: the persisted wait survives the restart and one
+  wake turn is observed afterwards (one input identity, the stored wait disappears only
+  after that input was accepted - the _observed_ turn count, not a proven single
+  producer), and a repeat pass adds nothing. The test does **not** isolate the delivering producer: it neither
   exercises a deadline that is already past when the scan runs, nor binds the wake
   to the scan's due branch (a still-pending wait is re-armed and its timer
   delivers), so the delivering path remains attributed to the code, not to the test.

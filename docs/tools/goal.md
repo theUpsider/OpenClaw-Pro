@@ -364,13 +364,20 @@ the configured ceiling; otherwise the default (`goalWaitDefaultMs`, 4h) applies.
 accepted deadline is clamped to that effective ceiling and to the 24h hard cap; the
 tool reports the wait it actually stored.
 
+- Exactly one wait exists per goal. While a wait is stored, a second `goal_wait` is
+  refused (`code: "goal-wait-already-armed"`) with the standing wait named back (its
+  deadline and reason), and nothing changes: no wait, no counter, no marker, no timer,
+  no wait budget. Clear it first - a user turn, `update_goal`, an operator
+  `/goal pause|complete|block` or `/goal resume` - and wait again after that.
 - The goal stays `active`; automatic goal turns are suppressed until the deadline,
   and a wait is never recorded as a failure or a stall.
 - When the deadline passes, one wake is queued to resume the goal with the objective,
-  the reason and the expectation; a wake the queue refuses stays stored and is retried,
-  so nothing is cleared on the strength of an attempt alone. The wake is accepted
-  first; the wait is cleared only afterwards,
-  bound to the exact incarnation, goal and timestamps. A restart that re-reads the
+  the reason and the expectation - provided exactly one wait is stored and the store
+  still holds the instance the producer observed; a wake the queue refuses stays stored
+  and is retried, so nothing is cleared on the strength of an attempt alone, and the
+  retry is armed only after a fresh read reports the same instance. The wake is accepted
+  first; the wait is cleared only afterwards, bound to the exact incarnation, goal and
+  timestamps. A restart that re-reads the
   store **after** the wait was cleared finds no wait, so it never wakes the same wait
   twice. A restart that replays a wait whose input was **already accepted but not yet
   cleared** is _not_ covered: the replay mints a fresh run id for the same input id
@@ -384,9 +391,12 @@ tool reports the wait it actually stored.
   the startup scan all stage the same wake identity through the same accept-then-clear
   step, so a due wait never produces an ordinary continuation nudge and a repeated
   discovery of the same wait collapses onto one durable input within one process run.
-  The timer is only a projection of the stored wait: every arm re-reads the store and
-  arms exactly what it finds, so a pass whose read was delayed can neither restore a
-  superseded deadline nor hold a newer wait out of the slot. The timer is created outside the arming run's caller identity and its
+  The timer is only a projection of the stored wait, and the slot is forward-only: a
+  newer wait's arm takes the slot over, an arm for a strictly older instance is refused,
+  and every fire re-reads the store and does nothing at all - no wake, no clear, no slot
+  change - unless the store still holds its own instance. A pass whose read was delayed
+  therefore cannot restore a superseded deadline, and it cannot disarm or wake a newer
+  wait either. The timer is created outside the arming run's caller identity and its
   reconciliation runs as Gateway-owned detached work, so a wake is not rejected
   when the run that armed the wait has ended.
 - A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
@@ -446,9 +456,10 @@ goal_wait requires an eligible invocation: only a top-level conversation turn on
 **Restart, switch and refusal (implemented).** The startup maintenance pass runs the
 same accept-then-clear handoff the timer uses over every admitted store, so a
 persisted wait is reconciled after a restart through one path. Measured on the
-isolated Gateway: the persisted wait survives the restart and is delivered exactly
-once afterwards (one wake turn, one input identity, the stored wait gone only after
-that input was accepted), and a repeat pass adds nothing. That product test does
+isolated Gateway: the persisted wait survives the restart and one wake turn is observed
+afterwards (one input identity, the stored wait gone only after that input was
+accepted - the observed turn count, not a proven single producer), and a repeat pass
+adds nothing. That product test does
 **not** isolate the delivering producer - it exercises neither a deadline already
 past when the scan runs nor the scan's own due branch (a still-pending wait is
 re-armed and its timer delivers) - so it shows that the wait was delivered through the
@@ -463,7 +474,11 @@ conversation's own key), every spawned run and any run the host cannot classify.
 
 **Known limitations (open).** The guarantee is at-least-once discovery, one durable
 input per wake, and at most one independently admitted wake per wait identity, all
-within one process run: SQLite cannot establish exactly-once external model execution
+within one process run. Discovery is at-least-once **per reconciliation occasion**: a
+timer is only an accelerator, so if it is lost (a restart, a refused arm) the stored
+wait is picked up by the next occasion - an admitted turn that reaches the continuation
+gate, the applied `false -> true` switch edge, or the next restart - and a stored wait
+with no timer and none of those occasions is delivered when one of them next happens. SQLite cannot establish exactly-once external model execution
 across an ambiguous provider response. The guarantee holds **within one process run** and for a restart
 that re-reads the store **after** the wait was cleared. A process crash exactly
 between the durable input commit and the clear is **not** proven: the wake handoff

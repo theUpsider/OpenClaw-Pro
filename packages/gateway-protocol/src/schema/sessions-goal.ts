@@ -33,11 +33,14 @@ export const SessionGoalVerificationSchema = closedObject({
 /**
  * Explicit, durable wait recorded on an active goal (opt-in `goal_wait`).
  *
- * The goal stays `active` while `untilMs` is in the future: the continuation
- * gate suppresses automatic turns until then and queues one wake after the
- * deadline, clearing the stored wait only once that wake was durably accepted
- * (a refused wake stays stored and is retried). The counters are the wait budget
- * of the current automation window; an explicit resume starts a fresh window.
+ * At most one wait exists per goal: a second `goal_wait` is refused while this one
+ * is stored, and every explicit status write (including `/goal resume`) drops it.
+ * The goal stays `active` while `untilMs` is in the future: the continuation gate
+ * suppresses automatic turns until then and, once the deadline has passed and the
+ * store still holds this wait, queues one wake; the stored wait is cleared only once
+ * that wake was durably accepted (a refused wake stays stored and is retried). The
+ * counters are the wait budget of the current automation window; an explicit resume
+ * starts a fresh window.
  */
 export const SessionGoalWaitSchema = closedObject({
   /** Absolute deadline, epoch milliseconds. */
