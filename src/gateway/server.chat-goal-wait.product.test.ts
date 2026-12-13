@@ -198,15 +198,20 @@ describe("goal wait wake path", () => {
       }),
   );
 
-  // The measured gap of Round 5: a due wait survived a restart but the Gateway
-  // startup maintenance pass delivered nothing, so the goal stayed active with
-  // the wait still stored until something else reconciled it. The startup pass is
-  // now wired into the effective post-ready maintenance path and hands the wait to
-  // the same accept-then-clear handoff the timer uses. This case restarts with a
-  // due wait and requires exactly one wake, one input identity, and a second
-  // startup pass that adds nothing.
+  // The measured gap of Round 5: a persisted wait survived a restart but the Gateway
+  // startup maintenance pass delivered nothing, so the goal stayed active with the
+  // wait still stored until something else reconciled it. The startup pass is now
+  // wired into the effective post-ready maintenance path and hands a due wait to the
+  // same accept-then-clear handoff the timer uses. This case restarts with a wait
+  // whose deadline is still in the future and requires one wake, one input identity,
+  // and a second startup pass that adds nothing.
+  //
+  // It does NOT isolate the delivering producer: the scan re-arms the still-pending
+  // wait and that timer can deliver it, so the test shows the wait was delivered
+  // through the one handoff, not that the scan delivered it. A deadline that is
+  // already past when the scan runs is not exercised either.
   it(
-    "delivers a due wait once at startup after a restart, and a repeat pass adds nothing",
+    "reconciles a persisted wait once after a restart, and a repeat pass adds nothing",
     { timeout: 240_000 },
     async ({ signal }) =>
       withOpenClawTestState(kernelGatewayTestStateOptions("goal-wait-restart"), async () => {
@@ -224,7 +229,9 @@ describe("goal wait wake path", () => {
             // anchor the startup pass reads.
             expect(proof.goal()?.wait?.reason).toBe(proof.reason);
             expect(proof.wakeRequests).toHaveLength(0);
-            // Startup maintenance delivers it: exactly one wake turn, no more.
+            // Startup maintenance reconciles it; one wake turn, no more (the timer
+            // re-armed from the stored wait may be the producer - this test does not
+            // isolate that).
             await vi.waitFor(() => expect(proof.turns()).toBe(2), { timeout: 45_000 });
             // The wake is one durable input carrying the objective once; the wait
             // is gone only because that input was accepted.

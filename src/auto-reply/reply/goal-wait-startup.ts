@@ -6,8 +6,9 @@ import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-cal
 // leave a persisted wait with no timer: the deadline would only be noticed by a
 // later turn, and a goal with no further turn would stall silently - exactly the
 // failure class the feature removes. This pass re-arms a timer for every still
-// pending wait and wakes exactly one continuation for every wait whose deadline
-// already passed.
+// pending wait (derived from the stored wait, never from the earlier list snapshot)
+// and hands every wait whose deadline already passed to the one accept-then-clear
+// handoff; a refused wake stays stored for the next pass.
 //
 // It is idempotent by construction: `reconcileGoalWait` accepts the wake first
 // and clears the due wait only afterwards, with a conditional clear bound to the

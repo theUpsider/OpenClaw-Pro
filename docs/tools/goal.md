@@ -366,8 +366,10 @@ tool reports the wait it actually stored.
 
 - The goal stays `active`; automatic goal turns are suppressed until the deadline,
   and a wait is never recorded as a failure or a stall.
-- At the deadline one wake resumes the goal with the objective, the reason and the
-  expectation. The wake is accepted first; the wait is cleared only afterwards,
+- When the deadline passes, one wake is queued to resume the goal with the objective,
+  the reason and the expectation; a wake the queue refuses stays stored and is retried,
+  so nothing is cleared on the strength of an attempt alone. The wake is accepted
+  first; the wait is cleared only afterwards,
   bound to the exact incarnation, goal and timestamps. A restart that re-reads the
   store **after** the wait was cleared finds no wait, so it never wakes the same wait
   twice. A restart that replays a wait whose input was **already accepted but not yet
@@ -380,8 +382,11 @@ tool reports the wait it actually stored.
   per session store) and again on every turn that reaches the continuation gate.
   The deadline has exactly one handoff: the arming timer, the end-of-turn gate and
   the startup scan all stage the same wake identity through the same accept-then-clear
-  step, so a due wait never produces an ordinary continuation nudge and never a
-  second turn. The timer is created outside the arming run's caller identity and its
+  step, so a due wait never produces an ordinary continuation nudge and a repeated
+  discovery of the same wait collapses onto one durable input within one process run.
+  The timer is only a projection of the stored wait: every arm re-reads the store and
+  arms exactly what it finds, so a pass whose read was delayed can neither restore a
+  superseded deadline nor hold a newer wait out of the slot. The timer is created outside the arming run's caller identity and its
   reconciliation runs as Gateway-owned detached work, so a wake is not rejected
   when the run that armed the wait has ended.
 - A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
@@ -446,8 +451,8 @@ once afterwards (one wake turn, one input identity, the stored wait gone only af
 that input was accepted), and a repeat pass adds nothing. That product test does
 **not** isolate the delivering producer - it exercises neither a deadline already
 past when the scan runs nor the scan's own due branch (a still-pending wait is
-re-armed and its timer delivers) - so it shows that the wait was delivered, not that
-the scan delivered it. The switch has one owner - the
+re-armed and its timer delivers) - so it shows that the wait was delivered through the
+one handoff, not that the scan delivered it. The switch has one owner - the
 applied runtime configuration: while it is off a stored wait is inert, and the
 applied `false -> true` edge runs only the goal-wait part of startup
 reconciliation over the admitted stores, so an overdue wait resumes without a
@@ -456,10 +461,10 @@ classifies the run and the tool refuses scheduler admissions, scheduled-origin
 successors, cron envelopes (including an in-session automation under its
 conversation's own key), every spawned run and any run the host cannot classify.
 
-**Known limitations (open).** The guarantee is at-least-once discovery, exactly one
-durable acceptance, and at most one independently admitted wake per wait identity -
-SQLite cannot establish exactly-once external model execution across an ambiguous
-provider response. The guarantee holds **within one process run** and for a restart
+**Known limitations (open).** The guarantee is at-least-once discovery, one durable
+input per wake, and at most one independently admitted wake per wait identity, all
+within one process run: SQLite cannot establish exactly-once external model execution
+across an ambiguous provider response. The guarantee holds **within one process run** and for a restart
 that re-reads the store **after** the wait was cleared. A process crash exactly
 between the durable input commit and the clear is **not** proven: the wake handoff
 mints a fresh occurrence id as the run id for the same stable input id, and the
