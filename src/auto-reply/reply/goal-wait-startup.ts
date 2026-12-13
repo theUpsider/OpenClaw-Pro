@@ -11,9 +11,12 @@ import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-cal
 //
 // It is idempotent by construction: `reconcileGoalWait` accepts the wake first
 // and clears the due wait only afterwards, with a conditional clear bound to the
-// observed incarnation and `setAtMs`/`untilMs`. A second pass therefore either
-// finds the wait still stored (the wake never landed - retry) or its identity
-// already accepted (the durable input owner replays it, never a second turn).
+// observed incarnation and `setAtMs`/`untilMs`. Within one process run a second
+// pass therefore either finds the wait still stored (the wake never landed - retry)
+// or its identity already accepted, and never starts a second turn. A restart
+// replay of an accepted-but-uncleared wait is *not* collapsed: it mints a fresh run
+// id and the pending-input owner refuses it (see docs/specs/goal-wait.md,
+// "Remaining, named gaps").
 // With the global switch off the whole pass is skipped, so a stored wait stays
 // inert and startup costs nothing for the default configuration.
 import { listSessionEntriesCore } from "../../config/sessions/session-accessor.js";

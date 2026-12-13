@@ -128,23 +128,47 @@ function sameGoalWaitInstance(a: number | undefined, b: number | undefined): boo
  * plus the reconciliation pass is the durable anchor, so a lost timer only
  * delays the wake until the next reconciliation.
  *
- * Replacement is bound to the wait instance: an arm for wait A must never replace
- * or remove the timer of a newer wait B. When the session already holds a timer for
- * a *different* recorded instance this arm is refused (returns `false`) and the
- * standing timer is left untouched - otherwise a late retry for a superseded wait
- * would strip the newer wait of its only in-process deadline and leave it
- * dependent on fresh traffic or a restart. Returns `true` when the timer was armed.
+ * Replacement is bound to the wait instance, and to the *store*: a standing timer
+ * keeps its slot only while it is still the wait the store holds. When the session
+ * already holds a timer for a different instance this arm is normally refused
+ * (returns `false`, standing timer untouched) so a late retry for a superseded wait
+ * cannot strip a newer wait of its only in-process deadline. But a timer whose wait
+ * the store has dropped or replaced (a status transition such as `/goal resume`
+ * clears the wait without cancelling the process timer, and a new wait replaces it)
+ * is stale: it must be released here, or it would block the wait that is actually
+ * stored from ever arming. The caller names the stored instance with
+ * `storedSetAtMs`; without that claim the conservative refusal stands. Returns
+ * `true` when the timer was armed.
  */
 export function armGoalWaitTimer(params: {
   sessionKey: string;
   untilMs: number;
   /** The wait this arm belongs to; recorded so a later arm/cancel can be bound to it. */
   setAtMs?: number;
+  /**
+   * Identity of the wait the *store* currently holds, when the caller knows it
+   * (`null` = the store holds no wait at all). A standing timer whose wait is no
+   * longer the stored one is released instead of blocking this arm. Left unset the
+   * arm cannot vouch for the store, so the conservative refusal stands.
+   */
+  storedSetAtMs?: number | null;
   fire: () => void;
 }): boolean {
   const standing = timers.get(params.sessionKey);
   if (standing && !sameGoalWaitInstance(standing.setAtMs, params.setAtMs)) {
-    return false;
+    // The standing timer belongs to a different wait than this arm. It may only
+    // keep its slot while it is still the *stored* wait; once the store dropped or
+    // replaced it and this arm names the current one, the entry is stale and is
+    // replaced below. When the caller names no stored wait, keep the refusal so a
+    // late arm for a superseded wait never strips a newer wait of its deadline.
+    const standingIsStored =
+      params.storedSetAtMs === undefined
+        ? true
+        : params.storedSetAtMs !== null &&
+          sameGoalWaitInstance(standing.setAtMs, params.storedSetAtMs);
+    if (standingIsStored) {
+      return false;
+    }
   }
   // Same instance (or an unattributed standing entry): the previous arm is
   // replaced here. A *standalone* cancel is identity-bound too, so a pass that
@@ -311,6 +335,11 @@ export function armGoalWaitForSession(params: {
     sessionKey: params.sessionKey,
     untilMs: params.untilMs,
     ...(params.setAtMs !== undefined ? { setAtMs: params.setAtMs } : {}),
+    // The caller arms because the store now holds this wait instance (the tool
+    // wrote it just before), so a standing timer for another instance is stale:
+    // `/goal resume` or a clear may have dropped its wait without cancelling the
+    // process timer, and that abandoned timer must not block this wait.
+    ...(params.setAtMs !== undefined ? { storedSetAtMs: params.setAtMs } : {}),
     fire: () => {
       runGoalWaitDetached(
         () =>
@@ -523,6 +552,9 @@ export async function reconcileGoalWait(params: {
         sessionKey: params.sessionKey,
         untilMs: goal.wait.untilMs,
         setAtMs: goal.wait.setAtMs,
+        // This pass read the store and arms exactly the wait it found there, so a
+        // standing timer for a different instance is no longer stored and is stale.
+        storedSetAtMs: goal.wait.setAtMs,
         fire: () => {
           runGoalWaitDetached(
             () => reconcileGoalWait({ ...params, enabled: isEnabled() }),

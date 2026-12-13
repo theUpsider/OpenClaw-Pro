@@ -9,6 +9,7 @@ import {
   createSessionGoal,
   getSessionGoal,
   setSessionGoalWait,
+  updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
@@ -406,6 +407,79 @@ describe("goal wait reconciliation", () => {
       "waiting for the reviewer",
     );
     cancelGoalWaitTimer(sessionKey);
+  });
+
+  it("releases a cleared wait's timer so a later wait arms and wakes once", async () => {
+    // Measured defect: A arms a long wait, `/goal resume` drops the stored wait but
+    // leaves A's process timer standing, and the timer gate then refuses to arm a
+    // later, shorter wait B. The lock may only keep a timer that is still the stored
+    // wait; a cleared wait's timer is stale and must be released for B to arm.
+    const now = Date.now();
+    await seed();
+    const goal = await createSessionGoal({ ...scope(), objective: "ship it" });
+    const setA = now;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 600_000,
+      kind: "duration",
+      reason: "waiting for CI",
+      now: setA,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: now + 600_000,
+      setAtMs: setA,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    // `/goal resume` is a status transition: it drops the stored wait but does not
+    // cancel the process timer, so A's entry stands with nothing left in the store.
+    await updateSessionGoalStatus({ ...scope(), status: "active", now: now + 1_000 });
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    // A later, shorter wait B is stored and must arm despite the stale timer.
+    const setB = now + 5_000;
+    const untilB = now + 5_001;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: untilB,
+      kind: "duration",
+      reason: "waiting for the deploy",
+      now: setB,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitForSession({
+      sessionKey,
+      storePath: fixture.storePath(),
+      agentId: "main",
+      untilMs: untilB,
+      setAtMs: setB,
+      isEnabled: () => true,
+      wake: () => true,
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(untilB);
+    // At B's deadline exactly one wake is delivered for B - never A's.
+    const woken: string[] = [];
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: untilB,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+        return true;
+      },
+    });
+    expect(outcome).toBe("woke");
+    expect(woken).toEqual(["waiting for the deploy"]);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait).toBeUndefined();
+    expect(peekGoalWaitTimer(sessionKey)).toBeUndefined();
   });
 
   it("never delivers a stored wait of an inactive goal and disarms its timer", async () => {

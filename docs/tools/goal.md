@@ -373,8 +373,9 @@ tool reports the wait it actually stored.
   twice. A restart that replays a wait whose input was **already accepted but not yet
   cleared** is _not_ covered: the replay mints a fresh run id for the same input id
   and the pending-input owner refuses it ("Pending input idempotency key conflicts
-  with the accepted input"). The guarantee is at-least-once discovery, exactly one
-  durable acceptance, and at most one independently admitted wake per wait identity.
+  with the accepted input"). The guarantee is at-least-once discovery, one durable input
+  per wake, and at most one independently admitted wake per wait identity - within one
+  process run.
   After a restart the persisted waits are reconciled at gateway startup (one scan
   per session store) and again on every turn that reaches the continuation gate.
   The deadline has exactly one handoff: the arming timer, the end-of-turn gate and
@@ -437,10 +438,16 @@ The refusal is deliberately actionable, because the work is still real:
 goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
-**Restart, switch and refusal (implemented).** The startup maintenance pass
-delivers a due wait through the same accept-then-clear handoff the timer uses, so a
-wait whose deadline passed across a restart wakes exactly once and a repeat pass
-adds nothing (proven on the isolated Gateway). The switch has one owner - the
+**Restart, switch and refusal (implemented).** The startup maintenance pass runs the
+same accept-then-clear handoff the timer uses over every admitted store, so a
+persisted wait is reconciled after a restart through one path. Measured on the
+isolated Gateway: the persisted wait survives the restart and is delivered exactly
+once afterwards (one wake turn, one input identity, the stored wait gone only after
+that input was accepted), and a repeat pass adds nothing. That product test does
+**not** isolate the delivering producer - it exercises neither a deadline already
+past when the scan runs nor the scan's own due branch (a still-pending wait is
+re-armed and its timer delivers) - so it shows that the wait was delivered, not that
+the scan delivered it. The switch has one owner - the
 applied runtime configuration: while it is off a stored wait is inert, and the
 applied `false -> true` edge runs only the goal-wait part of startup
 reconciliation over the admitted stores, so an overdue wait resumes without a
