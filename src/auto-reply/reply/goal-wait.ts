@@ -108,21 +108,47 @@ const timers = resolveGlobalSingleton(
 );
 
 /**
+ * Whether two timer records denote the same wait instance.
+ *
+ * An entry that records no instance (`setAtMs` absent) cannot be attributed to a
+ * *different* wait, so it counts as replaceable: only a *known* mismatch blocks the
+ * arm. That keeps the plain "one timer for this session" arming path working while
+ * still protecting a newer wait whose instance is recorded.
+ */
+function sameGoalWaitInstance(a: number | undefined, b: number | undefined): boolean {
+  if (a === undefined || b === undefined) {
+    return true;
+  }
+  return a === b;
+}
+
+/**
  * Arms (or re-arms) the single in-process timer for a session's earliest due
  * wait. Timers are best-effort and process-local by design: the persisted wait
  * plus the reconciliation pass is the durable anchor, so a lost timer only
  * delays the wake until the next reconciliation.
+ *
+ * Replacement is bound to the wait instance: an arm for wait A must never replace
+ * or remove the timer of a newer wait B. When the session already holds a timer for
+ * a *different* recorded instance this arm is refused (returns `false`) and the
+ * standing timer is left untouched - otherwise a late retry for a superseded wait
+ * would strip the newer wait of its only in-process deadline and leave it
+ * dependent on fresh traffic or a restart. Returns `true` when the timer was armed.
  */
 export function armGoalWaitTimer(params: {
   sessionKey: string;
   untilMs: number;
-  /** The wait this arm belongs to; recorded so a later cancel can be bound to it. */
+  /** The wait this arm belongs to; recorded so a later arm/cancel can be bound to it. */
   setAtMs?: number;
   fire: () => void;
-}): void {
-  // Re-arming always replaces the session's timer, so the previous arm is cleared
-  // unconditionally here. (Only a *standalone* cancel is identity-bound: a pass
-  // that might have lost the race to a newer wait must not tear that one down.)
+}): boolean {
+  const standing = timers.get(params.sessionKey);
+  if (standing && !sameGoalWaitInstance(standing.setAtMs, params.setAtMs)) {
+    return false;
+  }
+  // Same instance (or an unattributed standing entry): the previous arm is
+  // replaced here. A *standalone* cancel is identity-bound too, so a pass that
+  // might have lost the race to a newer wait must not tear that one down.
   cancelGoalWaitTimer(params.sessionKey);
   const delay = Math.max(0, Math.min(params.untilMs - Date.now(), 2_147_483_647));
   // The timeout is created outside the tool-caller identity on purpose: a timer
@@ -159,6 +185,7 @@ export function armGoalWaitTimer(params: {
     ...(params.setAtMs !== undefined ? { setAtMs: params.setAtMs } : {}),
     handle,
   });
+  return true;
 }
 
 /**
@@ -411,6 +438,11 @@ export async function deliverGoalWaitWake(params: {
               agentId: params.agentId,
               enabled: isEnabled(),
               ...(params.isEnabled ? { isEnabled: params.isEnabled } : {}),
+              // The retry reconciles the *store*, which may already hold a newer wait
+              // than the one this pass observed. It must hand the reconciliation its
+              // wake seam so a still-pending newer wait re-arms its own timer instead
+              // of being left with none.
+              wake,
             }),
           params.sessionKey,
         );

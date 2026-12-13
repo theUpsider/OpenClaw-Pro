@@ -368,9 +368,13 @@ tool reports the wait it actually stored.
   and a wait is never recorded as a failure or a stall.
 - At the deadline one wake resumes the goal with the objective, the reason and the
   expectation. The wake is accepted first; the wait is cleared only afterwards,
-  bound to the exact incarnation, goal and timestamps, so a restart cannot wake the
-  same wait twice. The guarantee is at-least-once discovery, exactly one durable
-  acceptance, and at most one independently admitted wake per wait identity.
+  bound to the exact incarnation, goal and timestamps. A restart that re-reads the
+  store **after** the wait was cleared finds no wait, so it never wakes the same wait
+  twice. A restart that replays a wait whose input was **already accepted but not yet
+  cleared** is _not_ covered: the replay mints a fresh run id for the same input id
+  and the pending-input owner refuses it ("Pending input idempotency key conflicts
+  with the accepted input"). The guarantee is at-least-once discovery, exactly one
+  durable acceptance, and at most one independently admitted wake per wait identity.
   After a restart the persisted waits are reconciled at gateway startup (one scan
   per session store) and again on every turn that reaches the continuation gate.
   The deadline has exactly one handoff: the arming timer, the end-of-turn gate and
@@ -386,7 +390,10 @@ tool reports the wait it actually stored.
   state (and the reserved `usage_limited`, which nothing stamps yet) does not clear a
   stored wait itself; such an inactive goal
   is simply never woken, and `/goal resume` clears the leftover wait. `/goal resume`
-  also resets the wait budget.
+  resets the wait budget (`waitCount`/`totalWaitMs`) only when the resume starts a
+  fresh automation window - resuming from a non-active status or clearing an
+  attention marker. Measured counterexample: an active goal without an attention
+  marker keeps its counters (`{"before":1,"after":1,"totalWaitMs":120000,"waitCleared":true}`).
 - Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
   window, and a wait whose reason repeats the previous one is refused. A count/time
   refusal fails loudly, stores no wait, and marks the goal `wait-budget` (the

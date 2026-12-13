@@ -354,6 +354,60 @@ describe("goal wait reconciliation", () => {
     cancelGoalWaitTimer(sessionKey);
   });
 
+  it("keeps a newer wait's timer when a stale pass is rejected", async () => {
+    // Same real-clock basis as the accepted case: this test arms a real timer.
+    const now = Date.now();
+    const goal = await armExpiredWait(now);
+    let signalWake: () => void = () => {};
+    const wakeStarted = new Promise<void>((resolve) => {
+      signalWake = resolve;
+    });
+    let rejectWake: (value: boolean) => void = () => {};
+    const stalePass = reconcileGoalWait({
+      sessionKey,
+      storePath: fixture.storePath(),
+      enabled: true,
+      now: now + 5_000,
+      wake: () => {
+        // This pass has already read wait A and is now awaiting its acceptance, so
+        // the newer wait B below is guaranteed to be stored after that read.
+        signalWake();
+        return new Promise<boolean>((resolve) => {
+          rejectWake = resolve;
+        });
+      },
+    });
+    await wakeStarted;
+    // A newer wait replaces wait A in the store and arms its own timer.
+    const newerSetAt = now + 10_000;
+    await setSessionGoalWait({
+      ...scope(),
+      goalId: goal.id,
+      untilMs: now + 600_000,
+      kind: "duration",
+      reason: "waiting for the reviewer",
+      now: newerSetAt,
+      maxWaitCount: 3,
+      maxTotalWaitMs: 60 * 60 * 1000,
+    });
+    armGoalWaitTimer({
+      sessionKey,
+      untilMs: now + 600_000,
+      setAtMs: newerSetAt,
+      fire: () => {},
+    });
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    // The delayed *rejection* lands after the store moved on: the bounded retry it
+    // arms belongs to wait A, so it must neither replace nor remove wait B's timer.
+    rejectWake(false);
+    expect(await stalePass).toBe("unaccepted");
+    expect(peekGoalWaitTimer(sessionKey)).toBe(now + 600_000);
+    expect((await getSessionGoal({ ...scope(), persist: false })).goal?.wait?.reason).toBe(
+      "waiting for the reviewer",
+    );
+    cancelGoalWaitTimer(sessionKey);
+  });
+
   it("never delivers a stored wait of an inactive goal and disarms its timer", async () => {
     const now = Date.parse("2026-12-12T12:00:00Z");
     await seed();
