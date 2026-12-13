@@ -279,7 +279,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       const settings = resolveGoalWaitSettings(options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
-        // is not in the catalog, so reaching this is already a caller error.
+        // is not on the agent-facing surface, so reaching this is a caller error.
         return jsonResult({
           status: "error",
           error:

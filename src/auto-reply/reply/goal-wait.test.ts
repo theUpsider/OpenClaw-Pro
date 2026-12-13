@@ -300,7 +300,9 @@ describe("goal wait reconciliation", () => {
   });
 
   it("keeps a newer wait's timer when a stale pass finishes its delayed wake", async () => {
-    const now = Date.parse("2026-12-12T12:00:00Z");
+    // Real-clock basis: this test arms a real timer, so a fixed instant in the past
+    // would fire the moment it is armed instead of waiting for its instance.
+    const now = Date.now();
     const goal = await armExpiredWait(now);
     let signalWake: () => void = () => {};
     const wakeStarted = new Promise<void>((resolve) => {

@@ -383,7 +383,8 @@ tool reports the wait it actually stored.
   operator `/goal pause|complete|block` and `/goal resume` cancel the wait (the turn
   that armed the wait and the wake turn itself do not). A plain `/goal` status query
   only reads and leaves a pending wait in place. The accounting-driven `budget_limited`
-  / `usage_limited` states do not clear a stored wait themselves; such an inactive goal
+  state (and the reserved `usage_limited`, which nothing stamps yet) does not clear a
+  stored wait itself; such an inactive goal
   is simply never woken, and `/goal resume` clears the leftover wait. `/goal resume`
   also resets the wait budget.
 - Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
