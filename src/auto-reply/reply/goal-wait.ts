@@ -251,7 +251,10 @@ export function disposeGoalWaitTimers(): void {
  * they must not create three turns for it. The identity is derived from the exact
  * incarnation and wait observed in the store, so a later wait (a new deadline, a
  * re-arm, a replacement transcript) is a genuinely different identity while a
- * re-discovery of the same one collapses onto the same durable input.
+ * re-discovery of the same one reuses the same input identity, so two producers
+ * do not start a second turn within one process run. That collapse is not carried
+ * across a restart: a replay mints a fresh run id and the pending-input owner
+ * refuses it (see `deliverGoalWaitWake`).
  */
 export function buildGoalWaitWakeIdentity(params: {
   agentId: string;

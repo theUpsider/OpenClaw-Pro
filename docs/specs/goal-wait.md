@@ -175,8 +175,8 @@ Remaining, named gaps (not covered by the guarantee above):
   Gateway test fixture has no fault-injection seam for it.
 - **The goal-wait wake is not an exactly-once external model execution.** SQLite
   cannot establish that across an ambiguous provider response; the guarantee is
-  at-least-once discovery, exactly one durable acceptance, and at most one
-  independently admitted wake per wait identity.
+  at-least-once discovery, one durable input per wake, and at most one
+  independently admitted wake per wait identity - within one process run.
 
 Spawned, scheduled and cron-originated waits stay closed: only an eligible
 conversation turn on the top-level session that owns the goal may wait (see
