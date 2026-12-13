@@ -145,7 +145,7 @@ function createWaitProof(name: string, waitSeconds: number) {
 
 describe("goal wait wake path", () => {
   it(
-    "wakes a persisted wait exactly once, with the objective and the reason",
+    "wakes a persisted wait with one observed wake turn, carrying the objective and the reason",
     { timeout: 240_000 },
     async ({ signal }) =>
       withOpenClawTestState(kernelGatewayTestStateOptions("goal-wait-proof"), async () => {
@@ -211,7 +211,7 @@ describe("goal wait wake path", () => {
   // through the one handoff, not that the scan delivered it. A deadline that is
   // already past when the scan runs is not exercised either.
   it(
-    "reconciles a persisted wait once after a restart, and a repeat pass adds nothing",
+    "reconciles a persisted wait after a restart with one observed wake turn, and a repeat pass adds nothing",
     { timeout: 240_000 },
     async ({ signal }) =>
       withOpenClawTestState(kernelGatewayTestStateOptions("goal-wait-restart"), async () => {
