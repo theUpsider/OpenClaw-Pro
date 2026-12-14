@@ -10,6 +10,7 @@ import {
 import type { VerdictDecision } from "./domain/verdict.js";
 import { docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
+import { renderMarkdownPreview } from "./markdown-preview.js";
 import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
 
 function paramsOf(params: unknown): Record<string, unknown> {
@@ -61,9 +62,15 @@ export function registerDocReviewMethods(
 
   read("docreview.documents.list", async () => ({ documents: await service().listDocuments() }));
   read("docreview.status", async (params) => service().status(stringParam(params, "documentId")));
-  read("docreview.document.read", async (params) =>
-    service().readDocument(stringParam(params, "documentId")),
-  );
+  read("docreview.document.read", async (params) => {
+    const documentRead = await service().readDocument(stringParam(params, "documentId"));
+    return {
+      ...documentRead,
+      ...(documentRead.text === undefined
+        ? {}
+        : { previewHtml: renderMarkdownPreview(documentRead.text) }),
+    };
+  });
   read("docreview.annotations.list", async (params) => {
     const documentId = stringParam(params, "documentId");
     return { documentId, annotations: await service().listAnnotations(documentId) };

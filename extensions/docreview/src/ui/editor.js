@@ -64,6 +64,10 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     verdictChoice: null,
     editingId: null,
     statusTimer: null,
+    // The source/preview choice is remembered per document for this mount.
+    viewModes: new Map(),
+    docText: false,
+    docPreview: false,
   };
 
   function show(node, visible) {
@@ -283,6 +287,10 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     el("writeback").textContent = "Write back revision";
     el("annotations").replaceChildren();
     el("doc").replaceChildren();
+    el("doc-preview").replaceChildren();
+    state.docText = false;
+    state.docPreview = false;
+    show(el("view-toggle"), false);
     el("app-status").textContent = "";
     slot("remarks-count").textContent = "";
     slot("verdict-error").textContent = "";
@@ -352,20 +360,43 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     updateControls();
   }
 
+  function documentView(id) {
+    return id && state.viewModes.get(id) === "source" ? "source" : "preview";
+  }
+
+  function applyViewMode() {
+    const mode = state.docPreview ? documentView(state.documentId) : "source";
+    each(root.querySelectorAll("[data-view]"), function (button) {
+      button.setAttribute("aria-pressed", button.dataset.view === mode ? "true" : "false");
+    });
+    show(el("doc"), state.docText && mode === "source");
+    show(el("doc-preview"), state.docPreview && mode === "preview");
+  }
+
   function renderDocText() {
     const review = state.review;
-    const host = el("doc");
-    host.textContent = "";
+    const source = el("doc");
+    const preview = el("doc-preview");
     const text = typeof review.text === "string" ? review.text : "";
-    const noText = slot("no-text");
-    if (text.length === 0) {
-      show(host, false);
-      show(noText, true);
-      return;
+    const previewHtml = typeof review.previewHtml === "string" ? review.previewHtml : "";
+    source.replaceChildren();
+    preview.replaceChildren();
+    state.docText = text.length > 0;
+    state.docPreview = state.docText && previewHtml.length > 0;
+    show(slot("no-text"), !state.docText);
+    if (state.docText) {
+      source.appendChild(buildTextNodes(text, review.annotations || []));
+      if (state.docPreview) {
+        // The renderer escapes raw HTML and checks every link scheme. Parse the
+        // result through an inert template like the Control UI's markdown path,
+        // so nothing executes or loads while it arrives.
+        const template = document.createElement("template");
+        template.innerHTML = previewHtml;
+        preview.replaceChildren(template.content);
+      }
     }
-    show(host, true);
-    show(noText, false);
-    host.appendChild(buildTextNodes(text, review.annotations || []));
+    show(el("view-toggle"), state.docPreview);
+    applyViewMode();
   }
 
   // Marks only where the anchors are reliable: text ranges over the extracted
@@ -872,8 +903,11 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     if (!selection) captureSelection();
     const anchor = selection;
     if (!anchor) {
-      error.textContent = "Select text in the document first.";
-      el("doc").focus();
+      const preview = state.docPreview && documentView(state.documentId) === "preview";
+      error.textContent = preview
+        ? "Switch to Source to select text for a remark."
+        : "Select text in the document first.";
+      (preview ? el("doc-preview") : el("doc")).focus();
       return;
     }
     const tool = state.tool;
@@ -922,7 +956,7 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
     el("ingest-submit").disabled = disabled;
     el("ingest-path").disabled = disabled;
     for (const control of root.querySelectorAll(
-      ".pane-editor button:not([data-info],[data-action]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
+      ".pane-editor button:not([data-info],[data-action],[data-view]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
     )) {
       control.disabled =
         disabled ||
@@ -1001,6 +1035,20 @@ export function mountReviewEditor(root, { client, signal, href, navigate, canWri
         each(root.querySelectorAll("[data-tool]"), function (other) {
           other.setAttribute("aria-pressed", other === button ? "true" : "false");
         });
+      });
+    });
+    each(root.querySelectorAll("[data-view]"), function (button) {
+      on(button, "click", function () {
+        if (!state.documentId || !state.docPreview) {
+          return;
+        }
+        state.viewModes.set(
+          state.documentId,
+          button.dataset.view === "source" ? "source" : "preview",
+        );
+        selection = null;
+        show(slot("selection"), false);
+        applyViewMode();
       });
     });
     on(el("doc"), "pointerup", captureSelection);

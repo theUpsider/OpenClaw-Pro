@@ -42,11 +42,16 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
       const params = { documentId };
       const [snapshot, read, speech] = await Promise.all([
         host.request<ReviewSnapshot>("docreview.review.snapshot", params),
-        host.request<{ text?: string }>("docreview.document.read", params),
+        host.request<{ text?: string; previewHtml?: string }>("docreview.document.read", params),
         host.request<{ mode: SpeechMode }>("docreview.speech.mode.get", params),
       ]);
       signal.throwIfAborted();
-      return { ...snapshot, text: read.text, speechMode: speech.mode };
+      return {
+        ...snapshot,
+        text: read.text,
+        previewHtml: read.previewHtml,
+        speechMode: speech.mode,
+      };
     },
     async ingest(path: string) {
       const { document, revision } = await write<Result<"ingestFromPath">>(

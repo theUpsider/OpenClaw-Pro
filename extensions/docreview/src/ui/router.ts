@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { parseDecision } from "../domain/verdict.js";
 import { DocReviewError } from "../errors.js";
+import { renderMarkdownPreview } from "../markdown-preview.js";
 import { REVIEW_UI_PATH, type CreateAnnotationRequest, type DocReviewService } from "../service.js";
 import { renderReviewPage } from "./page.js";
 
@@ -200,7 +201,9 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         const read = await service().readDocument(documentId);
         sendJson(res, 200, {
           ...snapshot,
-          ...(read.text === undefined ? {} : { text: read.text }),
+          ...(read.text === undefined
+            ? {}
+            : { text: read.text, previewHtml: renderMarkdownPreview(read.text) }),
           speechMode: await service().speechMode(documentId),
         });
         return;

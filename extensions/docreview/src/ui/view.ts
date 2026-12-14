@@ -357,7 +357,34 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-color: var(--accent);
 }
 .editor { display: flex; flex: 1; min-height: 0; padding-bottom: var(--space-3); }
-.doc-text {
+.doc-controls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+}
+.view-toggle {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.view-toggle button {
+  padding: 4px 10px;
+  font-size: var(--text-sm);
+  color: var(--muted-strong);
+  border: 0;
+  border-radius: 0;
+}
+.view-toggle button + button { border-left: 1px solid var(--control-border); }
+.view-toggle button[aria-pressed="true"] {
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-subtle);
+}
+.doc-text,
+.doc-preview {
   flex: 1;
   min-height: 140px;
   padding: var(--space-4);
@@ -368,10 +395,72 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.doc-text[hidden] { display: none; }
+.doc-text { white-space: pre-wrap; }
+.doc-text[hidden],
+.doc-preview[hidden] { display: none; }
+.doc-preview > :first-child { margin-top: 0; }
+.doc-preview > :last-child { margin-bottom: 0; }
+.doc-preview h1,
+.doc-preview h2,
+.doc-preview h3,
+.doc-preview h4 {
+  margin: 1.1em 0 0.5em;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-strong);
+}
+.doc-preview h1 { font-size: 1.45em; }
+.doc-preview h2 { font-size: 1.25em; }
+.doc-preview h3 { font-size: 1.1em; }
+.doc-preview h4 { font-size: 1em; }
+.doc-preview p,
+.doc-preview ul,
+.doc-preview ol,
+.doc-preview blockquote,
+.doc-preview pre,
+.doc-preview table { margin: 0 0 0.75em; }
+.doc-preview ul,
+.doc-preview ol { padding-left: 1.4em; }
+.doc-preview blockquote {
+  padding-left: 0.9em;
+  color: var(--muted-strong);
+  border-left: 3px solid var(--border-strong);
+}
+.doc-preview code {
+  padding: 1px 4px;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--field-bg);
+  border-radius: 4px;
+}
+.doc-preview pre {
+  padding: var(--space-3);
+  overflow: auto;
+  background: var(--field-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.doc-preview pre code { padding: 0; background: none; }
+.doc-preview table {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+}
+.doc-preview th,
+.doc-preview td {
+  padding: 4px 10px;
+  text-align: left;
+  border: 1px solid var(--border-strong);
+}
+.doc-preview th {
+  font-weight: 500;
+  color: var(--text-strong);
+  background: var(--field-bg);
+}
+.doc-preview a { color: var(--accent-text); }
+.doc-preview hr { margin: 1em 0; border: 0; border-top: 1px solid var(--border); }
 .mark { border-radius: 2px; color: inherit; background: transparent; }
 .mark-highlight { background: color-mix(in srgb, var(--warn) 24%, transparent); }
 .mark-underline { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: var(--info); }
@@ -566,7 +655,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .pane-editor,
   .pane-remarks { border-top: 1px solid var(--border); }
   .doc-list { max-height: 220px; overflow: auto; }
-  .doc-text { max-height: 55vh; }
+  .doc-text,
+  .doc-preview { max-height: 55vh; }
   .pane-remarks { flex-direction: column; gap: var(--space-4); }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
 }
@@ -629,19 +719,26 @@ export function renderReviewBody(): string {
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
           </div>
-          <div class="speech">
-            <label for="speech">Speech</label>
-            <select id="speech">
-              <option value="off">Off</option>
-              <option value="dictation">Per remark</option>
-              <option value="session">Whole session</option>
-            </select>
-            <button type="button" class="icon-btn" aria-label="About speech modes" data-info="speech">${icon("i-info")}</button>
+          <div class="doc-controls">
+            <div class="view-toggle" id="view-toggle" role="group" aria-label="Document view" hidden>
+              <button type="button" data-view="source" aria-pressed="false">Source</button>
+              <button type="button" data-view="preview" aria-pressed="true">Preview</button>
+            </div>
+            <div class="speech">
+              <label for="speech">Speech</label>
+              <select id="speech">
+                <option value="off">Off</option>
+                <option value="dictation">Per remark</option>
+                <option value="session">Whole session</option>
+              </select>
+              <button type="button" class="icon-btn" aria-label="About speech modes" data-info="speech">${icon("i-info")}</button>
+            </div>
           </div>
         </div>
         <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}</div>
         <div class="editor">
           <div class="doc-text" id="doc" tabindex="0" aria-label="Document text"></div>
+          <div class="doc-preview" id="doc-preview" tabindex="0" aria-label="Rendered Markdown preview" hidden></div>
           <p class="region-note" data-slot="no-text" hidden>No text preview for this file format. Remarks and the review record stay available.</p>
         </div>
         <div class="composer">

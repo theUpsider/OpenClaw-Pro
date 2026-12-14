@@ -49,7 +49,7 @@ function mount(
           revisions: [],
         };
       case "docreview.document.read":
-        return { text: id + " line" };
+        return { text: id + " line", previewHtml: "<p>" + id + " line</p>" };
       case "docreview.speech.mode.get":
         return { mode: "session" };
       case "docreview.document.ingest":
@@ -125,6 +125,45 @@ function mount(
     dispose,
   };
 }
+
+it("defaults to the rendered preview and remembers the view per document", async () => {
+  const ui = mount("one");
+  await ui.ready();
+  expect(ui.query("#view-toggle").hidden).toBe(false);
+  expect(ui.query('[data-view="preview"]').getAttribute("aria-pressed")).toBe("true");
+  expect(ui.query('[data-view="source"]').getAttribute("aria-pressed")).toBe("false");
+  expect(ui.query("#doc").hidden).toBe(true);
+  expect(ui.query("#doc-preview").hidden).toBe(false);
+  expect(ui.query("#doc-preview p").textContent).toBe("one line");
+  ui.query('[data-view="source"]').click();
+  expect(ui.query('[data-view="source"]').getAttribute("aria-pressed")).toBe("true");
+  expect(ui.query("#doc").hidden).toBe(false);
+  expect(ui.query("#doc-preview").hidden).toBe(true);
+  ui.update("two");
+  await ui.ready();
+  expect(ui.query("#doc-preview p").textContent).toBe("two line");
+  expect(ui.query('[data-view="preview"]').getAttribute("aria-pressed")).toBe("true");
+  ui.update("one");
+  await ui.ready();
+  expect(ui.query('[data-view="source"]').getAttribute("aria-pressed")).toBe("true");
+  expect(ui.query("#doc").hidden).toBe(false);
+  expect(ui.query("#doc-preview").hidden).toBe(true);
+});
+
+it("keeps the document view switch usable on a read-only connection and without a preview", async () => {
+  const ui = mount("one", false);
+  await ui.ready();
+  expect(ui.query("[data-view]").disabled).toBe(false);
+  ui.query('[data-view="source"]').click();
+  expect(ui.query("#doc").hidden).toBe(false);
+  const plain = mount("plain", true, (method) =>
+    method === "docreview.document.read" ? Promise.resolve({ text: "plain line" }) : undefined,
+  );
+  await plain.ready();
+  expect(plain.query("#view-toggle").hidden).toBe(true);
+  expect(plain.query("#doc").hidden).toBe(false);
+  expect(plain.query("#doc-preview").hidden).toBe(true);
+});
 
 it("mounts the native page, joins the review RPCs and routes links and ingest via the host", async () => {
   const ui = mount();

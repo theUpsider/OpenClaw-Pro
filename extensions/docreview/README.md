@@ -57,6 +57,14 @@ Second slice (this change):
 
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, a rendered PDF view.
 
+## Document views
+
+The editor header switches between `Source` and a rendered `Preview` of the document
+text; the preview is the default and the choice is remembered per document. The preview
+is inert: raw HTML is escaped, nothing is fetched (images show as links with their alt
+text) and only `http`, `https` and `mailto` targets become links. Remarks, highlights
+and write-back keep working on the source view, where text selection anchors remarks.
+
 ## Deep links
 
 A review is addressed by its document id. The native Control UI page takes its document from

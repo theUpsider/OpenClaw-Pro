@@ -117,6 +117,11 @@ describe("OpenReview standalone route", () => {
     expect(html).toContain('id="ingest-form"');
     expect(html).toContain('data-slot="ingest-error"');
     expect(html).toContain('"/api/ingest"');
+    // Source/preview switch and its container.
+    expect(html).toContain('id="view-toggle"');
+    expect(html).toContain('data-view="source"');
+    expect(html).toContain('data-view="preview"');
+    expect(html).toContain('id="doc-preview"');
   });
 
   it("embeds the deep-link id for the canonical parameter and the review alias", async () => {
@@ -147,6 +152,7 @@ describe("OpenReview standalone route", () => {
         revisions: [],
         speechMode: "off",
         text: "Der Vertrag laeuft bis Dezember.\n",
+        previewHtml: "<p>Der Vertrag laeuft bis Dezember.</p>\n",
       };
       const dom = new JSDOM(html, {
         url: "http://127.0.0.1" + deepLink + hash,
@@ -172,6 +178,13 @@ describe("OpenReview standalone route", () => {
         expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
           "notes.txt",
         );
+        // The preview is the default view; the switch flips to the source text.
+        const preview = dom.window.document.querySelector<HTMLElement>("#doc-preview");
+        expect(preview?.hidden).toBe(false);
+        expect(preview?.querySelector("p")?.textContent).toBe("Der Vertrag laeuft bis Dezember.");
+        dom.window.document.querySelector<HTMLElement>('[data-view="source"]')?.click();
+        expect(preview?.hidden).toBe(true);
+        expect(dom.window.document.querySelector<HTMLElement>("#doc")?.hidden).toBe(false);
       } finally {
         dom.window.close();
       }
@@ -185,8 +198,14 @@ describe("OpenReview standalone route", () => {
     expect(documents).toHaveLength(1);
     expect(documents[0]?.openAnnotations).toBe(0);
     const review = await call("GET", BASE + "/api/review?documentId=" + documentId);
-    const payload = review.json() as { text: string; annotations: unknown[]; speechMode: string };
+    const payload = review.json() as {
+      text: string;
+      previewHtml: string;
+      annotations: unknown[];
+      speechMode: string;
+    };
     expect(payload.text).toContain("Der Vertrag");
+    expect(payload.previewHtml).toContain("<p>Der Vertrag laeuft bis Dezember.</p>");
     expect(payload.annotations).toHaveLength(0);
     expect(payload.speechMode).toBe("off");
   });
