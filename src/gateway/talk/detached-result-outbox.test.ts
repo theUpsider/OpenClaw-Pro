@@ -407,12 +407,12 @@ it("rejects an intent whose durable write failed, so its run is never admitted",
   );
 });
 
-const transcriptFinal = (runId: string, text: string) => ({
+const transcriptFinal = (runId: string, text: string, stopReason = "stop") => ({
   type: "message",
   message: {
     role: "assistant",
-    stopReason: "stop",
-    content: [{ type: "text", text }],
+    stopReason,
+    content: text ? [{ type: "text", text }] : [],
     __openclaw: { runId },
   },
 });
@@ -528,6 +528,49 @@ it("recovers an intent an earlier build recorded with a single transcript window
     ),
   ).toEqual([legacy.text]);
   expect(owner.warn).not.toHaveBeenCalled();
+});
+
+it("recovers a final cut off at its output limit when it carries text, and keeps a bodyless one", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  // The runner delivers truncated prose, so it is the answer; an empty cut-off is no answer.
+  const truncated = detachedResult(url, "The first half of the report");
+  const bodyless = detachedResult(url);
+  mockSessionWindows([
+    {
+      sessionKey: truncated.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(truncated.runId, truncated.text, "length"),
+        transcriptFinal(bodyless.runId, "", "length"),
+      ],
+    },
+  ]);
+  for (const result of [truncated, bodyless]) {
+    await recordDetachedTalkResultIntent(runIntent(result));
+  }
+
+  resetPluginStateStoreForTests();
+  const outbox = startDetachedTalkResultOutbox(owner);
+  closers.push(outbox.stop);
+  await vi.waitFor(async () =>
+    expect(await storedRow(detachedTalkResultKey(truncated))).toMatchObject({
+      state: "delivered",
+    }),
+  );
+  await outbox.stop();
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([truncated.text]);
+  await expect(storedRow(detachedTalkResultKey(bodyless))).resolves.toMatchObject({
+    state: "intent",
+  });
+  // Later starts in this file must not try to recover it.
+  await releaseDetachedTalkResultIntent(bodyless);
 });
 
 it("keeps scanning past an unreadable window and still recovers the answer", async () => {
