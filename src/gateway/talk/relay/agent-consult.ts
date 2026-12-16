@@ -48,14 +48,14 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // answer: an accepted tool result, a socket write, or a result queued across a reconnect only
 // reached the provider. So live speech never releases an answer; every close offers each answer
 // committed before it, and hearing it twice (live and from the inbox) is tolerated. Each run's
-// intent ends one of two ways. A cancellation (an abort close, or `talk.session.cancelOutput`)
-// releases the intents of exactly the runs it aborts that committed no final before it, and
-// returns once those deletes settle, so a final they commit afterwards is never offered. It
-// never touches a run it did not abort: one a continuity reset detached, one that already
-// settled, or one whose controller refused the abort because its finalization already froze
-// cancellation. Every other run offers its final when it commits, also after the close, and
-// releases
-// its intent only when its fully readable conversation history holds no final. The inbox stores
+// intent ends one of two ways. A cancellation (an abort close, `talk.session.cancelOutput`, or
+// the provider cancelling the consult's tool call) releases the intents of exactly the runs it
+// aborts that committed no final before it, so a final they commit afterwards is never offered;
+// the RPC cancellations return once those deletes settle. It never touches a run it did not
+// abort: one a continuity reset detached, one that already settled, or one whose controller
+// refused the abort because its finalization already froze cancellation. Every other run offers
+// its final when it commits, also after the close, and releases its intent only when its fully
+// readable conversation history holds no final. The inbox stores
 // at most one entry per run, because the outbox key is derived from the run. Accepted edge case:
 // a final whose publication failed counts as unfinished when a cancellation aborts its run
 // before that run settled. A run is admitted only after its durable intent is recorded, so a

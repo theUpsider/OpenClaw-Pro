@@ -472,6 +472,22 @@ export function submitTalkRealtimeRelayToolResult(params: {
 export const registerTalkRealtimeRelayAgentRun =
   createRelayAgentRunRegistration(getAgentRelaySession);
 
+/**
+ * Releases the intents of consults a cancellation aborted while the session stays open, so their
+ * answers are never offered, also when they still commit. The cancellation applied either way,
+ * so a failed delete only warns.
+ */
+function releaseCancelledConsultAnswers(
+  session: RelaySession,
+  runIds: readonly string[],
+): Promise<void> {
+  return releaseCancelledRelayDetachedAnswers(session, runIds).catch(() =>
+    session.context.logGateway.warn(
+      "talk ohr inbox: could not release the delivery intent of a cancelled consult; a later start can still deliver its answer",
+    ),
+  );
+}
+
 /** Retires one provider-owned tool call and aborts its exact relay consult, if started. */
 export function cancelTalkRealtimeRelayProviderToolCall(
   session: RelaySession,
@@ -523,13 +539,18 @@ export function cancelTalkRealtimeRelayProviderToolCall(
         agentId: session.sessionTarget.agentId,
       }),
     );
-  if (registration && source) {
+  if (
+    registration &&
+    source &&
     abortChatRunById(session.context, {
       runId: registration.run.runId,
       expectedEntry: source,
       stopReason: "realtime provider cancelled tool call",
       diagnosticReason: "talk",
-    });
+    }).aborted
+  ) {
+    // Like a turn cancellation: the cancelled consult's answer is never offered.
+    void releaseCancelledConsultAnswers(session, [registration.run.runId]);
   }
   clearRelayAgentToolCall(session, relayCallId);
   session.providerToolCallIds.delete(mappedRelayCallId);
@@ -717,16 +738,8 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   session.outputOwnership.phase = "cancelling";
   session.outputOwnership.turnId = turnId;
   const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
-  // Like an abort close: the cancelled consults' answers are never offered, also when they still
-  // commit. The output cancellation applied either way, so a failed delete only warns.
-  const released = releaseCancelledRelayDetachedAnswers(
-    session,
-    retireRelayAgentRuns(session, reason),
-  ).catch(() =>
-    session.context.logGateway.warn(
-      "talk ohr inbox: could not release the delivery intent of a cancelled consult; a later start can still deliver its answer",
-    ),
-  );
+  // Like an abort close: the cancelled consults' answers are never offered.
+  const released = releaseCancelledConsultAnswers(session, retireRelayAgentRuns(session, reason));
   cancelRelayTurn(session, turnId, reason);
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });
   void Promise.allSettled(

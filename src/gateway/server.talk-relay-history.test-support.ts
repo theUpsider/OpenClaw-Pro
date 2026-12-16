@@ -299,6 +299,9 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   // As above on a provider that cancels one response: the session stays open, and its detaching
   // close offers the older answer, never the cancelled consult's final.
   "cancel-turn": 1,
+  // Like Google Live, the provider cancels the consult's tool call. The consult is cancelled,
+  // and its final, committed after the cancellation, is never offered, also not at detach.
+  "provider-cancel": 0,
   // The run's delivery intent cannot be recorded, so the consult is refused before it runs.
   "native-intent-write-failure": 0,
 } as const;
@@ -499,7 +502,10 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       runSignal = params.abortSignal;
       modelStarted.resolve();
       await releaseModel.promise;
-      params.abortSignal?.throwIfAborted();
+      // A provider-cancelled consult's reply races the cancellation and commits anyway.
+      if (scenario !== "provider-cancel") {
+        params.abortSignal?.throwIfAborted();
+      }
     }
     const assistant = makeAgentAssistantMessage({
       content: [{ type: "text", text: newRound ? "CANCELLED ROUND" : answer }],
@@ -549,6 +555,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     ...(scenario === "final-during-close" || scenario === "abort-early-release-failure"
       ? { close: vi.fn(() => providerClosed.promise) }
       : {}),
+    // Like Google Live: the provider's own consult call opens its output turn.
+    ...(scenario === "provider-cancel" ? { announcesResponseStart: false } : {}),
     // Like GPT-Live: output cannot be cancelled per response, so cancelOutput ends the session.
     ...(scenario === "cancel-output" ? { outputAudioMode: "continuous" as const } : {}),
     // Like Google Live: output opens its own turn, and the provider confirms a cancelled response.
@@ -638,6 +646,16 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           expect(session.harness.forcedConsults.nativeCallIds(handle)).toEqual(["native-consult"]);
         }
       }
+      if (scenario === "provider-cancel") {
+        // The provider asks for the consult itself; the client runs it under the provider's ID.
+        callId = "provider-consult";
+        bridgeRequest?.onToolCall?.({
+          itemId: "provider-consult-item",
+          callId,
+          name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          args: input.args,
+        });
+      }
       const ack = await rpc("talk.client.toolCall", {
         sessionKey: input.sessionKey,
         relaySessionId: relay.relaySessionId,
@@ -721,6 +739,21 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       // The provider reconnects; accepted agent work continues without relay correlation.
       bridgeRequest?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
       expect(session.activeAgentRuns.size).toBe(0);
+    }
+    if (scenario === "provider-cancel") {
+      await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
+      bridgeRequest?.onEvent?.({
+        direction: "server",
+        type: "tool.call.cancelled",
+        itemId: callId,
+      });
+      expect(runSignal?.aborted).toBe(true);
+      releaseModel.resolve();
+      await finalCommitted.promise;
+      await input.waitForDispatchEnd();
+      await input.drainPublications();
+      // The cancellation deleted the run's intent, so no later start delivers its final either.
+      await vi.waitFor(() => expect(outboxRow()).resolves.toBeUndefined());
     }
     if (scenario === "refused-abort") {
       releaseModel.resolve();
