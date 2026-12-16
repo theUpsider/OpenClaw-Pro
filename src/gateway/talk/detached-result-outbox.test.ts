@@ -371,6 +371,65 @@ it("starts no delivery after stop; the next start resumes the recorded answer", 
   );
 });
 
+// A finished attempt hands its slot to the next queued one, which resumes a few microtasks later.
+// Wherever stop lands in that hand-off, nothing is sent after it.
+it.each([0, 1, 2, 3, 4])(
+  "sends nothing from a slot handed over around stop (stop after %i microtasks)",
+  async (hops) => {
+    let stopped: Promise<void> | undefined;
+    let sentAfterStop = 0;
+    const replies: Array<(status: number) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        sentAfterStop += stopped ? 1 : 0;
+        return new Promise<Response>((resolve) => {
+          replies.push((status) => resolve(new Response(null, { status })));
+        });
+      }),
+    );
+    const url = "https://inbox.example.test/ohr";
+    const owner = {
+      getConfig: () => ({ talk: { ohrInbox: { url } } }),
+      // A blocked attempt warns synchronously, just before it hands its slot over.
+      warn: () => {
+        let hop = 0;
+        const next = () => {
+          if (hop++ === hops) {
+            stopped = outbox.stop();
+          } else {
+            queueMicrotask(next);
+          }
+        };
+        next();
+      },
+    };
+    const outbox = startDetachedTalkResultOutbox(owner);
+    const results = Array.from({ length: 5 }, (_, index) => detachedResult(url, `Answer ${index}`));
+    for (const result of results) {
+      await enqueueDetachedTalkResult(result, owner);
+    }
+    // Four attempts hold every slot; the fifth waits for one.
+    await vi.waitFor(() => expect(replies).toHaveLength(4));
+    await delay(20);
+    expect(replies).toHaveLength(4);
+    replies[0]?.(401);
+    await vi.waitFor(() => expect(stopped).toBeDefined());
+    await stopped;
+    for (const reply of replies.slice(1)) {
+      reply(200);
+    }
+    await delay(50);
+    expect(sentAfterStop).toBe(0);
+    // Every row stays pending for the next start; remove them so later starts do not resume them.
+    for (const result of results) {
+      const key = detachedTalkResultKey(result);
+      await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+      await resultStore().delete(key);
+    }
+  },
+);
+
 it("releases only an intent, never an offered answer", async () => {
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);

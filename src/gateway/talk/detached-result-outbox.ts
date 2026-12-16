@@ -16,9 +16,10 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
-// no provider confirms an answer was heard in full. An intent is released only when its relay
-// aborts before the run commits a final, and that close waits for the delete, or when every
-// window of its conversation was read and none holds its final. Recovery never drops one: an intent without a final, or with
+// no provider confirms an answer was heard in full. An intent is released only when a relay
+// cancellation (an abort close or `talk.session.cancelOutput`) aborts the run before it commits a
+// final, and that cancellation waits for the delete, or when every window of its conversation was
+// read and none holds its final. Recovery never drops one: an intent without a final, or with
 // an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
 // is at least once per key: a lost acknowledgment resends the same key, so the inbox must
 // deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult run
@@ -347,10 +348,14 @@ function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attem
   }
   const delayMs =
     attempt === 0 ? 0 : RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1];
+  // The attempt belongs to the generation that scheduled it, even when its slot frees up later.
+  const scheduledGeneration = generation;
   const timer = setTimeout(() => {
     const sending = Symbol(key);
     scheduled.set(key, sending);
-    void withDeliverySlot(() => deliver(key, entry, owner, attempt + 1)).finally(() => {
+    void withDeliverySlot(() =>
+      deliver(key, entry, owner, attempt + 1, scheduledGeneration),
+    ).finally(() => {
       if (scheduled.get(key) === sending) {
         scheduled.delete(key);
       }
@@ -389,8 +394,13 @@ async function deliver(
   entry: PendingResult,
   owner: DeliveryOwner,
   attempts: number,
+  deliveryGeneration: number,
 ): Promise<void> {
-  const deliveryGeneration = generation;
+  // A slot handed over just before a stop wakes after it; that attempt sends nothing, and its
+  // row stays pending for the next start.
+  if (deliveryGeneration !== generation) {
+    return;
+  }
   const outcome = await post(key, entry, owner.getConfig());
   // A stale outcome from before a stop: the row stays pending for the resumed generation.
   if (deliveryGeneration !== generation) {
