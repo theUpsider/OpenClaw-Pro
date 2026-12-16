@@ -294,7 +294,9 @@ it.each([
   "keeps a blocked answer (%s) and resumes it once the bound inbox accepts, without logging secrets",
   async (reason, configuredUrl) => {
     const statuses = reason === "HTTP 401" ? [401] : [];
-    const fetchMock = vi.fn(async () => new Response(null, { status: statuses.shift() ?? 200 }));
+    const fetchMock = vi.fn(
+      async (_target: string) => new Response(null, { status: statuses.shift() ?? 200 }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     const url = "https://inbox.example.test/ohr";
     const result = detachedResult(url, "Private answer text");
