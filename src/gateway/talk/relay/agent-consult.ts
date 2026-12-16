@@ -27,6 +27,7 @@ import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
   recordDetachedTalkResultIntent,
+  recordDetachedTalkResultWindow,
   releaseDetachedTalkResultIntent,
 } from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
@@ -49,15 +50,16 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // offers every committed answer not handed over. Hearing it twice (live and from the inbox) is
 // tolerated: for example, a forced consult answer spoken through the relay's speech prompt
 // still goes to the inbox. The inbox stores at most one entry per run, because the outbox key
-// is derived from the run. A durable intent recorded when tracking starts lets a restart
-// recover the answer, so the relay hands each offer to the outbox and keeps no retries.
+// is derived from the run. A run is admitted only after its durable intent is recorded, and the
+// intent follows the run's successor transcript windows, so a restart recovers any committed
+// answer; the relay hands each offer to the outbox and keeps no retries.
 
-function trackRelayDetachedAnswer(
+async function trackRelayDetachedAnswer(
   session: RelaySession,
   runId: string,
   source: RpcSourceRef | undefined,
   env: NodeJS.ProcessEnv | undefined,
-): void {
+): Promise<void> {
   const url = session.context.getRuntimeConfig().talk?.ohrInbox?.url?.trim();
   const { deviceId } = session;
   const { agentId, canonicalKey, storePath } = session.sessionTarget;
@@ -79,12 +81,23 @@ function trackRelayDetachedAnswer(
     storePath,
     env,
   }).path;
+  const result = { deviceId, sessionKey: canonicalKey, runId };
+  const admittedWindow = getRpcSourceIdentity(source).sessionId;
+  const windows = new Set([admittedWindow]);
   const answer: RelayDetachedAnswer = {
     runId,
     url,
     deviceId,
     stop: () => {},
-    release: () => releaseDetachedTalkResultIntent({ deviceId, sessionKey: canonicalKey, runId }),
+    release: () => releaseDetachedTalkResultIntent(result),
+    recordWindow: (sessionId) => {
+      if (!windows.has(sessionId)) {
+        windows.add(sessionId);
+        recordDetachedTalkResultWindow(result, sessionId, {
+          warn: (message) => session.context.logGateway.warn(message),
+        });
+      }
+    },
   };
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
@@ -96,30 +109,41 @@ function trackRelayDetachedAnswer(
       target?.agentId !== agentId ||
       target.sessionKey !== canonicalKey ||
       !sameSessionTranscriptStorePath(target.storePath, transcriptStorePath) ||
-      target.sessionId !== getRpcSourceIdentity(source).sessionId ||
-      !isTalkAgentConsultFinalMessage(update.message)
+      target.sessionId !== getRpcSourceIdentity(source).sessionId
     ) {
       return;
     }
-    const text = extractAssistantPhaseText(update.message);
+    // Every consult path writes here, including those that never report a successor window.
+    answer.recordWindow(target.sessionId);
+    const text = isTalkAgentConsultFinalMessage(update.message)
+      ? extractAssistantPhaseText(update.message)
+      : undefined;
     if (text) {
       answer.text = text;
       void offerRelayDetachedAnswer(session, answer);
     }
   });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
-  recordDetachedTalkResultIntent(
-    {
+  try {
+    await recordDetachedTalkResultIntent({
       url,
       deviceId,
       agentId,
       sessionKey: canonicalKey,
       storePath,
-      sessionId: getRpcSourceIdentity(source).sessionId,
+      sessionId: admittedWindow,
       runId,
-    },
-    { warn: (message) => session.context.logGateway.warn(message) },
-  );
+    });
+  } catch (error) {
+    // Without a durable intent a restart could lose the answer, so the run is not admitted.
+    answer.stop();
+    if (session.detachedAnswers?.get(runId) === answer) {
+      session.detachedAnswers.delete(runId);
+    }
+    throw new Error("Realtime relay could not record the Ohr inbox delivery intent", {
+      cause: error,
+    });
+  }
   // A run commits its final before its source settles; one that settled without a final
   // (failed, aborted, or timed out) has nothing left to offer.
   const settled = () => {
@@ -146,7 +170,7 @@ function offerRelayDetachedAnswer(
   }
   answer.stop();
   const { context } = session;
-  // The outbox takes custody even when its write fails, so nothing here waits to retry.
+  // A failed answer write keeps custody in the run's durable intent, so nothing here retries.
   const handedOff = () => {
     if (session.detachedAnswers?.get(answer.runId) === answer) {
       session.detachedAnswers.delete(answer.runId);
@@ -352,6 +376,8 @@ export function createRelayAgentRunRegistration(
           throw new Error("Realtime relay successor registration is no longer current");
         }
         chatSessionId = sessionId;
+        // Recorded before the run writes there, so recovery reads the window its final uses.
+        session.detachedAnswers?.get(params.runId)?.recordWindow(sessionId);
       },
       prepareTranscript(message, sourceText) {
         if (run.detached) {
@@ -526,7 +552,7 @@ export function createRelayAgentRunRegistration(
             });
           }
           assertCurrent();
-          trackRelayDetachedAnswer(session, params.runId, chat, physicalSource.options.env);
+          await trackRelayDetachedAnswer(session, params.runId, chat, physicalSource.options.env);
           return registration;
         },
         undefined,

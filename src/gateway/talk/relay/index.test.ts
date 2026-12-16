@@ -2841,10 +2841,7 @@ describe("talk realtime gateway relay", () => {
     async (text, supportsToolCalls, handlesAgentConsult, reply) => {
       const captured = captureControlProvider(supportsToolCalls, handlesAgentConsult, true);
       const { provider, bridge } = captured;
-      const session = await createRelay({
-        context: { broadcastToConnIds: vi.fn() } as never,
-        provider,
-      });
+      const session = await createRelay({ context: createRelayContext(), provider });
       await registerRun(session, "call-1", "stale-run", "agent:main:main");
 
       const respond = vi.fn();
@@ -3046,7 +3043,7 @@ describe("realtime relay close and detached answers", () => {
     const session = { detachedAnswers: answers } as unknown as RelaySession;
     // A hand-off removes its answer once the outbox took it, as the relay does.
     const handOff = (runId: string) => {
-      const gate = createDeferred<void>();
+      const gate = createDeferred();
       answers.set(runId, {
         recording: gate.promise.then(() => {
           answers.delete(runId);

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import * as entryReads from "../../config/sessions/session-entry-read-runtime.js";
+import * as transcriptReads from "../../config/sessions/session-transcript-events.js";
 import * as pluginStateStore from "../../plugin-state/plugin-state-store.js";
 import {
   createCorePluginStateKeyedStore,
@@ -10,6 +12,7 @@ import {
   detachedTalkResultKey,
   enqueueDetachedTalkResult,
   recordDetachedTalkResultIntent,
+  recordDetachedTalkResultWindow,
   releaseDetachedTalkResultIntent,
   startDetachedTalkResultOutbox,
 } from "./detached-result-outbox.js";
@@ -35,6 +38,7 @@ const closers: Array<() => unknown> = [];
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   // Stop retry timers; stored rows stay as a restarted Gateway would find them.
   await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
   await Promise.all(closers.splice(0).map((close) => close()));
@@ -63,6 +67,30 @@ function detachedResult(url: string, text = "The report is ready.") {
   };
 }
 
+function runIntent(result: ReturnType<typeof detachedResult>, sessionId = "session-1") {
+  return {
+    url: result.url,
+    deviceId: result.deviceId,
+    agentId: "main",
+    sessionKey: result.sessionKey,
+    storePath: "/nonexistent/openclaw-agent.sqlite",
+    sessionId,
+    runId: result.runId,
+  };
+}
+
+function failStateWrites(write: "register" | "registerIfAbsent") {
+  const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+  return vi
+    .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+    .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => ({
+      ...createStore<T>(options),
+      [write]: async () => {
+        throw new Error("Synthetic state write failure");
+      },
+    }));
+}
+
 function deliveryOwner(url: string, token?: string) {
   return {
     warn: vi.fn<(message: string) => void>(),
@@ -71,7 +99,7 @@ function deliveryOwner(url: string, token?: string) {
 }
 
 /** Deliveries start only while the outbox runs, as it does for a started Gateway. */
-function startOutbox(owner: ReturnType<typeof deliveryOwner>) {
+function startOutbox(owner: Parameters<typeof startDetachedTalkResultOutbox>[0]) {
   closers.push(startDetachedTalkResultOutbox(owner).stop);
 }
 
@@ -120,15 +148,7 @@ it("delivers an answer whose durable write failed from memory instead of reporti
   const result = detachedResult(url);
   const owner = deliveryOwner(url);
   startOutbox(owner);
-  const createStore = pluginStateStore.createCorePluginStateKeyedStore;
-  const failWrites = vi
-    .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
-    .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => ({
-      ...createStore<T>(options),
-      register: async () => {
-        throw new Error("Synthetic state write failure");
-      },
-    }));
+  const failWrites = failStateWrites("register");
   await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("unrecorded");
   await vi.waitFor(() => expect(owner.warn).toHaveBeenCalledTimes(2));
   failWrites.mockRestore();
@@ -355,22 +375,10 @@ it("starts no delivery after stop; the next start resumes the recorded answer", 
 it("releases only an intent, never an offered answer", async () => {
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);
-  const intent = (result: ReturnType<typeof detachedResult>) => ({
-    url,
-    deviceId: result.deviceId,
-    agentId: "main",
-    sessionKey: result.sessionKey,
-    storePath: "/nonexistent/openclaw-agent.sqlite",
-    sessionId: "session-1",
-    runId: result.runId,
-  });
   const spoken = detachedResult(url);
   const offered = detachedResult(url);
-  recordDetachedTalkResultIntent(intent(spoken), owner);
-  recordDetachedTalkResultIntent(intent(offered), owner);
-  await vi.waitFor(async () =>
-    expect(await storedRow(detachedTalkResultKey(offered))).toMatchObject({ state: "intent" }),
-  );
+  await recordDetachedTalkResultIntent(runIntent(spoken));
+  await recordDetachedTalkResultIntent(runIntent(offered));
   // The outbox is stopped here, so the offered answer stays pending.
   await expect(enqueueDetachedTalkResult(offered, owner)).resolves.toBe("recorded");
   releaseDetachedTalkResultIntent(spoken);
@@ -390,6 +398,122 @@ it("releases only an intent, never an offered answer", async () => {
     expect(await storedRow(detachedTalkResultKey(offered))).toMatchObject({ state: "delivered" }),
   );
   expect(owner.warn).not.toHaveBeenCalled();
+});
+
+it("rejects an intent whose durable write failed, so its run is never admitted", async () => {
+  failStateWrites("registerIfAbsent");
+  const result = detachedResult("https://inbox.example.test/ohr");
+  await expect(recordDetachedTalkResultIntent(runIntent(result))).rejects.toThrow(
+    "Synthetic state write failure",
+  );
+});
+
+it("recovers answers from successor and current transcripts and keeps an intent its run may still answer", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const final = (runId: string, text: string) => ({
+    type: "message",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      __openclaw: { runId },
+    },
+  });
+  // The final commits to a successor window the relay recorded.
+  const successor = detachedResult(url, "Answer from the successor transcript");
+  // The successor's own record failed; the conversation's current window holds the final.
+  const current = detachedResult(url, "Answer from the current transcript");
+  // No final yet: a resumed run may still commit one.
+  const unanswered = detachedResult(url);
+  // No final, and older than any consult run lasts.
+  const expired = detachedResult(url);
+  const transcripts = new Map([
+    ["session-2", [final(successor.runId, successor.text)]],
+    ["session-current", [final(current.runId, current.text)]],
+  ]);
+  vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockImplementation(
+    async ({ sessionId }) => (transcripts.get(sessionId ?? "") ?? []) as never,
+  );
+  const entryRead = vi
+    .spyOn(entryReads, "withSessionEntryReadOnlyInWorker")
+    .mockImplementation((async (
+      _scope: unknown,
+      _assertCurrent: unknown,
+      consume: (read: unknown) => Promise<unknown>,
+    ) =>
+      consume({
+        ok: true,
+        value: { sessionId: "session-current" },
+      })) as unknown as typeof entryReads.withSessionEntryReadOnlyInWorker);
+
+  vi.useFakeTimers({ now: Date.now() - 31 * 24 * 60 * 60_000, toFake: ["Date"] });
+  await recordDetachedTalkResultIntent(runIntent(expired));
+  vi.useRealTimers();
+  for (const result of [successor, current, unanswered]) {
+    await recordDetachedTalkResultIntent(runIntent(result));
+  }
+  recordDetachedTalkResultWindow(successor, "session-2", owner);
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  await expect(storedRow(detachedTalkResultKey(successor))).resolves.toMatchObject({
+    state: "intent",
+    sessionIds: ["session-1", "session-2"],
+  });
+
+  const outbox = startDetachedTalkResultOutbox(owner);
+  closers.push(outbox.stop);
+  for (const result of [successor, current]) {
+    await vi.waitFor(async () =>
+      expect(await storedRow(detachedTalkResultKey(result))).toMatchObject({ state: "delivered" }),
+    );
+  }
+  await vi.waitFor(() => expect(entryRead).toHaveBeenCalledTimes(4));
+  // Stop waits for the resume, so every intent has been decided.
+  await outbox.stop();
+  expect(
+    fetchMock.mock.calls
+      .map(([, init]) => (JSON.parse(init.body as string) as { text: string }).text)
+      .toSorted(),
+  ).toEqual([current.text, successor.text]);
+  await expect(storedRow(detachedTalkResultKey(unanswered))).resolves.toMatchObject({
+    state: "intent",
+  });
+  await expect(storedRow(detachedTalkResultKey(expired))).resolves.toBeUndefined();
+  expect(owner.warn).not.toHaveBeenCalled();
+  // Later starts in this file must not try to recover it.
+  releaseDetachedTalkResultIntent(unanswered);
+});
+
+it("resumes stored answers on a start with the inbox unset and delivers once it is back", async () => {
+  const fetchMock = vi.fn(async () => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url);
+  const key = detachedTalkResultKey(result);
+  const inbox: { url?: string } = {};
+  const owner = {
+    warn: vi.fn<(message: string) => void>(),
+    getConfig: () => (inbox.url ? { talk: { ohrInbox: { url: inbox.url } } } : {}),
+  };
+  // Recorded before a restart; the Gateway then starts without an inbox configured.
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  startOutbox(owner);
+  await vi.waitFor(() =>
+    expect(owner.warn).toHaveBeenCalledWith(
+      expect.stringContaining(`run ${result.runId} is blocked (talk.ohrInbox.url is unset)`),
+    ),
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+  await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+
+  inbox.url = url;
+  await vi.advanceTimersByTimeAsync(300_000);
+  vi.useRealTimers();
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(fetchMock).toHaveBeenCalledOnce();
 });
 
 it("times out a stalled inbox without logging its endpoint and retries the same key", async () => {
