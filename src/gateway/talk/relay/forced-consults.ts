@@ -389,13 +389,21 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return;
     }
     session.harness.forcedConsults.markDelivered(forcedConsult);
+    const registration = session.activeAgentToolCalls.get(callId);
     clearRelayAgentToolCall(session, callId);
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
     }
     const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
+    // Native calls that accepted the unsuppressed result speak it themselves.
+    let spoken = hasNativeCalls && !providerOptions;
     if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
       session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+      spoken = true;
+    }
+    // Same handover as client finals: an answer that reached speech leaves the inbox path.
+    if (spoken) {
+      registration?.handOver();
     }
     broadcastToolResultToOwner(session, {
       callId,

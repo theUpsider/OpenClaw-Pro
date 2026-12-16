@@ -1,4 +1,3 @@
-import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { publishTranscriptUpdate } from "../../../config/sessions/session-accessor.sqlite-events.js";
 import { appendExpectedSessionTranscriptTurn } from "../../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
@@ -9,6 +8,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
+  type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
@@ -33,48 +33,79 @@ import {
 } from "./state.js";
 import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice.js";
 
-// One late-answer publisher serves both consult paths (client tool calls through Chat and
-// native provider delegations). The committed final transcript row supplies the text, so an
-// answer whose persistence failed is never offered. Provider handover marks it spoken, and a
-// detaching close offers every committed answer that was never handed to speech.
+// One late-answer publisher serves every consult path (client tool calls through Chat, forced
+// consults, and native provider delegations). This conversation's committed final transcript
+// row supplies the text, so an answer whose persistence failed is never offered. A confirmed
+// speech handover marks it spoken, and a detaching close offers every committed answer that
+// was never handed to speech. An answer leaves relay custody only after the outbox committed
+// it durably.
 
-function trackRelayDetachedAnswer(session: RelaySession, runId: string): void {
+function trackRelayDetachedAnswer(
+  session: RelaySession,
+  runId: string,
+  source: RpcSourceRef | undefined,
+): void {
   const url = session.context.getRuntimeConfig().talk?.ohrInbox?.url?.trim();
+  const { agentId, canonicalKey } = session.sessionTarget;
   if (
     !session.deviceId ||
     !url ||
+    // Without its controller source the run's end is unobservable, so nothing bounds tracking.
+    !source ||
     session.detachedAnswers?.has(runId) ||
     // Incognito conversations keep no durable state, so their answers never enter the outbox.
-    isIncognitoSessionKey(session.sessionTarget.canonicalKey)
+    isIncognitoSessionKey(canonicalKey)
   ) {
     return;
   }
   const answer: RelayDetachedAnswer = { runId, url, deviceId: session.deviceId, stop: () => {} };
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
-    if (update.runId !== runId || !isTalkAgentConsultFinalMessage(update.message)) {
+    const target = update.target;
+    // Run IDs are not unique across conversations or stores. The row must belong to this
+    // conversation and to the transcript window the run's own source writes, which also
+    // follows a committed successor window.
+    if (
+      update.runId !== runId ||
+      target?.agentId !== agentId ||
+      target.sessionKey !== canonicalKey ||
+      target.sessionId !== getRpcSourceIdentity(source).sessionId ||
+      !isTalkAgentConsultFinalMessage(update.message)
+    ) {
       return;
     }
     const text = extractAssistantPhaseText(update.message);
     if (text) {
       answer.text = text;
-      offerRelayDetachedAnswer(session, answer);
+      void offerRelayDetachedAnswer(session, answer);
     }
   });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
+  // A run commits its final before its source settles; one that settled without a final
+  // (failed, aborted, or timed out) has nothing left to offer.
+  const settled = () => {
+    answer.stop();
+    if (answer.text === undefined && session.detachedAnswers?.get(runId) === answer) {
+      session.detachedAnswers.delete(runId);
+    }
+  };
+  void source.input.settlement.promise.then(settled, settled);
 }
 
-function offerRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer): void {
+function offerRelayDetachedAnswer(
+  session: RelaySession,
+  answer: RelayDetachedAnswer,
+): Promise<void> {
   if (
     answer.text === undefined ||
+    answer.recording ||
     session.closing?.disposition !== "detach" ||
     session.detachedAnswers?.get(answer.runId) !== answer
   ) {
-    return;
+    return answer.recording ?? Promise.resolve();
   }
-  session.detachedAnswers.delete(answer.runId);
   answer.stop();
   const { context } = session;
-  void enqueueDetachedTalkResult(
+  answer.recording = enqueueDetachedTalkResult(
     {
       url: answer.url,
       deviceId: answer.deviceId,
@@ -83,33 +114,34 @@ function offerRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAn
       text: answer.text,
     },
     { getConfig: context.getRuntimeConfig, warn: (message) => context.logGateway.warn(message) },
-  );
+  ).then(() => {
+    // A failed write already warned; the answer stays in the conversation either way.
+    if (session.detachedAnswers?.get(answer.runId) === answer) {
+      session.detachedAnswers.delete(answer.runId);
+    }
+  });
+  return answer.recording;
 }
 
-/** Runs when close begins: detach offers unspoken answers now and later finals as they commit. */
-export function settleRelayDetachedAnswers(session: RelaySession): void {
+/**
+ * Runs when close begins. Detach offers unspoken answers now and later finals as they commit;
+ * the returned promise settles once the answers offered now are durably recorded.
+ */
+export function settleRelayDetachedAnswers(session: RelaySession): Promise<unknown> | undefined {
   const answers = session.detachedAnswers;
   if (!answers) {
-    return;
+    return undefined;
   }
-  const detached = session.closing?.disposition === "detach";
-  if (detached) {
-    for (const answer of [...answers.values()]) {
-      offerRelayDetachedAnswer(session, answer);
-    }
+  if (session.closing?.disposition === "detach") {
+    return Promise.all(
+      [...answers.values()].map((answer) => offerRelayDetachedAnswer(session, answer)),
+    );
   }
-  const stop = () => {
-    for (const answer of answers.values()) {
-      answer.stop();
-    }
-    answers.clear();
-  };
-  if (!detached) {
-    stop();
-  } else if (answers.size > 0) {
-    // A run cannot commit a final after its own timeout.
-    setTimeout(stop, resolveAgentTimeoutMs({ cfg: session.context.getRuntimeConfig() })).unref();
+  for (const answer of answers.values()) {
+    answer.stop();
   }
+  answers.clear();
+  return undefined;
 }
 
 type RelayAgentConsultRunner = RealtimeVoiceAgentConsultRunner & {
@@ -436,7 +468,7 @@ export function createRelayAgentRunRegistration(
             });
           }
           assertCurrent();
-          trackRelayDetachedAnswer(session, params.runId);
+          trackRelayDetachedAnswer(session, params.runId, chat);
           return registration;
         },
         undefined,

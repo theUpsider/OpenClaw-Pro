@@ -417,6 +417,23 @@ it.each([
   }
 });
 
+it.each(["open", "closed"] as const)(
+  "confirms speech to the host only after the answer reaches the socket (%s)",
+  async (state) => {
+    const handOver = vi.fn();
+    const { controller, socket, result } = pendingHarness();
+    delegate(controller, "answer", "do work");
+    if (state === "closed") {
+      socket.readyState = 3;
+    }
+    result.resolve({ text: "Done", handOver });
+    await result.promise;
+    await nextEventLoopTurn();
+    expect(readAppends(socket, "answer")).toHaveLength(state === "open" ? 1 : 0);
+    expect(handOver).toHaveBeenCalledTimes(state === "open" ? 1 : 0);
+  },
+);
+
 it("drops pending receipts and late results when detached before settlement", async () => {
   const { controller, socket, result, runAgentConsult } = pendingHarness({
     handleDelegationInput: () => "consult",

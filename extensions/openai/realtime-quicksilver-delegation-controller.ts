@@ -53,7 +53,10 @@ type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0
 };
 
 interface LifecycleBoundAgentConsultRunner {
-  (request: InternalAgentConsultRequest): Promise<{ text: string; yielded?: true }>;
+  /** `handOver` tells the host the answer reached live speech, so it needs no other delivery. */
+  (
+    request: InternalAgentConsultRequest,
+  ): Promise<{ text: string; yielded?: true; handOver?: () => void }>;
   adoptCompletionClaims?: () => void;
   claimAppend?: () => boolean;
   claimFailureAppend?: () => boolean;
@@ -474,6 +477,7 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
+    let handOver: (() => void) | undefined;
     const runner = this.options.runAgentConsult;
     try {
       // Host-classified sessions disable vendor filler. Receipt is launch-only, not run admission.
@@ -493,6 +497,7 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
+      handOver = result.handOver;
     } catch (error) {
       // Browser and relay host cancellation may belong to a different signal.
       // Both consumers must preserve the host's abort outcome, not offer a retry.
@@ -542,7 +547,9 @@ export class OpenAIQuicksilverDelegationController {
       this.revokeRequesterFinal();
       return;
     }
-    if (!this.sendAppend(text, "speakable", delegationId)) {
+    if (this.sendAppend(text, "speakable", delegationId)) {
+      handOver?.();
+    } else {
       this.revokeRequesterFinal();
     }
   }

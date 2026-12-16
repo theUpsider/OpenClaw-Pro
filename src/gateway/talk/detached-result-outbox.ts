@@ -10,7 +10,8 @@ import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 // the same key, so the inbox must deduplicate by key durably. Delivered keys are kept for
 // 30 days, longer than any consult run lasts, so a repeated final is never offered again.
 // Audible exactly-once is not a Gateway guarantee: a device can play an answer and crash
-// before it acknowledges playback.
+// before it acknowledges playback. A hard crash between the transcript commit and the outbox
+// write loses only the inbox copy; the answer stays in the conversation.
 
 /** One committed answer, addressed to the device and inbox bound when the consult was accepted. */
 export type DetachedTalkResult = {
@@ -23,7 +24,13 @@ export type DetachedTalkResult = {
 
 type DeliveryOwner = { getConfig: () => OpenClawConfig; warn: (message: string) => void };
 
-type PendingResult = { state: "pending"; url: string; deviceId: string; runId: string; body: string };
+type PendingResult = {
+  state: "pending";
+  url: string;
+  deviceId: string;
+  runId: string;
+  body: string;
+};
 type StoredResult = PendingResult | { state: "delivered"; atMs: number };
 
 const RESULT_KIND = "result";
@@ -31,9 +38,15 @@ const RESULT_KIND = "result";
 const RETRY_DELAYS_MS = [250, 2_000, 10_000, 60_000, 300_000];
 const REQUEST_TIMEOUT_MS = 10_000;
 const DELIVERED_RETENTION_MS = 30 * 24 * 60 * 60_000;
+// A restart can resume a large backlog; due attempts beyond this wait for a free slot.
+const MAX_CONCURRENT_DELIVERIES = 4;
 
-// Keys with a scheduled or in-flight attempt; the stored row stays the source of truth.
+// Keys with a scheduled, queued, or in-flight attempt; the stored row stays the source of truth.
 const scheduled = new Map<string, ReturnType<typeof setTimeout> | "sending">();
+const waitingForSlot: Array<(start: boolean) => void> = [];
+let deliveriesInFlight = 0;
+// Accepted answers whose durable write has not settled; stop waits for them.
+const recording = new Set<Promise<unknown>>();
 let generation = 0;
 
 function openStore() {
@@ -56,13 +69,14 @@ export function detachedTalkResultKey(
 }
 
 /**
- * Records one detached answer and starts its delivery. Returns false when the key was already
- * recorded (pending or delivered) or could not be saved.
+ * Records one detached answer durably, then starts its delivery. Resolves true once the row is
+ * committed; false when the key was already recorded (pending or delivered) or could not be saved.
  */
 export async function enqueueDetachedTalkResult(
   result: DetachedTalkResult,
   owner: DeliveryOwner,
 ): Promise<boolean> {
+  const enqueueGeneration = generation;
   const key = detachedTalkResultKey(result);
   const { url, deviceId, sessionKey, runId, text } = result;
   const entry: PendingResult = {
@@ -80,25 +94,33 @@ export async function enqueueDetachedTalkResult(
       createdAtMs: Date.now(),
     }),
   };
+  const write = openStore().registerIfAbsent(key, entry);
+  recording.add(write);
   let recorded: boolean;
   try {
-    recorded = await openStore().registerIfAbsent(key, entry);
+    recorded = await write;
   } catch {
     owner.warn(
       `talk ohr inbox: could not record the detached answer for run ${runId}; it stays in the conversation`,
     );
     return false;
+  } finally {
+    recording.delete(write);
   }
-  if (recorded) {
+  // A row committed while the outbox stopped resumes on the next start.
+  if (recorded && enqueueGeneration === generation) {
     schedule(key, entry, owner, 0);
   }
   return recorded;
 }
 
-/** Resumes stored deliveries after a Gateway start; the returned handle stops retry timers. */
+/**
+ * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers and
+ * waits for accepted answers to commit, so shutdown closes the state database after them.
+ */
 export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   name: string;
-  stop: () => void;
+  stop: () => Promise<void>;
 } {
   const startedGeneration = ++generation;
   // Rows survive while the inbox is unset; they resume when the same inbox is configured.
@@ -127,7 +149,7 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   }
   return {
     name: "talk-ohr-inbox",
-    stop: () => {
+    stop: async () => {
       generation += 1;
       for (const timer of scheduled.values()) {
         if (timer !== "sending") {
@@ -135,6 +157,11 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
         }
       }
       scheduled.clear();
+      // Queued attempts never start; their rows stay pending for the next start.
+      for (const release of waitingForSlot.splice(0)) {
+        release(false);
+      }
+      await Promise.allSettled(recording);
     },
   };
 }
@@ -147,7 +174,7 @@ function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attem
     attempt === 0 ? 0 : RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1];
   const timer = setTimeout(() => {
     scheduled.set(key, "sending");
-    void deliver(key, entry, owner, attempt + 1).finally(() => {
+    void withDeliverySlot(() => deliver(key, entry, owner, attempt + 1)).finally(() => {
       if (scheduled.get(key) === "sending") {
         scheduled.delete(key);
       }
@@ -155,6 +182,30 @@ function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attem
   }, delayMs);
   timer.unref();
   scheduled.set(key, timer);
+}
+
+async function withDeliverySlot(run: () => Promise<void>): Promise<void> {
+  if (deliveriesInFlight < MAX_CONCURRENT_DELIVERIES) {
+    deliveriesInFlight += 1;
+  } else {
+    const start = await new Promise<boolean>((resolve) => {
+      waitingForSlot.push(resolve);
+    });
+    if (!start) {
+      return;
+    }
+  }
+  try {
+    await run();
+  } finally {
+    // A finished delivery hands its slot straight to the next queued attempt.
+    const next = waitingForSlot.shift();
+    if (next) {
+      next(true);
+    } else {
+      deliveriesInFlight -= 1;
+    }
+  }
 }
 
 async function deliver(

@@ -119,7 +119,8 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  settleRelayDetachedAnswers(session);
+  // Close completes only after the answers it hands to the inbox are durably recorded.
+  const detachedAnswersRecorded = settleRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -147,11 +148,14 @@ export function closeRelaySession(
       preparation,
     );
   };
-  void withClientVoiceSessionSettlement(
-    close,
-    (error) => close({ error }),
-    session.voiceSessionSource?.settlementContext,
-  ).then(completion.resolve, completion.reject);
+  void Promise.all([
+    withClientVoiceSessionSettlement(
+      close,
+      (error) => close({ error }),
+      session.voiceSessionSource?.settlementContext,
+    ),
+    detachedAnswersRecorded,
+  ]).then(() => completion.resolve(), completion.reject);
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(
@@ -388,7 +392,10 @@ export function submitTalkRealtimeRelayToolResult(params: {
       return;
     }
     if (final) {
-      session.activeAgentToolCalls.get(params.callId)?.handOver();
+      // A suppressed result reaches the provider without speech; the answer keeps its fallback.
+      if (params.options?.suppressResponse !== true) {
+        session.activeAgentToolCalls.get(params.callId)?.handOver();
+      }
       clearRelayAgentToolCall(session, params.callId);
       if (!session.toolCalls.markAgentCompleted([params.callId])) {
         return;

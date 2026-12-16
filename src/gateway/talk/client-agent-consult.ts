@@ -461,11 +461,10 @@ export function createTalkClientAgentConsultRunner(params: {
         registeredSource = undefined;
         admission.release();
       });
-    // The provider speaks this text next; a yield acknowledgment is not the run's answer.
-    if (!result.yielded) {
-      handOverToSpeech?.();
-    }
-    return result;
+    // The provider calls handOver only after it delivered this text to live speech, so a
+    // detach before that still offers the answer to the inbox. A yield acknowledgment is not
+    // the run's answer.
+    return handOverToSpeech && !result.yielded ? { ...result, handOver: handOverToSpeech } : result;
   };
   const isOwnerCurrent = (
     owner: PromptOwner,

@@ -276,7 +276,7 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
-  /** The provider took the committed answer for live speech while the relay was open. */
+  /** The provider confirmed the committed answer reached live speech while the relay was open. */
   handOver: () => void;
 };
 
@@ -286,6 +286,8 @@ export type RelayDetachedAnswer = {
   url: string;
   deviceId: string;
   text?: string;
+  /** Settles once the outbox write finished; the answer stays tracked until then. */
+  recording?: Promise<void>;
   stop: () => void;
 };
 

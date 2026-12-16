@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createCorePluginStateKeyedStore,
@@ -32,7 +33,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   // Stop retry timers; stored rows stay as a restarted Gateway would find them.
-  startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
   await Promise.all(closers.splice(0).map((close) => close()));
 });
 
@@ -113,7 +114,7 @@ it("resumes a pending answer after a Gateway restart", async () => {
   await enqueueDetachedTalkResult(result, owner);
   await vi.waitFor(() => expect(inbox.requests).toHaveLength(1));
   // The process stops before its retry; only the stored row survives.
-  startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
   resetPluginStateStoreForTests();
   await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
 
@@ -124,6 +125,54 @@ it("resumes a pending answer after a Gateway restart", async () => {
   });
   expect(inbox.requests.map((request) => request.headers["idempotency-key"])).toEqual([key, key]);
   expect([...inbox.stored.keys()]).toEqual([key]);
+});
+
+it("commits accepted answers before stop resolves and resumes the backlog four at a time", async () => {
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const results = Array.from({ length: 10 }, (_, index) => detachedResult(url, `Answer ${index}`));
+  const settled: boolean[] = [];
+  results.forEach((result, index) => {
+    void enqueueDetachedTalkResult(result, owner).then(() => {
+      settled[index] = true;
+    });
+  });
+  // Shutdown closes the state database after sidecars stop; accepted writes finish first.
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  expect(settled.filter(Boolean)).toHaveLength(10);
+  const keys = results.map(detachedTalkResultKey);
+  for (const key of keys) {
+    await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+  }
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const replies: Array<() => void> = [];
+  const fetchMock = vi.fn(async () => {
+    maxInFlight = Math.max(maxInFlight, ++inFlight);
+    await new Promise<void>((resolve) => {
+      replies.push(resolve);
+    });
+    inFlight -= 1;
+    return new Response(null, { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  resetPluginStateStoreForTests();
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+  await delay(50);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  while (fetchMock.mock.calls.length < 10 || replies.length > 0) {
+    await vi.waitFor(() => expect(replies.length).toBeGreaterThan(0));
+    replies.shift()?.();
+  }
+  for (const key of keys) {
+    await vi.waitFor(async () =>
+      expect(await storedRow(key)).toMatchObject({ state: "delivered" }),
+    );
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(10);
+  expect(maxInFlight).toBe(4);
 });
 
 it("keeps retrying after the fast retries run out instead of settling the entry", async () => {
@@ -185,7 +234,9 @@ it("times out a stalled inbox without logging its endpoint and retries the same 
   const fetchMock = vi.fn(
     (_url: string, init: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        init.signal?.addEventListener("abort", () => reject(new Error("request aborted")), {
+          once: true,
+        });
       }),
   );
   vi.stubGlobal("fetch", fetchMock);
@@ -203,7 +254,9 @@ it("times out a stalled inbox without logging its endpoint and retries the same 
   expect(fetchMock).toHaveBeenCalledTimes(2);
   const key = detachedTalkResultKey(result);
   expect(
-    fetchMock.mock.calls.map(([, init]) => (init.headers as Record<string, string>)["idempotency-key"]),
+    fetchMock.mock.calls.map(
+      ([, init]) => (init.headers as Record<string, string>)["idempotency-key"],
+    ),
   ).toEqual([key, key]);
   expect(owner.warn).not.toHaveBeenCalled();
 });
