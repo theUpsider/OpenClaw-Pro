@@ -31,8 +31,8 @@ import {
 } from "../voice-selection.js";
 import {
   createRelayAgentRunRegistration,
-  drainRelayDetachedAnswers,
   settleRelayDetachedAnswers,
+  whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
@@ -155,11 +155,12 @@ export function closeRelaySession(
     close,
     (error) => close({ error }),
     session.voiceSessionSource?.settlementContext,
-  )
-    // Close completes only after every inbox write started before then has settled,
+  ).then(
+    // Close completes only after every inbox hand-off started before then has settled,
     // including finals that commit while the provider and voice records close.
-    .finally(() => drainRelayDetachedAnswers(session))
-    .then(() => completion.resolve(), completion.reject);
+    () => whenRelayDetachedAnswersRecorded(session, () => completion.resolve()),
+    (error: unknown) => whenRelayDetachedAnswersRecorded(session, () => completion.reject(error)),
+  );
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(

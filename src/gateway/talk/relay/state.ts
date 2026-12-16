@@ -286,10 +286,10 @@ export type RelayDetachedAnswer = {
   url: string;
   deviceId: string;
   text?: string;
-  /** The outbox write in flight; it never rejects. */
+  /** The hand-off to the outbox in flight; it never rejects. */
   recording?: Promise<void>;
-  /** Writes that failed so far; the answer stays tracked and retries until one commits. */
-  failedWrites: number;
+  /** Releases the run's durable delivery intent once nothing is owed to the inbox. */
+  release?: () => void;
   stop: () => void;
 };
 

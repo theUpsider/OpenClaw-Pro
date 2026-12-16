@@ -24,7 +24,11 @@ import {
   prepareTalkAgentConsultTranscript,
 } from "../agent-consult-transcript.js";
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
-import { enqueueDetachedTalkResult } from "../detached-result-outbox.js";
+import {
+  enqueueDetachedTalkResult,
+  recordDetachedTalkResultIntent,
+  releaseDetachedTalkResultIntent,
+} from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
   hasRelayAgentRunRegistrations,
@@ -39,18 +43,14 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // consults, and native provider delegations). This conversation's committed final transcript
 // row supplies the text, so an answer whose persistence failed is never offered.
 //
-// Delivery rule: an answer is never lost. Only positively confirmed speech (the provider
-// accepted an unsuppressed final, the relay's speech prompt reached the provider, or the
-// provider socket sent a native answer) hands it over; anything else keeps the inbox
-// fallback, and a detaching close offers every committed answer not handed over. Hearing it
-// twice (live and from the inbox) is tolerated: for example, a forced consult whose native
-// calls only partly accepted the result is partly spoken and still goes to the inbox. The
-// inbox stores at most one entry per run, because the outbox key is derived from the run.
-// An answer leaves relay custody only once the outbox committed it or already had it; a
-// failed write keeps it here and retries.
-
-// The last delay repeats until a write commits.
-const RECORD_RETRY_DELAYS_MS = [250, 2_000, 10_000, 60_000];
+// Delivery rule: an answer is never lost. Only positively confirmed speech of the whole answer
+// (the provider accepted an unsuppressed final, or the provider socket wrote an untruncated
+// native answer) hands it over; anything else keeps the inbox fallback, and a detaching close
+// offers every committed answer not handed over. Hearing it twice (live and from the inbox) is
+// tolerated: for example, a forced consult answer spoken through the relay's speech prompt
+// still goes to the inbox. The inbox stores at most one entry per run, because the outbox key
+// is derived from the run. A durable intent recorded when tracking starts lets a restart
+// recover the answer, so the relay hands each offer to the outbox and keeps no retries.
 
 function trackRelayDetachedAnswer(
   session: RelaySession,
@@ -82,9 +82,10 @@ function trackRelayDetachedAnswer(
     runId,
     url,
     deviceId: session.deviceId,
-    failedWrites: 0,
     stop: () => {},
   };
+  const release = () =>
+    releaseDetachedTalkResultIntent({ deviceId: answer.deviceId, sessionKey: canonicalKey, runId });
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
     // Run IDs are not unique across conversations or stores. The row must belong to this
@@ -107,12 +108,26 @@ function trackRelayDetachedAnswer(
     }
   });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
+  answer.release = release;
+  recordDetachedTalkResultIntent(
+    {
+      url,
+      deviceId: answer.deviceId,
+      agentId,
+      sessionKey: canonicalKey,
+      storePath,
+      sessionId: getRpcSourceIdentity(source).sessionId,
+      runId,
+    },
+    { warn: (message) => session.context.logGateway.warn(message) },
+  );
   // A run commits its final before its source settles; one that settled without a final
   // (failed, aborted, or timed out) has nothing left to offer.
   const settled = () => {
     answer.stop();
     if (answer.text === undefined && session.detachedAnswers?.get(runId) === answer) {
       session.detachedAnswers.delete(runId);
+      release();
     }
   };
   void source.input.settlement.promise.then(settled, settled);
@@ -132,6 +147,12 @@ function offerRelayDetachedAnswer(
   }
   answer.stop();
   const { context } = session;
+  // The outbox takes custody even when its write fails, so nothing here waits to retry.
+  const handedOff = () => {
+    if (session.detachedAnswers?.get(answer.runId) === answer) {
+      session.detachedAnswers.delete(answer.runId);
+    }
+  };
   const recording = enqueueDetachedTalkResult(
     {
       url: answer.url,
@@ -141,26 +162,7 @@ function offerRelayDetachedAnswer(
       text: answer.text,
     },
     { getConfig: context.getRuntimeConfig, warn: (message) => context.logGateway.warn(message) },
-  ).then(
-    // Recorded now or by an earlier attempt: the outbox owns the answer from here.
-    () => {
-      if (session.detachedAnswers?.get(answer.runId) === answer) {
-        session.detachedAnswers.delete(answer.runId);
-      }
-    },
-    () => {
-      answer.recording = undefined;
-      if (answer.failedWrites === 0) {
-        context.logGateway.warn(
-          `talk ohr inbox: could not record the detached answer for run ${answer.runId}; retrying`,
-        );
-      }
-      const delayMs =
-        RECORD_RETRY_DELAYS_MS[Math.min(answer.failedWrites, RECORD_RETRY_DELAYS_MS.length - 1)];
-      answer.failedWrites += 1;
-      setTimeout(() => void offerRelayDetachedAnswer(session, answer), delayMs).unref();
-    },
-  );
+  ).then(handedOff, handedOff);
   answer.recording = recording;
   return recording;
 }
@@ -177,27 +179,27 @@ export function settleRelayDetachedAnswers(session: RelaySession): void {
     }
     return;
   }
+  // An abort offers nothing, so no intent outlives it.
   for (const answer of answers.values()) {
     answer.stop();
+    answer.release?.();
   }
   answers.clear();
 }
 
 /**
- * Settles once no detached answer has a write in flight, including writes for finals that
- * commit while close is still running. A failed write stays in custody and retries later;
- * close does not wait for those retries.
+ * Calls `done` in the same turn that finds no detached answer write in flight, including
+ * writes for finals that commit while close is still running, so none can start in between.
  */
-export async function drainRelayDetachedAnswers(session: RelaySession): Promise<void> {
-  for (;;) {
-    const writes = [...(session.detachedAnswers?.values() ?? [])].flatMap((answer) =>
-      answer.recording ? [answer.recording] : [],
-    );
-    if (writes.length === 0) {
-      return;
-    }
-    await Promise.all(writes);
+export function whenRelayDetachedAnswersRecorded(session: RelaySession, done: () => void): void {
+  const writes = [...(session.detachedAnswers?.values() ?? [])].flatMap((answer) =>
+    answer.recording ? [answer.recording] : [],
+  );
+  if (writes.length === 0) {
+    done();
+    return;
   }
+  void Promise.all(writes).then(() => whenRelayDetachedAnswersRecorded(session, done));
 }
 
 type RelayAgentConsultRunner = RealtimeVoiceAgentConsultRunner & {
@@ -418,6 +420,7 @@ export function createRelayAgentRunRegistration(
         if (answer?.text !== undefined && !session.closing) {
           session.detachedAnswers?.delete(params.runId);
           answer.stop();
+          answer.release?.();
         }
       },
       abortIfCurrent: () => {

@@ -9,6 +9,8 @@ import {
 import {
   detachedTalkResultKey,
   enqueueDetachedTalkResult,
+  recordDetachedTalkResultIntent,
+  releaseDetachedTalkResultIntent,
   startDetachedTalkResultOutbox,
 } from "./detached-result-outbox.js";
 import { startOhrInboxForTest } from "./detached-result-outbox.test-support.js";
@@ -68,11 +70,17 @@ function deliveryOwner(url: string, token?: string) {
   };
 }
 
+/** Deliveries start only while the outbox runs, as it does for a started Gateway. */
+function startOutbox(owner: ReturnType<typeof deliveryOwner>) {
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+}
+
 it("re-sends one key after a lost acknowledgment and never offers it again, even after a restart", async () => {
   const inbox = await startInbox(["drop-ack", 200]);
   const result = detachedResult(inbox.url);
   const owner = deliveryOwner(inbox.url, "inbox-secret");
   const key = detachedTalkResultKey(result);
+  startOutbox(owner);
 
   await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
   await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("duplicate");
@@ -105,32 +113,33 @@ it("re-sends one key after a lost acknowledgment and never offers it again, even
   expect(owner.warn).not.toHaveBeenCalled();
 });
 
-it("rejects a failed durable write instead of reporting it as already recorded", async () => {
+it("delivers an answer whose durable write failed from memory instead of reporting a duplicate", async () => {
+  const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
   const url = "https://inbox.example.test/ohr";
   const result = detachedResult(url);
   const owner = deliveryOwner(url);
+  startOutbox(owner);
   const createStore = pluginStateStore.createCorePluginStateKeyedStore;
   const failWrites = vi
     .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
     .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => ({
       ...createStore<T>(options),
-      registerIfAbsent: async () => {
+      register: async () => {
         throw new Error("Synthetic state write failure");
       },
     }));
-  await expect(enqueueDetachedTalkResult(result, owner)).rejects.toThrow(
-    "Synthetic state write failure",
-  );
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("unrecorded");
+  await vi.waitFor(() => expect(owner.warn).toHaveBeenCalledTimes(2));
   failWrites.mockRestore();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(null, { status: 200 })),
-  );
-  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
-  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("duplicate");
-  // Later tests resume every pending row, so this one must finish delivering.
-  const key = detachedTalkResultKey(result);
-  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(
+    (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as object,
+  ).toMatchObject({ "idempotency-key": detachedTalkResultKey(result) });
+  expect(owner.warn.mock.calls.map(([message]) => message)).toEqual([
+    expect.stringContaining("could not record the detached answer"),
+    expect.stringContaining("delivered run"),
+  ]);
 });
 
 it("ignores an acknowledgment from before a restart so it cannot drop the resumed entry", async () => {
@@ -146,6 +155,7 @@ it("ignores an acknowledgment from before a restart so it cannot drop the resume
   const result = detachedResult(url);
   const owner = deliveryOwner(url);
   const key = detachedTalkResultKey(result);
+  startOutbox(owner);
 
   await enqueueDetachedTalkResult(result, owner);
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
@@ -155,7 +165,7 @@ it("ignores an acknowledgment from before a restart so it cannot drop the resume
   closers.push(startDetachedTalkResultOutbox(owner).stop);
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
-  // The stale attempt's rejection would otherwise delete the pending row.
+  // The stale attempt's rejection would otherwise block the resumed row.
   replies[0]?.(401);
   await delay(50);
   await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
@@ -172,6 +182,7 @@ it("resumes a pending answer after a Gateway restart", async () => {
   const result = detachedResult(inbox.url);
   const owner = deliveryOwner(inbox.url);
   const key = detachedTalkResultKey(result);
+  startOutbox(owner);
 
   await enqueueDetachedTalkResult(result, owner);
   await vi.waitFor(() => expect(inbox.requests).toHaveLength(1));
@@ -246,6 +257,7 @@ it("keeps retrying after the fast retries run out instead of settling the entry"
   const owner = deliveryOwner(url);
   const key = detachedTalkResultKey(result);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  startOutbox(owner);
 
   await enqueueDetachedTalkResult(result, owner);
   await vi.advanceTimersByTimeAsync(250 + 2_000 + 10_000 + 60_000 + 300_000);
@@ -263,6 +275,7 @@ it("keeps retrying after the fast retries run out instead of settling the entry"
 it("delivers every answer past the former 64-entry cap", async () => {
   const inbox = await startInbox([]);
   const owner = deliveryOwner(inbox.url);
+  startOutbox(owner);
   const results = Array.from({ length: 65 }, (_, index) =>
     detachedResult(inbox.url, `Answer ${index}`),
   );
@@ -274,22 +287,107 @@ it("delivers every answer past the former 64-entry cap", async () => {
   expect(owner.warn).not.toHaveBeenCalled();
 });
 
-it("drops a rejected entry once without logging the endpoint, token, or answer", async () => {
-  const inbox = await startInbox([401]);
-  const result = detachedResult(inbox.url, "Private answer text");
-  const owner = deliveryOwner(inbox.url, "inbox-secret");
+it.each([
+  ["HTTP 401", "https://inbox.example.test/ohr"],
+  ["talk.ohrInbox.url changed", "https://other-inbox.example.test/ohr"],
+])(
+  "keeps a blocked answer (%s) and resumes it once the bound inbox accepts, without logging secrets",
+  async (reason, configuredUrl) => {
+    const statuses = reason === "HTTP 401" ? [401] : [];
+    const fetchMock = vi.fn(async () => new Response(null, { status: statuses.shift() ?? 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const url = "https://inbox.example.test/ohr";
+    const result = detachedResult(url, "Private answer text");
+    const key = detachedTalkResultKey(result);
+    let inboxUrl = configuredUrl;
+    const owner = {
+      warn: vi.fn<(message: string) => void>(),
+      getConfig: () => ({ talk: { ohrInbox: { url: inboxUrl, token: "inbox-secret" } } }),
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    startOutbox(owner);
 
-  await enqueueDetachedTalkResult(result, owner);
-  await vi.waitFor(() => expect(owner.warn).toHaveBeenCalledOnce());
-  await expect(storedRow(detachedTalkResultKey(result))).resolves.toBeUndefined();
+    await enqueueDetachedTalkResult(result, owner);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(owner.warn).toHaveBeenCalledOnce();
+    const message = String(owner.warn.mock.calls[0]?.[0]);
+    expect(message).toContain(result.runId);
+    expect(message).toContain(reason);
+    for (const secret of [url, configuredUrl, "inbox-secret", "Private answer text"]) {
+      expect(message).not.toContain(secret);
+    }
+    // Never deleted: the row waits on the slowest retry.
+    await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+    inboxUrl = url;
+    await vi.advanceTimersByTimeAsync(300_000);
+    vi.useRealTimers();
+    await vi.waitFor(async () =>
+      expect(await storedRow(key)).toMatchObject({ state: "delivered" }),
+    );
+    expect(owner.warn).toHaveBeenCalledOnce();
+    // The answer only ever went to the inbox bound at acceptance.
+    expect(fetchMock.mock.calls.every(([target]) => target === url)).toBe(true);
+  },
+);
 
-  expect(inbox.requests).toHaveLength(1);
-  const message = String(owner.warn.mock.calls[0]?.[0]);
-  expect(message).toContain(result.runId);
-  expect(message).toContain("HTTP 401");
-  for (const secret of [inbox.url, "127.0.0.1", "inbox-secret", "Private answer text"]) {
-    expect(message).not.toContain(secret);
-  }
+it("starts no delivery after stop; the next start resumes the recorded answer", async () => {
+  const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url);
+  const owner = deliveryOwner(url);
+  await startDetachedTalkResultOutbox(owner).stop();
+
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
+  await delay(50);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await expect(storedRow(detachedTalkResultKey(result))).resolves.toMatchObject({
+    state: "pending",
+  });
+  startOutbox(owner);
+  await vi.waitFor(async () =>
+    expect(await storedRow(detachedTalkResultKey(result))).toMatchObject({ state: "delivered" }),
+  );
+});
+
+it("releases only an intent, never an offered answer", async () => {
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const intent = (result: ReturnType<typeof detachedResult>) => ({
+    url,
+    deviceId: result.deviceId,
+    agentId: "main",
+    sessionKey: result.sessionKey,
+    storePath: "/nonexistent/openclaw-agent.sqlite",
+    sessionId: "session-1",
+    runId: result.runId,
+  });
+  const spoken = detachedResult(url);
+  const offered = detachedResult(url);
+  recordDetachedTalkResultIntent(intent(spoken), owner);
+  recordDetachedTalkResultIntent(intent(offered), owner);
+  await vi.waitFor(async () =>
+    expect(await storedRow(detachedTalkResultKey(offered))).toMatchObject({ state: "intent" }),
+  );
+  // The outbox is stopped here, so the offered answer stays pending.
+  await expect(enqueueDetachedTalkResult(offered, owner)).resolves.toBe("recorded");
+  releaseDetachedTalkResultIntent(spoken);
+  releaseDetachedTalkResultIntent(offered);
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  await expect(storedRow(detachedTalkResultKey(spoken))).resolves.toBeUndefined();
+  await expect(storedRow(detachedTalkResultKey(offered))).resolves.toMatchObject({
+    state: "pending",
+  });
+  // Deliver it so later tests that resume pending rows do not reach this inbox.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 200 })),
+  );
+  startOutbox(owner);
+  await vi.waitFor(async () =>
+    expect(await storedRow(detachedTalkResultKey(offered))).toMatchObject({ state: "delivered" }),
+  );
+  expect(owner.warn).not.toHaveBeenCalled();
 });
 
 it("times out a stalled inbox without logging its endpoint and retries the same key", async () => {
@@ -306,6 +404,7 @@ it("times out a stalled inbox without logging its endpoint and retries the same 
   const result = detachedResult(url);
   const owner = deliveryOwner(url);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  startOutbox(owner);
 
   await enqueueDetachedTalkResult(result, owner);
   await vi.advanceTimersByTimeAsync(10_000);

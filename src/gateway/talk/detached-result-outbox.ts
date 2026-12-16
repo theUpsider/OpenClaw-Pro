@@ -1,18 +1,24 @@
 import { createHash } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { loadSessionTranscriptEvents } from "../../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSecretInputString } from "../../config/types.secrets.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
+import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
+import { extractAssistantPhaseText } from "../../shared/chat-message-content.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
+import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 
 // Hands a consult answer that finished after its Talk relay detached to the configured Ohr inbox.
-// Entries stay in the shared state database until the inbox acknowledges them, so a Gateway
-// restart resumes delivery. Delivery is at least once per key: a lost acknowledgment resends
-// the same key, so the inbox must deduplicate by key durably. Delivered keys are kept for
-// 30 days, longer than any consult run lasts, so a repeated final is never offered again.
-// Audible exactly-once is not a Gateway guarantee: a device can play an answer and crash
-// before it acknowledges playback. The relay retries a failed outbox write while the process
-// lives; a process exit before any write commits loses only the inbox copy, and the answer
-// stays in the conversation.
+// Each inbox-bound run records a durable intent when it starts, before any answer exists. An
+// offered answer's row carries its text until the inbox acknowledges it. A Gateway start resumes
+// those rows and recovers every remaining intent from the run's committed transcript final, so
+// neither a failed write nor a restart loses the inbox copy. An intent is released once its
+// answer reached live speech or its run ended without one. Undelivered rows are never deleted.
+// Delivery is at least once per key: a lost acknowledgment resends the same key, so the inbox
+// must deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult
+// run lasts, so a repeated final is never offered again. Audible exactly-once is not a Gateway
+// guarantee: a device can play an answer and crash before it acknowledges playback.
 
 /** One committed answer, addressed to the device and inbox bound when the consult was accepted. */
 export type DetachedTalkResult = {
@@ -21,6 +27,13 @@ export type DetachedTalkResult = {
   sessionKey: string;
   runId: string;
   text: string;
+};
+
+/** An inbox-bound run and the transcript its answer commits to. */
+export type DetachedTalkResultIntent = Omit<DetachedTalkResult, "text"> & {
+  agentId: string;
+  storePath: string;
+  sessionId: string;
 };
 
 type DeliveryOwner = { getConfig: () => OpenClawConfig; warn: (message: string) => void };
@@ -32,7 +45,10 @@ type PendingResult = {
   runId: string;
   body: string;
 };
-type StoredResult = PendingResult | { state: "delivered"; atMs: number };
+type StoredResult =
+  | PendingResult
+  | (DetachedTalkResultIntent & { state: "intent" })
+  | { state: "delivered"; atMs: number };
 
 const RESULT_KIND = "result";
 // The last delay repeats until the inbox answers; an undelivered entry is never abandoned.
@@ -47,9 +63,11 @@ const MAX_CONCURRENT_DELIVERIES = 4;
 const scheduled = new Map<string, ReturnType<typeof setTimeout> | symbol>();
 const waitingForSlot: Array<(start: boolean) => void> = [];
 let deliveriesInFlight = 0;
-// Accepted answers whose durable write has not settled; stop waits for them.
+// Durable writes that have not settled; stop waits for them.
 const recording = new Set<Promise<unknown>>();
 let generation = 0;
+// Deliveries start only while the outbox runs; rows written meanwhile resume on the next start.
+let running = false;
 
 function openStore() {
   return createCorePluginStateKeyedStore<StoredResult>({
@@ -58,6 +76,15 @@ function openStore() {
     // No count cap: overflow must not drop an answer or forget a delivered key.
     retention: "retained",
   });
+}
+
+function track<T>(write: Promise<T>): Promise<T> {
+  recording.add(write);
+  void write.then(
+    () => recording.delete(write),
+    () => recording.delete(write),
+  );
+  return write;
 }
 
 /** Stable inbox key: identical for every retry and every repeated final of one run. */
@@ -70,19 +97,9 @@ export function detachedTalkResultKey(
   return `rtd1-${digest.slice(0, 32)}`;
 }
 
-/**
- * Records one detached answer durably, then starts its delivery. Resolves "recorded" once the
- * row is committed and "duplicate" when the key was already recorded (pending or delivered).
- * Rejects when the row could not be saved; the caller keeps the answer and retries.
- */
-export async function enqueueDetachedTalkResult(
-  result: DetachedTalkResult,
-  owner: DeliveryOwner,
-): Promise<"recorded" | "duplicate"> {
-  const enqueueGeneration = generation;
-  const key = detachedTalkResultKey(result);
+function pendingResult(result: DetachedTalkResult, key: string): PendingResult {
   const { url, deviceId, sessionKey, runId, text } = result;
-  const entry: PendingResult = {
+  return {
     state: "pending",
     url,
     deviceId,
@@ -97,30 +114,87 @@ export async function enqueueDetachedTalkResult(
       createdAtMs: Date.now(),
     }),
   };
-  const write = openStore().registerIfAbsent(key, entry);
-  recording.add(write);
-  let recorded: boolean;
+}
+
+/**
+ * Records that a run's answer goes to the inbox unless it reaches live speech. A failed write
+ * only narrows recovery: the answer is still offered from memory when the relay detaches.
+ */
+export function recordDetachedTalkResultIntent(
+  intent: DetachedTalkResultIntent,
+  owner: Pick<DeliveryOwner, "warn">,
+): void {
+  void track(
+    openStore().registerIfAbsent(detachedTalkResultKey(intent), { state: "intent", ...intent }),
+  ).catch(() =>
+    owner.warn(
+      `talk ohr inbox: could not record the delivery intent for run ${intent.runId}; a restart before its answer is recorded loses the inbox copy`,
+    ),
+  );
+}
+
+/**
+ * Releases an intent whose answer reached live speech or whose run ended without one. If the
+ * delete fails, the next start recovers the intent: it offers a committed answer again, which
+ * is heard twice at worst, and drops an intent without one.
+ */
+export function releaseDetachedTalkResultIntent(
+  result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId">,
+): void {
+  const key = detachedTalkResultKey(result);
+  const store = openStore();
+  // Only the owning relay offers or releases a run, so the row cannot change in between.
+  void track(
+    store.lookup(key).then((row) => (row?.state === "intent" ? store.delete(key) : false)),
+  ).catch(() => undefined);
+}
+
+/**
+ * Takes custody of one detached answer and starts its delivery. Resolves "recorded" once its
+ * row is committed, "duplicate" when the key was already offered or delivered, and
+ * "unrecorded" when the write failed: delivery still runs from memory, and a restart recovers
+ * the answer from its intent.
+ */
+export async function enqueueDetachedTalkResult(
+  result: DetachedTalkResult,
+  owner: DeliveryOwner,
+): Promise<"recorded" | "duplicate" | "unrecorded"> {
+  const key = detachedTalkResultKey(result);
+  const entry = pendingResult(result, key);
+  const store = openStore();
+  let outcome: "recorded" | "duplicate" | "unrecorded";
   try {
-    recorded = await write;
-  } finally {
-    recording.delete(write);
+    outcome = await track(
+      store.lookup(key).then(async (row) => {
+        if (row?.state === "pending" || row?.state === "delivered") {
+          return "duplicate" as const;
+        }
+        await store.register(key, entry);
+        return "recorded" as const;
+      }),
+    );
+  } catch {
+    outcome = "unrecorded";
+    owner.warn(
+      `talk ohr inbox: could not record the detached answer for run ${result.runId}; delivering it from memory`,
+    );
   }
-  // A row committed while the outbox stopped resumes on the next start.
-  if (recorded && enqueueGeneration === generation) {
+  if (outcome !== "duplicate") {
     schedule(key, entry, owner, 0);
   }
-  return recorded ? "recorded" : "duplicate";
+  return outcome;
 }
 
 /**
  * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers and
- * waits for accepted answers to commit, so shutdown closes the state database after them.
+ * waits for durable writes to commit, so shutdown closes the state database after them.
  */
 export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   name: string;
   stop: () => Promise<void>;
 } {
   const startedGeneration = ++generation;
+  running = true;
   // Rows survive while the inbox is unset; they resume when the same inbox is configured.
   if (owner.getConfig().talk?.ohrInbox?.url?.trim()) {
     const store = openStore();
@@ -129,10 +203,13 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
       .then(async (rows) => {
         const expired: string[] = [];
         for (const { key, value } of rows) {
+          if (generation !== startedGeneration) {
+            return;
+          }
           if (value.state === "pending") {
-            if (generation === startedGeneration) {
-              schedule(key, value, owner, 0);
-            }
+            schedule(key, value, owner, 0);
+          } else if (value.state === "intent") {
+            await recoverIntent(key, value, owner);
           } else if (Date.now() - value.atMs > DELIVERED_RETENTION_MS) {
             expired.push(key);
           }
@@ -151,6 +228,7 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
       // Fences attempts still in flight: their outcomes no longer touch rows or markers, so
       // the next start resends those rows with the same key.
       generation += 1;
+      running = false;
       for (const timer of scheduled.values()) {
         if (typeof timer !== "symbol") {
           clearTimeout(timer);
@@ -166,8 +244,43 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   };
 }
 
+/** An intent left by a relay that detached or died: its run's committed final is the answer. */
+async function recoverIntent(
+  key: string,
+  intent: DetachedTalkResultIntent,
+  owner: DeliveryOwner,
+): Promise<void> {
+  const { url, deviceId, agentId, sessionKey, storePath, sessionId, runId } = intent;
+  let text: string | undefined;
+  try {
+    const events = await loadSessionTranscriptEvents({ agentId, sessionKey, storePath, sessionId });
+    const final = events
+      .map((event) => asOptionalRecord(event)?.message)
+      .findLast(
+        (message) =>
+          readSessionTranscriptRunId(message) === runId && isTalkAgentConsultFinalMessage(message),
+      );
+    text = final === undefined ? undefined : extractAssistantPhaseText(final);
+  } catch {
+    owner.warn(
+      `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
+    );
+    return;
+  }
+  const store = openStore();
+  if (!text) {
+    // The run ended without a committed answer, so nothing is owed.
+    await track(store.delete(key)).catch(() => undefined);
+    return;
+  }
+  const entry = pendingResult({ url, deviceId, sessionKey, runId, text }, key);
+  // If this write fails the intent stays, and the next start recovers it again.
+  await track(store.register(key, entry)).catch(() => undefined);
+  schedule(key, entry, owner, 0);
+}
+
 function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attempt: number): void {
-  if (scheduled.has(key)) {
+  if (!running || scheduled.has(key)) {
     return;
   }
   const delayMs =
@@ -223,43 +336,43 @@ async function deliver(
   }
   if (outcome === "delivered") {
     // If this write fails the row stays pending and the next start resends the same key.
-    await openStore()
-      .register(key, { state: "delivered", atMs: Date.now() })
-      .catch(() =>
-        owner.warn(
-          `talk ohr inbox: delivered run ${entry.runId} but could not record it; a later start may resend the same key`,
-        ),
-      );
+    await track(openStore().register(key, { state: "delivered", atMs: Date.now() })).catch(() =>
+      owner.warn(
+        `talk ohr inbox: delivered run ${entry.runId} but could not record it; a later start may resend the same key`,
+      ),
+    );
     return;
   }
+  scheduled.delete(key);
   if (outcome === "retry") {
     if (attempts === RETRY_DELAYS_MS.length) {
       owner.warn(
         `talk ohr inbox: detached answer for run ${entry.runId} is still pending after ${attempts} attempts; retrying every ${RETRY_DELAYS_MS.at(-1)! / 60_000} minutes`,
       );
     }
-    scheduled.delete(key);
     schedule(key, entry, owner, attempts);
     return;
   }
-  await openStore()
-    .delete(key)
-    .catch(() => undefined);
-  // Endpoint, token, and answer text stay out of logs.
-  owner.warn(
-    `talk ohr inbox: dropped detached answer for run ${entry.runId} after ${attempts} attempt(s) (${outcome.dropped}); it stays in the conversation`,
-  );
+  // A blocked answer is kept, never deleted: it waits on the slowest retry, so restoring the
+  // bound inbox or fixing the rejection resumes delivery with the same key.
+  if (attempts < RETRY_DELAYS_MS.length) {
+    // Endpoint, token, and answer text stay out of logs.
+    owner.warn(
+      `talk ohr inbox: detached answer for run ${entry.runId} is blocked (${outcome.blocked}); keeping it and retrying every ${RETRY_DELAYS_MS.at(-1)! / 60_000} minutes`,
+    );
+  }
+  schedule(key, entry, owner, Math.max(attempts, RETRY_DELAYS_MS.length));
 }
 
 async function post(
   key: string,
   entry: PendingResult,
   config: OpenClawConfig,
-): Promise<"delivered" | "retry" | { dropped: string }> {
+): Promise<"delivered" | "retry" | { blocked: string }> {
   const inbox = config.talk?.ohrInbox;
   // The target was bound at acceptance; never redirect an answer to a different inbox.
   if (inbox?.url?.trim() !== entry.url) {
-    return { dropped: inbox?.url ? "talk.ohrInbox.url changed" : "talk.ohrInbox.url is unset" };
+    return { blocked: inbox?.url ? "talk.ohrInbox.url changed" : "talk.ohrInbox.url is unset" };
   }
   const token = resolveSecretInputString({
     value: inbox.token,
@@ -296,7 +409,7 @@ async function post(
     if (response.status >= 500 || response.status === 408 || response.status === 429) {
       return "retry";
     }
-    return { dropped: `HTTP ${response.status}` };
+    return { blocked: `HTTP ${response.status}` };
   } catch {
     // The inbox may have stored the entry before its acknowledgment was lost; retry with the key.
     return "retry";

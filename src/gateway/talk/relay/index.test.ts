@@ -44,7 +44,10 @@ import {
   requestTalkVoiceChange,
   resolveTalkVoiceSession,
 } from "../voice-selection.js";
-import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
+import {
+  bindTalkRealtimeRelayAgentConsult,
+  whenRelayDetachedAnswersRecorded,
+} from "./agent-consult.js";
 import {
   createIdleRelayProvider,
   createRelayAgentConfig,
@@ -67,7 +70,12 @@ import {
 } from "./operations.js";
 import { createTalkRealtimeRelaySession as createRelayRaw } from "./session-create.js";
 import { usePersistentRelayTestState } from "./session-state.test-support.js";
-import { drainingRelaySessions, relaySessions, type RelayAgentRun } from "./state.js";
+import {
+  drainingRelaySessions,
+  relaySessions,
+  type RelayAgentRun,
+  type RelaySession,
+} from "./state.js";
 import { MAX_RELAY_TOOL_CALL_IDENTITIES } from "./tool-call-ledger.js";
 
 const activeRelaySessions = new Map<string, string>();
@@ -3029,5 +3037,44 @@ describe("talk realtime gateway relay", () => {
       )
       .filter((type) => type === "error" || type === "close" || type === "clear");
     expect(terminalTypes).toEqual(["error", "close"]);
+  });
+});
+
+describe("realtime relay close and detached answers", () => {
+  it("completes close in the same turn as its last empty check, after every hand-off in flight", async () => {
+    const answers = new Map<string, { recording: Promise<void> }>();
+    const session = { detachedAnswers: answers } as unknown as RelaySession;
+    // A hand-off removes its answer once the outbox took it, as the relay does.
+    const handOff = (runId: string) => {
+      const gate = createDeferred<void>();
+      answers.set(runId, {
+        recording: gate.promise.then(() => {
+          answers.delete(runId);
+        }),
+      });
+      return gate;
+    };
+    let completed = 0;
+    whenRelayDetachedAnswersRecorded(
+      { detachedAnswers: new Map() } as unknown as RelaySession,
+      () => {
+        completed += 1;
+      },
+    );
+    // No deferral: nothing can start between the empty check and completion.
+    expect(completed).toBe(1);
+
+    const first = handOff("run-1");
+    whenRelayDetachedAnswersRecorded(session, () => {
+      completed += 1;
+    });
+    // A final commits while the first hand-off is still in flight.
+    const late = handOff("run-2");
+    first.resolve();
+    await nextEventLoopTurn();
+    expect(completed).toBe(1);
+    late.resolve();
+    await nextEventLoopTurn();
+    expect(completed).toBe(2);
   });
 });

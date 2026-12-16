@@ -248,8 +248,8 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   "final-during-close": 1,
   // A same-run final with this conversation's key and window but from another store.
   "foreign-store": 1,
-  // The first durable write fails and the state store restarts; the retry records the
-  // original answer once.
+  // Shutdown stops the outbox and the answer's own write fails; a real restart recovers it
+  // from the run's durable intent and committed transcript final, once.
   "write-failure-restart": 1,
   // The run fails after detach: nothing is offered and its tracking ends with the run.
   "unpersisted-final": 0,
@@ -327,27 +327,33 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       }
       return await enqueue(...args);
     });
-  // Durable writes fail at the state store until the simulated restart restores them.
-  let writesFail = scenario === "write-failure-restart";
+  // Once enabled, answer writes fail at the state store until the restart restores them.
+  let writesFail = false;
   const writeFailed = createDeferred();
   const createStore = pluginStateStore.createCorePluginStateKeyedStore;
-  const stateStore = writesFail
-    ? vi
-        .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
-        .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
-          const store = createStore<T>(options);
-          return {
-            ...store,
-            registerIfAbsent: async (...write: Parameters<typeof store.registerIfAbsent>) => {
-              if (writesFail) {
-                writeFailed.resolve();
-                throw new Error("Synthetic state write failure");
-              }
-              return await store.registerIfAbsent(...write);
-            },
-          };
-        })
-    : undefined;
+  const stateStore =
+    scenario === "write-failure-restart"
+      ? vi
+          .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+          .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
+            const store = createStore<T>(options);
+            return {
+              ...store,
+              register: async (...write: Parameters<typeof store.register>) => {
+                if (writesFail) {
+                  writeFailed.resolve();
+                  throw new Error("Synthetic state write failure");
+                }
+                return await store.register(...write);
+              },
+            };
+          })
+      : undefined;
+  // The test Gateway runs no sidecars; this stands in for the Gateway's running outbox.
+  let runningOutbox = outbox.startDetachedTalkResultOutbox({
+    getConfig: context.getRuntimeConfig,
+    warn: () => {},
+  });
   const providerClosed = createDeferred();
   const modelStarted = createDeferred();
   const releaseModel = createDeferred();
@@ -413,7 +419,6 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   });
   const session = expectDefined(relaySessions.get(relay.relaySessionId), "relay session");
   let nativeResult: Promise<{ text: string; handOver?: () => void }> | undefined;
-  let restartedOutbox: ReturnType<typeof outbox.startDetachedTalkResultOutbox> | undefined;
   try {
     let runId: unknown;
     if (native) {
@@ -491,14 +496,6 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         expect(transport.sendUserMessage).not.toHaveBeenCalled();
       }
     }
-    const closing = rpc("talk.session.close", {
-      sessionId: relay.relaySessionId,
-      disposition: scenario === "abort" ? "abort" : "detach",
-    });
-    let closed = false;
-    void closing.then(() => {
-      closed = true;
-    });
     const outboxRow = () =>
       createCorePluginStateKeyedStore({
         ownerId: "core:talk-ohr-inbox",
@@ -511,6 +508,21 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           runId: String(runId),
         }),
       );
+    if (scenario === "write-failure-restart") {
+      // The run's intent is durable before its answer exists.
+      await vi.waitFor(() => expect(outboxRow()).resolves.toMatchObject({ state: "intent" }));
+      // Shutdown begins: the outbox stops, and the answer's own write will fail.
+      await runningOutbox.stop();
+      writesFail = true;
+    }
+    const closing = rpc("talk.session.close", {
+      sessionId: relay.relaySessionId,
+      disposition: scenario === "abort" ? "abort" : "detach",
+    });
+    let closed = false;
+    void closing.then(() => {
+      closed = true;
+    });
     if (scenario === "unspoken-final") {
       await recordStarted.promise;
       await wait(100);
@@ -567,17 +579,18 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     }
     if (scenario === "write-failure-restart") {
       await writeFailed.promise;
-      // The relay keeps the committed answer after the failed write.
-      await vi.waitFor(() =>
-        expect(session.detachedAnswers?.get(String(runId))?.failedWrites).toBeGreaterThan(0),
-      );
-      expect(session.detachedAnswers?.get(String(runId))?.text).toBe(answer);
-      // Restart: the outbox stops and its store resets, then writes recover. The shared state
-      // database stays open because the rest of this Gateway suite reads through it.
-      await outbox.startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+      // The relay keeps neither the answer nor a retry timer, and the stopped outbox sent nothing.
+      await vi.waitFor(() => expect(session.detachedAnswers?.size ?? 0).toBe(0));
+      expect(relaySessions.has(relay.relaySessionId)).toBe(false);
+      await wait(300);
+      expect(inbox.requests).toEqual([]);
+      await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
+      // Restart: fresh store handles and a fresh outbox; only durable rows and the transcript
+      // remain. The shared state database stays open because the rest of this Gateway suite
+      // reads through it.
       resetPluginStateStoreForTests({ closeDatabase: false });
       writesFail = false;
-      restartedOutbox = outbox.startDetachedTalkResultOutbox({
+      runningOutbox = outbox.startDetachedTalkResultOutbox({
         getConfig: context.getRuntimeConfig,
         warn: () => {},
       });
@@ -629,7 +642,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     if (active) {
       await closeRelaySession(active, "completed");
     }
-    await restartedOutbox?.stop();
+    await runningOutbox.stop();
     stateStore?.mockRestore();
     record.mockRestore();
     broadcast.mockRestore();
