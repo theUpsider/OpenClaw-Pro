@@ -59,9 +59,10 @@ function trackRelayDetachedAnswer(
   env: NodeJS.ProcessEnv | undefined,
 ): void {
   const url = session.context.getRuntimeConfig().talk?.ohrInbox?.url?.trim();
+  const { deviceId } = session;
   const { agentId, canonicalKey, storePath } = session.sessionTarget;
   if (
-    !session.deviceId ||
+    !deviceId ||
     !url ||
     // Without its controller source the run's end is unobservable, so nothing bounds tracking.
     !source ||
@@ -81,11 +82,10 @@ function trackRelayDetachedAnswer(
   const answer: RelayDetachedAnswer = {
     runId,
     url,
-    deviceId: session.deviceId,
+    deviceId,
     stop: () => {},
+    release: () => releaseDetachedTalkResultIntent({ deviceId, sessionKey: canonicalKey, runId }),
   };
-  const release = () =>
-    releaseDetachedTalkResultIntent({ deviceId: answer.deviceId, sessionKey: canonicalKey, runId });
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
     // Run IDs are not unique across conversations or stores. The row must belong to this
@@ -108,11 +108,10 @@ function trackRelayDetachedAnswer(
     }
   });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
-  answer.release = release;
   recordDetachedTalkResultIntent(
     {
       url,
-      deviceId: answer.deviceId,
+      deviceId,
       agentId,
       sessionKey: canonicalKey,
       storePath,
@@ -127,7 +126,7 @@ function trackRelayDetachedAnswer(
     answer.stop();
     if (answer.text === undefined && session.detachedAnswers?.get(runId) === answer) {
       session.detachedAnswers.delete(runId);
-      release();
+      answer.release();
     }
   };
   void source.input.settlement.promise.then(settled, settled);
@@ -182,7 +181,7 @@ export function settleRelayDetachedAnswers(session: RelaySession): void {
   // An abort offers nothing, so no intent outlives it.
   for (const answer of answers.values()) {
     answer.stop();
-    answer.release?.();
+    answer.release();
   }
   answers.clear();
 }
@@ -420,7 +419,7 @@ export function createRelayAgentRunRegistration(
         if (answer?.text !== undefined && !session.closing) {
           session.detachedAnswers?.delete(params.runId);
           answer.stop();
-          answer.release?.();
+          answer.release();
         }
       },
       abortIfCurrent: () => {
