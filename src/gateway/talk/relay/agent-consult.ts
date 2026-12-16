@@ -26,6 +26,7 @@ import {
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
+  readDetachedTalkResultFinal,
   recordDetachedTalkResultIntent,
   releaseDetachedTalkResultIntent,
 } from "../detached-result-outbox.js";
@@ -43,15 +44,15 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // consults, and native provider delegations). This conversation's committed final transcript
 // row supplies the text, so an answer whose persistence failed is never offered.
 //
-// Delivery rule: an answer is never lost. Only positively confirmed speech of the whole answer
-// (the provider accepted an unsuppressed final, or the provider socket wrote an untruncated
-// native answer) hands it over; anything else keeps the inbox fallback, and a detaching close
-// offers every committed answer not handed over. Hearing it twice (live and from the inbox) is
-// tolerated: for example, a forced consult answer spoken through the relay's speech prompt
-// still goes to the inbox. The inbox stores at most one entry per run, because the outbox key
-// is derived from the run. A run is admitted only after its durable intent is recorded, so a
-// restart recovers any committed answer from the conversation's transcript windows; the relay
-// hands each offer to the outbox and keeps no retries.
+// Delivery rule: an answer is never lost. No provider confirms that the user heard a whole
+// answer: an accepted tool result, a socket write, or a result queued across a reconnect only
+// reached the provider. So live speech never releases an answer; a detaching close offers every
+// committed answer, and hearing it twice (live and from the inbox) is tolerated. Only an abort
+// close, which discards the work, or a run whose conversation history holds no final releases
+// the intent. The inbox stores at most one entry per run, because the outbox key is derived
+// from the run. A run is admitted only after its durable intent is recorded, so a restart
+// recovers any committed answer from the conversation's transcript windows; the relay hands
+// each offer to the outbox and keeps no retries.
 
 async function trackRelayDetachedAnswer(
   session: RelaySession,
@@ -81,13 +82,13 @@ async function trackRelayDetachedAnswer(
     storePath,
     env,
   }).path;
-  const result = { deviceId, sessionKey: canonicalKey, runId };
+  const intent = { url, deviceId, agentId, sessionKey: canonicalKey, storePath, runId };
   const answer: RelayDetachedAnswer = {
     runId,
     url,
     deviceId,
     stop: () => {},
-    release: () => releaseDetachedTalkResultIntent(result),
+    release: () => releaseDetachedTalkResultIntent(intent),
   };
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
@@ -113,14 +114,7 @@ async function trackRelayDetachedAnswer(
   });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
   try {
-    await recordDetachedTalkResultIntent({
-      url,
-      deviceId,
-      agentId,
-      sessionKey: canonicalKey,
-      storePath,
-      runId,
-    });
+    await recordDetachedTalkResultIntent(intent);
   } catch (error) {
     // Without a durable intent a restart could lose the answer, so the run is not admitted.
     answer.stop();
@@ -131,14 +125,34 @@ async function trackRelayDetachedAnswer(
       cause: error,
     });
   }
-  // A run commits its final before its source settles; one that settled without a final
-  // (failed, aborted, or timed out) has nothing left to offer.
+  // A run commits its final before its source settles, but the final's publication can fail
+  // after its durable append. So a run that settled without a final notification is checked
+  // against its conversation's history: a committed final is still owed, and only a run that
+  // ended without one (failed, aborted, or timed out) releases its intent.
   const settled = () => {
     answer.stop();
-    if (answer.text === undefined && session.detachedAnswers?.get(runId) === answer) {
-      session.detachedAnswers.delete(runId);
-      answer.release();
+    if (answer.text !== undefined || session.detachedAnswers?.get(runId) !== answer) {
+      return;
     }
+    void readDetachedTalkResultFinal(intent).then(
+      (text) => {
+        if (session.detachedAnswers?.get(runId) !== answer) {
+          return;
+        }
+        if (!text) {
+          session.detachedAnswers.delete(runId);
+          answer.release();
+          return;
+        }
+        answer.text = text;
+        void offerRelayDetachedAnswer(session, answer);
+      },
+      // The intent stays, and the next start reads the conversation again.
+      () =>
+        session.context.logGateway.warn(
+          `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
+        ),
+    );
   };
   void source.input.settlement.promise.then(settled, settled);
 }
@@ -177,7 +191,7 @@ function offerRelayDetachedAnswer(
   return recording;
 }
 
-/** Runs when close begins. Detach offers unspoken answers now and later finals as they commit. */
+/** Runs when close begins. Detach offers committed answers now and later finals as they commit. */
 export function settleRelayDetachedAnswers(session: RelaySession): void {
   const answers = session.detachedAnswers;
   if (!answers) {
@@ -424,15 +438,6 @@ export function createRelayAgentRunRegistration(
       },
       isCurrent,
       release,
-      handOver: () => {
-        const answer = session.detachedAnswers?.get(params.runId);
-        // A handover before the answer committed, or after close began, cannot speak it.
-        if (answer?.text !== undefined && !session.closing) {
-          session.detachedAnswers?.delete(params.runId);
-          answer.stop();
-          answer.release();
-        }
-      },
       abortIfCurrent: () => {
         const uninstalled =
           !installed &&

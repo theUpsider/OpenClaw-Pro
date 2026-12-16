@@ -16,28 +16,11 @@ export function fakeQuicksilverMediaSocket(
     const socket = createSocket(url, options);
     const events = new EventEmitter();
     let mediaStopped = false;
-    // Like the worker socket: one frame in flight until the runtime acknowledges its write.
-    const sends: Array<{ payload: string; onSent?: (error?: Error) => void }> = [];
-    let sending: { onSent?: (error?: Error) => void } | undefined;
-    const flushSends = () => {
-      const next = sending ? undefined : sends.shift();
-      if (next) {
-        sending = next;
-        runtime.command({ type: "send", payload: next.payload });
-      }
-    };
     const runtime = new OpenAIQuicksilverSocketRuntime(
       socket,
       media,
       (message) => {
-        if (message.type === "send-ack") {
-          const acked = sending;
-          sending = undefined;
-          acked?.onSent?.(message.sent ? undefined : new Error("frame not sent"));
-          flushSends();
-          return;
-        }
-        if (message.type === "input-ack") {
+        if (message.type === "input-ack" || message.type === "send-ack") {
           return;
         }
         try {
@@ -63,9 +46,8 @@ export function fakeQuicksilverMediaSocket(
       get readyState() {
         return socket.readyState;
       },
-      send(payload: string, onSent?: (error?: Error) => void) {
-        sends.push({ payload, onSent });
-        flushSends();
+      send(payload: string) {
+        runtime.command({ type: "send", payload });
       },
       close(code = 1000, reason = "closed") {
         runtime.command({ type: "close", code, reason });

@@ -15,8 +15,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // exists. An offered answer's row carries its text until the inbox acknowledges it. Every Gateway
 // start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
-// failed write nor a restart loses the inbox copy. An intent is released only once its answer
-// reached live speech or its run ended without one; recovery never drops one, and an intent
+// failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
+// no provider confirms an answer was heard in full. An intent is released only when its relay
+// aborts or its run ended without a committed final; recovery never drops one, and an intent
 // without a final waits for the next start. Undelivered rows are never deleted. Delivery is at
 // least once per key: a lost acknowledgment resends the same key, so the inbox must deduplicate
 // by key durably. Delivered keys are kept for 30 days, longer than any consult run lasts, so a
@@ -148,9 +149,9 @@ export async function recordDetachedTalkResultIntent(
 }
 
 /**
- * Releases an intent whose answer reached live speech or whose run ended without one. If the
- * delete fails, the next start recovers the intent: it offers a committed answer again, which
- * is heard twice at worst, and keeps an intent without one.
+ * Releases an intent whose relay aborted or whose run ended without a committed final. If the
+ * delete fails, the next start recovers the intent: it offers a committed answer, and keeps an
+ * intent without one.
  */
 export function releaseDetachedTalkResultIntent(
   result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId">,
@@ -255,53 +256,64 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   };
 }
 
+/**
+ * The run's committed final answer from its conversation's durable history, or undefined when
+ * no window holds one. Rejects when the conversation's windows cannot be listed.
+ */
+export async function readDetachedTalkResultFinal(
+  intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
+): Promise<string | undefined> {
+  const { agentId, sessionKey, storePath, runId } = intent;
+  // Every transcript window of the conversation, most recently written first. The session
+  // store commits a successor window before a run can write there, so the window holding the
+  // final is listed however often the run and the conversation moved on since admission.
+  const windows = await listSessionTranscriptInstancesInWorker({
+    agentId,
+    storePath,
+    projection: "list",
+    includeParticipants: false,
+  });
+  for (const window of windows) {
+    if (window.sessionKey !== sessionKey) {
+      continue;
+    }
+    let events: Awaited<ReturnType<typeof loadSessionTranscriptEvents>>;
+    try {
+      events = await loadSessionTranscriptEvents({
+        agentId,
+        sessionKey,
+        storePath,
+        sessionId: window.sessionId,
+      });
+    } catch {
+      // One unreadable window (for example a corrupt archived transcript) must not hide
+      // older windows that may hold the final.
+      continue;
+    }
+    const final = events
+      .map((event) => asOptionalRecord(event)?.message)
+      .findLast(
+        (message) =>
+          readSessionTranscriptRunId(message) === runId && isTalkAgentConsultFinalMessage(message),
+      );
+    const text = final === undefined ? undefined : extractAssistantPhaseText(final);
+    if (text) {
+      return text;
+    }
+  }
+  return undefined;
+}
+
 /** An intent left by a relay that detached or died: its run's committed final is the answer. */
 async function recoverIntent(
   key: string,
   intent: StoredIntent,
   owner: DeliveryOwner,
 ): Promise<void> {
-  const { url, deviceId, agentId, sessionKey, storePath, runId } = intent;
+  const { url, deviceId, sessionKey, runId } = intent;
   let text: string | undefined;
   try {
-    // Every transcript window of the conversation, most recently written first. The session
-    // store commits a successor window before a run can write there, so the window holding the
-    // final is listed however often the run and the conversation moved on since admission.
-    const windows = await listSessionTranscriptInstancesInWorker({
-      agentId,
-      storePath,
-      projection: "list",
-      includeParticipants: false,
-    });
-    for (const window of windows) {
-      if (window.sessionKey !== sessionKey) {
-        continue;
-      }
-      let events: Awaited<ReturnType<typeof loadSessionTranscriptEvents>>;
-      try {
-        events = await loadSessionTranscriptEvents({
-          agentId,
-          sessionKey,
-          storePath,
-          sessionId: window.sessionId,
-        });
-      } catch {
-        // One unreadable window (for example a corrupt archived transcript) must not hide
-        // older windows that may hold the final.
-        continue;
-      }
-      const final = events
-        .map((event) => asOptionalRecord(event)?.message)
-        .findLast(
-          (message) =>
-            readSessionTranscriptRunId(message) === runId &&
-            isTalkAgentConsultFinalMessage(message),
-        );
-      text = final === undefined ? undefined : extractAssistantPhaseText(final);
-      if (text) {
-        break;
-      }
-    }
+    text = await readDetachedTalkResultFinal(intent);
   } catch {
     owner.warn(
       `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,

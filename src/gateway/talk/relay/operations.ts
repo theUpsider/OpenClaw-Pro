@@ -397,10 +397,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
       return;
     }
     if (final) {
-      // A suppressed result reaches the provider without speech; the answer keeps its fallback.
-      if (params.options?.suppressResponse !== true) {
-        session.activeAgentToolCalls.get(params.callId)?.handOver();
-      }
       clearRelayAgentToolCall(session, params.callId);
       if (!session.toolCalls.markAgentCompleted([params.callId])) {
         return;

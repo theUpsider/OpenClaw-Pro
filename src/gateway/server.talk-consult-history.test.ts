@@ -783,30 +783,28 @@ it.each([
   "detach",
   "abort",
   "unbound",
-  "unspoken-final",
-  "spoken-final",
-  "suppressed-final",
+  "unsubmitted-final",
+  "submitted-final",
+  "queued-final",
   "forced-prompted",
   "forced-native",
   "unpersisted-final",
+  "unpublished-final",
+  "unpublished-final-restart",
   "foreign-final",
   "native",
-  "native-unspoken",
-  "native-spoken",
+  "native-written",
   "forced-unspoken",
   "forced-suppressed",
   "final-during-close",
   "foreign-store",
   "write-failure-restart",
   "native-intent-write-failure",
-] as const)(
-  "offers an unspoken late answer to the bound device's Ohr inbox once (%s)",
-  async (scenario) => {
-    const { runTalkRelayDetachedInboxDelivery } =
-      await import("./server.talk-relay-history.test-support.js");
-    await runTalkRelayDetachedInboxDelivery({ ...parityFixture(), scenario });
-  },
-);
+] as const)("offers a late answer to the bound device's Ohr inbox once (%s)", async (scenario) => {
+  const { runTalkRelayDetachedInboxDelivery } =
+    await import("./server.talk-relay-history.test-support.js");
+  await runTalkRelayDetachedInboxDelivery({ ...parityFixture(), scenario });
+});
 
 // Fixed model action through the real text and both Talk admission paths.
 it("dispatches permitted native actions once per logical request across text and Talk", async () => {

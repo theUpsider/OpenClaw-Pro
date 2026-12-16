@@ -417,37 +417,6 @@ it.each([
   }
 });
 
-it.each(["open", "closed", "unsent"] as const)(
-  "confirms speech to the host only after the socket sent the answer (%s)",
-  async (state) => {
-    const handOver = vi.fn();
-    const { controller, socket, result } = pendingHarness();
-    delegate(controller, "answer", "do work");
-    if (state === "closed") {
-      socket.readyState = 3;
-    } else if (state === "unsent") {
-      // The media worker accepted the command but dropped the frame.
-      socket.sendError = new Error("frame not sent");
-    }
-    result.resolve({ text: "Done", handOver });
-    await result.promise;
-    await nextEventLoopTurn();
-    expect(readAppends(socket, "answer")).toHaveLength(state === "closed" ? 0 : 1);
-    expect(handOver).toHaveBeenCalledTimes(state === "open" ? 1 : 0);
-  },
-);
-
-it("keeps the other delivery when only a truncated answer reached speech", async () => {
-  const handOver = vi.fn();
-  const { controller, socket, result } = pendingHarness();
-  delegate(controller, "answer", "do work");
-  result.resolve({ text: "x".repeat(200_000), handOver });
-  await result.promise;
-  await nextEventLoopTurn();
-  expect(JSON.stringify(readAppends(socket, "answer"))).toContain("[truncated]");
-  expect(handOver).not.toHaveBeenCalled();
-});
-
 it("drops pending receipts and late results when detached before settlement", async () => {
   const { controller, socket, result, runAgentConsult } = pendingHarness({
     handleDelegationInput: () => "consult",

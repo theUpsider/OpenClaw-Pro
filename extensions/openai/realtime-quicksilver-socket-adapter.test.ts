@@ -97,12 +97,12 @@ describe("GPT-Live worker socket control drain", () => {
     expect(commandsOf(worker, "send")).toEqual([{ type: "send", payload: start }]);
     expect(worker.commands).toContainEqual({ type: "stop-audio" });
     expect(commandsOf(worker, "close")).toEqual([]);
-    worker.message({ type: "send-ack", sent: true });
+    worker.message({ type: "send-ack" });
     expect(worker.commands.at(-1)).toEqual({ type: "send", payload: context });
-    worker.message({ type: "send-ack", sent: true });
+    worker.message({ type: "send-ack" });
     expect(worker.commands.at(-1)).toEqual({ type: "send", payload: final });
     expect(commandsOf(worker, "close")).toEqual([]);
-    worker.message({ type: "send-ack", sent: true });
+    worker.message({ type: "send-ack" });
     expect(commandsOf(worker, "close")).toEqual([
       { type: "close", code: 1000, reason: "fixture close" },
     ]);
@@ -114,33 +114,12 @@ describe("GPT-Live worker socket control drain", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("confirms a frame only when the worker wrote it and reports every drop", () => {
-    const { socket, worker } = connect();
-    const outcomes: Array<[string, boolean]> = [];
-    const track = (name: string) => (error?: Error) => outcomes.push([name, !error]);
-    socket.send(start, track("written"));
-    socket.send(context, track("dropped by worker"));
-    socket.send(final, track("in flight at close"));
-    socket.send(final, track("queued at close"));
-    worker.message({ type: "send-ack", sent: true });
-    worker.message({ type: "send-ack", sent: false });
-    worker.message({ type: "close", code: 1006, reason: "provider closed" });
-    socket.send(final, track("after close"));
-    expect(outcomes).toEqual([
-      ["written", true],
-      ["dropped by worker", false],
-      ["in flight at close", false],
-      ["queued at close", false],
-      ["after close", false],
-    ]);
-  });
-
   it("aborts a draining FIFO when the worker reports a transport failure", () => {
     const { socket, worker, onError } = connect();
     sendSession(socket);
     socket.close();
     worker.message({ type: "error" });
-    worker.message({ type: "send-ack", sent: true });
+    worker.message({ type: "send-ack" });
     expect(onError).toHaveBeenCalledOnce();
     expect(commandsOf(worker, "send")).toEqual([{ type: "send", payload: start }]);
     expect(commandsOf(worker, "close")).toEqual([

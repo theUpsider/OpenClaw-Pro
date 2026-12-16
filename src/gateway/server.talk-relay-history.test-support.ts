@@ -9,6 +9,7 @@ import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
 import * as transcriptTurns from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
@@ -229,16 +230,18 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   detach: 2,
   abort: 0,
   unbound: 0,
-  // Final committed while open, never handed to speech. Close waits for the durable write.
-  "unspoken-final": 1,
-  // The provider accepted the final tool result, so the answer reached speech.
-  "spoken-final": 0,
-  // A suppressed final reaches the provider without speech and keeps its inbox fallback.
-  "suppressed-final": 1,
+  // Final committed while open, never submitted to the provider. Close waits for the durable
+  // write.
+  "unsubmitted-final": 1,
+  // The provider accepted the final tool result; acceptance is no proof of speech.
+  "submitted-final": 1,
+  // The provider queued the result across a reconnect, then closed and dropped the queue.
+  "queued-final": 1,
   // The relay's speech prompt has no delivery confirmation, so the answer keeps its fallback.
   "forced-prompted": 1,
-  // The provider's own consult call joined the forced one and accepted the full result.
-  "forced-native": 0,
+  // The provider's own consult call joined the forced one and accepted the full result;
+  // acceptance is no proof of speech.
+  "forced-native": 1,
   // The provider has no user-message input, so the forced speech prompt never went out.
   "forced-unspoken": 1,
   // A suppressed forced final never counts as spoken, even when an aliased native call on a
@@ -253,14 +256,18 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   "write-failure-restart": 1,
   // The run fails after detach: nothing is offered and its tracking ends with the run.
   "unpersisted-final": 0,
+  // The final is durably appended but its publication fails, so the run settles without a
+  // final notification; its history still holds the answer.
+  "unpublished-final": 1,
+  // As above, then the Gateway restarts while the relay is open: recovery finds the answer.
+  "unpublished-final-restart": 1,
   // A same-run final from another conversation must not be taken for this run's answer.
   "foreign-final": 1,
   // Native delegation final after a detaching close.
   native: 1,
-  // Native result returned while open, but the provider never confirmed speech.
-  "native-unspoken": 1,
-  // Native result the provider confirmed for live speech.
-  "native-spoken": 0,
+  // Native result returned while open for the provider to write to its socket; a socket write
+  // is no proof of speech.
+  "native-written": 1,
   // The run's delivery intent cannot be recorded, so the consult is refused before it runs.
   "native-intent-write-failure": 0,
 } as const;
@@ -268,8 +275,8 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
 /**
  * Late consult answers and the bound device's Ohr inbox. Client tool calls, forced consults,
  * and native provider delegations share one publisher: a committed answer of this conversation
- * that never reached speech is offered exactly once when the relay detaches; spoken, aborted,
- * unbound, or unpersisted answers are not offered.
+ * is offered exactly once when the relay detaches, also when the provider already received it;
+ * aborted, unbound, or unpersisted answers are not offered.
  */
 export async function runTalkRelayDetachedInboxDelivery(input: {
   scenario: keyof typeof TALK_RELAY_INBOX_SCENARIOS;
@@ -289,18 +296,20 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const native = scenario === "native" || scenario.startsWith("native-");
   const forced = scenario.startsWith("forced-");
   const forcedNative = scenario === "forced-suppressed" || scenario === "forced-native";
+  const unpublished = scenario === "unpublished-final" || scenario === "unpublished-final-restart";
   const finalBeforeClose = [
-    "unspoken-final",
-    "spoken-final",
-    "suppressed-final",
+    "unsubmitted-final",
+    "submitted-final",
+    "queued-final",
     "forced-prompted",
     "forced-native",
     "forced-unspoken",
     "forced-suppressed",
-    "native-unspoken",
-    "native-spoken",
+    "native-written",
+    "unpublished-final",
+    "unpublished-final-restart",
   ].includes(scenario);
-  const holdRecord = scenario === "unspoken-final" || scenario === "final-during-close";
+  const holdRecord = scenario === "unsubmitted-final" || scenario === "final-during-close";
   let callId = "blocked-ohr-consult";
   const inbox = await startOhrInboxForTest(scenario === "detach" ? ["drop-ack", 200] : []);
   const getConfig = context.getRuntimeConfig;
@@ -357,6 +366,18 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           .spyOn(outbox, "recordDetachedTalkResultIntent")
           .mockRejectedValue(new Error("Synthetic state write failure"))
       : undefined;
+  // The final's durable append succeeds, then its publication fails, so no listener hears it.
+  const publish = sessionAccessor.publishTranscriptUpdate;
+  const publication = unpublished
+    ? vi
+        .spyOn(sessionAccessor, "publishTranscriptUpdate")
+        .mockImplementation(async (...args: Parameters<typeof publish>) => {
+          if (extractText(args[1]?.message) === answer) {
+            throw new Error("Synthetic transcript publication failure");
+          }
+          return await publish(...args);
+        })
+    : undefined;
   // The test Gateway runs no sidecars; this stands in for the Gateway's running outbox.
   let runningOutbox = outbox.startDetachedTalkResultOutbox({
     getConfig: context.getRuntimeConfig,
@@ -398,7 +419,16 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   });
   const target = await prepareTalkSessionTarget(getRuntimeConfig(), input.sessionKey);
   let bridgeRequest: Parameters<RealtimeVoiceProviderPlugin["createBridge"]>[0] | undefined;
+  // Like Google Live during a reconnect, the provider queues the result instead of sending it.
+  const queuedResults: unknown[] = [];
   const transport = makeRelayTransport({
+    ...(scenario === "queued-final"
+      ? {
+          submitToolResult: vi.fn((_callId: string, result: unknown) => {
+            queuedResults.push(result);
+          }),
+        }
+      : {}),
     ...(scenario === "forced-unspoken" ? {} : { sendUserMessage: vi.fn() }),
     ...(forcedNative ? { supportsToolResultSuppression: false } : {}),
     // Holds the provider close open, so a final can commit while close is running.
@@ -426,7 +456,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     sessionTarget: target,
   });
   const session = expectDefined(relaySessions.get(relay.relaySessionId), "relay session");
-  let nativeResult: Promise<{ text: string; handOver?: () => void }> | undefined;
+  let nativeResult: Promise<{ text: string }> | undefined;
   try {
     let runId: unknown;
     const outboxRow = () =>
@@ -495,22 +525,27 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       releaseModel.resolve();
       await finalCommitted.promise;
       await input.waitForDispatchEnd();
-      if (scenario === "native-unspoken" || scenario === "native-spoken") {
-        const result = await expectDefined(nativeResult, "native result");
-        expect(result.text).toBe(answer);
-        if (scenario === "native-spoken") {
-          // Only the provider knows the text reached live speech.
-          expectDefined(result.handOver, "speech handover")();
-        }
-      } else if (scenario !== "unspoken-final") {
+      if (scenario === "native-written") {
+        // The provider writes the returned text to its socket; nothing confirms it was heard.
+        await expect(expectDefined(nativeResult, "native result")).resolves.toEqual({
+          text: answer,
+        });
+      } else if (scenario === "unpublished-final" || scenario === "unpublished-final-restart") {
+        // The run settled without a final notification; its history still holds the answer.
+        await vi.waitFor(() =>
+          expect(session.detachedAnswers?.get(String(runId))?.text).toBe(answer),
+        );
+        expect(publication).toHaveBeenCalled();
+      } else if (scenario !== "unsubmitted-final") {
         await rpc("talk.session.submitToolResult", {
           sessionId: relay.relaySessionId,
           callId,
           result: { text: answer },
-          ...(scenario === "suppressed-final" || scenario === "forced-suppressed"
-            ? { options: { suppressResponse: true } }
-            : {}),
+          ...(scenario === "forced-suppressed" ? { options: { suppressResponse: true } } : {}),
         });
+      }
+      if (scenario === "queued-final") {
+        expect(queuedResults).toEqual([{ text: answer }]);
       }
       if (scenario === "forced-prompted") {
         expect(transport.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining(answer));
@@ -532,15 +567,34 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await runningOutbox.stop();
       writesFail = true;
     }
-    const closing = rpc("talk.session.close", {
-      sessionId: relay.relaySessionId,
-      disposition: scenario === "abort" ? "abort" : "detach",
-    });
+    if (scenario === "unpublished-final-restart") {
+      // The Gateway restarts while the relay is open: fresh store handles and a fresh outbox,
+      // so only the durable intent and the transcript remain.
+      await runningOutbox.stop();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      runningOutbox = outbox.startDetachedTalkResultOutbox({
+        getConfig: context.getRuntimeConfig,
+        warn: () => {},
+      });
+      await Promise.race([inbox.acknowledged, wait(5_000)]);
+      expect(record).not.toHaveBeenCalled();
+    }
+    const closing: Promise<unknown> =
+      scenario === "queued-final"
+        ? // The provider gives up its reconnect, closes, and drops the queued result.
+          (() => {
+            bridgeRequest?.onClose?.("error");
+            return expectDefined(session.closing?.completion, "relay close");
+          })()
+        : rpc("talk.session.close", {
+            sessionId: relay.relaySessionId,
+            disposition: scenario === "abort" ? "abort" : "detach",
+          });
     let closed = false;
     void closing.then(() => {
       closed = true;
     });
-    if (scenario === "unspoken-final") {
+    if (scenario === "unsubmitted-final") {
       await recordStarted.promise;
       await wait(100);
       expect(closed).toBe(false);
@@ -662,6 +716,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     await runningOutbox.stop();
     stateStore?.mockRestore();
     intentWrite?.mockRestore();
+    publication?.mockRestore();
     record.mockRestore();
     broadcast.mockRestore();
     warn.mockRestore();

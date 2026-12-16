@@ -102,15 +102,11 @@ export class OpenAIQuicksilverSocketRuntime {
       }
       return;
     }
-    if (command.type === "send") {
-      // Acknowledged only once ws reports the frame written, so a later write failure
-      // reaches the sender instead of a premature success.
-      this.send(command.payload, (sent) => this.post({ type: "send-ack", sent }));
-      return;
-    }
-    if (command.type === "audio") {
+    if (command.type === "audio" || command.type === "send") {
       try {
-        if (!this.mediaStopped && !this.closed && !this.failed) {
+        if (command.type === "send") {
+          this.send(command.payload);
+        } else if (!this.mediaStopped && !this.closed && !this.failed) {
           const pcm = this.audio.decodeInput(
             Buffer.from(command.audio.buffer, command.audio.byteOffset, command.audio.byteLength),
           );
@@ -121,7 +117,7 @@ export class OpenAIQuicksilverSocketRuntime {
           }
         }
       } finally {
-        this.post({ type: "input-ack" });
+        this.post({ type: command.type === "audio" ? "input-ack" : "send-ack" });
       }
       return;
     }
@@ -144,29 +140,18 @@ export class OpenAIQuicksilverSocketRuntime {
     }
   }
 
-  /** `onWritten` fires once: true after ws wrote the frame, false when it was dropped. */
-  private send(payload: string, onWritten?: (sent: boolean) => void): void {
-    let reported = false;
-    const report = (sent: boolean) => {
-      if (!reported) {
-        reported = true;
-        onWritten?.(sent);
-      }
-    };
+  private send(payload: string): void {
     if (this.closed || this.failed || this.socket.readyState !== 1) {
-      report(false);
       return;
     }
     if (this.bufferedAmount() + Buffer.byteLength(payload) > QUICKSILVER_SOCKET_CONTROL_BYTES) {
       this.fail();
-      report(false);
       return;
     }
     try {
-      this.socket.send(payload, onWritten && ((error) => report(!error)));
+      this.socket.send(payload);
     } catch {
       this.fail();
-      report(false);
     }
   }
 

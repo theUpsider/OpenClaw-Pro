@@ -96,30 +96,6 @@ describe("GPT-Live socket media owner", () => {
     expect(socket.sent).toHaveLength(2);
   });
 
-  it("acknowledges a control frame only after ws reports the write, and a failed write as unsent", async () => {
-    const { socket, runtime, messages } = owner();
-    const acks = () => messages.filter((message) => message.type === "send-ack");
-    runtime.command({ type: "send", payload: JSON.stringify({ type: "first" }) });
-    // Handing the frame to ws is not delivery; the ack waits for its write callback.
-    expect(acks()).toEqual([]);
-    await Promise.resolve();
-    expect(acks()).toEqual([{ type: "send-ack", sent: true }]);
-    socket.sendError = new Error("write failed");
-    runtime.command({ type: "send", payload: JSON.stringify({ type: "second" }) });
-    await Promise.resolve();
-    socket.readyState = 3;
-    runtime.command({ type: "send", payload: JSON.stringify({ type: "third" }) });
-    expect(acks()).toEqual([
-      { type: "send-ack", sent: true },
-      { type: "send-ack", sent: false },
-      { type: "send-ack", sent: false },
-    ]);
-    expect(socket.sent).toEqual([
-      JSON.stringify({ type: "first" }),
-      JSON.stringify({ type: "second" }),
-    ]);
-  });
-
   it("sends native PCM and interruption directly to the sink, then fences it before transcript drain", async () => {
     const { port1, port2 } = new MessageChannel();
     const state = new SharedArrayBuffer(4);

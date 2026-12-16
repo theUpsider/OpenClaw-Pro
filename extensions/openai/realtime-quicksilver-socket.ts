@@ -19,10 +19,6 @@ import {
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
 
-type SendCallback = (error?: Error) => void;
-
-const unsentError = () => new Error("GPT-Live media worker did not send the frame");
-
 /** A local socket-shaped control adapter, not a second media transport. */
 export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements QuicksilverMediaSocket {
   static create(
@@ -59,9 +55,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
   private failed = false;
   private exited = false;
   private readonly pending: OpenAIQuicksilverPendingAudio;
-  private readonly sends: Array<{ payload: string; onSent?: SendCallback }> = [];
-  // Callback of the frame the worker has not acknowledged yet.
-  private sending: SendCallback | undefined;
+  private readonly sends: string[] = [];
   private sendBytes = 0;
   private closeTimer: ReturnType<typeof setTimeout> | undefined;
   private closing: { code: number; reason: string } | undefined;
@@ -95,9 +89,8 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     });
   }
 
-  send(payload: string, onSent?: SendCallback): void {
+  send(payload: string): void {
     if (this.readyState !== 1) {
-      onSent?.(unsentError());
       return;
     }
     const bytes = Buffer.byteLength(payload);
@@ -106,10 +99,9 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       this.sendBytes + bytes > QUICKSILVER_SOCKET_CONTROL_BYTES
     ) {
       this.fail();
-      onSent?.(unsentError());
       return;
     }
-    this.sends.push({ payload, onSent });
+    this.sends.push(payload);
     this.sendBytes += bytes;
     this.flushSends();
   }
@@ -209,24 +201,14 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     if (this.sendInFlight || this.readyState === 0 || this.readyState === 3 || this.closePosted) {
       return;
     }
-    const next = this.sends.shift();
-    if (next === undefined) {
+    const payload = this.sends.shift();
+    if (payload === undefined) {
       this.closeTransport();
       return;
     }
-    this.sendBytes -= Buffer.byteLength(next.payload);
+    this.sendBytes -= Buffer.byteLength(payload);
     this.sendInFlight = true;
-    this.sending = next.onSent;
-    this.post({ type: "send", payload: next.payload });
-  }
-
-  /** Frames that will never reach the worker report the drop instead of staying silent. */
-  private dropSends(): void {
-    const dropped = this.sends.splice(0);
-    this.sendBytes = 0;
-    for (const { onSent } of dropped) {
-      onSent?.(unsentError());
-    }
+    this.post({ type: "send", payload });
   }
 
   private receive(message: QuicksilverSocketMessage): void {
@@ -236,11 +218,8 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       return;
     }
     if (message.type === "send-ack") {
-      const onSent = this.sending;
-      this.sending = undefined;
       this.sendInFlight = false;
       this.flushSends();
-      onSent?.(message.sent ? undefined : unsentError());
       return;
     }
     try {
@@ -292,13 +271,10 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       Atomics.store(this.audioOutputState, 0, 1);
     }
     this.pending.clear();
+    this.sends.length = 0;
+    this.sendBytes = 0;
     this.readyState = 3;
     this.closing = undefined;
-    // A closed worker acknowledges nothing more, including the frame in flight.
-    const inFlight = this.sending;
-    this.sending = undefined;
-    inFlight?.(unsentError());
-    this.dropSends();
     this.emit("close", code, Buffer.from(reason));
   }
 
@@ -314,7 +290,8 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       // rather than waiting for credits that will never arrive.
       this.stopAudio();
       this.readyState = 2;
-      this.dropSends();
+      this.sends.length = 0;
+      this.sendBytes = 0;
       this.closing = { code: 1011, reason: "media transport failed" };
       this.scheduleCloseDeadline();
       this.closeTransport();

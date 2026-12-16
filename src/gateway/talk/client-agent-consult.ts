@@ -112,7 +112,6 @@ export function createTalkClientAgentConsultRunner(params: {
     release: () => void;
     isCurrent: (phase?: "active" | "completion") => boolean;
     onSessionIdChanged?: (sessionId: string) => void;
-    handOver?: () => void;
   }>;
 }) {
   const { agentId, sessionKey, canonicalKey, storePath } = params.sessionTarget;
@@ -196,7 +195,6 @@ export function createTalkClientAgentConsultRunner(params: {
     let currentSessionId: string | undefined;
     let registeredSource: RpcSourceRef | undefined;
     let advanceRelaySession: ((sessionId: string) => void) | undefined;
-    let handOverToSpeech: (() => void) | undefined;
     const resolveGatewayContext = params.context.resolveGatewayContext;
     const runtime = createTalkClientAgentRuntime({
       config,
@@ -263,7 +261,7 @@ export function createTalkClientAgentConsultRunner(params: {
     if (!admission) {
       throw new GatewayDrainingError();
     }
-    const result = await admission
+    return await admission
       .run(() =>
         consultRealtimeVoiceAgentInSessionRuntime({
           cfg: config,
@@ -316,7 +314,11 @@ export function createTalkClientAgentConsultRunner(params: {
           onRunStarted: async ({ runId, sessionId, timeoutMs }) => {
             currentSessionId = sessionId;
             let registeredRun:
-              | Awaited<ReturnType<NonNullable<typeof params.registerRun>>>
+              | {
+                  release: () => void;
+                  isCurrent: (phase?: "active" | "completion") => boolean;
+                  onSessionIdChanged?: (sessionId: string) => void;
+                }
               | undefined;
             const assertRunCurrent = () => {
               signal?.throwIfAborted();
@@ -386,7 +388,6 @@ export function createTalkClientAgentConsultRunner(params: {
                 });
                 releaseVoice = registeredRun.release;
                 advanceRelaySession = registeredRun.onSessionIdChanged;
-                handOverToSpeech = registeredRun.handOver;
               } else {
                 releaseVoice = await registerClientVoiceConsultRun({
                   agentId,
@@ -461,10 +462,6 @@ export function createTalkClientAgentConsultRunner(params: {
         registeredSource = undefined;
         admission.release();
       });
-    // The provider calls handOver only after it delivered this text to live speech, so a
-    // detach before that still offers the answer to the inbox. A yield acknowledgment is not
-    // the run's answer.
-    return handOverToSpeech && !result.yielded ? { ...result, handOver: handOverToSpeech } : result;
   };
   const isOwnerCurrent = (
     owner: PromptOwner,

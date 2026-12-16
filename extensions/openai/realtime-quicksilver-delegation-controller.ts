@@ -53,10 +53,7 @@ type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0
 };
 
 interface LifecycleBoundAgentConsultRunner {
-  /** `handOver` tells the host the answer reached live speech, so it needs no other delivery. */
-  (
-    request: InternalAgentConsultRequest,
-  ): Promise<{ text: string; yielded?: true; handOver?: () => void }>;
+  (request: InternalAgentConsultRequest): Promise<{ text: string; yielded?: true }>;
   adoptCompletionClaims?: () => void;
   claimAppend?: () => boolean;
   claimFailureAppend?: () => boolean;
@@ -477,7 +474,6 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
-    let handOver: (() => void) | undefined;
     const runner = this.options.runAgentConsult;
     try {
       // Host-classified sessions disable vendor filler. Receipt is launch-only, not run admission.
@@ -497,8 +493,6 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
-      // Truncated speech is not the whole answer, so the answer keeps its other delivery.
-      handOver = text === result.text ? result.handOver : undefined;
     } catch (error) {
       // Browser and relay host cancellation may belong to a different signal.
       // Both consumers must preserve the host's abort outcome, not offer a retry.
@@ -548,9 +542,7 @@ export class OpenAIQuicksilverDelegationController {
       this.revokeRequesterFinal();
       return;
     }
-    // The host hears of speech only after the socket confirmed every chunk; until then
-    // the answer keeps its other delivery.
-    if (!this.sendAppend(text, "speakable", delegationId, undefined, handOver)) {
+    if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
     }
   }
@@ -578,18 +570,8 @@ export class OpenAIQuicksilverDelegationController {
     channel: "speakable" | "commentary",
     delegationId?: string,
     socket = this.options.getSocket(),
-    onSent?: () => void,
   ): boolean {
-    const chunks = chunkOpenAIQuicksilverAppendText(text);
-    let unsent = chunks.length;
-    const confirm =
-      onSent &&
-      ((error?: Error) => {
-        if (!error && --unsent === 0) {
-          onSent();
-        }
-      });
-    for (const chunk of chunks) {
+    for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
       // A control reply belongs to this call/socket, not the task it may have cancelled.
       if (
         this.stopped ||
@@ -610,7 +592,6 @@ export class OpenAIQuicksilverDelegationController {
             delegationId,
           }),
         ),
-        confirm,
       );
     }
     return true;
