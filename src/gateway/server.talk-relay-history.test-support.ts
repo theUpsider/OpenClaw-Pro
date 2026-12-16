@@ -235,8 +235,10 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   "spoken-final": 0,
   // A suppressed final reaches the provider without speech and keeps its inbox fallback.
   "suppressed-final": 1,
-  // A forced consult final is spoken through the relay's speech prompt.
-  "forced-spoken": 0,
+  // The relay's speech prompt has no delivery confirmation, so the answer keeps its fallback.
+  "forced-prompted": 1,
+  // The provider's own consult call joined the forced one and accepted the full result.
+  "forced-native": 0,
   // The provider has no user-message input, so the forced speech prompt never went out.
   "forced-unspoken": 1,
   // A suppressed forced final never counts as spoken, even when an aliased native call on a
@@ -284,11 +286,13 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const deviceId = "ohr-device-1";
   const native = scenario === "native" || scenario.startsWith("native-");
   const forced = scenario.startsWith("forced-");
+  const forcedNative = scenario === "forced-suppressed" || scenario === "forced-native";
   const finalBeforeClose = [
     "unspoken-final",
     "spoken-final",
     "suppressed-final",
-    "forced-spoken",
+    "forced-prompted",
+    "forced-native",
     "forced-unspoken",
     "forced-suppressed",
     "native-unspoken",
@@ -382,7 +386,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   let bridgeRequest: Parameters<RealtimeVoiceProviderPlugin["createBridge"]>[0] | undefined;
   const transport = makeRelayTransport({
     ...(scenario === "forced-unspoken" ? {} : { sendUserMessage: vi.fn() }),
-    ...(scenario === "forced-suppressed" ? { supportsToolResultSuppression: false } : {}),
+    ...(forcedNative ? { supportsToolResultSuppression: false } : {}),
     // Holds the provider close open, so a final can commit while close is running.
     ...(scenario === "final-during-close" ? { close: vi.fn(() => providerClosed.promise) } : {}),
   });
@@ -431,7 +435,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         );
         const handle = expectDefined(session.harness.forcedConsults.handles()[0], "forced consult");
         callId = handle.id;
-        if (scenario === "forced-suppressed") {
+        if (forcedNative) {
           // The provider calls the consult tool itself as well; the call joins the forced one.
           bridgeRequest?.onToolCall?.({
             itemId: "native-consult-item",
@@ -474,11 +478,11 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
             : {}),
         });
       }
-      if (scenario === "forced-spoken") {
+      if (scenario === "forced-prompted") {
         expect(transport.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining(answer));
       }
-      if (scenario === "forced-suppressed") {
-        // The unsuppressing provider received the result itself; that is not confirmed speech.
+      if (forcedNative) {
+        // The provider received the result on its own call: speech only when unsuppressed.
         expect(transport.submitToolResult).toHaveBeenCalledWith(
           "native-consult",
           { text: answer },

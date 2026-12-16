@@ -16,13 +16,25 @@ export function fakeQuicksilverMediaSocket(
     const socket = createSocket(url, options);
     const events = new EventEmitter();
     let mediaStopped = false;
-    let sendAcked: ((sent: boolean) => void) | undefined;
+    // Like the worker socket: one frame in flight until the runtime acknowledges its write.
+    const sends: Array<{ payload: string; onSent?: (error?: Error) => void }> = [];
+    let sending: { onSent?: (error?: Error) => void } | undefined;
+    const flushSends = () => {
+      const next = sending ? undefined : sends.shift();
+      if (next) {
+        sending = next;
+        runtime.command({ type: "send", payload: next.payload });
+      }
+    };
     const runtime = new OpenAIQuicksilverSocketRuntime(
       socket,
       media,
       (message) => {
         if (message.type === "send-ack") {
-          sendAcked?.(message.sent);
+          const acked = sending;
+          sending = undefined;
+          acked?.onSent?.(message.sent ? undefined : new Error("frame not sent"));
+          flushSends();
           return;
         }
         if (message.type === "input-ack") {
@@ -52,10 +64,8 @@ export function fakeQuicksilverMediaSocket(
         return socket.readyState;
       },
       send(payload: string, onSent?: (error?: Error) => void) {
-        // The runtime acknowledges a send synchronously while handling the command.
-        sendAcked = (sent) => onSent?.(sent ? undefined : new Error("frame not sent"));
-        runtime.command({ type: "send", payload });
-        sendAcked = undefined;
+        sends.push({ payload, onSent });
+        flushSends();
       },
       close(code = 1000, reason = "closed") {
         runtime.command({ type: "close", code, reason });

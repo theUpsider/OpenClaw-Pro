@@ -102,12 +102,15 @@ export class OpenAIQuicksilverSocketRuntime {
       }
       return;
     }
-    if (command.type === "audio" || command.type === "send") {
-      let sent = false;
+    if (command.type === "send") {
+      // Acknowledged only once ws reports the frame written, so a later write failure
+      // reaches the sender instead of a premature success.
+      this.send(command.payload, (sent) => this.post({ type: "send-ack", sent }));
+      return;
+    }
+    if (command.type === "audio") {
       try {
-        if (command.type === "send") {
-          sent = this.send(command.payload);
-        } else if (!this.mediaStopped && !this.closed && !this.failed) {
+        if (!this.mediaStopped && !this.closed && !this.failed) {
           const pcm = this.audio.decodeInput(
             Buffer.from(command.audio.buffer, command.audio.byteOffset, command.audio.byteLength),
           );
@@ -118,7 +121,7 @@ export class OpenAIQuicksilverSocketRuntime {
           }
         }
       } finally {
-        this.post(command.type === "audio" ? { type: "input-ack" } : { type: "send-ack", sent });
+        this.post({ type: "input-ack" });
       }
       return;
     }
@@ -141,21 +144,29 @@ export class OpenAIQuicksilverSocketRuntime {
     }
   }
 
-  /** True once the open provider socket accepted the frame; a drop is reported, never silent. */
-  private send(payload: string): boolean {
+  /** `onWritten` fires once: true after ws wrote the frame, false when it was dropped. */
+  private send(payload: string, onWritten?: (sent: boolean) => void): void {
+    let reported = false;
+    const report = (sent: boolean) => {
+      if (!reported) {
+        reported = true;
+        onWritten?.(sent);
+      }
+    };
     if (this.closed || this.failed || this.socket.readyState !== 1) {
-      return false;
+      report(false);
+      return;
     }
     if (this.bufferedAmount() + Buffer.byteLength(payload) > QUICKSILVER_SOCKET_CONTROL_BYTES) {
       this.fail();
-      return false;
+      report(false);
+      return;
     }
     try {
-      this.socket.send(payload);
-      return true;
+      this.socket.send(payload, onWritten && ((error) => report(!error)));
     } catch {
       this.fail();
-      return false;
+      report(false);
     }
   }
 

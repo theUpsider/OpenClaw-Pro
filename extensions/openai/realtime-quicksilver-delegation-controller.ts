@@ -497,7 +497,8 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
-      handOver = result.handOver;
+      // Truncated speech is not the whole answer, so the answer keeps its other delivery.
+      handOver = text === result.text ? result.handOver : undefined;
     } catch (error) {
       // Browser and relay host cancellation may belong to a different signal.
       // Both consumers must preserve the host's abort outcome, not offer a retry.

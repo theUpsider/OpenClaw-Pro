@@ -437,6 +437,17 @@ it.each(["open", "closed", "unsent"] as const)(
   },
 );
 
+it("keeps the other delivery when only a truncated answer reached speech", async () => {
+  const handOver = vi.fn();
+  const { controller, socket, result } = pendingHarness();
+  delegate(controller, "answer", "do work");
+  result.resolve({ text: "x".repeat(200_000), handOver });
+  await result.promise;
+  await nextEventLoopTurn();
+  expect(JSON.stringify(readAppends(socket, "answer"))).toContain("[truncated]");
+  expect(handOver).not.toHaveBeenCalled();
+});
+
 it("drops pending receipts and late results when detached before settlement", async () => {
   const { controller, socket, result, runAgentConsult } = pendingHarness({
     handleDelegationInput: () => "consult",

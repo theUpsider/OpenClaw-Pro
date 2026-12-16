@@ -394,18 +394,19 @@ export function submitForcedTalkRealtimeRelayToolResult(
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
     }
-    const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    // Same handover as client finals: only confirmed speech leaves the inbox path. A suppressed
-    // result never counts as spoken, even when an unsuppressing provider may still voice it.
-    let spoken = false;
-    if (!suppressResponse) {
-      spoken =
-        text && (!hasNativeCalls || providerOptions)
-          ? session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text))
-          : // Every native call accepted the unsuppressed result and speaks it itself.
-            hasNativeCalls && !providerOptions;
-    }
-    if (spoken) {
+    const nativeCallIds = session.harness.forcedConsults.nativeCallIds(forcedConsult);
+    const hasNativeCalls = nativeCallIds.length > 0;
+    // Same handover as client finals: only a provider that accepted the full, unsuppressed
+    // result on every native call counts as speech. The speech prompt has no delivery
+    // confirmation and may carry a truncated answer, so it keeps the inbox fallback.
+    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+    } else if (
+      !suppressResponse &&
+      hasNativeCalls &&
+      !providerOptions &&
+      nativeCallIds.every((nativeCallId) => session.toolCalls.isProviderCompleted(nativeCallId))
+    ) {
       registration?.handOver();
     }
     broadcastToolResultToOwner(session, {
