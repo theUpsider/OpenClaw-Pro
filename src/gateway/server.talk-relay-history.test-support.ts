@@ -263,8 +263,6 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   "native-spoken": 0,
   // The run's delivery intent cannot be recorded, so the consult is refused before it runs.
   "native-intent-write-failure": 0,
-  // The run moves to a successor transcript window; its durable intent records that window.
-  "native-successor-window": 0,
 } as const;
 
 /**
@@ -359,7 +357,6 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           .spyOn(outbox, "recordDetachedTalkResultIntent")
           .mockRejectedValue(new Error("Synthetic state write failure"))
       : undefined;
-  const successorWindow = "ohr-successor-window";
   // The test Gateway runs no sidecars; this stands in for the Gateway's running outbox.
   let runningOutbox = outbox.startDetachedTalkResultOutbox({
     getConfig: context.getRuntimeConfig,
@@ -373,10 +370,6 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     await params.userTurnTranscriptRecorder?.persistApproved();
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     params.onExecutionPhase?.({ phase: "model_call_started" });
-    if (scenario === "native-successor-window") {
-      // Compaction moved the run to a new transcript window.
-      params.onSessionIdChanged?.(successorWindow);
-    }
     modelStarted.resolve();
     await releaseModel.promise;
     params.abortSignal?.throwIfAborted();
@@ -463,19 +456,6 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       }
       await modelStarted.promise;
       runId = runEmbeddedAgent.mock.calls[0]?.[0]?.runId;
-      if (scenario === "native-successor-window") {
-        await vi.waitFor(() =>
-          expect(outboxRow()).resolves.toMatchObject({
-            state: "intent",
-            sessionIds: [scope().sessionId, successorWindow],
-          }),
-        );
-        releaseModel.resolve();
-        await nativeResult.catch(() => undefined);
-        await input.waitForDispatchEnd();
-        await input.drainPublications();
-        return;
-      }
     } else {
       if (forced) {
         // A final user transcript without a native consult makes the relay force one.

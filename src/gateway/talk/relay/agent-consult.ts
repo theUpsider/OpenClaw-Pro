@@ -27,7 +27,6 @@ import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
   recordDetachedTalkResultIntent,
-  recordDetachedTalkResultWindow,
   releaseDetachedTalkResultIntent,
 } from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
@@ -50,9 +49,9 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // offers every committed answer not handed over. Hearing it twice (live and from the inbox) is
 // tolerated: for example, a forced consult answer spoken through the relay's speech prompt
 // still goes to the inbox. The inbox stores at most one entry per run, because the outbox key
-// is derived from the run. A run is admitted only after its durable intent is recorded, and the
-// intent follows the run's successor transcript windows, so a restart recovers any committed
-// answer; the relay hands each offer to the outbox and keeps no retries.
+// is derived from the run. A run is admitted only after its durable intent is recorded, so a
+// restart recovers any committed answer from the conversation's transcript windows; the relay
+// hands each offer to the outbox and keeps no retries.
 
 async function trackRelayDetachedAnswer(
   session: RelaySession,
@@ -82,22 +81,12 @@ async function trackRelayDetachedAnswer(
     env,
   }).path;
   const result = { deviceId, sessionKey: canonicalKey, runId };
-  const admittedWindow = getRpcSourceIdentity(source).sessionId;
-  const windows = new Set([admittedWindow]);
   const answer: RelayDetachedAnswer = {
     runId,
     url,
     deviceId,
     stop: () => {},
     release: () => releaseDetachedTalkResultIntent(result),
-    recordWindow: (sessionId) => {
-      if (!windows.has(sessionId)) {
-        windows.add(sessionId);
-        recordDetachedTalkResultWindow(result, sessionId, {
-          warn: (message) => session.context.logGateway.warn(message),
-        });
-      }
-    },
   };
   answer.stop = onInternalSessionTranscriptUpdate((update) => {
     const target = update.target;
@@ -113,8 +102,6 @@ async function trackRelayDetachedAnswer(
     ) {
       return;
     }
-    // Every consult path writes here, including those that never report a successor window.
-    answer.recordWindow(target.sessionId);
     const text = isTalkAgentConsultFinalMessage(update.message)
       ? extractAssistantPhaseText(update.message)
       : undefined;
@@ -131,7 +118,6 @@ async function trackRelayDetachedAnswer(
       agentId,
       sessionKey: canonicalKey,
       storePath,
-      sessionId: admittedWindow,
       runId,
     });
   } catch (error) {
@@ -376,8 +362,6 @@ export function createRelayAgentRunRegistration(
           throw new Error("Realtime relay successor registration is no longer current");
         }
         chatSessionId = sessionId;
-        // Recorded before the run writes there, so recovery reads the window its final uses.
-        session.detachedAnswers?.get(params.runId)?.recordWindow(sessionId);
       },
       prepareTranscript(message, sourceText) {
         if (run.detached) {

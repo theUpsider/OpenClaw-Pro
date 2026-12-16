@@ -290,8 +290,6 @@ export type RelayDetachedAnswer = {
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed to the inbox. */
   release: () => void;
-  /** Adds a successor transcript window of the run to its durable intent. */
-  recordWindow: (sessionId: string) => void;
   stop: () => void;
 };
 
