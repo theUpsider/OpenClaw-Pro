@@ -530,6 +530,49 @@ it("recovers an intent an earlier build recorded with a single transcript window
   expect(owner.warn).not.toHaveBeenCalled();
 });
 
+it("keeps scanning past an unreadable window and still recovers the answer", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const result = detachedResult(url, "Answer behind a broken window");
+  const key = detachedTalkResultKey(result);
+  // The answer is in session-b; the newer archived session-c cannot be read.
+  const windows = [
+    { sessionKey: result.sessionKey, sessionId: "session-d", events: [] },
+    { sessionKey: result.sessionKey, sessionId: "session-c", events: [] },
+    {
+      sessionKey: result.sessionKey,
+      sessionId: "session-b",
+      events: [transcriptFinal(result.runId, result.text)],
+    },
+    { sessionKey: result.sessionKey, sessionId: "session-a", events: [] },
+  ];
+  vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockImplementation(
+    async ({ sessionKey, sessionId }) => {
+      if (sessionId === "session-c") {
+        throw new Error("corrupt archived transcript");
+      }
+      return (windows.find(
+        (window) => window.sessionKey === sessionKey && window.sessionId === sessionId,
+      )?.events ?? []) as never;
+    },
+  );
+  vi.spyOn(windowReads, "listSessionTranscriptInstancesInWorker").mockImplementation(
+    async () => windows.map(({ sessionKey, sessionId }) => ({ sessionKey, sessionId })) as never,
+  );
+  await recordDetachedTalkResultIntent(runIntent(result));
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([result.text]);
+});
+
 it("resumes stored answers on a start with the inbox unset and delivers once it is back", async () => {
   const fetchMock = vi.fn(async () => new Response(null));
   vi.stubGlobal("fetch", fetchMock);

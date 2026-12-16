@@ -277,12 +277,19 @@ async function recoverIntent(
       if (window.sessionKey !== sessionKey) {
         continue;
       }
-      const events = await loadSessionTranscriptEvents({
-        agentId,
-        sessionKey,
-        storePath,
-        sessionId: window.sessionId,
-      });
+      let events: Awaited<ReturnType<typeof loadSessionTranscriptEvents>>;
+      try {
+        events = await loadSessionTranscriptEvents({
+          agentId,
+          sessionKey,
+          storePath,
+          sessionId: window.sessionId,
+        });
+      } catch {
+        // One unreadable window (for example a corrupt archived transcript) must not hide
+        // older windows that may hold the final.
+        continue;
+      }
       const final = events
         .map((event) => asOptionalRecord(event)?.message)
         .findLast(
