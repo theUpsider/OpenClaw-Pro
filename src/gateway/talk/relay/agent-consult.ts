@@ -202,8 +202,8 @@ function offerRelayDetachedAnswer(
 
 /**
  * Runs when close begins. Detach offers committed answers now and later finals as they commit.
- * Abort releases every intent; the result settles once those deletes commit and rejects when one
- * fails, so the close reports it.
+ * Abort releases every intent; the result settles once every delete settled and rejects when one
+ * failed, so the close reports it.
  */
 export async function settleRelayDetachedAnswers(session: RelaySession): Promise<void> {
   const answers = session.detachedAnswers;
@@ -222,12 +222,13 @@ export async function settleRelayDetachedAnswers(session: RelaySession): Promise
     return answer.release();
   });
   answers.clear();
-  try {
-    await Promise.all(releases);
-  } catch (error) {
-    // The intent stays, so a restart could still deliver this aborted answer.
+  const errors = (await Promise.allSettled(releases)).flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (errors.length > 0) {
+    // Those intents stay, so a restart could still deliver an aborted answer.
     throw new Error("Realtime relay could not release an Ohr inbox delivery intent", {
-      cause: error,
+      cause: errors.length === 1 ? errors[0] : new AggregateError(errors),
     });
   }
 }

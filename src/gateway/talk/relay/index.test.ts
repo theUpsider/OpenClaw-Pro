@@ -46,6 +46,7 @@ import {
 } from "../voice-selection.js";
 import {
   bindTalkRealtimeRelayAgentConsult,
+  settleRelayDetachedAnswers,
   whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
 import {
@@ -3049,6 +3050,41 @@ describe("talk realtime gateway relay", () => {
 });
 
 describe("realtime relay close and detached answers", () => {
+  it("waits for every intent release of an abort before it reports a failed one", async () => {
+    const failure = new Error("Synthetic state delete failure");
+    const pending = [createDeferred(), createDeferred()];
+    const releases = [() => Promise.reject(failure), ...pending.map((gate) => () => gate.promise)];
+    const answers = new Map(
+      releases.map((release, index) => [
+        `run-${index}`,
+        { runId: `run-${index}`, stop: vi.fn(), release },
+      ]),
+    );
+    const session = {
+      detachedAnswers: answers,
+      closing: { reason: "completed", disposition: "abort" },
+    } as unknown as RelaySession;
+    let outcome: unknown;
+    void settleRelayDetachedAnswers(session).then(
+      () => (outcome = "resolved"),
+      (error: unknown) => (outcome = error),
+    );
+    await nextEventLoopTurn();
+    // The first delete failed, but the close must not report before the others settle.
+    expect(outcome).toBeUndefined();
+    expect(answers.size).toBe(0);
+    pending[0]?.resolve();
+    await nextEventLoopTurn();
+    expect(outcome).toBeUndefined();
+    pending[1]?.resolve();
+    await vi.waitFor(() =>
+      expect(outcome).toMatchObject({
+        message: "Realtime relay could not release an Ohr inbox delivery intent",
+        cause: failure,
+      }),
+    );
+  });
+
   it("completes close in the same turn as its last empty check, after every hand-off in flight", async () => {
     const answers = new Map<string, { recording: Promise<void> }>();
     const session = { detachedAnswers: answers } as unknown as RelaySession;
