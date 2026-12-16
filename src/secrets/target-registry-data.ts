@@ -187,6 +187,7 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     targetType: "skills.entries.apiKey",
     targetTypeAliases: ["skills.entries.*.apiKey"],
   }),
+  createOpenClawConfigSecretTargetEntry("talk.ohrInbox.token"),
   createOpenClawConfigSecretTargetEntry("talk.providers.*.apiKey", {
     providerIdPathSegmentIndex: 2,
   }),

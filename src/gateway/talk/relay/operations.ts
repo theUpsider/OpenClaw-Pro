@@ -115,6 +115,7 @@ export function closeRelaySession(
   const completion = createDeferredCore();
   const closing: NonNullable<RelaySession["closing"]> = {
     reason,
+    disposition: options?.disposition ?? "detach",
     completion: completion.promise,
   };
   session.closing = closing;
@@ -187,7 +188,7 @@ function finishRelaySessionClose(
   options?: RealtimeVoiceCloseOptions & { eventReason?: "output-cancelled" },
   preparation?: Promise<unknown>,
 ): Promise<void> {
-  const disposition = options?.disposition ?? "detach";
+  const { disposition } = closing;
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();
   session.harness.close();

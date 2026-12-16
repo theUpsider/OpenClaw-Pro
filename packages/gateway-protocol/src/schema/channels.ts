@@ -215,7 +215,19 @@ export const TalkAgentControlResultSchema = closedObject({
 export const TalkSessionCreateParamsSchema = closedObject({
   sessionKey: Type.Optional(Type.String()),
   voiceChangeId: Type.Optional(NonEmptyString),
-  capabilities: Type.Optional(Type.Array(Type.Literal("voice-selection"), { uniqueItems: true })),
+  capabilities: Type.Optional(
+    Type.Array(stringLiteralUnion(["voice-selection", "talk-session-pre-roll"]), {
+      uniqueItems: true,
+    }),
+  ),
+  // Passive ambient transcript from before the session; context only, never a user turn.
+  preRoll: Type.Optional(
+    closedObject({
+      text: Type.String({ minLength: 1, maxLength: 2000 }),
+      source: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      capturedAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    }),
+  ),
   spawnedBy: Type.Optional(NonEmptyString),
   provider: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),

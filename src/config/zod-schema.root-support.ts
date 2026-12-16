@@ -1,4 +1,5 @@
 import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
@@ -276,6 +277,12 @@ export const TalkSchema = z
     speechLocale: z.string().optional(),
     interruptOnSpeech: z.boolean().optional(),
     silenceTimeoutMs: z.number().int().positive().optional(),
+    ohrInbox: z
+      .strictObject({
+        url: z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL"),
+        token: SecretInputSchema.optional().register(sensitive),
+      })
+      .optional(),
   })
   .superRefine((talk, ctx) => validateTalkProviderSelection(talk, ctx, "talk"));
 

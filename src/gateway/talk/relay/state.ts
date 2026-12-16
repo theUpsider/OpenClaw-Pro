@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { TalkClientCreateResult } from "../../../../packages/gateway-protocol/src/schema/channels.js";
+import type {
+  TalkClientCreateResult,
+  TalkSessionCreateParams,
+} from "../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
@@ -319,8 +322,12 @@ export type RelaySession = {
   runAuthority?: TalkClientRunAuthority;
   transcriptReadiness: ReturnType<typeof createClientVoiceTranscriptReadiness>;
   voiceSessionClose?: Promise<void>;
+  /** Device that accepted the session; late detached answers are addressed to it. */
+  deviceId?: string;
   closing?: {
     reason: "completed" | "error";
+    // Set when close begins: the single switch between live speech and detached delivery.
+    disposition: "abort" | "detach";
     completion?: Promise<void>;
     runTranscript?: (run: () => boolean) => boolean;
   };
@@ -337,7 +344,9 @@ export type CreateTalkRealtimeRelaySessionParams = {
   providerConfig: RealtimeVoiceProviderConfig;
   controlSource: "delegation" | "transcript" | "none";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
-  clientCapabilities?: readonly "voice-selection"[];
+  clientCapabilities?: TalkSessionCreateParams["capabilities"];
+  /** Device that accepted the session; late detached answers are addressed to it. */
+  deviceId?: string;
   voiceChangeId?: string;
   voiceSelectionVoices?: readonly string[];
   initialItems?: Array<{ role: "user" | "assistant"; text: string }>;

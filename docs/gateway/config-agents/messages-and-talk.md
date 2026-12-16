@@ -213,6 +213,10 @@ Defaults for Talk mode (macOS/iOS/Android and the browser Control UI).
       reasoningEffort: "medium",
       brain: "agent-consult", // agent-consult | direct-tools | none
     },
+    ohrInbox: {
+      url: "http://127.0.0.1:8090/ohr/inbox/talk",
+      token: { source: "env", provider: "default", id: "OHR_INBOX_TOKEN" },
+    },
   },
 }
 ```
@@ -236,3 +240,8 @@ Defaults for Talk mode (macOS/iOS/Android and the browser Control UI).
 - `realtime.prefixPaddingMs` sets the non-negative whole-number amount of audio retained before detected speech begins. Unset keeps the provider default.
 - `realtime.reasoningEffort` sets the provider-specific reasoning level for realtime sessions. Unset keeps the provider default.
 - `realtime.consultRouting`: `"provider-direct"` (default) preserves direct provider replies when the realtime provider produces a final user transcript without `openclaw_agent_consult`. `"force-agent-consult"` routes the finalized request through OpenClaw instead.
+- `ohrInbox` (off by default) delivers late Talk answers to an Ohr inbox. When `ohrInbox.url` is set, a consult answer that finishes after its gateway-relay Talk session closed with `disposition: "detach"` (including disconnects and expiry) is posted once to that URL for the device that started the call. Answers handed to live speech before the close are not offered again, and the answer always stays in the conversation.
+  - Request: `POST` JSON `{ deviceId, key, kind: "result", sessionKey, runId, text, createdAtMs }` with `Idempotency-Key: <key>`, `X-Device-Id`, and `Authorization: Bearer <token>` when `ohrInbox.token` is set. `key` (`rtd1-…`) stays the same for every retry, so the inbox deduplicates by it.
+  - Any `2xx` acknowledges the entry. Network errors, timeouts, `408`, `429`, and `5xx` retry with the same key (after 0.25 s, 2 s, 10 s, 60 s, and 5 min); other statuses, including redirects, drop the entry with a warning. Entries are kept in memory, so a Gateway restart before acknowledgment drops them.
+  - The Gateway cannot guarantee an answer is heard exactly once: a device can play it and crash before acknowledging playback through the inbox. Playback acknowledgment stays with the inbox's existing `X-Ohr-Key` protocol.
+  - `ohrInbox.token` accepts a plaintext string or a SecretRef. The URL and token are never logged.

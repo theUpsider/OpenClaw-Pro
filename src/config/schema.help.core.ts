@@ -350,6 +350,12 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     'Talk speech-to-text provider. Set to "media-understanding" to use configured audio models instead of streaming. Leave unset to keep automatic selection.',
   "talk.consultThinkingLevel":
     "Use this to override the thinking level for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
+  "talk.ohrInbox":
+    "Off by default. Delivers a Talk consult answer that finishes after its relay session detached to an Ohr inbox, once per device and run.",
+  "talk.ohrInbox.url":
+    "Ohr inbox endpoint that receives detached Talk answers as JSON POST requests. Leave unset to keep delivery off.",
+  "talk.ohrInbox.token":
+    "Bearer token sent to the Ohr inbox. Accepts a plaintext string or a SecretRef; never logged.",
   "talk.consultFastMode":
     "Use this to set true or false fast mode for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.speechLocale":

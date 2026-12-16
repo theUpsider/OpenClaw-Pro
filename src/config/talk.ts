@@ -143,6 +143,7 @@ export function normalizeTalkSection(value: TalkConfig | undefined): TalkConfig 
   }
 
   const transcriptionProvider = normalizeOptionalString(value.transcription?.provider);
+  const ohrInboxUrl = normalizeOptionalString(value.ohrInbox?.url);
   return omitUndefinedTalkFields<TalkConfig>({
     agentId: normalizeOptionalString(value.agentId),
     speechLocale: normalizeOptionalString(value.speechLocale),
@@ -154,6 +155,12 @@ export function normalizeTalkSection(value: TalkConfig | undefined): TalkConfig 
     providers: normalizeTalkProviders(value.providers),
     realtime: normalizeTalkRealtimeConfig(value.realtime),
     transcription: transcriptionProvider ? { provider: transcriptionProvider } : undefined,
+    ohrInbox: ohrInboxUrl
+      ? {
+          url: ohrInboxUrl,
+          ...(value.ohrInbox?.token !== undefined ? { token: value.ohrInbox.token } : {}),
+        }
+      : undefined,
     provider: normalizeOptionalString(value.provider),
   });
 }

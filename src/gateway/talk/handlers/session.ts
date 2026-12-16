@@ -56,7 +56,9 @@ import {
 } from "../session-config.js";
 import {
   buildTalkRealtimeHistoryInstructions,
+  buildTalkRealtimePreRollInstructions,
   readTalkRealtimeInitialItems,
+  TALK_PRE_ROLL_MAX_UTF8_BYTES,
 } from "../session-history.js";
 import {
   forgetUnifiedTalkSession,
@@ -123,6 +125,26 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       if (params.voiceChangeId && (mode !== "realtime" || transport !== "gateway-relay")) {
         respondInvalidRequest(respond, "A voice replacement requires a realtime relay session");
         return;
+      }
+      let preRollInstructions = "";
+      if (params.preRoll) {
+        if (!params.capabilities?.includes("talk-session-pre-roll")) {
+          respondInvalidRequest(respond, 'preRoll requires the "talk-session-pre-roll" capability');
+          return;
+        }
+        if (mode !== "realtime" || transport !== "gateway-relay") {
+          respondInvalidRequest(respond, "preRoll requires a realtime relay session");
+          return;
+        }
+        const built = buildTalkRealtimePreRollInstructions(params.preRoll);
+        if (built === undefined) {
+          respondInvalidRequest(
+            respond,
+            `preRoll exceeds ${TALK_PRE_ROLL_MAX_UTF8_BYTES} UTF-8 bytes once serialized`,
+          );
+          return;
+        }
+        preRollInstructions = built;
       }
       if (transport === "managed-room") {
         if (brain === "direct-tools" && !hasGatewayAdminScope(client)) {
@@ -379,6 +401,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               runAuthority,
               context,
               connId,
+              deviceId: client?.connect.device?.id,
               cfg: runtimeConfig,
               consultAuthority: resolveTalkAgentConsultAuthority(client),
               provider: resolution.provider,
@@ -393,7 +416,8 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
                 (controlSource !== "transcript"
                   ? (providerInstructions ?? "")
                   : buildRealtimeInstructions(providerInstructions)) +
-                buildTalkRealtimeHistoryInstructions(initialItems),
+                buildTalkRealtimeHistoryInstructions(initialItems) +
+                preRollInstructions,
               tools:
                 controlSource !== "transcript"
                   ? []

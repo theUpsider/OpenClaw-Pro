@@ -7,7 +7,7 @@ import { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/pa
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
 import * as transcriptTurns from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
@@ -15,6 +15,7 @@ import { captureSessionControllerSettlement } from "../sessions/session-controll
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import * as sleep from "../utils/sleep.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+import { startOhrInboxForTest } from "./talk/detached-result-outbox.test-support.js";
 import { createIdleRelayProvider } from "./talk/relay/index.test-support.js";
 import { closeRelaySession, flushTalkRealtimeRelayVoiceWrites } from "./talk/relay/operations.js";
 import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
@@ -210,5 +211,136 @@ export async function runTalkRelayCloseHistory(input: {
       await closeRelaySession(active, "completed");
     }
     releaseModel.resolve();
+  }
+}
+
+/** Late consult answer after a relay close: offered once to the bound device's Ohr inbox. */
+export async function runTalkRelayDetachedInboxDelivery(input: {
+  close: "detach" | "abort" | "unbound";
+  scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+  sessionKey: string;
+  connectionId: string;
+  context: GatewayRequestContext;
+  runEmbeddedAgent: MockInstance<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>;
+  rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  waitForDispatchEnd: () => Promise<void>;
+  drainPublications: () => Promise<void>;
+  answer: string;
+  args: Record<string, unknown>;
+}) {
+  const { scope, runEmbeddedAgent, rpc, answer, context } = input;
+  const deviceId = "ohr-device-1";
+  const inbox = await startOhrInboxForTest(["drop-ack", 200]);
+  const getConfig = context.getRuntimeConfig;
+  let derived: [OpenClawConfig, OpenClawConfig] | undefined;
+  // Only the sink is added; keep one derived object per base config for identity readers.
+  context.getRuntimeConfig = () => {
+    const base = getConfig();
+    if (derived?.[0] !== base) {
+      const ohrInbox = { url: inbox.url, token: "ohr-inbox-secret" };
+      derived = [base, { ...base, talk: { ...base.talk, ohrInbox } }];
+    }
+    return derived[1];
+  };
+  const warn = vi.spyOn(context.logGateway, "warn");
+  const modelStarted = createDeferred();
+  const releaseModel = createDeferred();
+  runEmbeddedAgent.mockImplementation(async (params) => {
+    await params.userTurnTranscriptRecorder?.persistApproved();
+    await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+    params.onExecutionPhase?.({ phase: "model_call_started" });
+    modelStarted.resolve();
+    await releaseModel.promise;
+    params.abortSignal?.throwIfAborted();
+    const assistant = makeAgentAssistantMessage({ content: [{ type: "text", text: answer }] });
+    guardSessionManager(SessionManager.open(scope()), {
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      runId: params.runId,
+      prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
+    }).appendMessage(assistant);
+    return {
+      payloads: buildEmbeddedRunPayloads({
+        assistantTexts: [answer],
+        lastAssistant: assistant,
+        assistantTranscriptOwned: true,
+        sessionKey: scope().sessionKey,
+      }),
+      meta: { durationMs: 0 },
+    };
+  });
+  const target = await prepareTalkSessionTarget(getRuntimeConfig(), input.sessionKey);
+  const relay = createTalkRealtimeRelaySession({
+    context,
+    connId: input.connectionId,
+    ...(input.close === "unbound" ? {} : { deviceId }),
+    provider: createIdleRelayProvider(),
+    providerConfig: {},
+    controlSource: "transcript",
+    sessionTarget: target,
+    instructions: "Test relay",
+    tools: [],
+  });
+  rememberUnifiedTalkSession(relay.relaySessionId, {
+    kind: "realtime-relay",
+    connId: input.connectionId,
+    relaySessionId: relay.relaySessionId,
+    sessionTarget: target,
+  });
+  try {
+    const ack = await rpc("talk.client.toolCall", {
+      sessionKey: input.sessionKey,
+      relaySessionId: relay.relaySessionId,
+      voiceSessionId: relay.relaySessionId,
+      callId: "blocked-ohr-consult",
+      name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      args: input.args,
+    });
+    await modelStarted.promise;
+    await rpc("talk.session.close", {
+      sessionId: relay.relaySessionId,
+      disposition: input.close === "abort" ? "abort" : "detach",
+    });
+    releaseModel.resolve();
+    await input.waitForDispatchEnd();
+    await input.drainPublications();
+    if (input.close !== "detach") {
+      // Offers start synchronously with the final; allow any stray request to arrive.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(inbox.requests).toEqual([]);
+      return;
+    }
+    await Promise.race([inbox.acknowledged, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    const keys = inbox.requests.map((request) => request.headers["idempotency-key"]);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(1);
+    for (const request of inbox.requests) {
+      expect(request.headers).toMatchObject({
+        "x-device-id": deviceId,
+        authorization: "Bearer ohr-inbox-secret",
+      });
+    }
+    expect([...inbox.stored.values()]).toEqual([
+      expect.objectContaining({
+        deviceId,
+        sessionKey: target.canonicalKey,
+        runId: ack.runId,
+        kind: "result",
+        text: answer,
+      }),
+    ]);
+    // Acknowledged entries leave the outbox: no further offers after a retry window.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(inbox.requests).toHaveLength(2);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/ohr-inbox-secret|127\.0\.0\.1/u);
+  } finally {
+    releaseModel.resolve();
+    const active = relaySessions.get(relay.relaySessionId);
+    if (active) {
+      await closeRelaySession(active, "completed");
+    }
+    warn.mockRestore();
+    context.getRuntimeConfig = getConfig;
+    await inbox.close();
   }
 }

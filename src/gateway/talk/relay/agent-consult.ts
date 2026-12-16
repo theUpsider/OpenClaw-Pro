@@ -8,6 +8,7 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../../talk/client-voice-session.js";
@@ -18,6 +19,10 @@ import {
   prepareTalkAgentConsultTranscript,
 } from "../agent-consult-transcript.js";
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
+import {
+  enqueueDetachedTalkResult,
+  resolveDetachedTalkResultSink,
+} from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
   hasRelayAgentRunRegistrations,
@@ -113,6 +118,14 @@ export function createRelayAgentRunRegistration(
     const chatGeneration = chat && getRpcSourceLifecycleGeneration(chat);
     let installed = false;
     let transcriptSession: { sessionId: string; lifecycleRevision?: string } | undefined;
+    // Bind the late-answer device and sink at acceptance; both outlive relay teardown.
+    const warn = (message: string) => session.context.logGateway.warn(message);
+    const detachedSink = session.deviceId
+      ? resolveDetachedTalkResultSink(session.context.getRuntimeConfig(), warn)
+      : undefined;
+    const detachedTarget = session.deviceId
+      ? { deviceId: session.deviceId, sessionKey: session.sessionTarget.canonicalKey }
+      : undefined;
     const ownsSlot = () =>
       callId
         ? session.activeAgentToolCalls.get(callId) === registration
@@ -180,6 +193,25 @@ export function createRelayAgentRunRegistration(
         chatSessionId = sessionId;
       },
       prepareTranscript(message, sourceText) {
+        // Close records its disposition synchronously before teardown: finals from then on
+        // can no longer be spoken and are offered once; earlier finals went to live speech.
+        if (
+          session.closing?.disposition === "detach" &&
+          detachedSink &&
+          detachedTarget &&
+          isTalkAgentConsultFinalMessage(message)
+        ) {
+          const text = extractAssistantPhaseText(message);
+          if (text) {
+            void enqueueDetachedTalkResult({
+              sink: detachedSink,
+              target: detachedTarget,
+              runId: params.runId,
+              text,
+              warn,
+            });
+          }
+        }
         if (run.detached) {
           return message;
         }
