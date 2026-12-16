@@ -223,13 +223,17 @@ function finishRelaySessionClose(
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
-  closing.released = releaseCancelledRelayDetachedAnswers(
+  const released = releaseCancelledRelayDetachedAnswers(
     session,
     retireRelayAgentRuns(
       session,
       disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
     ),
   );
+  // A delete can fail before the provider and voice close settle, when closeRelaySession reports
+  // it. Observe it now, so an early failure is no unhandled rejection that ends the Gateway.
+  void released.catch(() => {});
+  closing.released = released;
   const finish = (close = closeVoice) => {
     const voiceClose = close(disposition).finally(() => session.runAuthority?.release());
     void voiceClose.then(

@@ -233,6 +233,9 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   abort: 0,
   // The abort's intent delete fails: close waits for it and reports the failure.
   "abort-release-failure": 0,
+  // As above, but the delete fails at once while the provider is still closing: close reports
+  // the failure once it settles, and the Gateway sees no unhandled rejection meanwhile.
+  "abort-early-release-failure": 0,
   // The final is committed but unpublished when the abort comes, and the controller refuses
   // to cancel the run, as it does once finalization froze cancellation. The run was not
   // cancelled, so it keeps its intent and its settled history read offers the answer.
@@ -332,6 +335,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     "reset-abort",
     "refused-abort",
   ].includes(scenario);
+  const releaseFailure =
+    scenario === "abort-release-failure" || scenario === "abort-early-release-failure";
   const unreadable = scenario.startsWith("unreadable-final");
   const unpublished = unreadable || scenario.startsWith("unpublished-final");
   const finalBeforeClose =
@@ -379,13 +384,20 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   // Once enabled, answer writes fail at the state store until the restart restores them.
   let writesFail = false;
   const writeFailed = createDeferred();
-  // The abort's intent delete is held open, then fails.
-  let deletesFail = scenario === "abort-release-failure";
+  // The abort's intent delete fails: held open first, or at once in the early variant.
+  let deletesFail = releaseFailure;
   const deleteStarted = createDeferred();
   const releaseDelete = createDeferred();
+  if (scenario === "abort-early-release-failure") {
+    releaseDelete.resolve();
+  }
+  // An early release failure is unhandled if nothing observes it until close settles.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
   const createStore = pluginStateStore.createCorePluginStateKeyedStore;
   const stateStore =
-    scenario === "write-failure-restart" || scenario === "abort-release-failure"
+    scenario === "write-failure-restart" || releaseFailure
       ? vi
           .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
           .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
@@ -533,8 +545,10 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       : {}),
     ...(scenario === "forced-unspoken" ? {} : { sendUserMessage: vi.fn() }),
     ...(forcedNative ? { supportsToolResultSuppression: false } : {}),
-    // Holds the provider close open, so a final can commit while close is running.
-    ...(scenario === "final-during-close" ? { close: vi.fn(() => providerClosed.promise) } : {}),
+    // Holds the provider close open, so a final can commit or a delete fail while close runs.
+    ...(scenario === "final-during-close" || scenario === "abort-early-release-failure"
+      ? { close: vi.fn(() => providerClosed.promise) }
+      : {}),
     // Like GPT-Live: output cannot be cancelled per response, so cancelOutput ends the session.
     ...(scenario === "cancel-output" ? { outputAudioMode: "continuous" as const } : {}),
     // Like Google Live: output opens its own turn, and the provider confirms a cancelled response.
@@ -751,7 +765,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
               sessionId: relay.relaySessionId,
               turnId: expectDefined(session.harness.talk.activeTurnId, "Talk turn"),
             })
-          : scenario === "abort-release-failure"
+          : releaseFailure
             ? // talk.session.close awaits this owner and responds with its rejection.
               expect(
                 Promise.resolve(closeRelaySession(session, "completed", { disposition: "abort" })),
@@ -777,6 +791,14 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await wait(100);
       expect(closed).toBe(false);
       releaseDelete.resolve();
+    }
+    if (scenario === "abort-early-release-failure") {
+      // The delete already failed, while the provider is still closing.
+      await deleteStarted.promise;
+      await wait(100);
+      expect(unhandled).toEqual([]);
+      expect(closed).toBe(false);
+      providerClosed.resolve();
     }
     if (scenario === "final-during-close") {
       // The final commits after close began, while the provider is still closing.
@@ -830,7 +852,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
       releaseFinalization.resolve();
     }
-    if (scenario === "abort-release-failure") {
+    if (releaseFailure) {
+      expect(unhandled).toEqual([]);
       // Accepted edge case: the intent stays, so a restart could still offer this answer.
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
       deletesFail = false;
@@ -978,6 +1001,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     broadcast.mockRestore();
     warn.mockRestore();
     context.getRuntimeConfig = getConfig;
+    process.off("unhandledRejection", onUnhandled);
     await inbox.close();
   }
 }

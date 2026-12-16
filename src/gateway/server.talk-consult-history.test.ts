@@ -783,6 +783,7 @@ it.each([
   "detach",
   "abort",
   "abort-release-failure",
+  "abort-early-release-failure",
   "refused-abort",
   "unbound",
   "unsubmitted-final",
