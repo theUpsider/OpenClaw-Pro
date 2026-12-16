@@ -798,6 +798,8 @@ it.each([
   "final-during-close",
   "foreign-store",
   "write-failure-restart",
+  "native-intent-write-failure",
+  "native-successor-window",
 ] as const)(
   "offers an unspoken late answer to the bound device's Ohr inbox once (%s)",
   async (scenario) => {
