@@ -341,7 +341,8 @@ export type RelaySession = {
   detachedAnswers?: Map<string, RelayDetachedAnswer>;
   closing?: {
     reason: "completed" | "error";
-    // Set when close begins: detach offers owed answers to the inbox, abort discards them.
+    // Set when close begins: both offer committed answers to the inbox; detach also offers later
+    // finals, abort discards the runs still working.
     disposition: "abort" | "detach";
     completion?: Promise<void>;
     runTranscript?: (run: () => boolean) => boolean;

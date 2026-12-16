@@ -46,11 +46,15 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 //
 // Delivery rule: an answer is never lost. No provider confirms that the user heard a whole
 // answer: an accepted tool result, a socket write, or a result queued across a reconnect only
-// reached the provider. So live speech never releases an answer; a detaching close offers every
-// committed answer, and hearing it twice (live and from the inbox) is tolerated. Only an abort
-// close, which discards the work and completes once the release commits, or a run whose fully
-// readable conversation history holds no final releases the intent. The inbox stores at most
-// one entry per run, because the outbox key is derived from the run. A run is admitted only
+// reached the provider. So live speech never releases an answer; every close offers each answer
+// committed before it, and hearing it twice (live and from the inbox) is tolerated. A detaching
+// close also offers finals that commit later. An abort close (also `talk.session.cancelOutput`
+// ending a continuous-output session) cancels the runs still working: it releases their intents
+// and completes once those deletes commit, so a final they commit afterwards is never offered.
+// Otherwise only a run whose fully readable conversation history holds no final releases its
+// intent. The inbox stores at most one entry per run, because the outbox key is derived from
+// the run. Accepted edge case: a final whose publication failed and whose history read is still
+// running when an abort begins counts as unfinished. A run is admitted only
 // after its durable intent is recorded, so a restart recovers any committed answer from the
 // conversation's transcript windows; the relay hands each offer to the outbox and keeps no
 // retries.
@@ -170,10 +174,11 @@ function offerRelayDetachedAnswer(
   session: RelaySession,
   answer: RelayDetachedAnswer,
 ): Promise<void> {
+  // An abort removes its unfinished runs before anything can offer them.
   if (
     answer.text === undefined ||
     answer.recording ||
-    session.closing?.disposition !== "detach" ||
+    !session.closing ||
     session.detachedAnswers?.get(answer.runId) !== answer
   ) {
     return answer.recording ?? Promise.resolve();
@@ -201,32 +206,31 @@ function offerRelayDetachedAnswer(
 }
 
 /**
- * Runs when close begins. Detach offers committed answers now and later finals as they commit.
- * Abort releases every intent; the result settles once every delete settled and rejects when one
- * failed, so the close reports it.
+ * Runs when close begins and offers every committed answer. Detach also offers later finals as
+ * they commit. Abort releases the intents of runs without a final; the result settles once every
+ * delete settled and rejects when one failed, so the close reports it.
  */
 export async function settleRelayDetachedAnswers(session: RelaySession): Promise<void> {
   const answers = session.detachedAnswers;
   if (!answers) {
     return;
   }
-  if (session.closing?.disposition === "detach") {
-    for (const answer of answers.values()) {
+  const releases: Promise<void>[] = [];
+  for (const answer of answers.values()) {
+    if (answer.text !== undefined || session.closing?.disposition === "detach") {
       void offerRelayDetachedAnswer(session, answer);
+      continue;
     }
-    return;
-  }
-  // An abort offers nothing, so no intent outlives it: a restart must never deliver its answers.
-  const releases = [...answers.values()].map((answer) => {
+    // The abort cancels this run, so no intent of it may outlive the close.
     answer.stop();
-    return answer.release();
-  });
-  answers.clear();
+    answers.delete(answer.runId);
+    releases.push(answer.release());
+  }
   const errors = (await Promise.allSettled(releases)).flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
   if (errors.length > 0) {
-    // Those intents stay, so a restart could still deliver an aborted answer.
+    // Those intents stay, so a restart could still deliver an aborted run's answer.
     throw new Error("Realtime relay could not release an Ohr inbox delivery intent", {
       cause: errors.length === 1 ? errors[0] : new AggregateError(errors),
     });

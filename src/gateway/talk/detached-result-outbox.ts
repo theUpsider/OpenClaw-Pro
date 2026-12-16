@@ -17,8 +17,8 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
 // no provider confirms an answer was heard in full. An intent is released only when its relay
-// aborts, and that close waits for the delete, or when every window of its conversation was
-// read and none holds its final. Recovery never drops one: an intent without a final, or with
+// aborts before the run commits a final, and that close waits for the delete, or when every
+// window of its conversation was read and none holds its final. Recovery never drops one: an intent without a final, or with
 // an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
 // is at least once per key: a lost acknowledgment resends the same key, so the inbox must
 // deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult run
@@ -150,7 +150,7 @@ export async function recordDetachedTalkResultIntent(
 }
 
 /**
- * Releases an intent whose relay aborted or whose run ended without a committed final. Resolves
+ * Releases an intent whose run its relay aborted or that ended without a committed final. Resolves
  * once the delete commits and rejects when it fails; the intent then stays, and the next start
  * recovers it: it offers a committed answer, and keeps an intent without one.
  */

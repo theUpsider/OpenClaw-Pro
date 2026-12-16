@@ -802,6 +802,8 @@ it.each([
   "foreign-store",
   "write-failure-restart",
   "native-intent-write-failure",
+  "length-final",
+  "cancel-output",
 ] as const)("offers a late answer to the bound device's Ohr inbox once (%s)", async (scenario) => {
   const { runTalkRelayDetachedInboxDelivery } =
     await import("./server.talk-relay-history.test-support.js");

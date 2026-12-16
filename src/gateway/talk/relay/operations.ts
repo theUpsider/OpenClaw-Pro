@@ -123,7 +123,8 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  // Abort releases its runs' delivery intents; close fails unless every release commits.
+  // Abort releases the delivery intents of runs still working; close fails unless every release
+  // commits.
   const released = settleRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;

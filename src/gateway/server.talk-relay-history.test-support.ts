@@ -274,6 +274,12 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   // Native result returned while open for the provider to write to its socket; a socket write
   // is no proof of speech.
   "native-written": 1,
+  // A final cut off at its output limit still carries the text the runner delivers.
+  "length-final": 1,
+  // A continuous-output provider ends the session when the client cancels output. The older,
+  // spoken answer keeps its fallback; the newer consult is cancelled, and its final, committed
+  // after the cancellation, is never offered, also not after a restart.
+  "cancel-output": 1,
   // The run's delivery intent cannot be recorded, so the consult is refused before it runs.
   "native-intent-write-failure": 0,
 } as const;
@@ -302,6 +308,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const native = scenario === "native" || scenario.startsWith("native-");
   const forced = scenario.startsWith("forced-");
   const forcedNative = scenario === "forced-suppressed" || scenario === "forced-native";
+  const cancelOutput = scenario === "cancel-output";
   const unpublished = [
     "unpublished-final",
     "unpublished-final-restart",
@@ -319,6 +326,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     "unpublished-final",
     "unpublished-final-restart",
     "unreadable-final-restart",
+    "cancel-output",
   ].includes(scenario);
   const holdRecord = scenario === "unsubmitted-final" || scenario === "final-during-close";
   let callId = "blocked-ohr-consult";
@@ -423,14 +431,30 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const modelStarted = createDeferred();
   const releaseModel = createDeferred();
   const finalCommitted = createDeferred();
+  // The second consult of "cancel-output": the newer round the cancellation aborts.
+  const newRoundStarted = createDeferred();
+  const releaseNewRound = createDeferred();
+  const newRoundCommitted = createDeferred();
+  let newRoundSignal: AbortSignal | undefined;
   runEmbeddedAgent.mockImplementation(async (params) => {
+    const newRound = cancelOutput && runEmbeddedAgent.mock.calls.length > 1;
     await params.userTurnTranscriptRecorder?.persistApproved();
     await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
     params.onExecutionPhase?.({ phase: "model_call_started" });
-    modelStarted.resolve();
-    await releaseModel.promise;
-    params.abortSignal?.throwIfAborted();
-    const assistant = makeAgentAssistantMessage({ content: [{ type: "text", text: answer }] });
+    if (newRound) {
+      newRoundSignal = params.abortSignal;
+      newRoundStarted.resolve();
+      // Its reply races the cancellation and commits anyway.
+      await releaseNewRound.promise;
+    } else {
+      modelStarted.resolve();
+      await releaseModel.promise;
+      params.abortSignal?.throwIfAborted();
+    }
+    const assistant = makeAgentAssistantMessage({
+      content: [{ type: "text", text: newRound ? "CANCELLED ROUND" : answer }],
+      ...(scenario === "length-final" ? { stopReason: "length" as const } : {}),
+    });
     if (scenario === "unpersisted-final") {
       // Display preparation runs before the write; the durable append then fails.
       params.prepareAssistantTranscriptMessage?.(assistant, answer);
@@ -442,7 +466,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       runId: params.runId,
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     }).appendMessage(assistant);
-    finalCommitted.resolve();
+    (newRound ? newRoundCommitted : finalCommitted).resolve();
     return {
       payloads: buildEmbeddedRunPayloads({
         assistantTexts: [answer],
@@ -469,6 +493,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     ...(forcedNative ? { supportsToolResultSuppression: false } : {}),
     // Holds the provider close open, so a final can commit while close is running.
     ...(scenario === "final-during-close" ? { close: vi.fn(() => providerClosed.promise) } : {}),
+    // Like GPT-Live: output cannot be cancelled per response, so cancelOutput ends the session.
+    ...(cancelOutput ? { outputAudioMode: "continuous" as const } : {}),
   });
   const relay = createTalkRealtimeRelaySession({
     context,
@@ -495,7 +521,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   let nativeResult: Promise<{ text: string }> | undefined;
   try {
     let runId: unknown;
-    const outboxRow = () =>
+    let newRunId: unknown;
+    const outboxRow = (id = runId) =>
       createCorePluginStateKeyedStore({
         ownerId: "core:talk-ohr-inbox",
         namespace: "detached-results",
@@ -504,7 +531,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         outbox.detachedTalkResultKey({
           deviceId,
           sessionKey: target.canonicalKey,
-          runId: String(runId),
+          runId: String(id),
         }),
       );
     if (native) {
@@ -604,6 +631,23 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         expect(transport.sendUserMessage).not.toHaveBeenCalled();
       }
     }
+    if (cancelOutput) {
+      // A newer consult is still working when the client cancels the provider's output.
+      const ack = await rpc("talk.client.toolCall", {
+        sessionKey: input.sessionKey,
+        relaySessionId: relay.relaySessionId,
+        voiceSessionId: relay.relaySessionId,
+        callId: "new-ohr-consult",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        args: input.args,
+      });
+      await newRoundStarted.promise;
+      newRunId = ack.runId;
+      expect(newRunId).not.toBe(runId);
+      await expect(outboxRow(newRunId)).resolves.toMatchObject({ state: "intent" });
+      // Continuous output claims the Talk turn the client cancels.
+      bridgeRequest?.onAudio(Buffer.from("spoken"));
+    }
     if (scenario === "write-failure-restart") {
       // The run's intent is durable before its answer exists.
       await vi.waitFor(() => expect(outboxRow()).resolves.toMatchObject({ state: "intent" }));
@@ -630,15 +674,20 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
             bridgeRequest?.onClose?.("error");
             return expectDefined(session.closing?.completion, "relay close");
           })()
-        : scenario === "abort-release-failure"
-          ? // talk.session.close awaits this owner and responds with its rejection.
-            expect(
-              Promise.resolve(closeRelaySession(session, "completed", { disposition: "abort" })),
-            ).rejects.toThrow("Realtime relay could not release an Ohr inbox delivery intent")
-          : rpc("talk.session.close", {
+        : cancelOutput
+          ? rpc("talk.session.cancelOutput", {
               sessionId: relay.relaySessionId,
-              disposition: scenario === "abort" ? "abort" : "detach",
-            });
+              turnId: expectDefined(session.harness.talk.activeTurnId, "Talk turn"),
+            })
+          : scenario === "abort-release-failure"
+            ? // talk.session.close awaits this owner and responds with its rejection.
+              expect(
+                Promise.resolve(closeRelaySession(session, "completed", { disposition: "abort" })),
+              ).rejects.toThrow("Realtime relay could not release an Ohr inbox delivery intent")
+            : rpc("talk.session.close", {
+                sessionId: relay.relaySessionId,
+                disposition: scenario === "abort" ? "abort" : "detach",
+              });
     let closed = false;
     void closing.then(() => {
       closed = true;
@@ -671,6 +720,14 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await expect(outboxRow()).resolves.toBeDefined();
     }
     await closing;
+    if (cancelOutput) {
+      expect(relaySessions.has(relay.relaySessionId)).toBe(false);
+      // The cancellation returns only after the newer round's intent delete committed.
+      expect(newRoundSignal?.aborted).toBe(true);
+      await expect(outboxRow(newRunId)).resolves.toBeUndefined();
+      releaseNewRound.resolve();
+      await newRoundCommitted.promise;
+    }
     if (scenario === "abort") {
       // Close resolves only after the abort's intent delete committed.
       await expect(outboxRow()).resolves.toBeUndefined();
@@ -765,6 +822,15 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       return;
     }
     await Promise.race([inbox.acknowledged, wait(5_000)]);
+    if (cancelOutput) {
+      // A restart finds the older answer delivered and no intent of the cancelled round.
+      await runningOutbox.stop();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      runningOutbox = outbox.startDetachedTalkResultOutbox({
+        getConfig: context.getRuntimeConfig,
+        warn: () => {},
+      });
+    }
     const keys = inbox.requests.map((request) => request.headers["idempotency-key"]);
     expect(keys).toHaveLength(sent);
     expect(new Set(keys).size).toBe(1);
@@ -789,6 +855,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/ohr-inbox-secret|127\.0\.0\.1/u);
   } finally {
     releaseModel.resolve();
+    releaseNewRound.resolve();
     releaseRecord.resolve();
     providerClosed.resolve();
     releaseDelete.resolve();
