@@ -107,6 +107,9 @@ export function createWorkboardMoveWakeService(params: {
             agentId,
             move.wakeSessionKey,
           );
+          if (!current.active) {
+            return;
+          }
           const receipt = system.enqueueSessionEvent(formatWorkboardMoveWake(move), {
             agentId,
             sessionKey: move.wakeSessionKey,

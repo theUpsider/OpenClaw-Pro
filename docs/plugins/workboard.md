@@ -689,6 +689,12 @@ change the card's execution session.
   or **Off** under **Wake on move**.
 - **Storage**: `metadata.automation.wakeSessionKey`. Raw metadata writes can't set it.
 
+Operator status changes wake through every operator path: the Control UI, the CLI
+(through the Gateway), `/workboard move`, `workboard.cards.move`, `update`, and
+`bulk`, and the card actions `claim`, `release`, `complete`, `block`, `unblock`,
+`promote`, `reassign`, `reclaim`, `specify`, and `decompose`. Agent tools wake the
+same way when another agent changes the column.
+
 Workboard wakes only a session that already exists. When the session is missing or
 was reset, no session is created, the move still succeeds, and the Gateway log
 records a warning. These moves wake no one:
@@ -698,10 +704,7 @@ records a warning. These moves wake no one:
   other in a loop.
 - System transitions: dispatcher claims, lifecycle sync, dependency promotion, and
   schedules.
-- The API-only operator actions `workboard.cards.complete`, `block`, `unblock`,
-  `release`, `promote`, `reassign`, and `reclaim`. Operator moves through the
-  Control UI, the CLI, `/workboard move`, `workboard.cards.move`,
-  `workboard.cards.update`, and `workboard.cards.bulk` do wake.
+- A write that leaves the column unchanged or loses to a newer card version.
 
 Wakes reach each session in move order. Delivery is best effort: a Gateway restart
 before delivery drops the wake instead of replaying it later.

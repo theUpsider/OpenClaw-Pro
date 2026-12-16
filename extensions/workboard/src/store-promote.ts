@@ -1,6 +1,6 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
-import type { WorkboardMover, WorkboardMoveOptions } from "./move-wake.js";
+import type { WorkboardMoveOptions } from "./move-wake.js";
 import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
 import { WorkboardEnrichmentStore } from "./store-enrichment.js";
 import type { WorkboardMutationScope, WorkboardPromoteInput } from "./store-inputs.js";
@@ -12,12 +12,11 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
     status: unknown,
     position: unknown,
     scope?: WorkboardMutationScope,
-    options: {
+    options: WorkboardMoveOptions & {
       expectedUpdatedAt?: number;
       assertOwnerCurrent?: () => void;
       /** Labels dropped in the same write, e.g. `decision` once the operator decided. */
       labelsRemove?: unknown;
-      mover?: WorkboardMover;
     } = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {

@@ -264,4 +264,35 @@ describe("Workboard move wake", () => {
       Array.from({ length: 64 }, (_, index) => `workboard:card-move:card-1:event-${index}`),
     );
   });
+
+  it("drops a wake whose target capture settles after the service stopped", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fake = fakeSystem();
+    fake.captureSessionEventTarget.mockImplementation(async (agentId, sessionKey) => {
+      await gate;
+      return Object.freeze({ agentId, sessionKey });
+    });
+    const store = {} as WorkboardStore;
+    const { service } = await startWake(store, fake.system);
+    store.onCardMoved?.({
+      cardId: "card-1",
+      title: "Card",
+      fromStatus: "todo",
+      toStatus: "review",
+      eventId: "event-1",
+      wakeSessionKey: LEAD,
+      mover: { kind: "operator" },
+    });
+    await vi.waitFor(() => expect(fake.captureSessionEventTarget).toHaveBeenCalledTimes(1));
+
+    service.stop();
+    release();
+    await fake.captureSessionEventTarget.mock.results[0]!.value;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(fake.enqueueSessionEvent).not.toHaveBeenCalled();
+  });
 });
