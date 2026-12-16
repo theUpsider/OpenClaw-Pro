@@ -286,8 +286,10 @@ export type RelayDetachedAnswer = {
   url: string;
   deviceId: string;
   text?: string;
-  /** Settles once the outbox write finished; the answer stays tracked until then. */
+  /** The outbox write in flight; it never rejects. */
   recording?: Promise<void>;
+  /** Writes that failed so far; the answer stays tracked and retries until one commits. */
+  failedWrites: number;
   stop: () => void;
 };
 

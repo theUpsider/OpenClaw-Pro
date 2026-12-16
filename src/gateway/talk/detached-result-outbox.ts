@@ -10,8 +10,9 @@ import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 // the same key, so the inbox must deduplicate by key durably. Delivered keys are kept for
 // 30 days, longer than any consult run lasts, so a repeated final is never offered again.
 // Audible exactly-once is not a Gateway guarantee: a device can play an answer and crash
-// before it acknowledges playback. A hard crash between the transcript commit and the outbox
-// write loses only the inbox copy; the answer stays in the conversation.
+// before it acknowledges playback. The relay retries a failed outbox write while the process
+// lives; a process exit before any write commits loses only the inbox copy, and the answer
+// stays in the conversation.
 
 /** One committed answer, addressed to the device and inbox bound when the consult was accepted. */
 export type DetachedTalkResult = {
@@ -42,7 +43,8 @@ const DELIVERED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const MAX_CONCURRENT_DELIVERIES = 4;
 
 // Keys with a scheduled, queued, or in-flight attempt; the stored row stays the source of truth.
-const scheduled = new Map<string, ReturnType<typeof setTimeout> | "sending">();
+// Each started attempt holds its own marker, so an older attempt never clears a newer one.
+const scheduled = new Map<string, ReturnType<typeof setTimeout> | symbol>();
 const waitingForSlot: Array<(start: boolean) => void> = [];
 let deliveriesInFlight = 0;
 // Accepted answers whose durable write has not settled; stop waits for them.
@@ -69,13 +71,14 @@ export function detachedTalkResultKey(
 }
 
 /**
- * Records one detached answer durably, then starts its delivery. Resolves true once the row is
- * committed; false when the key was already recorded (pending or delivered) or could not be saved.
+ * Records one detached answer durably, then starts its delivery. Resolves "recorded" once the
+ * row is committed and "duplicate" when the key was already recorded (pending or delivered).
+ * Rejects when the row could not be saved; the caller keeps the answer and retries.
  */
 export async function enqueueDetachedTalkResult(
   result: DetachedTalkResult,
   owner: DeliveryOwner,
-): Promise<boolean> {
+): Promise<"recorded" | "duplicate"> {
   const enqueueGeneration = generation;
   const key = detachedTalkResultKey(result);
   const { url, deviceId, sessionKey, runId, text } = result;
@@ -99,11 +102,6 @@ export async function enqueueDetachedTalkResult(
   let recorded: boolean;
   try {
     recorded = await write;
-  } catch {
-    owner.warn(
-      `talk ohr inbox: could not record the detached answer for run ${runId}; it stays in the conversation`,
-    );
-    return false;
   } finally {
     recording.delete(write);
   }
@@ -111,7 +109,7 @@ export async function enqueueDetachedTalkResult(
   if (recorded && enqueueGeneration === generation) {
     schedule(key, entry, owner, 0);
   }
-  return recorded;
+  return recorded ? "recorded" : "duplicate";
 }
 
 /**
@@ -150,9 +148,11 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   return {
     name: "talk-ohr-inbox",
     stop: async () => {
+      // Fences attempts still in flight: their outcomes no longer touch rows or markers, so
+      // the next start resends those rows with the same key.
       generation += 1;
       for (const timer of scheduled.values()) {
-        if (timer !== "sending") {
+        if (typeof timer !== "symbol") {
           clearTimeout(timer);
         }
       }
@@ -173,9 +173,10 @@ function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attem
   const delayMs =
     attempt === 0 ? 0 : RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1];
   const timer = setTimeout(() => {
-    scheduled.set(key, "sending");
+    const sending = Symbol(key);
+    scheduled.set(key, sending);
     void withDeliverySlot(() => deliver(key, entry, owner, attempt + 1)).finally(() => {
-      if (scheduled.get(key) === "sending") {
+      if (scheduled.get(key) === sending) {
         scheduled.delete(key);
       }
     });
@@ -216,6 +217,10 @@ async function deliver(
 ): Promise<void> {
   const deliveryGeneration = generation;
   const outcome = await post(key, entry, owner.getConfig());
+  // A stale outcome from before a stop: the row stays pending for the resumed generation.
+  if (deliveryGeneration !== generation) {
+    return;
+  }
   if (outcome === "delivered") {
     // If this write fails the row stays pending and the next start resends the same key.
     await openStore()
@@ -233,10 +238,8 @@ async function deliver(
         `talk ohr inbox: detached answer for run ${entry.runId} is still pending after ${attempts} attempts; retrying every ${RETRY_DELAYS_MS.at(-1)! / 60_000} minutes`,
       );
     }
-    if (deliveryGeneration === generation) {
-      scheduled.delete(key);
-      schedule(key, entry, owner, attempts);
-    }
+    scheduled.delete(key);
+    schedule(key, entry, owner, attempts);
     return;
   }
   await openStore()

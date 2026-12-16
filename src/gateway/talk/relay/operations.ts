@@ -29,7 +29,11 @@ import {
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
-import { createRelayAgentRunRegistration, settleRelayDetachedAnswers } from "./agent-consult.js";
+import {
+  createRelayAgentRunRegistration,
+  drainRelayDetachedAnswers,
+  settleRelayDetachedAnswers,
+} from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
   submitForcedTalkRealtimeRelayToolResult,
@@ -119,8 +123,7 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  // Close completes only after the answers it hands to the inbox are durably recorded.
-  const detachedAnswersRecorded = settleRelayDetachedAnswers(session);
+  settleRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -148,14 +151,15 @@ export function closeRelaySession(
       preparation,
     );
   };
-  void Promise.all([
-    withClientVoiceSessionSettlement(
-      close,
-      (error) => close({ error }),
-      session.voiceSessionSource?.settlementContext,
-    ),
-    detachedAnswersRecorded,
-  ]).then(() => completion.resolve(), completion.reject);
+  void withClientVoiceSessionSettlement(
+    close,
+    (error) => close({ error }),
+    session.voiceSessionSource?.settlementContext,
+  )
+    // Close completes only after every inbox write started before then has settled,
+    // including finals that commit while the provider and voice records close.
+    .finally(() => drainRelayDetachedAnswers(session))
+    .then(() => completion.resolve(), completion.reject);
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(

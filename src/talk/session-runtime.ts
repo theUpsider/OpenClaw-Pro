@@ -37,7 +37,8 @@ export type RealtimeVoiceBridgeSession = Pick<
 > & {
   bridge: RealtimeVoiceBridge;
   readonly capabilities?: InternalRealtimeVoiceProviderCapabilities;
-  sendUserMessage(text: string): void;
+  /** True once the provider received the message; false when it has no such input or closed. */
+  sendUserMessage(text: string): boolean;
   handleBargeIn(options?: RealtimeVoiceBargeInOptions): void;
   triggerGreeting(instructions?: string): void;
 };
@@ -84,15 +85,17 @@ export function createRealtimeVoiceBridgeSession(
     }
     return bridgeRef.current;
   };
-  const requestResponse = (send: (() => void) | undefined) => {
+  const requestResponse = (send: (() => void) | undefined): boolean => {
     if (!isAdmitting() || !send) {
-      return;
+      return false;
     }
     params.onResponseRequest?.();
     // Admission callbacks can close the session before the provider receives the request.
-    if (isAdmitting()) {
-      send();
+    if (!isAdmitting()) {
+      return false;
     }
+    send();
+    return true;
   };
   // The provider may call callbacks during createBridge(); keep the public session facade
   // stable while blocking use until the bridge object has actually been returned.
@@ -147,10 +150,11 @@ export function createRealtimeVoiceBridgeSession(
       }
     },
     sendUserMessage: (text) => {
-      if (text.trim()) {
-        const bridge = requireBridge();
-        requestResponse(bridge.sendUserMessage?.bind(bridge, text));
+      if (!text.trim()) {
+        return false;
       }
+      const bridge = requireBridge();
+      return requestResponse(bridge.sendUserMessage?.bind(bridge, text));
     },
     handleBargeIn: (options) => {
       if (!isAdmitting()) {

@@ -395,13 +395,16 @@ export function submitForcedTalkRealtimeRelayToolResult(
       return;
     }
     const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    // Native calls that accepted the unsuppressed result speak it themselves.
-    let spoken = hasNativeCalls && !providerOptions;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
-      session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
-      spoken = true;
+    // Same handover as client finals: only confirmed speech leaves the inbox path. A suppressed
+    // result never counts as spoken, even when an unsuppressing provider may still voice it.
+    let spoken = false;
+    if (!suppressResponse) {
+      spoken =
+        text && (!hasNativeCalls || providerOptions)
+          ? session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text))
+          : // Every native call accepted the unsuppressed result and speaks it itself.
+            hasNativeCalls && !providerOptions;
     }
-    // Same handover as client finals: an answer that reached speech leaves the inbox path.
     if (spoken) {
       registration?.handOver();
     }

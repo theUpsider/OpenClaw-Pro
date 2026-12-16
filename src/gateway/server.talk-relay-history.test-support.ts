@@ -12,7 +12,11 @@ import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.js";
 import * as transcriptTurns from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
-import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import * as pluginStateStore from "../plugin-state/plugin-state-store.js";
+import {
+  createCorePluginStateKeyedStore,
+  resetPluginStateStoreForTests,
+} from "../plugin-state/plugin-state-store.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
@@ -233,6 +237,18 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   "suppressed-final": 1,
   // A forced consult final is spoken through the relay's speech prompt.
   "forced-spoken": 0,
+  // The provider has no user-message input, so the forced speech prompt never went out.
+  "forced-unspoken": 1,
+  // A suppressed forced final never counts as spoken, even when an aliased native call on a
+  // provider without suppression may still voice it.
+  "forced-suppressed": 1,
+  // The final commits while close is still running; close waits for its durable write.
+  "final-during-close": 1,
+  // A same-run final with this conversation's key and window but from another store.
+  "foreign-store": 1,
+  // The first durable write fails and the state store restarts; the retry records the
+  // original answer once.
+  "write-failure-restart": 1,
   // The run fails after detach: nothing is offered and its tracking ends with the run.
   "unpersisted-final": 0,
   // A same-run final from another conversation must not be taken for this run's answer.
@@ -267,15 +283,18 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const { scope, runEmbeddedAgent, rpc, answer, context, scenario } = input;
   const deviceId = "ohr-device-1";
   const native = scenario === "native" || scenario.startsWith("native-");
-  const forced = scenario === "forced-spoken";
+  const forced = scenario.startsWith("forced-");
   const finalBeforeClose = [
     "unspoken-final",
     "spoken-final",
     "suppressed-final",
     "forced-spoken",
+    "forced-unspoken",
+    "forced-suppressed",
     "native-unspoken",
     "native-spoken",
   ].includes(scenario);
+  const holdRecord = scenario === "unspoken-final" || scenario === "final-during-close";
   let callId = "blocked-ohr-consult";
   const inbox = await startOhrInboxForTest(scenario === "detach" ? ["drop-ack", 200] : []);
   const getConfig = context.getRuntimeConfig;
@@ -299,11 +318,33 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     .spyOn(outbox, "enqueueDetachedTalkResult")
     .mockImplementation(async (...args) => {
       recordStarted.resolve();
-      if (scenario === "unspoken-final") {
+      if (holdRecord) {
         await releaseRecord.promise;
       }
       return await enqueue(...args);
     });
+  // Durable writes fail at the state store until the simulated restart restores them.
+  let writesFail = scenario === "write-failure-restart";
+  const writeFailed = createDeferred();
+  const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+  const stateStore = writesFail
+    ? vi
+        .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+        .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
+          const store = createStore<T>(options);
+          return {
+            ...store,
+            registerIfAbsent: async (...write: Parameters<typeof store.registerIfAbsent>) => {
+              if (writesFail) {
+                writeFailed.resolve();
+                throw new Error("Synthetic state write failure");
+              }
+              return await store.registerIfAbsent(...write);
+            },
+          };
+        })
+    : undefined;
+  const providerClosed = createDeferred();
   const modelStarted = createDeferred();
   const releaseModel = createDeferred();
   const finalCommitted = createDeferred();
@@ -339,7 +380,12 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   });
   const target = await prepareTalkSessionTarget(getRuntimeConfig(), input.sessionKey);
   let bridgeRequest: Parameters<RealtimeVoiceProviderPlugin["createBridge"]>[0] | undefined;
-  const transport = makeRelayTransport({ sendUserMessage: vi.fn() });
+  const transport = makeRelayTransport({
+    ...(scenario === "forced-unspoken" ? {} : { sendUserMessage: vi.fn() }),
+    ...(scenario === "forced-suppressed" ? { supportsToolResultSuppression: false } : {}),
+    // Holds the provider close open, so a final can commit while close is running.
+    ...(scenario === "final-during-close" ? { close: vi.fn(() => providerClosed.promise) } : {}),
+  });
   const relay = createTalkRealtimeRelaySession({
     context,
     connId: input.connectionId,
@@ -363,6 +409,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   });
   const session = expectDefined(relaySessions.get(relay.relaySessionId), "relay session");
   let nativeResult: Promise<{ text: string; handOver?: () => void }> | undefined;
+  let restartedOutbox: ReturnType<typeof outbox.startDetachedTalkResultOutbox> | undefined;
   try {
     let runId: unknown;
     if (native) {
@@ -382,7 +429,18 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
             ),
           ).toBe(true),
         );
-        callId = expectDefined(session.harness.forcedConsults.handles()[0], "forced consult").id;
+        const handle = expectDefined(session.harness.forcedConsults.handles()[0], "forced consult");
+        callId = handle.id;
+        if (scenario === "forced-suppressed") {
+          // The provider calls the consult tool itself as well; the call joins the forced one.
+          bridgeRequest?.onToolCall?.({
+            itemId: "native-consult-item",
+            callId: "native-consult",
+            name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+            args: { question: "Summarize the report." },
+          });
+          expect(session.harness.forcedConsults.nativeCallIds(handle)).toEqual(["native-consult"]);
+        }
       }
       const ack = await rpc("talk.client.toolCall", {
         sessionKey: input.sessionKey,
@@ -411,41 +469,80 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           sessionId: relay.relaySessionId,
           callId,
           result: { text: answer },
-          ...(scenario === "suppressed-final" ? { options: { suppressResponse: true } } : {}),
+          ...(scenario === "suppressed-final" || scenario === "forced-suppressed"
+            ? { options: { suppressResponse: true } }
+            : {}),
         });
       }
-      if (forced) {
+      if (scenario === "forced-spoken") {
         expect(transport.sendUserMessage).toHaveBeenCalledWith(expect.stringContaining(answer));
+      }
+      if (scenario === "forced-suppressed") {
+        // The unsuppressing provider received the result itself; that is not confirmed speech.
+        expect(transport.submitToolResult).toHaveBeenCalledWith(
+          "native-consult",
+          { text: answer },
+          undefined,
+        );
+        expect(transport.sendUserMessage).not.toHaveBeenCalled();
       }
     }
     const closing = rpc("talk.session.close", {
       sessionId: relay.relaySessionId,
       disposition: scenario === "abort" ? "abort" : "detach",
     });
+    let closed = false;
+    void closing.then(() => {
+      closed = true;
+    });
+    const outboxRow = () =>
+      createCorePluginStateKeyedStore({
+        ownerId: "core:talk-ohr-inbox",
+        namespace: "detached-results",
+        retention: "retained",
+      }).lookup(
+        outbox.detachedTalkResultKey({
+          deviceId,
+          sessionKey: target.canonicalKey,
+          runId: String(runId),
+        }),
+      );
     if (scenario === "unspoken-final") {
-      let closed = false;
-      void closing.then(() => {
-        closed = true;
-      });
       await recordStarted.promise;
       await wait(100);
       expect(closed).toBe(false);
       releaseRecord.resolve();
       await closing;
-      const key = outbox.detachedTalkResultKey({
-        deviceId,
-        sessionKey: target.canonicalKey,
-        runId: String(runId),
-      });
-      await expect(
-        createCorePluginStateKeyedStore({
-          ownerId: "core:talk-ohr-inbox",
-          namespace: "detached-results",
-          retention: "retained",
-        }).lookup(key),
-      ).resolves.toBeDefined();
+      await expect(outboxRow()).resolves.toBeDefined();
+    }
+    if (scenario === "final-during-close") {
+      // The final commits after close began, while the provider is still closing.
+      await vi.waitFor(() => expect(transport.close).toHaveBeenCalled());
+      releaseModel.resolve();
+      await finalCommitted.promise;
+      await recordStarted.promise;
+      providerClosed.resolve();
+      await wait(100);
+      expect(closed).toBe(false);
+      releaseRecord.resolve();
+      await closing;
+      await expect(outboxRow()).resolves.toBeDefined();
     }
     await closing;
+    if (scenario === "foreign-store") {
+      // Same run, conversation key, and transcript window, committed to another store.
+      const { agentId, sessionId } = scope();
+      emitSessionTranscriptUpdate({
+        target: {
+          agentId,
+          sessionId,
+          sessionKey: target.canonicalKey,
+          storePath: "/nonexistent/other-store/openclaw-agent.sqlite",
+        },
+        runId: String(runId),
+        message: makeAgentAssistantMessage({ content: [{ type: "text", text: "FOREIGN" }] }),
+      });
+    }
     if (scenario === "foreign-final") {
       // Same run ID, committed in another conversation of the same agent.
       const { agentId, sessionId, storePath } = scope();
@@ -463,6 +560,23 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     releaseModel.resolve();
     if (nativeResult) {
       await expect(nativeResult).resolves.toMatchObject({ text: answer });
+    }
+    if (scenario === "write-failure-restart") {
+      await writeFailed.promise;
+      // The relay keeps the committed answer after the failed write.
+      await vi.waitFor(() =>
+        expect(session.detachedAnswers?.get(String(runId))?.failedWrites).toBeGreaterThan(0),
+      );
+      expect(session.detachedAnswers?.get(String(runId))?.text).toBe(answer);
+      // Restart: the outbox stops and its store resets, then writes recover. The shared state
+      // database stays open because the rest of this Gateway suite reads through it.
+      await outbox.startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+      resetPluginStateStoreForTests({ closeDatabase: false });
+      writesFail = false;
+      restartedOutbox = outbox.startDetachedTalkResultOutbox({
+        getConfig: context.getRuntimeConfig,
+        warn: () => {},
+      });
     }
     await input.waitForDispatchEnd();
     await input.drainPublications();
@@ -504,11 +618,15 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   } finally {
     releaseModel.resolve();
     releaseRecord.resolve();
+    providerClosed.resolve();
+    writesFail = false;
     await nativeResult?.catch(() => undefined);
     const active = relaySessions.get(relay.relaySessionId);
     if (active) {
       await closeRelaySession(active, "completed");
     }
+    await restartedOutbox?.stop();
+    stateStore?.mockRestore();
     record.mockRestore();
     broadcast.mockRestore();
     warn.mockRestore();

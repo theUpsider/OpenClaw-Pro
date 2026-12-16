@@ -792,6 +792,11 @@ it.each([
   "native",
   "native-unspoken",
   "native-spoken",
+  "forced-unspoken",
+  "forced-suppressed",
+  "final-during-close",
+  "foreign-store",
+  "write-failure-restart",
 ] as const)(
   "offers an unspoken late answer to the bound device's Ohr inbox once (%s)",
   async (scenario) => {

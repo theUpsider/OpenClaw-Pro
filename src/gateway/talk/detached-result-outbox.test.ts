@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import * as pluginStateStore from "../../plugin-state/plugin-state-store.js";
 import {
   createCorePluginStateKeyedStore,
   resetPluginStateStoreForTests,
@@ -73,8 +74,8 @@ it("re-sends one key after a lost acknowledgment and never offers it again, even
   const owner = deliveryOwner(inbox.url, "inbox-secret");
   const key = detachedTalkResultKey(result);
 
-  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe(true);
-  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe(false);
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("duplicate");
   await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }), {
     timeout: 5_000,
   });
@@ -99,9 +100,70 @@ it("re-sends one key after a lost acknowledgment and never offers it again, even
     }),
   ]);
   resetPluginStateStoreForTests();
-  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe(false);
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("duplicate");
   expect(inbox.requests).toHaveLength(2);
   expect(owner.warn).not.toHaveBeenCalled();
+});
+
+it("rejects a failed durable write instead of reporting it as already recorded", async () => {
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url);
+  const owner = deliveryOwner(url);
+  const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+  const failWrites = vi
+    .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+    .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => ({
+      ...createStore<T>(options),
+      registerIfAbsent: async () => {
+        throw new Error("Synthetic state write failure");
+      },
+    }));
+  await expect(enqueueDetachedTalkResult(result, owner)).rejects.toThrow(
+    "Synthetic state write failure",
+  );
+  failWrites.mockRestore();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 200 })),
+  );
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("recorded");
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("duplicate");
+  // Later tests resume every pending row, so this one must finish delivering.
+  const key = detachedTalkResultKey(result);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+});
+
+it("ignores an acknowledgment from before a restart so it cannot drop the resumed entry", async () => {
+  const replies: Array<(status: number) => void> = [];
+  const fetchMock = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        replies.push((status) => resolve(new Response(null, { status })));
+      }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url);
+  const owner = deliveryOwner(url);
+  const key = detachedTalkResultKey(result);
+
+  await enqueueDetachedTalkResult(result, owner);
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  // Restart while the first attempt is still in flight; the new generation resends the row.
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  resetPluginStateStoreForTests();
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+  // The stale attempt's rejection would otherwise delete the pending row.
+  replies[0]?.(401);
+  await delay(50);
+  await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+  expect(owner.warn).not.toHaveBeenCalled();
+
+  replies[1]?.(200);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("resumes a pending answer after a Gateway restart", async () => {
@@ -207,7 +269,7 @@ it("delivers every answer past the former 64-entry cap", async () => {
 
   await expect(
     Promise.all(results.map((result) => enqueueDetachedTalkResult(result, owner))),
-  ).resolves.toEqual(results.map(() => true));
+  ).resolves.toEqual(results.map(() => "recorded"));
   await vi.waitFor(() => expect(inbox.stored.size).toBe(65), { timeout: 10_000 });
   expect(owner.warn).not.toHaveBeenCalled();
 });
