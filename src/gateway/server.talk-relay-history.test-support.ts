@@ -21,6 +21,7 @@ import {
 } from "../plugin-state/plugin-state-store.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import * as rpcSources from "../sessions/session-controller.rpc-sources.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import * as sleep from "../utils/sleep.js";
@@ -232,6 +233,10 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   abort: 0,
   // The abort's intent delete fails: close waits for it and reports the failure.
   "abort-release-failure": 0,
+  // The final is committed but unpublished when the abort comes, and the controller refuses
+  // to cancel the run, as it does once finalization froze cancellation. The run was not
+  // cancelled, so it keeps its intent and its settled history read offers the answer.
+  "refused-abort": 1,
   unbound: 0,
   // Final committed while open, never submitted to the provider. Close waits for the durable
   // write.
@@ -325,6 +330,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     "unpublished-final-abort",
     "unreadable-final-abort-restart",
     "reset-abort",
+    "refused-abort",
   ].includes(scenario);
   const unreadable = scenario.startsWith("unreadable-final");
   const unpublished = unreadable || scenario.startsWith("unpublished-final");
@@ -439,16 +445,17 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       : undefined;
   // The final's durable append succeeds, then its publication fails, so no listener hears it.
   const publish = sessionAccessor.publishTranscriptUpdate;
-  const publication = unpublished
-    ? vi
-        .spyOn(sessionAccessor, "publishTranscriptUpdate")
-        .mockImplementation(async (...args: Parameters<typeof publish>) => {
-          if (extractText(args[1]?.message) === answer) {
-            throw new Error("Synthetic transcript publication failure");
-          }
-          return await publish(...args);
-        })
-    : undefined;
+  const publication =
+    unpublished || scenario === "refused-abort"
+      ? vi
+          .spyOn(sessionAccessor, "publishTranscriptUpdate")
+          .mockImplementation(async (...args: Parameters<typeof publish>) => {
+            if (extractText(args[1]?.message) === answer) {
+              throw new Error("Synthetic transcript publication failure");
+            }
+            return await publish(...args);
+          })
+      : undefined;
   // The test Gateway runs no sidecars; this stands in for the Gateway's running outbox.
   let runningOutbox = outbox.startDetachedTalkResultOutbox({
     getConfig: context.getRuntimeConfig,
@@ -458,6 +465,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   const modelStarted = createDeferred();
   const releaseModel = createDeferred();
   const finalCommitted = createDeferred();
+  const releaseFinalization = createDeferred();
+  let refusal: MockInstance<typeof rpcSources.requestRpcSourceCancellation> | undefined;
   // The second consult of "cancel-output": the newer round the cancellation aborts.
   const newRoundStarted = createDeferred();
   const releaseNewRound = createDeferred();
@@ -496,6 +505,10 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     }).appendMessage(assistant);
     (newRound ? newRoundCommitted : finalCommitted).resolve();
+    if (scenario === "refused-abort") {
+      // The run stays registered with its final committed until the abort was refused.
+      await releaseFinalization.promise;
+    }
     return {
       payloads: buildEmbeddedRunPayloads({
         assistantTexts: [answer],
@@ -695,6 +708,18 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       bridgeRequest?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
       expect(session.activeAgentRuns.size).toBe(0);
     }
+    if (scenario === "refused-abort") {
+      releaseModel.resolve();
+      await finalCommitted.promise;
+      await vi.waitFor(() => expect(publication).toHaveBeenCalled());
+      // Like a run whose finalization froze cancellation, the controller refuses the abort.
+      const requestCancellation = rpcSources.requestRpcSourceCancellation;
+      refusal = vi
+        .spyOn(rpcSources, "requestRpcSourceCancellation")
+        .mockImplementation((ref, ...rest) =>
+          ref.input.protocolRunId === String(runId) ? false : requestCancellation(ref, ...rest),
+        );
+    }
     if (scenario === "write-failure-restart") {
       // The run's intent is durable before its answer exists.
       await vi.waitFor(() => expect(outboxRow()).resolves.toMatchObject({ state: "intent" }));
@@ -794,6 +819,16 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       // The abort cancelled no running consult, so the settled run keeps its intent for the read.
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
       releaseRead.resolve();
+    }
+    if (refusal) {
+      // The abort reached the controller, which refused it: the run keeps going with its intent.
+      expect(refusal.mock.calls.some(([ref]) => ref.input.protocolRunId === String(runId))).toBe(
+        true,
+      );
+      refusal.mockRestore();
+      expect(runSignal?.aborted).toBe(false);
+      await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
+      releaseFinalization.resolve();
     }
     if (scenario === "abort-release-failure") {
       // Accepted edge case: the intent stays, so a restart could still offer this answer.
@@ -923,6 +958,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     providerClosed.resolve();
     releaseDelete.resolve();
     releaseRead.resolve();
+    releaseFinalization.resolve();
+    refusal?.mockRestore();
     writesFail = false;
     deletesFail = false;
     transcriptUnreadable = false;

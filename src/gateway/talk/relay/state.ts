@@ -522,7 +522,8 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
 
 /**
  * Omitting the abort reason releases relay correlation while accepted work continues. Returns the
- * runs it aborted: only those the relay still owned with a live controller source.
+ * runs it aborted: only those the relay still owned with a live controller source that accepted
+ * the abort. A run whose finalization already froze cancellation keeps going.
  */
 export function retireRelayAgentRuns(session: RelaySession, reason?: string): string[] {
   const aborted: string[] = [];
@@ -544,13 +545,15 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): st
         );
       const source =
         current && getRpcSourceForGateway(runId, session.context.resolveGatewayContext, target);
-      if (source) {
+      if (
+        source &&
         abortChatRunById(session.context, {
           runId,
           expectedEntry: source,
           stopReason: reason,
           diagnosticReason: "talk",
-        });
+        }).aborted
+      ) {
         aborted.push(runId);
       }
     }

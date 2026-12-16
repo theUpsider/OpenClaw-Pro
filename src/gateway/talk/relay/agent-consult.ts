@@ -51,8 +51,10 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // intent ends one of two ways. A cancellation (an abort close, or `talk.session.cancelOutput`)
 // releases the intents of exactly the runs it aborts that committed no final before it, and
 // returns once those deletes settle, so a final they commit afterwards is never offered. It
-// never touches a run it did not abort: one a continuity reset detached, or one that already
-// settled. Every other run offers its final when it commits, also after the close, and releases
+// never touches a run it did not abort: one a continuity reset detached, one that already
+// settled, or one whose controller refused the abort because its finalization already froze
+// cancellation. Every other run offers its final when it commits, also after the close, and
+// releases
 // its intent only when its fully readable conversation history holds no final. The inbox stores
 // at most one entry per run, because the outbox key is derived from the run. Accepted edge case:
 // a final whose publication failed counts as unfinished when a cancellation aborts its run
@@ -217,9 +219,9 @@ export function offerRelayDetachedAnswers(session: RelaySession): void {
 }
 
 /**
- * Releases the intents of the runs an abort just cancelled (`retireRelayAgentRuns` with a reason)
- * that committed no final before it, so nothing they commit afterwards is offered. Every other
- * answer keeps its intent. Settles once every delete settled and rejects when one failed.
+ * Releases the intents of the runs a cancellation just aborted (their controller accepted the
+ * abort) that committed no final before it, so nothing they commit afterwards is offered. Every
+ * other answer keeps its intent. Settles once every delete settled and rejects when one failed.
  */
 export async function releaseCancelledRelayDetachedAnswers(
   session: RelaySession,
