@@ -2879,6 +2879,17 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it("registers a run on a context without runtime config, which binds no inbox", async () => {
+    const { provider } = captureControlProvider(false, false, true);
+    const session = await createRelay({
+      context: createRelayContext({ getRuntimeConfig: undefined }),
+      provider,
+    });
+    await expect(registerRun(session, "call-1", "stale-run")).resolves.toMatchObject({
+      run: { runId: "stale-run" },
+    });
+  });
+
   it.each(["client-stop", "provider-close", "provider-error", "explicit-abort"] as const)(
     "applies pending voice replacement policy when the relay ends via %s",
     async (ending) => {

@@ -59,7 +59,8 @@ async function trackRelayDetachedAnswer(
   source: RpcSourceRef | undefined,
   env: NodeJS.ProcessEnv | undefined,
 ): Promise<void> {
-  const url = session.context.getRuntimeConfig().talk?.ohrInbox?.url?.trim();
+  // A context without runtime config has no inbox bound, so its runs are not tracked.
+  const url = session.context.getRuntimeConfig?.()?.talk?.ohrInbox?.url?.trim();
   const { deviceId } = session;
   const { agentId, canonicalKey, storePath } = session.sessionTarget;
   if (
