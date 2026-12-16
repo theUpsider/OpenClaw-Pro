@@ -1,5 +1,6 @@
 import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
-import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { isHttpsUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
@@ -265,6 +266,16 @@ const TalkRealtimeSchema = z
   })
   .superRefine((realtime, ctx) => validateTalkProviderSelection(realtime, ctx, "talk.realtime"));
 
+// The inbox receives a bearer token and answer text: plain HTTP may only stay on this host.
+function isOhrInboxUrlAllowed(value: string): boolean {
+  if (isHttpsUrl(value)) {
+    return true;
+  }
+  const url = URL.parse(value);
+  const host = url?.hostname.replace(/^\[(.*)\]$/u, "$1");
+  return url?.protocol === "http:" && (host === "localhost" || isLoopbackIpAddress(host));
+}
+
 export const TalkSchema = z
   .strictObject({
     agentId: z.string().trim().min(1).optional(),
@@ -279,7 +290,13 @@ export const TalkSchema = z
     silenceTimeoutMs: z.number().int().positive().optional(),
     ohrInbox: z
       .strictObject({
-        url: z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL"),
+        url: z
+          .string()
+          .url()
+          .refine(
+            isOhrInboxUrlAllowed,
+            "Expected an https:// URL, or http:// to localhost or a loopback address",
+          ),
         token: SecretInputSchema.optional().register(sensitive),
       })
       .optional(),

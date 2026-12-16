@@ -6,12 +6,14 @@ type InboxRequest = { headers: IncomingHttpHeaders; body: Record<string, unknown
 
 /**
  * A stand-in Ohr inbox that stores each idempotency key once. "drop-ack" stores the entry
- * but destroys the socket, so the Gateway never sees the acknowledgment.
+ * but destroys the socket, so the Gateway never sees the acknowledgment. Once the scripted
+ * replies run out, every request gets the default status.
  */
 export async function startOhrInboxForTest(replies: Array<"drop-ack" | number>) {
   const requests: InboxRequest[] = [];
   const stored = new Map<string, Record<string, unknown>>();
   const acknowledged = createDeferredCore();
+  let defaultReply = 200;
   const server = createServer((request, response) => {
     let raw = "";
     request.on("data", (chunk: Buffer) => {
@@ -21,10 +23,12 @@ export async function startOhrInboxForTest(replies: Array<"drop-ack" | number>) 
       const body = JSON.parse(raw) as Record<string, unknown>;
       requests.push({ headers: request.headers, body });
       const key = String(request.headers["idempotency-key"]);
-      if (!stored.has(key)) {
-        stored.set(key, body);
+      const reply = replies.shift() ?? defaultReply;
+      if (reply === "drop-ack" || reply < 300) {
+        if (!stored.has(key)) {
+          stored.set(key, body);
+        }
       }
-      const reply = replies.shift() ?? 200;
       if (reply === "drop-ack") {
         request.socket.destroy();
         return;
@@ -44,6 +48,9 @@ export async function startOhrInboxForTest(replies: Array<"drop-ack" | number>) 
     requests,
     stored,
     acknowledged: acknowledged.promise,
+    setDefaultReply: (status: number) => {
+      defaultReply = status;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

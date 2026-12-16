@@ -276,6 +276,17 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
+  /** The provider took the committed answer for live speech while the relay was open. */
+  handOver: () => void;
+};
+
+/** One run's committed late answer, waiting for speech handover or a detaching close. */
+export type RelayDetachedAnswer = {
+  runId: string;
+  url: string;
+  deviceId: string;
+  text?: string;
+  stop: () => void;
 };
 
 export type RelaySession = {
@@ -324,6 +335,8 @@ export type RelaySession = {
   voiceSessionClose?: Promise<void>;
   /** Device that accepted the session; late detached answers are addressed to it. */
   deviceId?: string;
+  /** Inbox-bound runs whose answer has not been handed to speech or the inbox yet. */
+  detachedAnswers?: Map<string, RelayDetachedAnswer>;
   closing?: {
     reason: "completed" | "error";
     // Set when close begins: the single switch between live speech and detached delivery.

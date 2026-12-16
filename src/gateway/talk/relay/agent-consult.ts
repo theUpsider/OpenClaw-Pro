@@ -1,13 +1,16 @@
+import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { publishTranscriptUpdate } from "../../../config/sessions/session-accessor.sqlite-events.js";
 import { appendExpectedSessionTranscriptTurn } from "../../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
+import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
 import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
@@ -19,18 +22,95 @@ import {
   prepareTalkAgentConsultTranscript,
 } from "../agent-consult-transcript.js";
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
-import {
-  enqueueDetachedTalkResult,
-  resolveDetachedTalkResultSink,
-} from "../detached-result-outbox.js";
+import { enqueueDetachedTalkResult } from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
   hasRelayAgentRunRegistrations,
   type RelayAgentRun,
   type RelayAgentRunRegistration,
+  type RelayDetachedAnswer,
   type RelaySession,
 } from "./state.js";
 import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice.js";
+
+// One late-answer publisher serves both consult paths (client tool calls through Chat and
+// native provider delegations). The committed final transcript row supplies the text, so an
+// answer whose persistence failed is never offered. Provider handover marks it spoken, and a
+// detaching close offers every committed answer that was never handed to speech.
+
+function trackRelayDetachedAnswer(session: RelaySession, runId: string): void {
+  const url = session.context.getRuntimeConfig().talk?.ohrInbox?.url?.trim();
+  if (
+    !session.deviceId ||
+    !url ||
+    session.detachedAnswers?.has(runId) ||
+    // Incognito conversations keep no durable state, so their answers never enter the outbox.
+    isIncognitoSessionKey(session.sessionTarget.canonicalKey)
+  ) {
+    return;
+  }
+  const answer: RelayDetachedAnswer = { runId, url, deviceId: session.deviceId, stop: () => {} };
+  answer.stop = onInternalSessionTranscriptUpdate((update) => {
+    if (update.runId !== runId || !isTalkAgentConsultFinalMessage(update.message)) {
+      return;
+    }
+    const text = extractAssistantPhaseText(update.message);
+    if (text) {
+      answer.text = text;
+      offerRelayDetachedAnswer(session, answer);
+    }
+  });
+  (session.detachedAnswers ??= new Map()).set(runId, answer);
+}
+
+function offerRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer): void {
+  if (
+    answer.text === undefined ||
+    session.closing?.disposition !== "detach" ||
+    session.detachedAnswers?.get(answer.runId) !== answer
+  ) {
+    return;
+  }
+  session.detachedAnswers.delete(answer.runId);
+  answer.stop();
+  const { context } = session;
+  void enqueueDetachedTalkResult(
+    {
+      url: answer.url,
+      deviceId: answer.deviceId,
+      sessionKey: session.sessionTarget.canonicalKey,
+      runId: answer.runId,
+      text: answer.text,
+    },
+    { getConfig: context.getRuntimeConfig, warn: (message) => context.logGateway.warn(message) },
+  );
+}
+
+/** Runs when close begins: detach offers unspoken answers now and later finals as they commit. */
+export function settleRelayDetachedAnswers(session: RelaySession): void {
+  const answers = session.detachedAnswers;
+  if (!answers) {
+    return;
+  }
+  const detached = session.closing?.disposition === "detach";
+  if (detached) {
+    for (const answer of [...answers.values()]) {
+      offerRelayDetachedAnswer(session, answer);
+    }
+  }
+  const stop = () => {
+    for (const answer of answers.values()) {
+      answer.stop();
+    }
+    answers.clear();
+  };
+  if (!detached) {
+    stop();
+  } else if (answers.size > 0) {
+    // A run cannot commit a final after its own timeout.
+    setTimeout(stop, resolveAgentTimeoutMs({ cfg: session.context.getRuntimeConfig() })).unref();
+  }
+}
 
 type RelayAgentConsultRunner = RealtimeVoiceAgentConsultRunner & {
   adoptCompletionClaims: () => void;
@@ -118,14 +198,6 @@ export function createRelayAgentRunRegistration(
     const chatGeneration = chat && getRpcSourceLifecycleGeneration(chat);
     let installed = false;
     let transcriptSession: { sessionId: string; lifecycleRevision?: string } | undefined;
-    // Bind the late-answer device and sink at acceptance; both outlive relay teardown.
-    const warn = (message: string) => session.context.logGateway.warn(message);
-    const detachedSink = session.deviceId
-      ? resolveDetachedTalkResultSink(session.context.getRuntimeConfig(), warn)
-      : undefined;
-    const detachedTarget = session.deviceId
-      ? { deviceId: session.deviceId, sessionKey: session.sessionTarget.canonicalKey }
-      : undefined;
     const ownsSlot = () =>
       callId
         ? session.activeAgentToolCalls.get(callId) === registration
@@ -193,25 +265,6 @@ export function createRelayAgentRunRegistration(
         chatSessionId = sessionId;
       },
       prepareTranscript(message, sourceText) {
-        // Close records its disposition synchronously before teardown: finals from then on
-        // can no longer be spoken and are offered once; earlier finals went to live speech.
-        if (
-          session.closing?.disposition === "detach" &&
-          detachedSink &&
-          detachedTarget &&
-          isTalkAgentConsultFinalMessage(message)
-        ) {
-          const text = extractAssistantPhaseText(message);
-          if (text) {
-            void enqueueDetachedTalkResult({
-              sink: detachedSink,
-              target: detachedTarget,
-              runId: params.runId,
-              text,
-              warn,
-            });
-          }
-        }
         if (run.detached) {
           return message;
         }
@@ -271,6 +324,14 @@ export function createRelayAgentRunRegistration(
       },
       isCurrent,
       release,
+      handOver: () => {
+        const answer = session.detachedAnswers?.get(params.runId);
+        // A handover before the answer committed, or after close began, cannot speak it.
+        if (answer?.text !== undefined && !session.closing) {
+          session.detachedAnswers?.delete(params.runId);
+          answer.stop();
+        }
+      },
       abortIfCurrent: () => {
         const uninstalled =
           !installed &&
@@ -375,6 +436,7 @@ export function createRelayAgentRunRegistration(
             });
           }
           assertCurrent();
+          trackRelayDetachedAnswer(session, params.runId);
           return registration;
         },
         undefined,

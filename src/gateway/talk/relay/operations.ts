@@ -29,7 +29,7 @@ import {
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
-import { createRelayAgentRunRegistration } from "./agent-consult.js";
+import { createRelayAgentRunRegistration, settleRelayDetachedAnswers } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
   submitForcedTalkRealtimeRelayToolResult,
@@ -119,6 +119,7 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
+  settleRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -387,6 +388,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
       return;
     }
     if (final) {
+      session.activeAgentToolCalls.get(params.callId)?.handOver();
       clearRelayAgentToolCall(session, params.callId);
       if (!session.toolCalls.markAgentCompleted([params.callId])) {
         return;

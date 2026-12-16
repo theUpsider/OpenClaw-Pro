@@ -779,14 +779,19 @@ it.each([
   },
 );
 
-it.each(["detach", "abort", "unbound"] as const)(
-  "offers a late consult answer to the bound device's Ohr inbox exactly once (%s)",
-  async (close) => {
-    const { runTalkRelayDetachedInboxDelivery } =
-      await import("./server.talk-relay-history.test-support.js");
-    await runTalkRelayDetachedInboxDelivery({ ...parityFixture(), close });
-  },
-);
+it.each([
+  "detach",
+  "abort",
+  "unbound",
+  "unspoken-final",
+  "spoken-final",
+  "unpersisted-final",
+  "native",
+] as const)("offers an unspoken late answer to the bound device's Ohr inbox once (%s)", async (scenario) => {
+  const { runTalkRelayDetachedInboxDelivery } =
+    await import("./server.talk-relay-history.test-support.js");
+  await runTalkRelayDetachedInboxDelivery({ ...parityFixture(), scenario });
+});
 
 // Fixed model action through the real text and both Talk admission paths.
 it("dispatches permitted native actions once per logical request across text and Talk", async () => {

@@ -57,6 +57,13 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
         warn: params.logWarning,
       }),
     );
+    const { startDetachedTalkResultOutbox } = await import("./talk/detached-result-outbox.js");
+    params.publishSidecars(
+      startDetachedTalkResultOutbox({
+        getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        warn: params.logWarning,
+      }),
+    );
   }
   const modelAccountConnect = createModelAccountConnectService({
     getConfig: params.gatewayRequestContext.getRuntimeConfig,

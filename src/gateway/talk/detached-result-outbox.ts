@@ -1,173 +1,252 @@
 import { createHash } from "node:crypto";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSecretInputString } from "../../config/types.secrets.js";
-import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { fetchWithTimeout } from "../../utils/fetch-timeout.js";
+import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 
-// Hands a consult answer that finished after its Talk relay detached to the configured
-// Ohr inbox. The Gateway decides exactly once per (device, session, run, kind) and retries
-// with the same key until the inbox acknowledges it; the inbox deduplicates by key.
-// Entries are process-local: a Gateway restart before acknowledgment drops them, and the
-// answer stays in the conversation either way. Audible exactly-once is not a Gateway
-// guarantee: a device can play an answer and crash before it acknowledges playback.
+// Hands a consult answer that finished after its Talk relay detached to the configured Ohr inbox.
+// Entries stay in the shared state database until the inbox acknowledges them, so a Gateway
+// restart resumes delivery. Delivery is at least once per key: a lost acknowledgment resends
+// the same key, so the inbox must deduplicate by key durably. Delivered keys are kept for
+// 30 days, longer than any consult run lasts, so a repeated final is never offered again.
+// Audible exactly-once is not a Gateway guarantee: a device can play an answer and crash
+// before it acknowledges playback.
 
-export type DetachedTalkResultSink = { url: string; token?: string };
-
-/** The device and session bound when the consult was accepted. */
-export type DetachedTalkResultTarget = { deviceId: string; sessionKey: string };
-
-type PendingResult = {
-  key: string;
-  sink: DetachedTalkResultSink;
+/** One committed answer, addressed to the device and inbox bound when the consult was accepted. */
+export type DetachedTalkResult = {
+  url: string;
   deviceId: string;
+  sessionKey: string;
   runId: string;
-  body: string;
-  attempts: number;
-  warn: (message: string) => void;
-  outcome: Deferred<boolean>;
+  text: string;
 };
 
+type DeliveryOwner = { getConfig: () => OpenClawConfig; warn: (message: string) => void };
+
+type PendingResult = { state: "pending"; url: string; deviceId: string; runId: string; body: string };
+type StoredResult = PendingResult | { state: "delivered"; atMs: number };
+
 const RESULT_KIND = "result";
+// The last delay repeats until the inbox answers; an undelivered entry is never abandoned.
 const RETRY_DELAYS_MS = [250, 2_000, 10_000, 60_000, 300_000];
 const REQUEST_TIMEOUT_MS = 10_000;
-const MAX_PENDING_RESULTS = 64;
-const MAX_SETTLED_KEYS = 1_024;
+const DELIVERED_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
-const pending = new Map<string, PendingResult>();
-// Delivered or abandoned keys; a repeated final for the same run is never offered again.
-const settled = new Set<string>();
+// Keys with a scheduled or in-flight attempt; the stored row stays the source of truth.
+const scheduled = new Map<string, ReturnType<typeof setTimeout> | "sending">();
+let generation = 0;
 
-/** Returns the configured sink, or undefined while delivery is disabled. */
-export function resolveDetachedTalkResultSink(
-  config: OpenClawConfig,
-  warn: (message: string) => void,
-): DetachedTalkResultSink | undefined {
-  const inbox = config.talk?.ohrInbox;
-  const url = inbox?.url?.trim();
-  if (!url) {
-    return undefined;
-  }
-  const token = resolveSecretInputString({
-    value: inbox?.token,
-    path: "talk.ohrInbox.token",
-    defaults: config.secrets?.defaults,
-    mode: "inspect",
+function openStore() {
+  return createCorePluginStateKeyedStore<StoredResult>({
+    ownerId: "core:talk-ohr-inbox",
+    namespace: "detached-results",
+    // No count cap: overflow must not drop an answer or forget a delivered key.
+    retention: "retained",
   });
-  if (token.status === "configured_unavailable") {
-    warn("talk.ohrInbox.token is unavailable; detached Talk answers stay in the conversation");
-    return undefined;
-  }
-  return token.value ? { url, token: token.value } : { url };
 }
 
 /** Stable inbox key: identical for every retry and every repeated final of one run. */
-export function detachedTalkResultKey(target: DetachedTalkResultTarget, runId: string): string {
+export function detachedTalkResultKey(
+  result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId">,
+): string {
   const digest = createHash("sha256")
-    .update(["rtd1", target.deviceId, target.sessionKey, runId, RESULT_KIND].join("|"))
+    .update(["rtd1", result.deviceId, result.sessionKey, result.runId, RESULT_KIND].join("|"))
     .digest("hex");
   return `rtd1-${digest.slice(0, 32)}`;
 }
 
 /**
- * Offers one detached answer. Returns undefined when this run was already offered; otherwise
- * the outcome: true once the inbox acknowledged the key, false when the entry was dropped.
+ * Records one detached answer and starts its delivery. Returns false when the key was already
+ * recorded (pending or delivered) or could not be saved.
  */
-export function enqueueDetachedTalkResult(params: {
-  sink: DetachedTalkResultSink;
-  target: DetachedTalkResultTarget;
-  runId: string;
-  text: string;
-  warn: (message: string) => void;
-}): Promise<boolean> | undefined {
-  const key = detachedTalkResultKey(params.target, params.runId);
-  if (pending.has(key) || settled.has(key)) {
-    return undefined;
-  }
-  if (pending.size >= MAX_PENDING_RESULTS) {
-    remember(key);
-    params.warn(
-      `talk ohr inbox: outbox full; detached answer for run ${params.runId} stays in the conversation`,
-    );
-    return Promise.resolve(false);
-  }
-  const { deviceId, sessionKey } = params.target;
+export async function enqueueDetachedTalkResult(
+  result: DetachedTalkResult,
+  owner: DeliveryOwner,
+): Promise<boolean> {
+  const key = detachedTalkResultKey(result);
+  const { url, deviceId, sessionKey, runId, text } = result;
   const entry: PendingResult = {
-    key,
-    sink: params.sink,
+    state: "pending",
+    url,
     deviceId,
-    runId: params.runId,
+    runId,
     body: JSON.stringify({
       deviceId,
       key,
       kind: RESULT_KIND,
       sessionKey,
-      runId: params.runId,
-      text: params.text,
+      runId,
+      text,
       createdAtMs: Date.now(),
     }),
-    attempts: 0,
-    warn: params.warn,
-    outcome: createDeferredCore<boolean>(),
   };
-  pending.set(key, entry);
-  void deliver(entry);
-  return entry.outcome.promise;
+  let recorded: boolean;
+  try {
+    recorded = await openStore().registerIfAbsent(key, entry);
+  } catch {
+    owner.warn(
+      `talk ohr inbox: could not record the detached answer for run ${runId}; it stays in the conversation`,
+    );
+    return false;
+  }
+  if (recorded) {
+    schedule(key, entry, owner, 0);
+  }
+  return recorded;
 }
 
-async function deliver(entry: PendingResult): Promise<void> {
-  entry.attempts += 1;
-  let status: number | undefined;
+/** Resumes stored deliveries after a Gateway start; the returned handle stops retry timers. */
+export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
+  name: string;
+  stop: () => void;
+} {
+  const startedGeneration = ++generation;
+  // Rows survive while the inbox is unset; they resume when the same inbox is configured.
+  if (owner.getConfig().talk?.ohrInbox?.url?.trim()) {
+    const store = openStore();
+    void store
+      .entries()
+      .then(async (rows) => {
+        const expired: string[] = [];
+        for (const { key, value } of rows) {
+          if (value.state === "pending") {
+            if (generation === startedGeneration) {
+              schedule(key, value, owner, 0);
+            }
+          } else if (Date.now() - value.atMs > DELIVERED_RETENTION_MS) {
+            expired.push(key);
+          }
+        }
+        if (expired.length > 0) {
+          await store.deleteKeys(expired);
+        }
+      })
+      .catch(() =>
+        owner.warn("talk ohr inbox: could not resume detached answers; the next start retries"),
+      );
+  }
+  return {
+    name: "talk-ohr-inbox",
+    stop: () => {
+      generation += 1;
+      for (const timer of scheduled.values()) {
+        if (timer !== "sending") {
+          clearTimeout(timer);
+        }
+      }
+      scheduled.clear();
+    },
+  };
+}
+
+function schedule(key: string, entry: PendingResult, owner: DeliveryOwner, attempt: number): void {
+  if (scheduled.has(key)) {
+    return;
+  }
+  const delayMs =
+    attempt === 0 ? 0 : RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1];
+  const timer = setTimeout(() => {
+    scheduled.set(key, "sending");
+    void deliver(key, entry, owner, attempt + 1).finally(() => {
+      if (scheduled.get(key) === "sending") {
+        scheduled.delete(key);
+      }
+    });
+  }, delayMs);
+  timer.unref();
+  scheduled.set(key, timer);
+}
+
+async function deliver(
+  key: string,
+  entry: PendingResult,
+  owner: DeliveryOwner,
+  attempts: number,
+): Promise<void> {
+  const deliveryGeneration = generation;
+  const outcome = await post(key, entry, owner.getConfig());
+  if (outcome === "delivered") {
+    // If this write fails the row stays pending and the next start resends the same key.
+    await openStore()
+      .register(key, { state: "delivered", atMs: Date.now() })
+      .catch(() =>
+        owner.warn(
+          `talk ohr inbox: delivered run ${entry.runId} but could not record it; a later start may resend the same key`,
+        ),
+      );
+    return;
+  }
+  if (outcome === "retry") {
+    if (attempts === RETRY_DELAYS_MS.length) {
+      owner.warn(
+        `talk ohr inbox: detached answer for run ${entry.runId} is still pending after ${attempts} attempts; retrying every ${RETRY_DELAYS_MS.at(-1)! / 60_000} minutes`,
+      );
+    }
+    if (deliveryGeneration === generation) {
+      scheduled.delete(key);
+      schedule(key, entry, owner, attempts);
+    }
+    return;
+  }
+  await openStore()
+    .delete(key)
+    .catch(() => undefined);
+  // Endpoint, token, and answer text stay out of logs.
+  owner.warn(
+    `talk ohr inbox: dropped detached answer for run ${entry.runId} after ${attempts} attempt(s) (${outcome.dropped}); it stays in the conversation`,
+  );
+}
+
+async function post(
+  key: string,
+  entry: PendingResult,
+  config: OpenClawConfig,
+): Promise<"delivered" | "retry" | { dropped: string }> {
+  const inbox = config.talk?.ohrInbox;
+  // The target was bound at acceptance; never redirect an answer to a different inbox.
+  if (inbox?.url?.trim() !== entry.url) {
+    return { dropped: inbox?.url ? "talk.ohrInbox.url changed" : "talk.ohrInbox.url is unset" };
+  }
+  const token = resolveSecretInputString({
+    value: inbox.token,
+    path: "talk.ohrInbox.token",
+    defaults: config.secrets?.defaults,
+    mode: "inspect",
+  });
+  if (token.status === "configured_unavailable") {
+    return "retry";
+  }
+  // The endpoint stays out of timeout logs as well.
+  const { signal, cleanup } = buildTimeoutAbortSignal({
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    logTimeout: false,
+  });
   try {
-    const response = await fetchWithTimeout(
-      entry.sink.url,
-      {
-        method: "POST",
-        // A redirect is a misconfigured endpoint; never forward the token elsewhere.
-        redirect: "manual",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": entry.key,
-          "x-device-id": entry.deviceId,
-          ...(entry.sink.token ? { authorization: `Bearer ${entry.sink.token}` } : {}),
-        },
-        body: entry.body,
+    const response = await fetch(entry.url, {
+      method: "POST",
+      // A redirect is a misconfigured endpoint; never forward the token elsewhere.
+      redirect: "manual",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": key,
+        "x-device-id": entry.deviceId,
+        ...(token.value ? { authorization: `Bearer ${token.value}` } : {}),
       },
-      REQUEST_TIMEOUT_MS,
-    );
-    status = response.status;
+      body: entry.body,
+      signal,
+    });
     await response.body?.cancel();
+    if (response.status >= 200 && response.status < 300) {
+      return "delivered";
+    }
+    if (response.status >= 500 || response.status === 408 || response.status === 429) {
+      return "retry";
+    }
+    return { dropped: `HTTP ${response.status}` };
   } catch {
     // The inbox may have stored the entry before its acknowledgment was lost; retry with the key.
-  }
-  if (status !== undefined && status >= 200 && status < 300) {
-    settle(entry, true);
-    return;
-  }
-  const rejected = status !== undefined && status < 500 && status !== 408 && status !== 429;
-  const delayMs = RETRY_DELAYS_MS[entry.attempts - 1];
-  if (rejected || delayMs === undefined) {
-    settle(entry, false);
-    // Endpoint, token, and answer text stay out of logs.
-    entry.warn(
-      `talk ohr inbox: dropped detached answer for run ${entry.runId} after ${entry.attempts} attempt(s) (${status === undefined ? "no response" : `HTTP ${status}`}); it stays in the conversation`,
-    );
-    return;
-  }
-  setTimeout(() => void deliver(entry), delayMs).unref();
-}
-
-function settle(entry: PendingResult, acknowledged: boolean): void {
-  pending.delete(entry.key);
-  remember(entry.key);
-  entry.outcome.resolve(acknowledged);
-}
-
-function remember(key: string): void {
-  settled.add(key);
-  if (settled.size > MAX_SETTLED_KEYS) {
-    const oldest = settled.values().next().value;
-    if (oldest !== undefined) {
-      settled.delete(oldest);
-    }
+    return "retry";
+  } finally {
+    cleanup();
   }
 }
