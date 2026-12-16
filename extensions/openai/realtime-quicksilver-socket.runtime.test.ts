@@ -96,6 +96,18 @@ describe("GPT-Live socket media owner", () => {
     expect(socket.sent).toHaveLength(2);
   });
 
+  it("acknowledges a dropped control frame as unsent instead of failing silently", () => {
+    const { socket, runtime, messages } = owner();
+    runtime.command({ type: "send", payload: JSON.stringify({ type: "first" }) });
+    socket.readyState = 3;
+    runtime.command({ type: "send", payload: JSON.stringify({ type: "second" }) });
+    expect(messages.filter((message) => message.type === "send-ack")).toEqual([
+      { type: "send-ack", sent: true },
+      { type: "send-ack", sent: false },
+    ]);
+    expect(socket.sent).toEqual([JSON.stringify({ type: "first" })]);
+  });
+
   it("sends native PCM and interruption directly to the sink, then fences it before transcript drain", async () => {
     const { port1, port2 } = new MessageChannel();
     const state = new SharedArrayBuffer(4);

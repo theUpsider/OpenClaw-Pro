@@ -103,9 +103,10 @@ export class OpenAIQuicksilverSocketRuntime {
       return;
     }
     if (command.type === "audio" || command.type === "send") {
+      let sent = false;
       try {
         if (command.type === "send") {
-          this.send(command.payload);
+          sent = this.send(command.payload);
         } else if (!this.mediaStopped && !this.closed && !this.failed) {
           const pcm = this.audio.decodeInput(
             Buffer.from(command.audio.buffer, command.audio.byteOffset, command.audio.byteLength),
@@ -117,7 +118,7 @@ export class OpenAIQuicksilverSocketRuntime {
           }
         }
       } finally {
-        this.post({ type: command.type === "audio" ? "input-ack" : "send-ack" });
+        this.post(command.type === "audio" ? { type: "input-ack" } : { type: "send-ack", sent });
       }
       return;
     }
@@ -140,18 +141,21 @@ export class OpenAIQuicksilverSocketRuntime {
     }
   }
 
-  private send(payload: string): void {
+  /** True once the open provider socket accepted the frame; a drop is reported, never silent. */
+  private send(payload: string): boolean {
     if (this.closed || this.failed || this.socket.readyState !== 1) {
-      return;
+      return false;
     }
     if (this.bufferedAmount() + Buffer.byteLength(payload) > QUICKSILVER_SOCKET_CONTROL_BYTES) {
       this.fail();
-      return;
+      return false;
     }
     try {
       this.socket.send(payload);
+      return true;
     } catch {
       this.fail();
+      return false;
     }
   }
 

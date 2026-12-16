@@ -16,11 +16,16 @@ export function fakeQuicksilverMediaSocket(
     const socket = createSocket(url, options);
     const events = new EventEmitter();
     let mediaStopped = false;
+    let sendAcked: ((sent: boolean) => void) | undefined;
     const runtime = new OpenAIQuicksilverSocketRuntime(
       socket,
       media,
       (message) => {
-        if (message.type === "input-ack" || message.type === "send-ack") {
+        if (message.type === "send-ack") {
+          sendAcked?.(message.sent);
+          return;
+        }
+        if (message.type === "input-ack") {
           return;
         }
         try {
@@ -46,8 +51,11 @@ export function fakeQuicksilverMediaSocket(
       get readyState() {
         return socket.readyState;
       },
-      send(payload: string) {
+      send(payload: string, onSent?: (error?: Error) => void) {
+        // The runtime acknowledges a send synchronously while handling the command.
+        sendAcked = (sent) => onSent?.(sent ? undefined : new Error("frame not sent"));
         runtime.command({ type: "send", payload });
+        sendAcked = undefined;
       },
       close(code = 1000, reason = "closed") {
         runtime.command({ type: "close", code, reason });

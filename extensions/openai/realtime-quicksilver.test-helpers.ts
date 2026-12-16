@@ -24,6 +24,8 @@ export class FakeSocket extends EventEmitter {
   closed = false;
   closeCode?: number;
   closeReason?: string;
+  /** Reported to send callbacks like ws does after a failed write. */
+  sendError?: Error;
 
   constructor(autoEvent: "open" | "error" | "close" | "manual" = "open") {
     super();
@@ -39,8 +41,12 @@ export class FakeSocket extends EventEmitter {
     });
   }
 
-  send(payload: string): void {
+  send(payload: string, onSent?: (error?: Error) => void): void {
     this.sent.push(payload);
+    if (onSent) {
+      const error = this.sendError;
+      queueMicrotask(() => onSent(error));
+    }
   }
 
   close(code?: number, reason?: string): void {

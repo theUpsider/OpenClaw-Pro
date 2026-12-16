@@ -417,19 +417,22 @@ it.each([
   }
 });
 
-it.each(["open", "closed"] as const)(
-  "confirms speech to the host only after the answer reaches the socket (%s)",
+it.each(["open", "closed", "unsent"] as const)(
+  "confirms speech to the host only after the socket sent the answer (%s)",
   async (state) => {
     const handOver = vi.fn();
     const { controller, socket, result } = pendingHarness();
     delegate(controller, "answer", "do work");
     if (state === "closed") {
       socket.readyState = 3;
+    } else if (state === "unsent") {
+      // The media worker accepted the command but dropped the frame.
+      socket.sendError = new Error("frame not sent");
     }
     result.resolve({ text: "Done", handOver });
     await result.promise;
     await nextEventLoopTurn();
-    expect(readAppends(socket, "answer")).toHaveLength(state === "open" ? 1 : 0);
+    expect(readAppends(socket, "answer")).toHaveLength(state === "closed" ? 0 : 1);
     expect(handOver).toHaveBeenCalledTimes(state === "open" ? 1 : 0);
   },
 );

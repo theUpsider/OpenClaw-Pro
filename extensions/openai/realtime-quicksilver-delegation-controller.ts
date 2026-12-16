@@ -547,9 +547,9 @@ export class OpenAIQuicksilverDelegationController {
       this.revokeRequesterFinal();
       return;
     }
-    if (this.sendAppend(text, "speakable", delegationId)) {
-      handOver?.();
-    } else {
+    // The host hears of speech only after the socket confirmed every chunk; until then
+    // the answer keeps its other delivery.
+    if (!this.sendAppend(text, "speakable", delegationId, undefined, handOver)) {
       this.revokeRequesterFinal();
     }
   }
@@ -577,8 +577,18 @@ export class OpenAIQuicksilverDelegationController {
     channel: "speakable" | "commentary",
     delegationId?: string,
     socket = this.options.getSocket(),
+    onSent?: () => void,
   ): boolean {
-    for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
+    const chunks = chunkOpenAIQuicksilverAppendText(text);
+    let unsent = chunks.length;
+    const confirm =
+      onSent &&
+      ((error?: Error) => {
+        if (!error && --unsent === 0) {
+          onSent();
+        }
+      });
+    for (const chunk of chunks) {
       // A control reply belongs to this call/socket, not the task it may have cancelled.
       if (
         this.stopped ||
@@ -599,6 +609,7 @@ export class OpenAIQuicksilverDelegationController {
             delegationId,
           }),
         ),
+        confirm,
       );
     }
     return true;

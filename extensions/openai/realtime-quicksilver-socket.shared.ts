@@ -11,7 +11,8 @@ export const QUICKSILVER_SOCKET_AUDIO_BATCH_BYTES = 9_600;
 
 export type OpenAIQuicksilverSocket = {
   readonly readyState: number;
-  send(payload: string): void;
+  /** Follows ws: `onSent` gets no error only once the frame reached the provider socket. */
+  send(payload: string, onSent?: (error?: Error) => void): void;
   close(code?: number, reason?: string): void;
   on(
     event: "message",
@@ -74,7 +75,8 @@ export type QuicksilverSocketEvent =
 export type QuicksilverSocketMessage =
   | QuicksilverSocketEvent
   | { type: "input-ack" }
-  | { type: "send-ack" };
+  // `sent` is false when the worker dropped the frame instead of writing it to the socket.
+  | { type: "send-ack"; sent: boolean };
 export type QuicksilverSocketWorkerData = QuicksilverSocketMediaOptions & {
   url: string;
   options: Parameters<OpenAIQuicksilverSocketFactory>[1];
