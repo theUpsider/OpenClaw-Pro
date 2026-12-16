@@ -380,8 +380,8 @@ it("releases only an intent, never an offered answer", async () => {
   await recordDetachedTalkResultIntent(runIntent(offered));
   // The outbox is stopped here, so the offered answer stays pending.
   await expect(enqueueDetachedTalkResult(offered, owner)).resolves.toBe("recorded");
-  releaseDetachedTalkResultIntent(spoken);
-  releaseDetachedTalkResultIntent(offered);
+  await releaseDetachedTalkResultIntent(spoken);
+  await releaseDetachedTalkResultIntent(offered);
   await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
   await expect(storedRow(detachedTalkResultKey(spoken))).resolves.toBeUndefined();
   await expect(storedRow(detachedTalkResultKey(offered))).resolves.toMatchObject({
@@ -496,7 +496,7 @@ it("recovers a final from a successor window after the conversation moved on, an
       state: "intent",
     });
     // Later starts in this file must not try to recover it.
-    releaseDetachedTalkResultIntent(result);
+    await releaseDetachedTalkResultIntent(result);
   }
   expect(owner.warn).not.toHaveBeenCalled();
 });

@@ -123,7 +123,8 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  settleRelayDetachedAnswers(session);
+  // Abort releases its runs' delivery intents; close fails unless every release commits.
+  const released = settleRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -151,16 +152,29 @@ export function closeRelaySession(
       preparation,
     );
   };
-  void withClientVoiceSessionSettlement(
-    close,
-    (error) => close({ error }),
-    session.voiceSessionSource?.settlementContext,
-  ).then(
-    // Close completes only after every inbox hand-off started before then has settled,
-    // including finals that commit while the provider and voice records close.
-    () => whenRelayDetachedAnswersRecorded(session, () => completion.resolve()),
-    (error: unknown) => whenRelayDetachedAnswersRecorded(session, () => completion.reject(error)),
-  );
+  void Promise.allSettled([
+    withClientVoiceSessionSettlement(
+      close,
+      (error) => close({ error }),
+      session.voiceSessionSource?.settlementContext,
+    ),
+    released,
+  ]).then((results) => {
+    const errors = results.flatMap((result): unknown[] =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    // Close completes only after every inbox hand-off and intent release started before then
+    // has settled, including finals that commit while the provider and voice records close.
+    whenRelayDetachedAnswersRecorded(session, () =>
+      errors.length === 0
+        ? completion.resolve()
+        : completion.reject(
+            errors.length === 1
+              ? errors[0]
+              : new AggregateError(errors, "Realtime relay close failed"),
+          ),
+    );
+  });
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(

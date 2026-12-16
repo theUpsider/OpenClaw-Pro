@@ -782,6 +782,7 @@ it.each([
 it.each([
   "detach",
   "abort",
+  "abort-release-failure",
   "unbound",
   "unsubmitted-final",
   "submitted-final",
@@ -791,6 +792,7 @@ it.each([
   "unpersisted-final",
   "unpublished-final",
   "unpublished-final-restart",
+  "unreadable-final-restart",
   "foreign-final",
   "native",
   "native-written",

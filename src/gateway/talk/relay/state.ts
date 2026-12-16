@@ -286,8 +286,8 @@ export type RelayDetachedAnswer = {
   text?: string;
   /** The hand-off to the outbox in flight; it never rejects. */
   recording?: Promise<void>;
-  /** Releases the run's durable delivery intent once nothing is owed to the inbox. */
-  release: () => void;
+  /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
+  release: () => Promise<void>;
   stop: () => void;
 };
 

@@ -17,12 +17,13 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
 // no provider confirms an answer was heard in full. An intent is released only when its relay
-// aborts or its run ended without a committed final; recovery never drops one, and an intent
-// without a final waits for the next start. Undelivered rows are never deleted. Delivery is at
-// least once per key: a lost acknowledgment resends the same key, so the inbox must deduplicate
-// by key durably. Delivered keys are kept for 30 days, longer than any consult run lasts, so a
-// repeated final is never offered again. Audible exactly-once is not a Gateway guarantee: a
-// device can play an answer and crash before it acknowledges playback.
+// aborts, and that close waits for the delete, or when every window of its conversation was
+// read and none holds its final. Recovery never drops one: an intent without a final, or with
+// an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
+// is at least once per key: a lost acknowledgment resends the same key, so the inbox must
+// deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult run
+// lasts, so a repeated final is never offered again. Audible exactly-once is not a Gateway
+// guarantee: a device can play an answer and crash before it acknowledges playback.
 
 /** One committed answer, addressed to the device and inbox bound when the consult was accepted. */
 export type DetachedTalkResult = {
@@ -149,18 +150,18 @@ export async function recordDetachedTalkResultIntent(
 }
 
 /**
- * Releases an intent whose relay aborted or whose run ended without a committed final. If the
- * delete fails, the next start recovers the intent: it offers a committed answer, and keeps an
- * intent without one.
+ * Releases an intent whose relay aborted or whose run ended without a committed final. Resolves
+ * once the delete commits and rejects when it fails; the intent then stays, and the next start
+ * recovers it: it offers a committed answer, and keeps an intent without one.
  */
-export function releaseDetachedTalkResultIntent(
+export async function releaseDetachedTalkResultIntent(
   result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId">,
-): void {
+): Promise<void> {
   const key = detachedTalkResultKey(result);
   const store = openStore();
-  void writeRow(key, () =>
+  await writeRow(key, () =>
     store.lookup(key).then((row) => (row?.state === "intent" ? store.delete(key) : false)),
-  ).catch(() => undefined);
+  );
 }
 
 /**
@@ -258,7 +259,8 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
 
 /**
  * The run's committed final answer from its conversation's durable history, or undefined when
- * no window holds one. Rejects when the conversation's windows cannot be listed.
+ * every window was read and none holds one. Rejects when the windows cannot be listed, or when
+ * no readable window holds the final but one could not be read, since it may hold the final.
  */
 export async function readDetachedTalkResultFinal(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
@@ -273,6 +275,7 @@ export async function readDetachedTalkResultFinal(
     projection: "list",
     includeParticipants: false,
   });
+  let unreadable: { error: unknown } | undefined;
   for (const window of windows) {
     if (window.sessionKey !== sessionKey) {
       continue;
@@ -285,9 +288,10 @@ export async function readDetachedTalkResultFinal(
         storePath,
         sessionId: window.sessionId,
       });
-    } catch {
+    } catch (error) {
       // One unreadable window (for example a corrupt archived transcript) must not hide
       // older windows that may hold the final.
+      unreadable ??= { error };
       continue;
     }
     const final = events
@@ -300,6 +304,12 @@ export async function readDetachedTalkResultFinal(
     if (text) {
       return text;
     }
+  }
+  if (unreadable) {
+    // Inconclusive: callers keep the intent, and the next start reads the conversation again.
+    throw new Error("A transcript window of the conversation could not be read", {
+      cause: unreadable.error,
+    });
   }
   return undefined;
 }
