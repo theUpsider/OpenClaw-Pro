@@ -89,6 +89,66 @@ describe("Workboard wake target", () => {
     expect(wakeOf(legacy)).toBeUndefined();
   });
 
+  it("keeps long creator sessions and creates cards from non-agent sessions without a wake", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const longKey = `agent:main:${"x".repeat(300)}`;
+    const tooLong = `agent:main:${"y".repeat(510)}`;
+    expect(
+      wakeOf(
+        await toolsFor(store, { agentId: "main", sessionKey: longKey }).run("workboard_create", {
+          title: "Long",
+        }),
+      ),
+    ).toBe(longKey);
+    const global = toolsFor(store, { agentId: "main", sessionKey: "global" });
+    expect(wakeOf(await global.run("workboard_create", { title: "Global" }))).toBeUndefined();
+    await expect(
+      global.run("workboard_create", { title: "Own", wakeOnMove: true }),
+    ).rejects.toThrow("wakeSessionKey must be an agent session key");
+    await expect(
+      global.run("workboard_create", { title: "Named", wakeSessionKey: "global" }),
+    ).rejects.toThrow("wakeSessionKey must be an agent session key");
+    await expect(
+      toolsFor(
+        store,
+        { agentId: "main", sessionKey: "agent:main:lead" },
+        readableSessions([tooLong]),
+      ).run("workboard_create", { title: "Too long", wakeSessionKey: tooLong }),
+    ).rejects.toThrow("wakeSessionKey");
+    expect((await store.list()).map((card) => card.title)).toEqual(["Long", "Global"]);
+  });
+
+  it("ignores wake targets in Gateway specify and decompose input", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const { api, invoke } = createGatewayMethodCapture();
+    Object.assign(api.runtime, { gateway: readableSessions([]) });
+    registerWorkboardGatewayMethods({ api: api as OpenClawPluginApi, store });
+    const card = await toolsFor(store, { agentId: "main", sessionKey: "agent:main:lead" }).run(
+      "workboard_create",
+      { title: "Rough", status: "triage" },
+    );
+
+    const specified = await invoke("workboard.cards.specify", {
+      id: card.id,
+      summary: "Clear scope",
+      wakeSessionKey: "agent:ops:private",
+    });
+    expect(specified.mock.calls[0]?.[0]).toBe(true);
+    expect(await store.get(card.id)).toMatchObject({
+      status: "todo",
+      metadata: { automation: { wakeSessionKey: "agent:main:lead" } },
+    });
+
+    const parent = await store.create({ title: "Parent" });
+    const split = await invoke("workboard.cards.decompose", {
+      id: parent.id,
+      children: [{ title: "Child", wakeSessionKey: "agent:ops:private" }],
+    });
+    expect(split.mock.calls[0]?.[0]).toBe(true);
+    const [child] = (split.mock.calls[0]?.[1] as { children: WorkboardCard[] }).children;
+    expect(wakeOf(await store.get(expectDefined(child, "child").id))).toBeUndefined();
+  });
+
   it("changes and clears the wake target through workboard_update", async () => {
     const store = createWorkboardSqliteTestStore();
     const tools = toolsFor(

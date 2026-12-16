@@ -42,15 +42,30 @@ function normalizeTrustedWorkspaceAccess(
   return { unrestricted: false, roots, writable: record.writable };
 }
 
+const WAKE_SESSION_KEY_MAX_LENGTH = 512;
+
 export function normalizeWakeSessionKey(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  const sessionKey = normalizeBoundedString(value, undefined, 240, "wakeSessionKey");
+  const sessionKey = normalizeBoundedString(
+    value,
+    undefined,
+    WAKE_SESSION_KEY_MAX_LENGTH,
+    "wakeSessionKey",
+  );
   if (!sessionKey || !parseAgentSessionKey(sessionKey)) {
     throw new Error("wakeSessionKey must be an agent session key, such as agent:main:main.");
   }
   return sessionKey;
+}
+
+export function addressableWakeSessionKey(sessionKey: string | undefined): string | undefined {
+  return sessionKey &&
+    sessionKey.length <= WAKE_SESSION_KEY_MAX_LENGTH &&
+    parseAgentSessionKey(sessionKey)
+    ? sessionKey
+    : undefined;
 }
 
 export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {

@@ -681,13 +681,16 @@ session reads it as data. The wake doesn't assign the card, start a worker, or
 change the card's execution session.
 
 - **Default**: `workboard_create` sets the wake session to the calling agent's own
-  session. Pass `wakeSessionKey` to choose another session you can read, or
+  session. A turn without an agent session, such as a global session, creates the
+  card without one. Pass `wakeSessionKey` to choose another session you can read, or
   `wakeOnMove: false` for none. Cards created in the Control UI, the CLI, or with
   `/workboard create`, and cards created before this feature, have no wake session.
 - **Change or turn off**: `workboard_update` accepts `wakeSessionKey` (`null` turns
   wakes off) and `wakeOnMove`. In the Control UI, open the card and choose a session
   or **Off** under **Wake on move**.
-- **Storage**: `metadata.automation.wakeSessionKey`. Raw metadata writes can't set it.
+- **Storage**: `metadata.automation.wakeSessionKey`, an agent session key of up to 512
+  characters. Only create and update calls set it. Raw metadata writes,
+  `workboard.cards.specify`, and `decompose` children can't.
 
 Operator status changes wake through every operator path: the Control UI, the CLI
 (through the Gateway), `/workboard move`, `workboard.cards.move`, `update`, and

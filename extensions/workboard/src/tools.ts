@@ -22,6 +22,7 @@ import {
   requireReadableWakeSession,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
+import { addressableWakeSessionKey, normalizeWakeSessionKey } from "./store-automation.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardInteractionStamp } from "./store-inputs.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -151,10 +152,13 @@ async function resolveWakeSessionKey(
     return creating ? undefined : null;
   }
   if (requested === undefined) {
-    if (record.wakeOnMove === true && !ownSessionKey) {
+    if (record.wakeOnMove !== true) {
+      return creating ? addressableWakeSessionKey(ownSessionKey) : undefined;
+    }
+    if (!ownSessionKey) {
       throw new Error("This turn has no session to wake. Pass wakeSessionKey.");
     }
-    return creating || record.wakeOnMove === true ? ownSessionKey : undefined;
+    return normalizeWakeSessionKey(ownSessionKey);
   }
   return (await requireReadableWakeSession(gateway, requested, ownSessionKey)) ?? null;
 }

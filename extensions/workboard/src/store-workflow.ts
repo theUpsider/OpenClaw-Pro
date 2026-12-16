@@ -670,7 +670,12 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           summary: summary ?? existing.metadata?.automation?.summary,
         },
       };
-      const { summary: _summary, status: _status, ...cardPatch } = input;
+      const {
+        summary: _summary,
+        status: _status,
+        wakeSessionKey: _wakeSessionKey,
+        ...cardPatch
+      } = input;
       return await this.updateCard(
         existing,
         {
@@ -714,6 +719,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         const created = await this.createDirect(
           {
             ...child,
+            wakeSessionKey: undefined,
             parents: [parent.id],
             boardId: child.boardId ?? parentAutomation?.boardId,
             tenant: child.tenant ?? parentAutomation?.tenant,
