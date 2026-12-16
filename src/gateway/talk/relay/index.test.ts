@@ -46,7 +46,7 @@ import {
 } from "../voice-selection.js";
 import {
   bindTalkRealtimeRelayAgentConsult,
-  settleRelayDetachedAnswers,
+  releaseCancelledRelayDetachedAnswers,
   whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
 import {
@@ -3060,12 +3060,9 @@ describe("realtime relay close and detached answers", () => {
         { runId: `run-${index}`, stop: vi.fn(), release },
       ]),
     );
-    const session = {
-      detachedAnswers: answers,
-      closing: { reason: "completed", disposition: "abort" },
-    } as unknown as RelaySession;
+    const session = { detachedAnswers: answers } as unknown as RelaySession;
     let outcome: unknown;
-    void settleRelayDetachedAnswers(session).then(
+    void releaseCancelledRelayDetachedAnswers(session, [...answers.keys()]).then(
       () => (outcome = "resolved"),
       (error: unknown) => (outcome = error),
     );

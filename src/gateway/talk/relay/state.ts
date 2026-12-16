@@ -341,10 +341,12 @@ export type RelaySession = {
   detachedAnswers?: Map<string, RelayDetachedAnswer>;
   closing?: {
     reason: "completed" | "error";
-    // Set when close begins: both offer committed answers to the inbox; detach also offers later
-    // finals, abort discards the runs still working.
+    // Set when close begins: both offer committed answers to the inbox; abort also cancels the
+    // runs the relay still owns, and their answers are never offered.
     disposition: "abort" | "detach";
     completion?: Promise<void>;
+    /** The intent releases of the runs this close aborted; completion waits for them. */
+    released?: Promise<void>;
     runTranscript?: (run: () => boolean) => boolean;
   };
   failSession: (message: string) => void;
@@ -518,8 +520,12 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   return active;
 }
 
-/** Omitting the abort reason releases relay correlation while accepted work continues. */
-export function retireRelayAgentRuns(session: RelaySession, reason?: string): void {
+/**
+ * Omitting the abort reason releases relay correlation while accepted work continues. Returns the
+ * runs it aborted: only those the relay still owned with a live controller source.
+ */
+export function retireRelayAgentRuns(session: RelaySession, reason?: string): string[] {
+  const aborted: string[] = [];
   if (reason === undefined) {
     for (const run of session.activeAgentRuns.values()) {
       run.detached = true;
@@ -545,11 +551,13 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
           stopReason: reason,
           diagnosticReason: "talk",
         });
+        aborted.push(runId);
       }
     }
   }
   session.activeAgentRuns.clear();
   session.activeAgentToolCalls.clear();
+  return aborted;
 }
 
 /** Drops one provider generation without sending cancellation into its replacement. */

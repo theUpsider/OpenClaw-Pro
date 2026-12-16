@@ -47,17 +47,18 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // Delivery rule: an answer is never lost. No provider confirms that the user heard a whole
 // answer: an accepted tool result, a socket write, or a result queued across a reconnect only
 // reached the provider. So live speech never releases an answer; every close offers each answer
-// committed before it, and hearing it twice (live and from the inbox) is tolerated. A detaching
-// close also offers finals that commit later. An abort close (also `talk.session.cancelOutput`
-// ending a continuous-output session) cancels the runs still working: it releases their intents
-// and completes once those deletes commit, so a final they commit afterwards is never offered.
-// Otherwise only a run whose fully readable conversation history holds no final releases its
-// intent. The inbox stores at most one entry per run, because the outbox key is derived from
-// the run. Accepted edge case: a final whose publication failed and whose history read is still
-// running when an abort begins counts as unfinished. A run is admitted only
-// after its durable intent is recorded, so a restart recovers any committed answer from the
-// conversation's transcript windows; the relay hands each offer to the outbox and keeps no
-// retries.
+// committed before it, and hearing it twice (live and from the inbox) is tolerated. Each run's
+// intent ends one of two ways. A cancellation (an abort close, or `talk.session.cancelOutput`)
+// releases the intents of exactly the runs it aborts that committed no final before it, and
+// returns once those deletes settle, so a final they commit afterwards is never offered. It
+// never touches a run it did not abort: one a continuity reset detached, or one that already
+// settled. Every other run offers its final when it commits, also after the close, and releases
+// its intent only when its fully readable conversation history holds no final. The inbox stores
+// at most one entry per run, because the outbox key is derived from the run. Accepted edge case:
+// a final whose publication failed counts as unfinished when a cancellation aborts its run
+// before that run settled. A run is admitted only after its durable intent is recorded, so a
+// restart recovers any committed answer from the conversation's transcript windows; the relay
+// hands each offer to the outbox and keeps no retries.
 
 async function trackRelayDetachedAnswer(
   session: RelaySession,
@@ -174,7 +175,7 @@ function offerRelayDetachedAnswer(
   session: RelaySession,
   answer: RelayDetachedAnswer,
 ): Promise<void> {
-  // An abort removes its unfinished runs before anything can offer them.
+  // A cancellation removes the runs it aborted before anything can offer them.
   if (
     answer.text === undefined ||
     answer.recording ||
@@ -206,24 +207,32 @@ function offerRelayDetachedAnswer(
 }
 
 /**
- * Runs when close begins and offers every committed answer. Detach also offers later finals as
- * they commit. Abort releases the intents of runs without a final; the result settles once every
- * delete settled and rejects when one failed, so the close reports it.
+ * Runs when close begins and offers every committed answer. A run no abort cancelled offers its
+ * final when it commits, or when its settled history read finds it.
  */
-export async function settleRelayDetachedAnswers(session: RelaySession): Promise<void> {
-  const answers = session.detachedAnswers;
-  if (!answers) {
-    return;
+export function offerRelayDetachedAnswers(session: RelaySession): void {
+  for (const answer of session.detachedAnswers?.values() ?? []) {
+    void offerRelayDetachedAnswer(session, answer);
   }
+}
+
+/**
+ * Releases the intents of the runs an abort just cancelled (`retireRelayAgentRuns` with a reason)
+ * that committed no final before it, so nothing they commit afterwards is offered. Every other
+ * answer keeps its intent. Settles once every delete settled and rejects when one failed.
+ */
+export async function releaseCancelledRelayDetachedAnswers(
+  session: RelaySession,
+  runIds: readonly string[],
+): Promise<void> {
   const releases: Promise<void>[] = [];
-  for (const answer of answers.values()) {
-    if (answer.text !== undefined || session.closing?.disposition === "detach") {
-      void offerRelayDetachedAnswer(session, answer);
+  for (const runId of runIds) {
+    const answer = session.detachedAnswers?.get(runId);
+    if (!answer || answer.text !== undefined) {
       continue;
     }
-    // The abort cancels this run, so no intent of it may outlive the close.
     answer.stop();
-    answers.delete(answer.runId);
+    session.detachedAnswers?.delete(runId);
     releases.push(answer.release());
   }
   const errors = (await Promise.allSettled(releases)).flatMap((result) =>

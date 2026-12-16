@@ -31,7 +31,8 @@ import {
 } from "../voice-selection.js";
 import {
   createRelayAgentRunRegistration,
-  settleRelayDetachedAnswers,
+  offerRelayDetachedAnswers,
+  releaseCancelledRelayDetachedAnswers,
   whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
@@ -123,9 +124,7 @@ export function closeRelaySession(
     completion: completion.promise,
   };
   session.closing = closing;
-  // Abort releases the delivery intents of runs still working; close fails unless every release
-  // commits.
-  const released = settleRelayDetachedAnswers(session);
+  offerRelayDetachedAnswers(session);
   const close = async (admissionFailure?: { error: unknown }) => {
     let preparation: Promise<unknown> | undefined;
     try {
@@ -153,29 +152,31 @@ export function closeRelaySession(
       preparation,
     );
   };
-  void Promise.allSettled([
-    withClientVoiceSessionSettlement(
-      close,
-      (error) => close({ error }),
-      session.voiceSessionSource?.settlementContext,
-    ),
-    released,
-  ]).then((results) => {
-    const errors = results.flatMap((result): unknown[] =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-    // Close completes only after every inbox hand-off and intent release started before then
-    // has settled, including finals that commit while the provider and voice records close.
-    whenRelayDetachedAnswersRecorded(session, () =>
-      errors.length === 0
-        ? completion.resolve()
-        : completion.reject(
-            errors.length === 1
-              ? errors[0]
-              : new AggregateError(errors, "Realtime relay close failed"),
-          ),
-    );
-  });
+  const closed = withClientVoiceSessionSettlement(
+    close,
+    (error) => close({ error }),
+    session.voiceSessionSource?.settlementContext,
+  );
+  void Promise.allSettled([closed])
+    // Every close path runs finishRelaySessionClose, which starts the abort's intent releases;
+    // close fails unless every release commits.
+    .then(() => Promise.allSettled([closed, closing.released]))
+    .then((results) => {
+      const errors = results.flatMap((result): unknown[] =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      // Close completes only after every inbox hand-off and intent release started before then
+      // has settled, including finals that commit while the provider and voice records close.
+      whenRelayDetachedAnswersRecorded(session, () =>
+        errors.length === 0
+          ? completion.resolve()
+          : completion.reject(
+              errors.length === 1
+                ? errors[0]
+                : new AggregateError(errors, "Realtime relay close failed"),
+            ),
+      );
+    });
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {
     session.context.logGateway.warn(
@@ -222,9 +223,12 @@ function finishRelaySessionClose(
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
-  retireRelayAgentRuns(
+  closing.released = releaseCancelledRelayDetachedAnswers(
     session,
-    disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
+    retireRelayAgentRuns(
+      session,
+      disposition === "detach" ? undefined : reason === "error" ? "relay-error" : "relay-closed",
+    ),
   );
   const finish = (close = closeVoice) => {
     const voiceClose = close(disposition).finally(() => session.runAuthority?.release());
@@ -709,7 +713,16 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   session.outputOwnership.phase = "cancelling";
   session.outputOwnership.turnId = turnId;
   const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
-  retireRelayAgentRuns(session, reason);
+  // Like an abort close: the cancelled consults' answers are never offered, also when they still
+  // commit. The output cancellation applied either way, so a failed delete only warns.
+  const released = releaseCancelledRelayDetachedAnswers(
+    session,
+    retireRelayAgentRuns(session, reason),
+  ).catch(() =>
+    session.context.logGateway.warn(
+      "talk ohr inbox: could not release the delivery intent of a cancelled consult; a later start can still deliver its answer",
+    ),
+  );
   cancelRelayTurn(session, turnId, reason);
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });
   void Promise.allSettled(
@@ -727,7 +740,10 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   } catch {
     session.failSession("Realtime provider cancellation failed. Reconnecting.");
   }
-  return cancellationDrained.promise.then(() => ({ status: "applied" as const, turnId }));
+  return Promise.all([cancellationDrained.promise, released]).then(() => ({
+    status: "applied" as const,
+    turnId,
+  }));
 }
 
 export function stopTalkRealtimeRelaySession(params: {
