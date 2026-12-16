@@ -1,4 +1,5 @@
 import type { WorkboardAutomation, WorkboardWorkspaceAccess } from "@openclaw/workboard-contract";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 // Workboard automation helpers normalize trusted host-issued workspace provenance.
 import type { WorkboardLinkedCreateInput } from "./store-inputs.js";
 import { normalizeAutomation, normalizeBoundedString } from "./store-normalizers.js";
@@ -41,8 +42,20 @@ function normalizeTrustedWorkspaceAccess(
   return { unrestricted: false, roots, writable: record.writable };
 }
 
+export function normalizeWakeSessionKey(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  const sessionKey = normalizeBoundedString(value, undefined, 240, "wakeSessionKey");
+  if (!sessionKey || !parseAgentSessionKey(sessionKey)) {
+    throw new Error("wakeSessionKey must be an agent session key, such as agent:main:main.");
+  }
+  return sessionKey;
+}
+
 export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {
   const workspaceAccess = normalizeTrustedWorkspaceAccess(input.workspaceAccess);
+  const wakeSessionKey = normalizeWakeSessionKey(input.wakeSessionKey);
   return normalizeAutomation(
     {
       tenant: input.tenant,
@@ -61,7 +74,10 @@ export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {
       ask: input.ask,
       askKind: input.askKind,
     },
-    workspaceAccess ? { workspaceAccess } : undefined,
+    {
+      ...(workspaceAccess ? { workspaceAccess } : {}),
+      ...(wakeSessionKey ? { wakeSessionKey } : {}),
+    },
   );
 }
 
@@ -72,8 +88,8 @@ export function normalizeAutomationPatch(
   const workspaceAccess = Object.hasOwn(patch, "workspaceAccess")
     ? normalizeTrustedWorkspaceAccess(patch.workspaceAccess, current?.workspaceAccess)
     : current?.workspaceAccess;
-  return normalizeAutomation(patch, {
-    ...current,
-    ...(workspaceAccess ? { workspaceAccess } : {}),
-  });
+  const wakeSessionKey = Object.hasOwn(patch, "wakeSessionKey")
+    ? normalizeWakeSessionKey(patch.wakeSessionKey)
+    : current?.wakeSessionKey;
+  return normalizeAutomation(patch, { ...current, workspaceAccess, wakeSessionKey });
 }

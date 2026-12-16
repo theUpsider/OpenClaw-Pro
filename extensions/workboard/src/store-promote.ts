@@ -1,5 +1,6 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
+import type { WorkboardMover, WorkboardMoveOptions } from "./move-wake.js";
 import { appendComment, assertCanMutateClaimedCard } from "./store-card-helpers.js";
 import { WorkboardEnrichmentStore } from "./store-enrichment.js";
 import type { WorkboardMutationScope, WorkboardPromoteInput } from "./store-inputs.js";
@@ -16,6 +17,7 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
       assertOwnerCurrent?: () => void;
       /** Labels dropped in the same write, e.g. `decision` once the operator decided. */
       labelsRemove?: unknown;
+      mover?: WorkboardMover;
     } = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
@@ -41,6 +43,7 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
           expectedUpdatedAt: options.expectedUpdatedAt,
           agentId: scope?.agentId,
           interaction: scope?.interaction,
+          mover: options.mover,
         },
       );
       return result.card;
@@ -51,6 +54,7 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
     id: string,
     input: WorkboardPromoteInput = {},
     scope?: WorkboardMutationScope | null,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const reason = normalizeBoundedString(input.reason, undefined, 1000, "promote reason");
@@ -70,7 +74,7 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
             },
           };
         },
-        { actor: scope ?? null, enforceStatusHolds: input.force !== true },
+        { actor: scope ?? null, enforceStatusHolds: input.force !== true, mover },
       );
       return result.card;
     });
