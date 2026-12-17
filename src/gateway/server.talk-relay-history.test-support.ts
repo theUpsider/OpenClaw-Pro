@@ -1029,8 +1029,11 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     await input.waitForDispatchEnd();
     await input.drainPublications();
     if (scenario === "unpersisted-final") {
-      // Tracking ends with the run instead of the agent timeout.
-      await vi.waitFor(() => expect(session.detachedAnswers?.size ?? 0).toBe(0));
+      // Tracking ends with the run instead of the agent timeout, once its staged answer was
+      // pinned and handed to the outbox.
+      await vi.waitFor(() => expect(session.detachedAnswers?.size ?? 0).toBe(0), {
+        timeout: 10_000,
+      });
     }
     const sent = TALK_RELAY_INBOX_SCENARIOS[scenario];
     if (sent === 0) {

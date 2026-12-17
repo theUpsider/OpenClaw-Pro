@@ -2962,15 +2962,34 @@ describe("talk realtime gateway relay", () => {
       .mockResolvedValue([
         { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
       ] as never);
+    const events: unknown[] = [];
     const loading = vi
       .spyOn(transcriptReads, "loadSessionTranscriptEvents")
-      .mockResolvedValue([] as never);
+      .mockImplementation(async () => events as never);
     try {
       const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
         backend: embeddedBackend(),
         inbox: true,
       });
       const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() =>
+            // The cancelled round still commits its final, stamped after the abort.
+            events.push({
+              type: "message",
+              timestamp: new Date(Date.now() + 1).toISOString(),
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "CANCELLED ROUND" }],
+                __openclaw: { runId: "run-1" },
+              },
+            }),
+          ),
+        { once: true },
+      );
       void stopRelay({ ...relayTarget(session), disposition: "detach" });
       await expectDefined(relay.closing, "relay close").completion;
       await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
