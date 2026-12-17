@@ -24,7 +24,10 @@ import {
   getOwnedSessionTranscriptWriterFence,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
-import { appendExactAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
+import {
+  appendExactAssistantMessageToSessionTranscript,
+  type SessionTranscriptAssistantMessage,
+} from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -292,6 +295,32 @@ export async function persistCliAssistantTranscript(params: {
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : cliAssistantItemId(runParams.runId);
   let committed = false;
+  let prepared = false;
+  const assistantMessage: SessionTranscriptAssistantMessage = {
+    ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
+    ...buildAssistantMessage({
+      model: {
+        api: "cli",
+        provider: runParams.provider,
+        id: params.modelId,
+      },
+      content: [{ type: "text", text: params.text }],
+      stopReason: params.stopReason,
+      usage: params.usage ?? buildUsageWithNoCost({}),
+      timestamp: params.timestamp,
+    }),
+    // A paused turn owns visible progress, not a final answer. Keep the
+    // existing keyed-segment contract without hiding narration or media.
+    ...(params.yielded && params.stopReason === "stop"
+      ? {
+          openclawStreamFallback: {
+            replacementText: params.text,
+            source: "segment",
+            itemId: runParams.runId,
+          },
+        }
+      : {}),
+  };
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
       ...writeTarget,
@@ -304,6 +333,7 @@ export async function persistCliAssistantTranscript(params: {
         committed = true;
       },
       beforeMessageWrite: (write) => {
+        prepared = true;
         const message = runAgentHarnessBeforeMessageWriteHook({
           ...write,
           message: projectAgentHarnessTranscriptMessageForDisplay({
@@ -323,34 +353,23 @@ export async function persistCliAssistantTranscript(params: {
             })
           : null;
       },
-      message: {
-        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
-        ...buildAssistantMessage({
-          model: {
-            api: "cli",
-            provider: runParams.provider,
-            id: params.modelId,
-          },
-          content: [{ type: "text", text: params.text }],
-          stopReason: params.stopReason,
-          usage: params.usage ?? buildUsageWithNoCost({}),
-          timestamp: params.timestamp,
-        }),
-        // A paused turn owns visible progress, not a final answer. Keep the
-        // existing keyed-segment contract without hiding narration or media.
-        ...(params.yielded && params.stopReason === "stop"
-          ? {
-              openclawStreamFallback: {
-                replacementText: params.text,
-                source: "segment",
-                itemId: runParams.runId,
-              },
-            }
-          : {}),
-      },
+      message: assistantMessage,
     });
     if (!result.ok) {
       log.warn(`CLI assistant transcript persistence skipped: ${result.reason}`);
+      if (result.code === "session-rebound" && !prepared) {
+        // A rebound session takes no write, and no fallback writes its successor; the run's
+        // preparer still sees the answer (a Talk relay stages it for its inbox entry).
+        const projected = projectAgentHarnessTranscriptMessageForDisplay({
+          runId: runParams.runId,
+          hidden: runParams.privateCompletion === true,
+          inputProvenance: runParams.inputProvenance,
+          message: assistantMessage,
+        });
+        if (projected.role === "assistant" && Reflect.get(projected, "display") !== false) {
+          runParams.prepareAssistantTranscriptMessage?.(projected, params.text, { refused: true });
+        }
+      }
       return { owned: result.code === "blocked" || result.code === "session-rebound" };
     }
     return {

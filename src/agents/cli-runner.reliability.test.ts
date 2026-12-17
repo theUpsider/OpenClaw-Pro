@@ -1400,6 +1400,44 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  it("hands a CLI answer whose session was replaced before its write to the run's preparer", async () => {
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "late CLI answer" }));
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const context = buildPreparedContext({
+      sessionKey: "agent:main:main",
+      runId: "run-cli-rebound",
+    });
+    context.preparedBackend.backend.sessionMode = "none";
+    context.backendResolved.config = context.preparedBackend.backend;
+    const prepared: unknown[] = [];
+    const result = await runPreparedCliAgent(
+      withParams(context, {
+        ...sessionParams(sessionTarget, dir),
+        // The run started in a session the store has since replaced with "s1".
+        sessionId: "s0",
+        persistAssistantTranscript: true,
+        storePath,
+        prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+          prepared.push({ message: structuredClone(message), write });
+          return message;
+        },
+      }),
+    );
+    expect(result.payloads).toEqual([{ text: "late CLI answer" }]);
+    expect(getReplyPayloadMetadata(result.payloads?.[0] ?? {})).toMatchObject({
+      assistantTranscriptOwned: true,
+    });
+    // The successor session stays untouched; the preparer (a Talk relay's inbox staging) still
+    // receives the answer, marked as refused by the transcript.
+    await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
+    expect(prepared).toMatchObject([
+      {
+        message: { role: "assistant", content: [{ type: "text", text: "late CLI answer" }] },
+        write: { refused: true },
+      },
+    ]);
+  });
+
   it("marks a before_message_write-rejected CLI user turn as blocked", async () => {
     const hookRunner = {
       hasHooks: vi.fn((hookName: string) => hookName === "before_message_write"),
