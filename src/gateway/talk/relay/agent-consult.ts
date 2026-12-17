@@ -343,7 +343,22 @@ export function whenRelayDetachedAnswersRecorded(
       writes.push(pending.catch(() => {}));
     }
     if (answer.staging) {
-      writes.push(answer.staging.catch((error: unknown) => void errors.push(error)));
+      const staging = answer.staging;
+      writes.push(
+        staging.then(
+          () => {
+            if (answer.staging === staging) {
+              answer.staging = undefined;
+            }
+          },
+          (error: unknown) => {
+            errors.push(error);
+            if (answer.staging === staging) {
+              answer.staging = undefined;
+            }
+          },
+        ),
+      );
     }
   }
   if (writes.length === 0) {
@@ -585,14 +600,20 @@ export function createRelayAgentRunRegistration(
           // holds is lost to a crash after the close reported success.
           const tracked = session.detachedAnswers?.get(params.runId);
           if (tracked) {
-            const staging: Promise<void> = tracked
-              .pin({ staged: stagedRelayAnswers(session, params.runId) })
-              .finally(() => {
+            const staging: Promise<void> = tracked.pin({
+              staged: stagedRelayAnswers(session, params.runId),
+            });
+            tracked.staging = staging;
+            void staging.then(
+              () => {
                 if (tracked.staging === staging) {
                   tracked.staging = undefined;
                 }
-              });
-            tracked.staging = staging;
+              },
+              () => {
+                // Keep a failed pin on the answer: a close that starts later still reports it.
+              },
+            );
             void staging.catch(() =>
               session.context.logGateway.warn(
                 `talk ohr inbox: could not pin a staged answer for run ${params.runId}; its history read pins it again`,

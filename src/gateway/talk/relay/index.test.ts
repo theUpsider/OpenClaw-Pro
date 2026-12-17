@@ -3078,6 +3078,58 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("fails a detaching close when the staged pin was rejected before the close began", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const staging = createDeferred();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockReturnValue(staging.promise);
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      // The pin rejects while the provider and voice close are still pending.
+      staging.reject(new Error("Synthetic early pin failure"));
+      await nextEventLoopTurn();
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      const completion = expectDefined(relay.closing, "relay close").completion;
+      await expect(completion).rejects.toThrow("Synthetic early pin failure");
+      expect(enqueued).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      staging.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
   it("recovers only the answers saved before a cancel after a restart, also when the cancellation could not pin them", async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
     vi.stubGlobal("fetch", fetchMock);
@@ -3650,6 +3702,16 @@ describe("talk realtime gateway relay", () => {
             ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
           ),
         ).toEqual([expected]);
+        if (failedPins.includes(prepared.length - 1)) {
+          // The last staged pin failed and no later pin superseded it: a close from here reports
+          // that failed pin instead of silently passing over the retained failure.
+          const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+          void stopRelay({ ...relayTarget(session), disposition: "detach" });
+          await expect(expectDefined(relay.closing, "relay close").completion).rejects.toThrow(
+            "Synthetic state write failure",
+          );
+          await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+        }
       } finally {
         await restarted?.stop();
         await store.delete(key);
