@@ -23,6 +23,8 @@ export async function persistAcpDispatchTranscript(params: {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   assistantIdempotencyKey?: string;
+  /** Stamped on the assistant row, so a Talk inbox recovery finds the run's answer. */
+  runId?: string;
 }): Promise<ReplyDispatchAssistantTranscript | undefined> {
   const promptText = params.promptText.trim();
   const finalText = params.finalText.trim();
@@ -64,6 +66,7 @@ export async function persistAcpDispatchTranscript(params: {
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     assistantIdempotencyKey: params.assistantIdempotencyKey,
+    runId: params.runId,
   });
   if (result.kind === "session-rebound") {
     throw new Error("ACP transcript session changed before the turn could be persisted.");

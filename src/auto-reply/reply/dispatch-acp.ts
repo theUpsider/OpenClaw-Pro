@@ -418,6 +418,7 @@ export async function tryDispatchAcpReplyCore(
       userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       assistantIdempotencyKey: existingRunId,
+      runId: existingRunId,
     });
   };
   let admittedRunContext: AdmittedRunContext | undefined;
