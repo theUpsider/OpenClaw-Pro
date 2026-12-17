@@ -277,6 +277,52 @@ it("stores and delivers an answer whose write failed during a stop at the next s
   expect(fetchMock).toHaveBeenCalledOnce();
 });
 
+const storedText = async (key: string) =>
+  (JSON.parse(((await storedRow(key)) as unknown as { body: string }).body) as { text: string })
+    .text;
+
+it.each([503, 403])(
+  "stores an answer only memory holds when the outbox stops during its backoff after HTTP %s",
+  async (status) => {
+    let reply = status;
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit) => new Response(null, { status: reply }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    // A hook refused the answer's append and its pins failed: neither history nor intent holds it.
+    mockSessionWindows([]);
+    const url = "https://inbox.example.test/ohr";
+    const result = detachedResult(url, "The answer only memory holds");
+    const owner = deliveryOwner(url);
+    const key = detachedTalkResultKey(result);
+    await recordDetachedTalkResultIntent(runIntent(result));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    startOutbox(owner);
+
+    const writes = failStateWrites("register");
+    await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("unrecorded");
+    const posts = () =>
+      fetchMock.mock.calls.filter(([, init]) => String(init.body).includes(result.runId));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toHaveLength(1);
+    // Storage writes again, but the shutdown begins before the next attempt.
+    writes.mockRestore();
+    await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+    vi.useRealTimers();
+
+    // A fresh process has only the stored row.
+    resetPluginStateStoreForTests();
+    await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+    await expect(storedText(key)).resolves.toBe(result.text);
+    reply = 200;
+    startOutbox(owner);
+    await vi.waitFor(async () =>
+      expect(await storedRow(key)).toMatchObject({ state: "delivered" }),
+    );
+    expect(posts()).toHaveLength(2);
+  },
+);
+
 it("commits accepted answers before stop resolves and resumes the backlog four at a time", async () => {
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);

@@ -13,8 +13,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // Hands a consult answer that finished after its Talk relay detached to the configured Ohr inbox.
 // An inbox-bound run is admitted only after its durable intent is recorded, before any answer
 // exists. An offered answer's row carries its text until the inbox acknowledges it; when that row
-// write fails, the answer stays in memory while the process lives and each delivery attempt writes
-// the row again, so storage that recovers before a restart still keeps it. Every Gateway
+// write fails, the answer stays in memory while the process lives, and each delivery attempt and
+// the outbox stop, also during a retry wait, write the row again, so storage that recovers before
+// a restart still keeps it. Every Gateway
 // start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
@@ -129,6 +130,31 @@ function writeRow<T>(key: string, write: () => Promise<T>): Promise<T> {
   return track(next);
 }
 
+/**
+ * Writes an answer only memory holds unless the run's entry is already stored, and forgets it
+ * once stored. Resolves the row's earlier state; rejects when the write fails, and memory keeps
+ * the answer.
+ */
+function recordUnrecorded(
+  key: string,
+  entry: PendingResult,
+): Promise<StoredResult["state"] | undefined> {
+  const store = openStore();
+  return writeRow(key, async () => {
+    const row = await store.lookup(key);
+    if (row?.state !== "pending" && row?.state !== "delivered") {
+      await store.register(key, entry);
+    }
+    return row?.state;
+  }).then((state) => {
+    // A newer answer for the key stays until its own write.
+    if (unrecorded.get(key) === entry) {
+      unrecorded.delete(key);
+    }
+    return state;
+  });
+}
+
 /** Stable inbox key: identical for every retry and every repeated final of one run. */
 export function detachedTalkResultKey(
   result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId">,
@@ -217,8 +243,8 @@ export async function pinDetachedTalkResultIntent(
  * Takes custody of one detached answer and starts its delivery. Resolves "recorded" once its
  * row is committed, "duplicate" when the key was already offered or delivered, and
  * "unrecorded" when the write failed: the outbox then holds the answer in memory while the
- * process lives, and each delivery attempt, also after a later start, writes its row again until
- * the row holds it or the inbox acknowledged it.
+ * process lives, and each delivery attempt, also after a later start, and each stop write its row
+ * again until the row holds it or the inbox acknowledged it.
  */
 export async function enqueueDetachedTalkResult(
   result: DetachedTalkResult,
@@ -251,8 +277,9 @@ export async function enqueueDetachedTalkResult(
 }
 
 /**
- * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers and
- * waits for durable writes to commit, so shutdown closes the state database after them.
+ * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers, writes
+ * the answers only memory holds, and waits for durable writes to commit, so shutdown closes the
+ * state database after them.
  */
 export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   name: string;
@@ -307,6 +334,9 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
       for (const release of waitingForSlot.splice(0)) {
         release(false);
       }
+      // The process may exit after this: an answer only memory holds is written now, so the next
+      // process resumes its row. One whose write still fails resumes at a start in this process.
+      await Promise.allSettled([...unrecorded].map(([key, entry]) => recordUnrecorded(key, entry)));
       await Promise.allSettled(recording);
     },
   };
@@ -516,7 +546,7 @@ async function withDeliverySlot(run: () => Promise<void>): Promise<void> {
 
 async function deliver(
   key: string,
-  entry: PendingResult,
+  scheduledEntry: PendingResult,
   owner: DeliveryOwner,
   attempts: number,
   deliveryGeneration: number,
@@ -526,22 +556,12 @@ async function deliver(
   if (deliveryGeneration !== generation) {
     return;
   }
-  if (unrecorded.has(key)) {
+  // An answer only memory holds is the run's entry, also when this attempt resumed a row.
+  const memory = unrecorded.get(key);
+  const entry = memory ?? scheduledEntry;
+  if (memory) {
     // Retried with each attempt, so the answer becomes durable once storage writes again.
-    const store = openStore();
-    const stored = await writeRow(key, async () => {
-      const row = await store.lookup(key);
-      if (row?.state !== "pending" && row?.state !== "delivered") {
-        await store.register(key, entry);
-      }
-      return row?.state;
-    }).then(
-      (state) => {
-        unrecorded.delete(key);
-        return state;
-      },
-      () => undefined,
-    );
+    const stored = await recordUnrecorded(key, memory).catch(() => undefined);
     // Another attempt delivered the run's entry, or a stop fenced this one.
     if (stored === "delivered" || deliveryGeneration !== generation) {
       return;
