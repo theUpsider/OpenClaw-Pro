@@ -905,6 +905,15 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await expect(outboxRow(newRunId)).resolves.toBeUndefined();
       releaseNewRound.resolve();
       await newRoundCommitted.promise;
+      // chat.send's transcript preparation still hands the cancelled round's final to the
+      // relay, so Chat keeps only its hidden copy.
+      const cancelledRound = loadTranscriptEventsSync(scope()).flatMap((event) => {
+        const message = asOptionalRecord(asOptionalRecord(event)?.message);
+        return message && JSON.stringify(message.content).includes("CANCELLED ROUND")
+          ? [message]
+          : [];
+      });
+      expect(cancelledRound).toEqual([expect.objectContaining({ display: false })]);
       // Only a provider that cannot cancel a single response ends the session.
       expect(relaySessions.has(relay.relaySessionId)).toBe(scenario === "cancel-turn");
     }

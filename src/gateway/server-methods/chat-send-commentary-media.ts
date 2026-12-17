@@ -68,14 +68,13 @@ export function createAssistantCommentaryMediaCustody(
     message,
     sourceText,
   ) => {
-    if (!preparingTranscript || !params.isCurrent() || params.abortSignal?.aborted || !sourceText) {
-      return message;
-    }
     // Delivery provenance comes from pre-hook text, never from local-file trust.
-    const prepared = recordAssistantManagedMediaUrls(
-      message,
-      splitMediaFromOutput(sourceText).mediaUrls,
-    );
+    const prepared =
+      preparingTranscript && params.isCurrent() && !params.abortSignal?.aborted && sourceText
+        ? recordAssistantManagedMediaUrls(message, splitMediaFromOutput(sourceText).mediaUrls)
+        : message;
+    // The caller's preparation decides visibility on its own, also after an abort: a Talk relay
+    // hides a final its cancelled run prepares.
     return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
   };
   return {
