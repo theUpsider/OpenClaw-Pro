@@ -280,8 +280,8 @@ export async function readDetachedTalkResultFinal(
     includeParticipants: false,
   });
   let unreadable: { error: unknown } | undefined;
-  const perWindow: string[][] = [];
-  for (const window of windows) {
+  const finals: Array<{ text: string; atMs: number; window: number; seq: number }> = [];
+  for (const [windowIndex, window] of windows.entries()) {
     if (window.sessionKey !== sessionKey) {
       continue;
     }
@@ -298,17 +298,20 @@ export async function readDetachedTalkResultFinal(
       unreadable ??= { error };
       continue;
     }
-    const texts = events.flatMap((event) => {
-      const message = asOptionalRecord(event)?.message;
+    events.forEach((event, seq) => {
+      const record = asOptionalRecord(event);
+      const message = record?.message;
       const text =
         readSessionTranscriptRunId(message) === runId && isTalkAgentConsultFinalMessage(message)
           ? extractAssistantPhaseText(message)
           : undefined;
-      return text ? [text] : [];
+      if (text) {
+        // The transcript append owner stamps each event with its commit time.
+        const atMs =
+          typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+        finals.push({ text, atMs: Number.isNaN(atMs) ? Infinity : atMs, window: windowIndex, seq });
+      }
     });
-    if (texts.length > 0) {
-      perWindow.push(texts);
-    }
   }
   if (unreadable) {
     // Inconclusive, even with finals found: offering only part of a steered run's answers would
@@ -317,12 +320,15 @@ export async function readDetachedTalkResultFinal(
       cause: unreadable.error,
     });
   }
-  if (perWindow.length > 0) {
-    // Windows are listed most recently written first, so an older window's answers come first.
-    const texts = perWindow.reverse().flat();
-    return [...new Set(texts)].join("\n\n");
+  if (finals.length === 0) {
+    return undefined;
   }
-  return undefined;
+  // Answers follow their commit time. The window listing is no chronology: it follows each
+  // window's latest write, so a tie or a later copy into an older window reorders it. Answers
+  // without a commit time follow, older listed windows first, each window in transcript order.
+  // The first copy of each text keeps its place.
+  finals.sort((a, b) => a.atMs - b.atMs || b.window - a.window || a.seq - b.seq);
+  return [...new Set(finals.map(({ text }) => text))].join("\n\n");
 }
 
 /** An intent left by a relay that detached or died: its run's committed final is the answer. */

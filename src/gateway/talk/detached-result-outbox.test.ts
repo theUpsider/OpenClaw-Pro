@@ -466,8 +466,14 @@ it("rejects an intent whose durable write failed, so its run is never admitted",
   );
 });
 
-const transcriptFinal = (runId: string, text: string, stopReason = "stop") => ({
+const transcriptFinal = (
+  runId: string,
+  text: string,
+  stopReason = "stop",
+  committedAtMs?: number,
+) => ({
   type: "message",
+  ...(committedAtMs === undefined ? {} : { timestamp: new Date(committedAtMs).toISOString() }),
   message: {
     role: "assistant",
     stopReason,
@@ -680,6 +686,44 @@ it("recovers a steered run's answers in order across transcript windows", async 
       sessionKey: steered.sessionKey,
       sessionId: "session-a",
       events: [transcriptFinal(steered.runId, "The first answer")],
+    },
+  ]);
+  await recordDetachedTalkResultIntent(runIntent(steered));
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([`The first answer\n\n${steered.text}`]);
+});
+
+// Windows are listed by their latest write, then by session ID, so the older window can come first.
+it.each([
+  ["a detaching close later copies the second answer into the older window", true],
+  ["both windows were last written in the same millisecond", false],
+])("recovers a steered run's answers in commit order when %s", async (_case, copied) => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const steered = detachedResult(url, "The second answer");
+  const key = detachedTalkResultKey(steered);
+  mockSessionWindows([
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(steered.runId, "The first answer", "stop", 1_000),
+        ...(copied ? [transcriptFinal(steered.runId, steered.text, "stop", 3_000)] : []),
+      ],
+    },
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-b",
+      events: [transcriptFinal(steered.runId, steered.text, "stop", 2_000)],
     },
   ]);
   await recordDetachedTalkResultIntent(runIntent(steered));
