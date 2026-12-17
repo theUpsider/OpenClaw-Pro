@@ -749,7 +749,7 @@ it("recovers only the answers a cancellation pinned, never a final the aborted r
   expect(listing).not.toHaveBeenCalled();
 });
 
-it("reads a cancelled run's finals only up to its abort and keeps any that may predate it", async () => {
+it("reads a cancelled run's finals only before its abort's millisecond and keeps one without a commit time", async () => {
   const cancelled = detachedResult("https://inbox.example.test/ohr");
   const abortedAtMs = 2_000;
   mockSessionWindows([
@@ -758,7 +758,9 @@ it("reads a cancelled run's finals only up to its abort and keeps any that may p
       sessionId: "session-a",
       events: [
         transcriptFinal(cancelled.runId, "Saved before the abort", "stop", 1_000),
-        transcriptFinal(cancelled.runId, "Saved in the abort's millisecond", "stop", abortedAtMs),
+        // The append samples its commit time before the insert, so a final committed after the
+        // abort can carry its millisecond; one saved before the abort was staged before it.
+        transcriptFinal(cancelled.runId, "CANCELLED IN THE ABORT'S MS", "stop", abortedAtMs),
         transcriptFinal(cancelled.runId, "Saved without a commit time"),
         // Committed while the cancellation still read the windows.
         transcriptFinal(cancelled.runId, "CANCELLED ROUND", "stop", abortedAtMs + 1),
@@ -768,9 +770,47 @@ it("reads a cancelled run's finals only up to its abort and keeps any that may p
 
   await expect(readDetachedTalkResultFinals(runIntent(cancelled), abortedAtMs)).resolves.toEqual([
     "Saved before the abort",
-    "Saved in the abort's millisecond",
     "Saved without a commit time",
   ]);
+});
+
+it("recovers an unreadable cancelled run's staged answers and history only up to its pinned abort", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const cancelled = detachedResult(url, "The staged answer");
+  const key = detachedTalkResultKey(cancelled);
+  const abortedAtMs = 2_000;
+  await recordDetachedTalkResultIntent(runIntent(cancelled));
+  // The cancellation could not read the history: its own append of the staged answer failed.
+  await pinDetachedTalkResultIntent({
+    ...cancelled,
+    text: undefined,
+    staged: [cancelled.text],
+    abortedAtMs,
+  });
+  // The aborted run commits finals after the abort, one in its millisecond; then a restart.
+  mockSessionWindows([
+    {
+      sessionKey: cancelled.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(cancelled.runId, "Saved before the abort", "stop", 1_000),
+        transcriptFinal(cancelled.runId, "CANCELLED IN THE ABORT'S MS", "stop", abortedAtMs),
+        transcriptFinal(cancelled.runId, "CANCELLED ROUND", "stop", abortedAtMs + 1),
+      ],
+    },
+  ]);
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([`Saved before the abort\n\n${cancelled.text}`]);
 });
 
 // Windows are listed by their latest write, then by session ID, so the older window can come first.

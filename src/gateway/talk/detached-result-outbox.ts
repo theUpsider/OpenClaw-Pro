@@ -57,7 +57,13 @@ type PendingResult = {
 // Intents written by earlier builds also carry `sessionId`, or `sessionIds` and `atMs`.
 // Recovery reads the conversation's windows from its session store, never these fields, so
 // every recorded intent shape recovers. `text` holds the answers a relay read pinned.
-type StoredIntent = DetachedTalkResultIntent & { state: "intent"; text?: string };
+type StoredIntent = DetachedTalkResultIntent & { state: "intent" } & DetachedTalkResultPin;
+
+/**
+ * What a relay read pins to its run's intent: the answers it found, or, when the history could
+ * not be read, the answers staged before it and a cancelled run's abort time.
+ */
+export type DetachedTalkResultPin = { text?: string; staged?: string[]; abortedAtMs?: number };
 type StoredResult = PendingResult | StoredIntent | { state: "delivered"; atMs: number };
 
 const RESULT_KIND = "result";
@@ -172,19 +178,26 @@ export async function releaseDetachedTalkResultIntent(
 /**
  * Pins the answers a relay read found to its run's intent: recovery then offers exactly them,
  * including answers whose own append failed, never a final an aborted run commits after that
- * read. Resolves once the write commits and rejects when it fails; the intent then stays
- * unpinned. An offered answer stays as it is.
+ * read. A read that failed pins the staged answers and abort time instead: recovery joins them
+ * to the history, read only up to the abort. Resolves once the write commits and rejects when it
+ * fails; the intent then stays unpinned. An offered answer stays as it is.
  */
 export async function pinDetachedTalkResultIntent(
-  result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId" | "text">,
+  result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId"> & DetachedTalkResultPin,
 ): Promise<void> {
+  const { text, staged, abortedAtMs } = result;
+  // Stored rows hold no undefined fields.
+  const pinned: DetachedTalkResultPin =
+    text !== undefined
+      ? { text }
+      : { staged: staged ?? [], ...(abortedAtMs !== undefined ? { abortedAtMs } : {}) };
   const key = detachedTalkResultKey(result);
   const store = openStore();
   await writeRow(key, () =>
     store
       .lookup(key)
       .then((row) =>
-        row?.state === "intent" ? store.register(key, { ...row, text: result.text }) : undefined,
+        row?.state === "intent" ? store.register(key, { ...row, ...pinned }) : undefined,
       ),
   );
 }
@@ -293,7 +306,8 @@ export function joinDetachedTalkResultFinals(finals: readonly string[]): string 
  * when every window was read and none holds one. A steered run commits a final per answer.
  * Rejects when the windows cannot be listed or any of them cannot be read, since an unread
  * window may hold more of the run's answers. `abortedAtMs`, the abort time of a cancelled run,
- * leaves out each final committed after it, also one the run commits while this reads.
+ * leaves out each final committed in or after its millisecond, also one the run commits while
+ * this reads; the answers staged before the abort cover those committed in its millisecond.
  */
 export async function readDetachedTalkResultFinals(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
@@ -339,9 +353,11 @@ export async function readDetachedTalkResultFinals(
         // The transcript append owner stamps each event with its commit time.
         const atMs =
           typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-        // A final committed in the abort's millisecond, or without a commit time, may predate
-        // the abort, so it is kept rather than risk losing it.
-        if (abortedAtMs !== undefined && atMs > abortedAtMs) {
+        // The append samples its commit time before the insert, so a final the run commits
+        // after the abort can carry the abort's millisecond. One saved before the abort was
+        // staged before it, so the caller's staged answers keep it. One without a commit time
+        // is kept rather than risk losing it.
+        if (abortedAtMs !== undefined && atMs >= abortedAtMs) {
           return;
         }
         finals.push({
@@ -379,8 +395,14 @@ async function recoverIntent(
   let text: string | undefined;
   try {
     // Pinned answers are the run's entry: they include answers no transcript holds, and an
-    // aborted run's history may hold a later final.
-    text = intent.text ?? joinDetachedTalkResultFinals(await readDetachedTalkResultFinals(intent));
+    // aborted run's history may hold a later final. Without them, the history up to a pinned
+    // abort is followed by the answers staged before it.
+    text =
+      intent.text ??
+      joinDetachedTalkResultFinals([
+        ...(await readDetachedTalkResultFinals(intent, intent.abortedAtMs)),
+        ...(intent.staged ?? []),
+      ]);
   } catch {
     owner.warn(
       `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,

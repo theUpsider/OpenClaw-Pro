@@ -272,8 +272,9 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   // Shutdown stops the outbox and the answer's own write fails; a real restart recovers it
   // from the run's durable intent and committed transcript final, once.
   "write-failure-restart": 1,
-  // The run fails after detach: nothing is offered and its tracking ends with the run.
-  "unpersisted-final": 0,
+  // The run's append of its final fails after detach: the answer it staged is still offered,
+  // once, and its tracking ends with the run.
+  "unpersisted-final": 1,
   // The final is durably appended but its publication fails, so the run settles without a
   // final notification; its history still holds the answer.
   "unpublished-final": 1,

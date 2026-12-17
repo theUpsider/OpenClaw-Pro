@@ -31,6 +31,7 @@ import { abortChatRunById } from "../../chat-abort.js";
 import type { GatewayRequestContext } from "../../server-methods/shared-types.js";
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
+import type { DetachedTalkResultPin } from "../detached-result-outbox.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
@@ -296,8 +297,11 @@ export type RelayDetachedAnswer = {
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
   release: () => Promise<void>;
-  /** Pins the answers its read found to the durable intent; rejects if it stays unpinned. */
-  pin: (text: string) => Promise<void>;
+  /**
+   * Pins the answers its read found to the durable intent, or the staged answers and abort time
+   * when the read failed; rejects if it stays unpinned.
+   */
+  pin: (pinned: DetachedTalkResultPin) => Promise<void>;
 };
 
 export type RelaySession = {

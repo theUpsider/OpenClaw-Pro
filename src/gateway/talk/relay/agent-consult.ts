@@ -34,9 +34,7 @@ import {
 } from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
-  drainingRelaySessions,
   hasRelayAgentRunRegistrations,
-  relaySessions,
   type RelayAgentRun,
   type RelayAgentRunRegistration,
   type RelayDetachedAnswer,
@@ -73,6 +71,19 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // conversation's transcript windows; the relay hands each offer to the outbox and keeps no
 // retries.
 
+// Sessions with a tracked run, also after their close finished: a detached run keeps going, and
+// a session-wide steer that aborts it still decides its intent.
+const trackingRelaySessions = new Set<RelaySession>();
+
+function forgetRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer): void {
+  if (session.detachedAnswers?.get(answer.runId) === answer) {
+    session.detachedAnswers.delete(answer.runId);
+  }
+  if (!session.detachedAnswers?.size) {
+    trackingRelaySessions.delete(session);
+  }
+}
+
 async function trackRelayDetachedAnswer(
   session: RelaySession,
   runId: string,
@@ -100,16 +111,15 @@ async function trackRelayDetachedAnswer(
     deviceId,
     read: (abortedAtMs) => readDetachedTalkResultFinals(intent, abortedAtMs),
     release: () => releaseDetachedTalkResultIntent(intent),
-    pin: (text) => pinDetachedTalkResultIntent({ ...intent, text }),
+    pin: (pinned) => pinDetachedTalkResultIntent({ ...intent, ...pinned }),
   };
   (session.detachedAnswers ??= new Map()).set(runId, answer);
+  trackingRelaySessions.add(session);
   try {
     await recordDetachedTalkResultIntent(intent);
   } catch (error) {
     // Without a durable intent a restart could lose the answer, so the run is not admitted.
-    if (session.detachedAnswers?.get(runId) === answer) {
-      session.detachedAnswers.delete(runId);
-    }
+    forgetRelayDetachedAnswer(session, answer);
     throw new Error("Realtime relay could not record the Ohr inbox delivery intent", {
       cause: error,
     });
@@ -129,7 +139,7 @@ async function trackRelayDetachedAnswer(
  * answers are pinned to the intent, then offered as one entry (at close, or at once while
  * closing); the read rejects when the pin fails. A readable history without one releases the
  * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
- * start.
+ * start, pinned to the staged answers and abort time, and rejects when that pin fails.
  */
 function readRelayDetachedAnswer(
   session: RelaySession,
@@ -140,11 +150,7 @@ function readRelayDetachedAnswer(
     return answer.reading;
   }
   const { runId } = answer;
-  const forget = () => {
-    if (session.detachedAnswers?.get(runId) === answer) {
-      session.detachedAnswers.delete(runId);
-    }
-  };
+  const forget = () => forgetRelayDetachedAnswer(session, answer);
   // The finals a detaching close appends follow the committed ones, also when the run's own
   // appends of them failed. Taken now, so a cancellation never includes a final staged after it.
   const staged = (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) =>
@@ -157,7 +163,7 @@ function readRelayDetachedAnswer(
         try {
           // A restart before the close recovers exactly these answers: the staged ones no
           // transcript may hold, and never a final an aborted run commits after this read.
-          await answer.pin(text);
+          await answer.pin({ text });
         } finally {
           // Set only now, so a close waits for the pin through the read. Offered even when the
           // pin failed, so the answer is never lost.
@@ -172,11 +178,20 @@ function readRelayDetachedAnswer(
         forget();
       }
     },
-    () => {
-      forget();
-      session.context.logGateway.warn(
-        `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
-      );
+    async () => {
+      try {
+        if (staged.length > 0 || abortedAtMs !== undefined) {
+          // The next start joins the staged answers to the history it reads up to the abort, so
+          // neither an answer whose append failed nor a final committed after the abort is lost
+          // or offered.
+          await answer.pin({ staged, abortedAtMs });
+        }
+      } finally {
+        forget();
+        session.context.logGateway.warn(
+          `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
+        );
+      }
     },
   );
   answer.reading = read.catch(() => {});
@@ -198,11 +213,7 @@ function offerRelayDetachedAnswer(
   }
   const { context } = session;
   // A failed answer write keeps custody in the run's durable intent, so nothing here retries.
-  const handedOff = () => {
-    if (session.detachedAnswers?.get(answer.runId) === answer) {
-      session.detachedAnswers.delete(answer.runId);
-    }
-  };
+  const handedOff = () => forgetRelayDetachedAnswer(session, answer);
   const recording = enqueueDetachedTalkResult(
     {
       url: answer.url,
@@ -275,10 +286,11 @@ export function releaseCancelledConsultAnswers(
 /**
  * Decides the inbox intent of the relay-tracked run a Talk Stop just aborted, as a relay
  * cancellation does, whichever entry selected the run: a relay's own steer, or the session-wide
- * `talk.client.steer`, which selects a run by its connection. Call in the abort's own turn.
+ * `talk.client.steer`, which selects a run by its connection, also once its relay's detaching
+ * close finished. Call in the abort's own turn.
  */
 export function releaseAbortedRelayRunAnswers(runId: string): Promise<void> {
-  const released = [...relaySessions.values(), ...drainingRelaySessions].flatMap((session) =>
+  const released = [...trackingRelaySessions].flatMap((session) =>
     session.detachedAnswers?.has(runId) ? [releaseCancelledConsultAnswers(session, [runId])] : [],
   );
   return Promise.all(released).then(() => {});
@@ -454,13 +466,12 @@ export function createRelayAgentRunRegistration(
         chatSessionId = sessionId;
       },
       prepareTranscript(message, sourceText) {
-        if (run.detached) {
-          return message;
-        }
+        // Staged also after a detach and without an admitted transcript, so the run's inbox
+        // entry carries every answer it prepared, even one whose own append fails, and a
+        // cancellation's staged snapshot holds every answer prepared before the abort.
         const staged = session.unspokenAnswers?.get(params.runId) ?? [];
         const text = extractAssistantPhaseText(message);
         if (
-          transcriptSession &&
           isTalkAgentConsultFinalMessage(message) &&
           // A repeated prepare of the same answer stages it once; the inbox entry joins it once.
           !staged.some((entry) => entry.text === text)
@@ -469,7 +480,11 @@ export function createRelayAgentRunRegistration(
           const admitted = transcriptSession;
           // One stable key per staged answer, so each answer of a steered run appends once.
           const eventId = `talk-detached:${session.id}:${params.runId}:${staged.length}`;
+          // A close that already ran, or a run without an admitted transcript, appends nothing.
           const append = async (writer: ClientVoiceSessionWriter) => {
+            if (!admitted) {
+              return;
+            }
             const { agentId, canonicalKey: sessionKey, storePath } = session.sessionTarget;
             const assertCurrent = composeSessionSourceAssertion(
               [writer.assertCurrent],
@@ -518,7 +533,7 @@ export function createRelayAgentRunRegistration(
           staged.push({ text, append });
           (session.unspokenAnswers ??= new Map()).set(params.runId, staged);
         }
-        return prepareTalkAgentConsultTranscript(message, sourceText);
+        return run.detached ? message : prepareTalkAgentConsultTranscript(message, sourceText);
       },
       isCurrent,
       release,

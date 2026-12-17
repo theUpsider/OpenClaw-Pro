@@ -2952,6 +2952,54 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("decides a detached relay consult's inbox intent when talk.client.steer cancels it after the detaching close finished", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockResolvedValue([] as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+      expect(relaySessions.has(session.relaySessionId)).toBe(false);
+      // The detached run keeps going, so its intent stays tracked.
+      expect(abortController.signal.aborted).toBe(false);
+      expect(relay.detachedAnswers?.has("run-1")).toBe(true);
+      const respond = vi.fn();
+      await createTalkHandlerCaller(talkClientHandlers)("talk.client.steer", {
+        params: { sessionKey: "main", text: "cancel that", mode: "cancel" },
+        respond,
+        context: relay.context,
+      });
+      expect(abortController.signal.aborted).toBe(true);
+      // The cancellation read the run's history without a final, so a later final is never offered.
+      expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" }));
+      expect(relay.detachedAnswers?.has("run-1")).toBe(false);
+      expect(pinned).not.toHaveBeenCalled();
+      expect(enqueued).not.toHaveBeenCalled();
+    } finally {
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
   it.each([
     ["the run's own append of its answer failed", [], ["The answer"], "The answer"],
     [
@@ -3451,26 +3499,35 @@ describe("realtime relay close and detached answers", () => {
     const answers = new Map(
       Object.entries(runs).map(([runId, read]) => {
         const release = vi.fn(async () => {});
-        const pin = vi.fn(async (_text: string) => {});
+        const pin = vi.fn(async (_pinned: unknown) => {});
         releases.set(runId, release);
         pins.set(runId, pin);
         return [runId, { runId, read, release, pin } as { runId: string; text?: string }];
       }),
     );
-    // The relay stays open: a saved final waits in its tracking for the close to offer it.
+    // The relay stays open: a saved final waits in its tracking for the close to offer it. The
+    // unreadable run's own append of its staged answer failed.
     const session = {
       detachedAnswers: answers,
+      unspokenAnswers: new Map([["unreadable", [{ text: "The staged answer.", append: vi.fn() }]]]),
       context: { logGateway: { warn } },
     } as unknown as RelaySession;
+    const before = Date.now();
     await releaseCancelledRelayDetachedAnswers(session, Object.keys(runs));
     expect(
       [...releases].flatMap(([runId, release]) => (release.mock.calls.length ? [runId] : [])),
     ).toEqual(["unanswered"]);
     // The intent durably keeps the answer read here, so a restart before the close never offers
-    // a final the aborted run commits afterwards.
+    // a final the aborted run commits afterwards. An unreadable history pins the staged answers
+    // and the abort time, so a restart offers the staged answer and reads only up to the abort.
     expect(
-      [...pins].flatMap(([runId, pin]) => pin.mock.calls.map(([text]) => [runId, text])),
-    ).toEqual([["saved", "The saved answer."]]);
+      [...pins].flatMap(([runId, pin]) => pin.mock.calls.map(([pinned]) => [runId, pinned])),
+    ).toEqual([
+      ["saved", { text: "The saved answer." }],
+      ["unreadable", { staged: ["The staged answer."], abortedAtMs: expect.any(Number) }],
+    ]);
+    const unreadablePin = pins.get("unreadable")?.mock.calls[0]?.[0] as { abortedAtMs: number };
+    expect(unreadablePin.abortedAtMs).toBeGreaterThanOrEqual(before);
     expect([...answers.keys()]).toEqual(["saved"]);
     expect(answers.get("saved")?.text).toBe("The saved answer.");
     expect(warn).toHaveBeenCalledWith(
