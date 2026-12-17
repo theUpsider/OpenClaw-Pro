@@ -1,9 +1,7 @@
 import { publishTranscriptUpdate } from "../../../config/sessions/session-accessor.sqlite-events.js";
-import { resolveSqliteScope } from "../../../config/sessions/session-accessor.sqlite-read-scope.js";
 import { appendExpectedSessionTranscriptTurn } from "../../../config/sessions/session-accessor.sqlite-transcript-turn.js";
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
-import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import {
@@ -12,8 +10,6 @@ import {
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
-import { onInternalSessionTranscriptUpdate } from "../../../sessions/transcript-events.js";
-import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
 import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../../talk/client-voice-session.js";
@@ -41,32 +37,33 @@ import {
 import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice.js";
 
 // One late-answer publisher serves every consult path (client tool calls through Chat, forced
-// consults, and native provider delegations). This conversation's committed final transcript
-// row supplies the text, so an answer whose persistence failed is never offered.
+// consults, and native provider delegations). This conversation's committed transcript supplies
+// the text, so an answer whose persistence failed is never offered, and one whose live
+// publication failed after its durable append is still found.
 //
 // Delivery rule: an answer is never lost. No provider confirms that the user heard a whole
 // answer: an accepted tool result, a socket write, or a result queued across a reconnect only
 // reached the provider. So live speech never releases an answer; every close offers each answer
 // committed before it, and hearing it twice (live and from the inbox) is tolerated. Each run's
-// intent ends one of two ways. A cancellation (an abort close, `talk.session.cancelOutput`, or
-// the provider cancelling the consult's tool call) releases the intents of exactly the runs it
-// aborts that committed no final before it, so a final they commit afterwards is never offered;
-// the RPC cancellations return once those deletes settle. It never touches a run it did not
-// abort: one a continuity reset detached, one that already settled, or one whose controller
-// refused the abort because its finalization already froze cancellation. Every other run offers
-// its final when it commits, also after the close, and releases its intent only when its fully
-// readable conversation history holds no final. The inbox stores
-// at most one entry per run, because the outbox key is derived from the run. Accepted edge case:
-// a final whose publication failed counts as unfinished when a cancellation aborts its run
-// before that run settled. A run is admitted only after its durable intent is recorded, so a
-// restart recovers any committed answer from the conversation's transcript windows; the relay
-// hands each offer to the outbox and keeps no retries.
+// history is read once: when its source settles, or when a cancellation (an abort close,
+// `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
+// consult's tool call) aborts it. A steered run can commit several finals, so the read joins
+// every final of the run into its one inbox entry. A history holding a final keeps the run's
+// intent and offers that entry at close; only a fully readable history without a final releases
+// the intent, so a final committed after a cancellation's read is never offered; an unreadable
+// one keeps the intent for the next start. A cancellation never touches a run it did not abort:
+// one a continuity reset detached, one that already settled, or one whose controller refused
+// the abort because its finalization already froze cancellation. A run stays tracked until its
+// read and the resulting release or hand-off settled, and close waits for both. The inbox stores
+// at most one entry per run, because the outbox key is derived from the run. A run is admitted
+// only after its durable intent is recorded, so a restart recovers any committed answer from the
+// conversation's transcript windows; the relay hands each offer to the outbox and keeps no
+// retries.
 
 async function trackRelayDetachedAnswer(
   session: RelaySession,
   runId: string,
   source: RpcSourceRef | undefined,
-  env: NodeJS.ProcessEnv | undefined,
 ): Promise<void> {
   // A context without runtime config has no inbox bound, so its runs are not tracked.
   const url = session.context.getRuntimeConfig?.()?.talk?.ohrInbox?.url?.trim();
@@ -83,49 +80,19 @@ async function trackRelayDetachedAnswer(
   ) {
     return;
   }
-  // The database this conversation's transcript commits publish, resolved like the publisher.
-  const transcriptStorePath = resolveSqliteScope({
-    agentId,
-    sessionKey: canonicalKey,
-    storePath,
-    env,
-  }).path;
   const intent = { url, deviceId, agentId, sessionKey: canonicalKey, storePath, runId };
   const answer: RelayDetachedAnswer = {
     runId,
     url,
     deviceId,
-    stop: () => {},
+    read: () => readDetachedTalkResultFinal(intent),
     release: () => releaseDetachedTalkResultIntent(intent),
   };
-  answer.stop = onInternalSessionTranscriptUpdate((update) => {
-    const target = update.target;
-    // Run IDs are not unique across conversations or stores. The row must belong to this
-    // conversation in this store and to the transcript window the run's own source writes,
-    // which also follows a committed successor window.
-    if (
-      update.runId !== runId ||
-      target?.agentId !== agentId ||
-      target.sessionKey !== canonicalKey ||
-      !sameSessionTranscriptStorePath(target.storePath, transcriptStorePath) ||
-      target.sessionId !== getRpcSourceIdentity(source).sessionId
-    ) {
-      return;
-    }
-    const text = isTalkAgentConsultFinalMessage(update.message)
-      ? extractAssistantPhaseText(update.message)
-      : undefined;
-    if (text) {
-      answer.text = text;
-      void offerRelayDetachedAnswer(session, answer);
-    }
-  });
   (session.detachedAnswers ??= new Map()).set(runId, answer);
   try {
     await recordDetachedTalkResultIntent(intent);
   } catch (error) {
     // Without a durable intent a restart could lose the answer, so the run is not admitted.
-    answer.stop();
     if (session.detachedAnswers?.get(runId) === answer) {
       session.detachedAnswers.delete(runId);
     }
@@ -133,51 +100,59 @@ async function trackRelayDetachedAnswer(
       cause: error,
     });
   }
-  // A run commits its final before its source settles, but the final's publication can fail
-  // after its durable append. So a run that settled without a final notification is checked
-  // against its conversation's history: a committed final is still owed, and only a run whose
-  // readable history holds none (failed, aborted, or timed out) releases its intent.
-  const settled = () => {
-    answer.stop();
-    if (answer.text !== undefined || session.detachedAnswers?.get(runId) !== answer) {
-      return;
-    }
-    void readDetachedTalkResultFinal(intent).then(
-      (text) => {
-        if (session.detachedAnswers?.get(runId) !== answer) {
-          return;
-        }
-        if (!text) {
-          session.detachedAnswers.delete(runId);
-          // A kept intent without a final is never offered; the next start checks it again.
-          void answer
-            .release()
-            .catch(() =>
-              session.context.logGateway.warn(
-                `talk ohr inbox: could not release the delivery intent for run ${runId}; the next start checks it again`,
-              ),
-            );
-          return;
-        }
-        answer.text = text;
-        void offerRelayDetachedAnswer(session, answer);
-      },
-      // Unlisted or unreadable history is inconclusive: the intent stays, and the next start
-      // reads the conversation again.
-      () =>
-        session.context.logGateway.warn(
-          `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
-        ),
+  // A run commits every final before its source settles, so its settled history holds them all.
+  const settled = () =>
+    void readRelayDetachedAnswer(session, answer).catch(() =>
+      session.context.logGateway.warn(
+        `talk ohr inbox: could not release the delivery intent for run ${runId}; the next start checks it again`,
+      ),
     );
-  };
   void source.input.settlement.promise.then(settled, settled);
+}
+
+/**
+ * Reads the run's committed finals once. Finals are offered as one entry (at close, or at once
+ * while closing) and keep the intent; a readable history without one releases the intent and
+ * rejects when that delete fails; an unreadable one keeps the intent for the next start.
+ */
+function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer) {
+  if (answer.reading) {
+    return answer.reading;
+  }
+  const { runId } = answer;
+  const forget = () => {
+    if (session.detachedAnswers?.get(runId) === answer) {
+      session.detachedAnswers.delete(runId);
+    }
+  };
+  const read = answer.read().then(
+    async (text) => {
+      if (text) {
+        answer.text = text;
+        return await offerRelayDetachedAnswer(session, answer);
+      }
+      try {
+        await answer.release();
+      } finally {
+        forget();
+      }
+    },
+    () => {
+      forget();
+      session.context.logGateway.warn(
+        `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
+      );
+    },
+  );
+  answer.reading = read.catch(() => {});
+  return read;
 }
 
 function offerRelayDetachedAnswer(
   session: RelaySession,
   answer: RelayDetachedAnswer,
 ): Promise<void> {
-  // A cancellation removes the runs it aborted before anything can offer them.
+  // Only the run's history read supplies its text, and the run is offered once, while closing.
   if (
     answer.text === undefined ||
     answer.recording ||
@@ -186,7 +161,6 @@ function offerRelayDetachedAnswer(
   ) {
     return answer.recording ?? Promise.resolve();
   }
-  answer.stop();
   const { context } = session;
   // A failed answer write keeps custody in the run's durable intent, so nothing here retries.
   const handedOff = () => {
@@ -209,8 +183,8 @@ function offerRelayDetachedAnswer(
 }
 
 /**
- * Runs when close begins and offers every committed answer. A run no abort cancelled offers its
- * final when it commits, or when its settled history read finds it.
+ * Runs when close begins and offers every answer already read. A run still running offers its
+ * answers once its settled history read finds them.
  */
 export function offerRelayDetachedAnswers(session: RelaySession): void {
   for (const answer of session.detachedAnswers?.values() ?? []) {
@@ -219,25 +193,20 @@ export function offerRelayDetachedAnswers(session: RelaySession): void {
 }
 
 /**
- * Releases the intents of the runs a cancellation just aborted (their controller accepted the
- * abort) that committed no final before it, so nothing they commit afterwards is offered. Every
- * other answer keeps its intent. Settles once every delete settled and rejects when one failed.
+ * Reads the history of the runs a cancellation just aborted (their controller accepted the
+ * abort): a run whose history holds a final keeps its intent and offers it, and only one whose
+ * readable history holds none releases its intent, so nothing it commits afterwards is offered.
+ * Settles once every read and delete settled and rejects when a delete failed.
  */
 export async function releaseCancelledRelayDetachedAnswers(
   session: RelaySession,
   runIds: readonly string[],
 ): Promise<void> {
-  const releases: Promise<void>[] = [];
-  for (const runId of runIds) {
+  const reads = runIds.flatMap((runId) => {
     const answer = session.detachedAnswers?.get(runId);
-    if (!answer || answer.text !== undefined) {
-      continue;
-    }
-    answer.stop();
-    session.detachedAnswers?.delete(runId);
-    releases.push(answer.release());
-  }
-  const errors = (await Promise.allSettled(releases)).flatMap((result) =>
+    return answer ? [readRelayDetachedAnswer(session, answer)] : [];
+  });
+  const errors = (await Promise.allSettled(reads)).flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
   if (errors.length > 0) {
@@ -249,13 +218,15 @@ export async function releaseCancelledRelayDetachedAnswers(
 }
 
 /**
- * Calls `done` in the same turn that finds no detached answer write in flight, including
- * writes for finals that commit while close is still running, so none can start in between.
+ * Calls `done` in the same turn that finds no history read, intent release, or answer write in
+ * flight, including those of runs that settle while close is still running, so none can start in
+ * between. A tracked run with a read and no text still has that read in flight.
  */
 export function whenRelayDetachedAnswersRecorded(session: RelaySession, done: () => void): void {
-  const writes = [...(session.detachedAnswers?.values() ?? [])].flatMap((answer) =>
-    answer.recording ? [answer.recording] : [],
-  );
+  const writes = [...(session.detachedAnswers?.values() ?? [])].flatMap((answer) => {
+    const pending = answer.recording ?? (answer.text === undefined ? answer.reading : undefined);
+    return pending ? [pending] : [];
+  });
   if (writes.length === 0) {
     done();
     return;
@@ -579,7 +550,7 @@ export function createRelayAgentRunRegistration(
             });
           }
           assertCurrent();
-          await trackRelayDetachedAnswer(session, params.runId, chat, physicalSource.options.env);
+          await trackRelayDetachedAnswer(session, params.runId, chat);
           return registration;
         },
         undefined,

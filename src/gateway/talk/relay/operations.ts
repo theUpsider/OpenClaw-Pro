@@ -473,9 +473,9 @@ export const registerTalkRealtimeRelayAgentRun =
   createRelayAgentRunRegistration(getAgentRelaySession);
 
 /**
- * Releases the intents of consults a cancellation aborted while the session stays open, so their
- * answers are never offered, also when they still commit. The cancellation applied either way,
- * so a failed delete only warns.
+ * Releases the intents of consults a cancellation aborted while the session stays open, unless
+ * their history already holds a final, so an answer committed afterwards is never offered. The
+ * cancellation applied either way, so a failed delete only warns. A close waits for these.
  */
 function releaseCancelledConsultAnswers(
   session: RelaySession,
@@ -549,7 +549,7 @@ export function cancelTalkRealtimeRelayProviderToolCall(
       diagnosticReason: "talk",
     }).aborted
   ) {
-    // Like a turn cancellation: the cancelled consult's answer is never offered.
+    // Like a turn cancellation. The provider awaits no result, so only a close waits for it.
     void releaseCancelledConsultAnswers(session, [registration.run.runId]);
   }
   clearRelayAgentToolCall(session, relayCallId);
@@ -600,6 +600,17 @@ export function prepareTalkRealtimeRelayAgentControl(
     scope: { kind: "voice-session", voiceSessionId: session.id },
     assertCurrent,
   });
+  const cancelRun = createTalkRunCancel({
+    context: session.context,
+    sessionTarget: session.sessionTarget,
+    connId: session.connId,
+    assertCurrent: () => {
+      params.assertCurrent?.();
+      if (relaySessions.get(session.id) !== session) {
+        throw new Error("Realtime relay session closed while cancelling the agent run");
+      }
+    },
+  });
   return async () => {
     assertCurrent();
     const result = await controlTalkAgentRun({
@@ -614,17 +625,14 @@ export function prepareTalkRealtimeRelayAgentControl(
       text: params.text,
       mode: params.mode,
       recentEvents: session.harness.talk.recentEvents,
-      cancelRun: createTalkRunCancel({
-        context: session.context,
-        sessionTarget: session.sessionTarget,
-        connId: session.connId,
-        assertCurrent: () => {
-          params.assertCurrent?.();
-          if (relaySessions.get(session.id) !== session) {
-            throw new Error("Realtime relay session closed while cancelling the agent run");
-          }
-        },
-      }),
+      cancelRun: async (runId) => {
+        const aborted = await cancelRun(runId);
+        if (aborted) {
+          // Like a turn cancellation; the steer returns once the consult's intent is decided.
+          await releaseCancelledConsultAnswers(session, [runId]);
+        }
+        return aborted;
+      },
     });
     if (relaySessions.get(session.id) !== session) {
       throw new Error("Realtime relay session closed while steering the agent run");

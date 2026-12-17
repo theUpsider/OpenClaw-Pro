@@ -283,12 +283,16 @@ export type RelayDetachedAnswer = {
   runId: string;
   url: string;
   deviceId: string;
+  /** Every final the run committed, joined, once its history read found them. */
   text?: string;
+  /** Reads the run's committed finals from its conversation's history. */
+  read: () => Promise<string | undefined>;
+  /** The one history read and its release or hand-off; it never rejects. */
+  reading?: Promise<void>;
   /** The hand-off to the outbox in flight; it never rejects. */
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
   release: () => Promise<void>;
-  stop: () => void;
 };
 
 export type RelaySession = {

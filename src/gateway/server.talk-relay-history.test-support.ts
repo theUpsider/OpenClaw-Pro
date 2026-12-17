@@ -240,6 +240,13 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   // to cancel the run, as it does once finalization froze cancellation. The run was not
   // cancelled, so it keeps its intent and its settled history read offers the answer.
   "refused-abort": 1,
+  // As above, but the controller accepts the abort: the cancellation finds the saved final in
+  // the history, so the abort close offers it instead of releasing its intent.
+  "accepted-abort-unpublished-final": 1,
+  // A steered run commits two answers while the relay is open: one entry carries both.
+  "steered-finals": 1,
+  // As above, both committed after a detaching close: the first offer must not end tracking.
+  "steered-finals-after-close": 1,
   unbound: 0,
   // Final committed while open, never submitted to the provider. Close waits for the durable
   // write.
@@ -302,6 +309,9 @@ export const TALK_RELAY_INBOX_SCENARIOS = {
   // Like Google Live, the provider cancels the consult's tool call. The consult is cancelled,
   // and its final, committed after the cancellation, is never offered, also not at detach.
   "provider-cancel": 0,
+  // As above, but the cancellation's intent delete is held and then fails: a detaching close
+  // waits for it, and the failure only warns.
+  "provider-cancel-release-failure": 0,
   // The run's delivery intent cannot be recorded, so the consult is refused before it runs.
   "native-intent-write-failure": 0,
 } as const;
@@ -337,9 +347,19 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     "unreadable-final-abort-restart",
     "reset-abort",
     "refused-abort",
+    "accepted-abort-unpublished-final",
   ].includes(scenario);
   const releaseFailure =
     scenario === "abort-release-failure" || scenario === "abort-early-release-failure";
+  const deleteFailure = releaseFailure || scenario === "provider-cancel-release-failure";
+  const providerCancel = scenario.startsWith("provider-cancel");
+  // The run finishes committing its final only once the test released it.
+  const heldFinalization =
+    scenario === "refused-abort" || scenario === "accepted-abort-unpublished-final";
+  const steered = scenario.startsWith("steered-");
+  const steeredAnswer = "STEERED_FIRST_171310: The first requested note is saved.";
+  // One entry per run carries every answer the run committed, in order.
+  const expectedText = steered ? `${steeredAnswer}\n\n${answer}` : answer;
   const unreadable = scenario.startsWith("unreadable-final");
   const unpublished = unreadable || scenario.startsWith("unpublished-final");
   const finalBeforeClose =
@@ -354,6 +374,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       "native-written",
       "cancel-output",
       "cancel-turn",
+      "steered-finals",
     ].includes(scenario) || unpublished;
   const holdRecord = scenario === "unsubmitted-final" || scenario === "final-during-close";
   let callId = "blocked-ohr-consult";
@@ -387,8 +408,8 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   // Once enabled, answer writes fail at the state store until the restart restores them.
   let writesFail = false;
   const writeFailed = createDeferred();
-  // The abort's intent delete fails: held open first, or at once in the early variant.
-  let deletesFail = releaseFailure;
+  // The cancellation's intent delete fails: held open first, or at once in the early variant.
+  let deletesFail = deleteFailure;
   const deleteStarted = createDeferred();
   const releaseDelete = createDeferred();
   if (scenario === "abort-early-release-failure") {
@@ -400,7 +421,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   process.on("unhandledRejection", onUnhandled);
   const createStore = pluginStateStore.createCorePluginStateKeyedStore;
   const stateStore =
-    scenario === "write-failure-restart" || releaseFailure
+    scenario === "write-failure-restart" || deleteFailure
       ? vi
           .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
           .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
@@ -461,7 +482,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   // The final's durable append succeeds, then its publication fails, so no listener hears it.
   const publish = sessionAccessor.publishTranscriptUpdate;
   const publication =
-    unpublished || scenario === "refused-abort"
+    unpublished || heldFinalization
       ? vi
           .spyOn(sessionAccessor, "publishTranscriptUpdate")
           .mockImplementation(async (...args: Parameters<typeof publish>) => {
@@ -503,7 +524,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       modelStarted.resolve();
       await releaseModel.promise;
       // A provider-cancelled consult's reply races the cancellation and commits anyway.
-      if (scenario !== "provider-cancel") {
+      if (!providerCancel) {
         params.abortSignal?.throwIfAborted();
       }
     }
@@ -516,15 +537,22 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       params.prepareAssistantTranscriptMessage?.(assistant, answer);
       throw new Error("Synthetic transcript append failure");
     }
-    guardSessionManager(SessionManager.open(scope()), {
+    const transcript = guardSessionManager(SessionManager.open(scope()), {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
       runId: params.runId,
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
-    }).appendMessage(assistant);
+    });
+    if (steered) {
+      // Steering made the run answer once more before its last answer.
+      transcript.appendMessage(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: steeredAnswer }] }),
+      );
+    }
+    transcript.appendMessage(assistant);
     (newRound ? newRoundCommitted : finalCommitted).resolve();
-    if (scenario === "refused-abort") {
-      // The run stays registered with its final committed until the abort was refused.
+    if (heldFinalization) {
+      // The run stays registered with its final committed until the abort was decided.
       await releaseFinalization.promise;
     }
     return {
@@ -556,7 +584,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       ? { close: vi.fn(() => providerClosed.promise) }
       : {}),
     // Like Google Live: the provider's own consult call opens its output turn.
-    ...(scenario === "provider-cancel" ? { announcesResponseStart: false } : {}),
+    ...(providerCancel ? { announcesResponseStart: false } : {}),
     // Like GPT-Live: output cannot be cancelled per response, so cancelOutput ends the session.
     ...(scenario === "cancel-output" ? { outputAudioMode: "continuous" as const } : {}),
     // Like Google Live: output opens its own turn, and the provider confirms a cancelled response.
@@ -646,7 +674,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
           expect(session.harness.forcedConsults.nativeCallIds(handle)).toEqual(["native-consult"]);
         }
       }
-      if (scenario === "provider-cancel") {
+      if (providerCancel) {
         // The provider asks for the consult itself; the client runs it under the provider's ID.
         callId = "provider-consult";
         bridgeRequest?.onToolCall?.({
@@ -740,7 +768,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       bridgeRequest?.onEvent?.({ direction: "client", type: "session.continuity.reset" });
       expect(session.activeAgentRuns.size).toBe(0);
     }
-    if (scenario === "provider-cancel") {
+    if (providerCancel) {
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
       bridgeRequest?.onEvent?.({
         direction: "server",
@@ -748,17 +776,26 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         itemId: callId,
       });
       expect(runSignal?.aborted).toBe(true);
+    }
+    if (scenario === "provider-cancel") {
+      // The cancellation deleted the run's intent, so no later start delivers its final either.
+      await vi.waitFor(() => expect(outboxRow()).resolves.toBeUndefined());
+    } else if (scenario === "provider-cancel-release-failure") {
+      await deleteStarted.promise;
+    }
+    if (providerCancel) {
+      // Its reply raced the cancellation and commits anyway.
       releaseModel.resolve();
       await finalCommitted.promise;
       await input.waitForDispatchEnd();
       await input.drainPublications();
-      // The cancellation deleted the run's intent, so no later start delivers its final either.
-      await vi.waitFor(() => expect(outboxRow()).resolves.toBeUndefined());
     }
-    if (scenario === "refused-abort") {
+    if (heldFinalization) {
       releaseModel.resolve();
       await finalCommitted.promise;
       await vi.waitFor(() => expect(publication).toHaveBeenCalled());
+    }
+    if (scenario === "refused-abort") {
       // Like a run whose finalization froze cancellation, the controller refuses the abort.
       const requestCancellation = rpcSources.requestRpcSourceCancellation;
       refusal = vi
@@ -833,6 +870,20 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       expect(closed).toBe(false);
       providerClosed.resolve();
     }
+    if (scenario === "provider-cancel-release-failure") {
+      // The provider cancellation's intent delete is still running: the close waits for it.
+      await wait(100);
+      expect(closed).toBe(false);
+      releaseDelete.resolve();
+    }
+    if (heldRead) {
+      // The abort cancelled no running consult, so the settled run keeps its intent, and the
+      // close waits for its history read.
+      await wait(100);
+      expect(closed).toBe(false);
+      await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
+      releaseRead.resolve();
+    }
     if (scenario === "final-during-close") {
       // The final commits after close began, while the provider is still closing.
       await vi.waitFor(() => expect(transport.close).toHaveBeenCalled());
@@ -871,9 +922,17 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
     }
     if (heldRead) {
-      // The abort cancelled no running consult, so the settled run keeps its intent for the read.
-      await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
-      releaseRead.resolve();
+      await expect(outboxRow()).resolves.toMatchObject({
+        state: expect.stringMatching(/^(pending|delivered)$/u),
+      });
+    }
+    if (scenario === "accepted-abort-unpublished-final") {
+      // The abort cancelled the run after it saved its final, so the close offered that final.
+      expect(runSignal?.aborted).toBe(true);
+      await expect(outboxRow()).resolves.toMatchObject({
+        state: expect.stringMatching(/^(pending|delivered)$/u),
+      });
+      releaseFinalization.resolve();
     }
     if (refusal) {
       // The abort reached the controller, which refused it: the run keeps going with its intent.
@@ -885,7 +944,12 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
       releaseFinalization.resolve();
     }
-    if (releaseFailure) {
+    if (scenario === "provider-cancel-release-failure") {
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("could not release the delivery intent of a cancelled consult"),
+      );
+    }
+    if (deleteFailure) {
       expect(unhandled).toEqual([]);
       // Accepted edge case: the intent stays, so a restart could still offer this answer.
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
@@ -1000,7 +1064,7 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
         sessionKey: target.canonicalKey,
         runId,
         kind: "result",
-        text: answer,
+        text: expectedText,
       }),
     ]);
     // Acknowledged entries leave the outbox: no further offers after a retry window.

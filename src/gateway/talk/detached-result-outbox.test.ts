@@ -632,6 +632,68 @@ it("recovers a final cut off at its output limit when it carries text, and keeps
   await releaseDetachedTalkResultIntent(bodyless);
 });
 
+it("recovers every answer of a steered run as one entry", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const steered = detachedResult(url, "The second answer");
+  const key = detachedTalkResultKey(steered);
+  mockSessionWindows([
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(steered.runId, "The first answer"),
+        transcriptFinal(steered.runId, steered.text),
+        // A detaching close appends a copy of an answer the provider never confirmed.
+        transcriptFinal(steered.runId, steered.text),
+      ],
+    },
+  ]);
+  await recordDetachedTalkResultIntent(runIntent(steered));
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([`The first answer\n\n${steered.text}`]);
+});
+
+it("recovers a steered run's answers in order across transcript windows", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const steered = detachedResult(url, "The second answer");
+  const key = detachedTalkResultKey(steered);
+  mockSessionWindows([
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-b",
+      events: [transcriptFinal(steered.runId, steered.text)],
+    },
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-a",
+      events: [transcriptFinal(steered.runId, "The first answer")],
+    },
+  ]);
+  await recordDetachedTalkResultIntent(runIntent(steered));
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([`The first answer\n\n${steered.text}`]);
+});
+
 it("keeps scanning past an unreadable window and still recovers the answer", async () => {
   const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
   vi.stubGlobal("fetch", fetchMock);

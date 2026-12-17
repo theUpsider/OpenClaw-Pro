@@ -811,6 +811,10 @@ it.each([
   "reset-abort",
   "cancel-turn",
   "provider-cancel",
+  "provider-cancel-release-failure",
+  "accepted-abort-unpublished-final",
+  "steered-finals",
+  "steered-finals-after-close",
 ] as const)("offers a late answer to the bound device's Ohr inbox once (%s)", async (scenario) => {
   const { runTalkRelayDetachedInboxDelivery } =
     await import("./server.talk-relay-history.test-support.js");

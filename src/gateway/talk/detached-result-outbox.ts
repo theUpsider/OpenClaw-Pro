@@ -16,11 +16,10 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
-// no provider confirms an answer was heard in full. An intent is released only when a relay
-// cancellation (an abort close or `talk.session.cancelOutput`) aborts the run before it commits a
-// final, and that cancellation waits for the delete, or when every window of its conversation was
-// read and none holds its final. Recovery never drops one: an intent without a final, or with
-// an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
+// no provider confirms an answer was heard in full. An intent is released only when every window
+// of its conversation was read and none holds its run's final: after the run settled, or once a
+// relay cancellation aborted the run, which then waits for the delete. Recovery never drops one:
+// an intent without a final, or with an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
 // is at least once per key: a lost acknowledgment resends the same key, so the inbox must
 // deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult run
 // lasts, so a repeated final is never offered again. Audible exactly-once is not a Gateway
@@ -259,9 +258,11 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
 }
 
 /**
- * The run's committed final answer from its conversation's durable history, or undefined when
- * every window was read and none holds one. Rejects when the windows cannot be listed, or when
- * no readable window holds the final but one could not be read, since it may hold the final.
+ * The run's committed final answers from its conversation's durable history, joined in order
+ * into its one entry, or undefined when every window was read and none holds one. A steered run
+ * commits a final per answer, and a detaching close may append a copy of one, so each distinct
+ * text appears once. Rejects when the windows cannot be listed, or when no readable window
+ * holds a final but one could not be read, since it may hold the finals.
  */
 export async function readDetachedTalkResultFinal(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
@@ -277,6 +278,7 @@ export async function readDetachedTalkResultFinal(
     includeParticipants: false,
   });
   let unreadable: { error: unknown } | undefined;
+  const perWindow: string[][] = [];
   for (const window of windows) {
     if (window.sessionKey !== sessionKey) {
       continue;
@@ -295,16 +297,22 @@ export async function readDetachedTalkResultFinal(
       unreadable ??= { error };
       continue;
     }
-    const final = events
-      .map((event) => asOptionalRecord(event)?.message)
-      .findLast(
-        (message) =>
-          readSessionTranscriptRunId(message) === runId && isTalkAgentConsultFinalMessage(message),
-      );
-    const text = final === undefined ? undefined : extractAssistantPhaseText(final);
-    if (text) {
-      return text;
+    const texts = events.flatMap((event) => {
+      const message = asOptionalRecord(event)?.message;
+      const text =
+        readSessionTranscriptRunId(message) === runId && isTalkAgentConsultFinalMessage(message)
+          ? extractAssistantPhaseText(message)
+          : undefined;
+      return text ? [text] : [];
+    });
+    if (texts.length > 0) {
+      perWindow.push(texts);
     }
+  }
+  if (perWindow.length > 0) {
+    // Windows are listed most recently written first, so an older window's answers come first.
+    const texts = perWindow.reverse().flat();
+    return [...new Set(texts)].join("\n\n");
   }
   if (unreadable) {
     // Inconclusive: callers keep the intent, and the next start reads the conversation again.
