@@ -1,6 +1,11 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
+import {
+  createCorePluginStateKeyedStore,
+  resetPluginStateStoreForTests,
+} from "../../plugin-state/plugin-state-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { startDetachedTalkResultOutbox } from "./detached-result-outbox.js";
 
 type InboxRequest = { headers: IncomingHttpHeaders; body: Record<string, unknown> };
 
@@ -59,4 +64,23 @@ export async function startOhrInboxForTest(replies: Array<"drop-ack" | number>) 
         server.close(() => resolve());
       }),
   };
+}
+
+/**
+ * Clears every detached result row and stops a leftover outbox. Files in the shared non-isolated
+ * worker reuse one state database, so each test must start without rows or deliveries left by an
+ * earlier test or file, also after an assertion failed before its own cleanup.
+ */
+export async function resetDetachedTalkResultStateForTest(): Promise<void> {
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  const store = createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:talk-ohr-inbox",
+    namespace: "detached-results",
+    retention: "retained",
+  });
+  const keys = (await store.entries()).map(({ key }) => key);
+  if (keys.length > 0) {
+    await store.deleteKeys(keys);
+  }
+  resetPluginStateStoreForTests();
 }

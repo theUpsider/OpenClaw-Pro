@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as windowReads from "../../config/sessions/session-history.js";
 import * as transcriptReads from "../../config/sessions/session-transcript-events.js";
 import * as pluginStateStore from "../../plugin-state/plugin-state-store.js";
@@ -17,7 +17,10 @@ import {
   releaseDetachedTalkResultIntent,
   startDetachedTalkResultOutbox,
 } from "./detached-result-outbox.js";
-import { startOhrInboxForTest } from "./detached-result-outbox.test-support.js";
+import {
+  resetDetachedTalkResultStateForTest,
+  startOhrInboxForTest,
+} from "./detached-result-outbox.test-support.js";
 
 const fetchTimeoutWarnings = vi.hoisted((): unknown[][] => []);
 
@@ -36,13 +39,18 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 });
 
 const closers: Array<() => unknown> = [];
+beforeEach(async () => {
+  // The non-isolated worker shares its state database and module state across files.
+  await resetDetachedTalkResultStateForTest();
+});
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  // Stop retry timers; stored rows stay as a restarted Gateway would find them.
+  // Stop retry timers; tests needing a restart start the outbox again inside their own body.
   await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
   await Promise.all(closers.splice(0).map((close) => close()));
+  await resetDetachedTalkResultStateForTest();
 });
 
 async function startInbox(replies: Array<"drop-ack" | number>) {
@@ -1227,4 +1235,8 @@ it("times out a stalled inbox without logging its endpoint and retries the same 
     ),
   ).toEqual([key, key]);
   expect(owner.warn).not.toHaveBeenCalled();
+  // Let the second stalled request time out and settle before the test ends, so no delivery
+  // slot stays occupied for the next test in the shared worker.
+  await vi.advanceTimersByTimeAsync(10_000);
+  vi.useRealTimers();
 });
