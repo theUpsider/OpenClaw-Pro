@@ -626,17 +626,17 @@ export function prepareTalkRealtimeRelayAgentControl(
       mode: params.mode,
       recentEvents: session.harness.talk.recentEvents,
       cancelRun: async (runId) => {
-        let aborted = false;
+        let released: Promise<void> | undefined;
         try {
           return await cancelRun(runId, () => {
-            aborted = true;
+            // Like a turn cancellation. Read in the abort's own turn, before the run's
+            // settlement can start an ordinary read that offers a final committed afterwards.
+            released = releaseCancelledConsultAnswers(session, [runId]);
           });
         } finally {
-          // Like a turn cancellation; the steer returns or fails once the consult's intent is
-          // decided, also when Stop fails after the abort committed.
-          if (aborted) {
-            await releaseCancelledConsultAnswers(session, [runId]);
-          }
+          // The steer returns or fails once the consult's intent is decided, also when Stop
+          // fails after the abort committed.
+          await released;
         }
       },
     });

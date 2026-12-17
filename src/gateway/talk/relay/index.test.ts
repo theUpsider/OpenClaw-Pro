@@ -2764,6 +2764,55 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("reads a steer-cancelled consult's history at the abort, not after a delayed Stop failure", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    // The history as the read finds it when it starts.
+    let history: string | undefined;
+    const read = vi
+      .spyOn(outbox, "readDetachedTalkResultFinal")
+      .mockImplementation(async () => history);
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const stopFailed = createDeferred();
+    const stopExactClientRun = exactRun.stopExactClientRun;
+    // The run's abort commits and the run settles; a later Stop step fails only afterwards.
+    const stop = vi.spyOn(exactRun, "stopExactClientRun").mockImplementation(async (...args) => {
+      const stopped = await stopExactClientRun(...args);
+      await stopFailed.promise;
+      return { ...stopped, failure: { error: new Error("Synthetic stop failure") } };
+    });
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      // The aborted run still commits a final right after the abort, before it settles.
+      abortController.signal.addEventListener(
+        "abort",
+        () => queueMicrotask(() => (history = "CANCELLED ROUND")),
+        { once: true },
+      );
+      const steering = steerCancel(session);
+      void steering.catch(() => {});
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(history).toBe("CANCELLED ROUND");
+      expect(read).toHaveBeenCalledOnce();
+      expect(pinned).not.toHaveBeenCalled();
+      expect(relaySessions.get(session.relaySessionId)?.detachedAnswers?.has("run-1")).toBe(false);
+      stopFailed.resolve();
+      await expect(steering).rejects.toThrow("Synthetic stop failure");
+    } finally {
+      stopFailed.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
   it("finalizes accepted cancel calls independently when another provider result rejects", async () => {
     const backend = embeddedBackend();
     const submitToolResult = vi
