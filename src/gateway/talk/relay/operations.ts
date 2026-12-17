@@ -166,17 +166,21 @@ export function closeRelaySession(
       const errors = results.flatMap((result): unknown[] =>
         result.status === "rejected" ? [result.reason] : [],
       );
-      // Close completes only after every inbox hand-off and intent release started before then
-      // has settled, including finals that commit while the provider and voice records close.
-      whenRelayDetachedAnswersRecorded(session, () =>
-        errors.length === 0
-          ? completion.resolve()
-          : completion.reject(
-              errors.length === 1
-                ? errors[0]
-                : new AggregateError(errors, "Realtime relay close failed"),
-            ),
-      );
+      // Close completes only after every inbox hand-off, intent release, and staged-answer pin
+      // started before then has settled, including finals that commit while the provider and
+      // voice records close; a failed staged-answer pin fails the close.
+      whenRelayDetachedAnswersRecorded(session, (pinErrors) => {
+        errors.push(...pinErrors);
+        if (errors.length === 0) {
+          completion.resolve();
+        } else {
+          completion.reject(
+            errors.length === 1
+              ? errors[0]
+              : new AggregateError(errors, "Realtime relay close failed"),
+          );
+        }
+      });
     });
   // Disconnects, expiry, and provider callbacks have no RPC caller to observe cleanup failures.
   void completion.promise.catch((error: unknown) => {

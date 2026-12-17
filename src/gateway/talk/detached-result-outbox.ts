@@ -304,7 +304,8 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
  * A run's one inbox entry: each distinct answer once, the committed finals merged with the
  * answers its relay staged. A run stages each final as it prepares it, before its append, so a
  * staged answer missing from the history (its append failed) keeps its place before the next
- * committed final it staged.
+ * committed final it staged. Each pin holds every answer staged before it, so a committed final
+ * missing from the staged answers (staged after their pin) follows all of them.
  */
 export function joinDetachedTalkResultFinals(
   finals: readonly string[],
@@ -313,11 +314,10 @@ export function joinDetachedTalkResultFinals(
   const answers: string[] = [];
   let next = 0;
   for (const text of finals) {
-    const at = staged.indexOf(text, next);
-    if (at >= 0) {
-      answers.push(...staged.slice(next, at));
-      next = at + 1;
-    }
+    const found = staged.indexOf(text, next);
+    const at = found < 0 ? staged.length : found;
+    answers.push(...staged.slice(next, at));
+    next = found < 0 ? at : at + 1;
     answers.push(text);
   }
   answers.push(...staged.slice(next));

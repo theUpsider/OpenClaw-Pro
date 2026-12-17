@@ -784,10 +784,11 @@ it("recovers an unreadable cancelled run's staged answers and history only up to
   const abortedAtMs = 2_000;
   await recordDetachedTalkResultIntent(runIntent(cancelled));
   // The cancellation could not read the history: its own append of the staged answer failed.
+  // Every answer the run prepared is staged, also the one it saved before the abort.
   await pinDetachedTalkResultIntent({
     ...cancelled,
     text: undefined,
-    staged: [cancelled.text],
+    staged: ["Saved before the abort", cancelled.text],
     abortedAtMs,
   });
   // The aborted run commits finals after the abort, one in its millisecond; then a restart.

@@ -53,9 +53,9 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // reached the provider. So live speech never releases an answer; every close offers each answer
 // committed before it, and hearing it twice (live and from the inbox) is tolerated. Each run's
 // history is read once: when its source settles, or when a cancellation (an abort close,
-// `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
-// consult's tool call) aborts it; a cancellation's read counts only finals committed up to the
-// abort. A steered run can commit several finals, so the read joins every final of the run into
+// `talk.session.cancelOutput`, `talk.session.steer` cancel, the provider cancelling the
+// consult's tool call, or any other accepted abort such as an ordinary `chat.abort`) aborts it;
+// a cancellation's read counts only finals committed up to the abort. A steered run can commit several finals, so the read joins every final of the run into
 // its one inbox entry. Each staged final is pinned to the run's intent as it is staged, so a
 // restart before that read merges it with the history, also when its own append failed. A history
 // holding a final, or a staged final, keeps the run's intent and
@@ -128,14 +128,20 @@ async function trackRelayDetachedAnswer(
       cause: error,
     });
   }
-  // A run commits every final before its source settles, so its settled history holds them all.
-  const settled = () =>
-    void readRelayDetachedAnswer(session, answer).catch(() =>
-      session.context.logGateway.warn(
-        `talk ohr inbox: could not update the delivery intent for run ${runId}; the next start checks it again`,
-      ),
+  const warn = () =>
+    session.context.logGateway.warn(
+      `talk ohr inbox: could not update the delivery intent for run ${runId}; the next start checks it again`,
     );
+  // A run commits every final before its source settles, so its settled history holds them all.
+  const settled = () => void readRelayDetachedAnswer(session, answer).catch(warn);
   void source.input.settlement.promise.then(settled, settled);
+  // Every accepted abort, also an ordinary chat.abort outside Talk, reads in its own turn, before
+  // the settlement's read, so a final the run commits afterwards is never offered.
+  source.input.abortSignal.addEventListener(
+    "abort",
+    () => void readRelayDetachedAnswer(session, answer, Date.now()).catch(warn),
+    { once: true },
+  );
 }
 
 function stagedRelayAnswers(session: RelaySession, runId: string): string[] {
@@ -215,7 +221,9 @@ function readRelayDetachedAnswer(
       }
     },
   );
-  answer.reading = read.catch(() => {});
+  // A later caller, such as an abort close after the abort's own read began, sees its failure.
+  answer.reading = read;
+  void read.catch(() => {});
   return read;
 }
 
@@ -318,20 +326,31 @@ export function releaseAbortedRelayRunAnswers(runId: string): Promise<void> {
 }
 
 /**
- * Calls `done` in the same turn that finds no history read, intent release, or answer write in
- * flight, including those of runs that settle while close is still running, so none can start in
- * between. A tracked run with a read and no text still has that read in flight.
+ * Calls `done` in the same turn that finds no history read, intent release, staged-answer pin, or
+ * answer write in flight, including those of runs that settle while close is still running, so
+ * none can start in between. A tracked run with a read and no text still has that read in flight.
+ * `done` receives each failed staged-answer pin it waited for; its callers report a failed read.
  */
-export function whenRelayDetachedAnswersRecorded(session: RelaySession, done: () => void): void {
-  const writes = [...(session.detachedAnswers?.values() ?? [])].flatMap((answer) => {
+export function whenRelayDetachedAnswersRecorded(
+  session: RelaySession,
+  done: (errors: unknown[]) => void,
+  errors: unknown[] = [],
+): void {
+  const writes: Promise<void>[] = [];
+  for (const answer of session.detachedAnswers?.values() ?? []) {
     const pending = answer.recording ?? (answer.text === undefined ? answer.reading : undefined);
-    return pending ? [pending] : [];
-  });
+    if (pending) {
+      writes.push(pending.catch(() => {}));
+    }
+    if (answer.staging) {
+      writes.push(answer.staging.catch((error: unknown) => void errors.push(error)));
+    }
+  }
   if (writes.length === 0) {
-    done();
+    done(errors);
     return;
   }
-  void Promise.all(writes).then(() => whenRelayDetachedAnswersRecorded(session, done));
+  void Promise.all(writes).then(() => whenRelayDetachedAnswersRecorded(session, done, errors));
 }
 
 type RelayAgentConsultRunner = RealtimeVoiceAgentConsultRunner & {
@@ -562,14 +581,24 @@ export function createRelayAgentRunRegistration(
           // Every answer staged so far is pinned to the run's intent at once, so a restart before
           // the run's history read recovers it with the history, also when its own append fails.
           // A failed pin keeps the earlier one; the next staged answer and the read pin it again.
-          void session.detachedAnswers
-            ?.get(params.runId)
-            ?.pin({ staged: stagedRelayAnswers(session, params.runId) })
-            .catch(() =>
+          // A close waits for the latest pin and fails with it, so no answer only a pending pin
+          // holds is lost to a crash after the close reported success.
+          const tracked = session.detachedAnswers?.get(params.runId);
+          if (tracked) {
+            const staging: Promise<void> = tracked
+              .pin({ staged: stagedRelayAnswers(session, params.runId) })
+              .finally(() => {
+                if (tracked.staging === staging) {
+                  tracked.staging = undefined;
+                }
+              });
+            tracked.staging = staging;
+            void staging.catch(() =>
               session.context.logGateway.warn(
                 `talk ohr inbox: could not pin a staged answer for run ${params.runId}; its history read pins it again`,
               ),
             );
+          }
         }
         // Speech owns Chat only while a detaching close can append the answer's visible copy; a
         // native delegation has no admitted transcript, so Chat keeps the run's own copy.

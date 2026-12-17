@@ -291,8 +291,10 @@ export type RelayDetachedAnswer = {
    * run's read leaves out each final committed after its abort.
    */
   read: (abortedAtMs?: number) => Promise<string[]>;
-  /** The one history read and its release or hand-off; it never rejects. */
+  /** The one history read and its release or hand-off; rejects when a pin or delete failed. */
   reading?: Promise<void>;
+  /** The latest pin of the staged answers in flight; it clears itself before it settles. */
+  staging?: Promise<void>;
   /** The hand-off to the outbox in flight; it never rejects. */
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
