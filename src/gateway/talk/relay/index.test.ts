@@ -34,6 +34,7 @@ import {
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
+import * as exactRun from "../../server-methods/chat-abort-exact-run.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import * as outbox from "../detached-result-outbox.js";
 import { cleanupTalkConnection, prepareTalkConnectionClose } from "../session-registry.js";
@@ -2717,6 +2718,49 @@ describe("talk realtime gateway relay", () => {
       recorded.mockRestore();
       read.mockRestore();
       released.mockRestore();
+    }
+  });
+
+  it("fails a voice cancel whose Stop failed after the abort only once the intent is released", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinal").mockResolvedValue(undefined);
+    const deleted = createDeferred();
+    const released = vi
+      .spyOn(outbox, "releaseDetachedTalkResultIntent")
+      .mockReturnValue(deleted.promise);
+    const stopExactClientRun = exactRun.stopExactClientRun;
+    // The run's abort commits, then a later Stop step fails, for example a subagent's.
+    const stop = vi.spyOn(exactRun, "stopExactClientRun").mockImplementation(async (...args) => ({
+      ...(await stopExactClientRun(...args)),
+      failure: { error: new Error("Synthetic stop failure") },
+    }));
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      let failed = false;
+      const steering = steerCancel(session).catch((error: unknown) => {
+        failed = true;
+        throw error;
+      });
+      void steering.catch(() => {});
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+      expect(read).toHaveBeenCalledOnce();
+      // The cancellation still owns the aborted run's intent, so the steer waits for its delete.
+      await nextEventLoopTurn();
+      expect(failed).toBe(false);
+      deleted.resolve();
+      await expect(steering).rejects.toThrow("Synthetic stop failure");
+    } finally {
+      deleted.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      released.mockRestore();
+      stop.mockRestore();
     }
   });
 

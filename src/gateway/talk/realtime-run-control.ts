@@ -17,14 +17,17 @@ const REALTIME_CONTROL_MAX_PENDING = 8;
 export type TalkRunCancelContext = Parameters<typeof createChatAbortOps>[0] &
   Pick<GatewayRequestContext, "getRuntimeConfig">;
 
-/** Cancels one exact Talk-owned run through the Gateway `client-run` Stop helper. */
+/**
+ * Cancels one exact Talk-owned run through the Gateway `client-run` Stop helper. `onAborted`
+ * runs once the run's abort commits, also when a later Stop step fails and the cancel rejects.
+ */
 export function createTalkRunCancel(params: {
   context: TalkRunCancelContext;
   sessionTarget: PreparedTalkSessionTarget;
   connId: string;
   assertCurrent?: () => void;
-}): (runId: string) => Promise<boolean> {
-  return async (runId) => {
+}): (runId: string, onAborted?: () => void) => Promise<boolean> {
+  return async (runId, onAborted) => {
     const active = getRpcSourceForGateway(
       runId,
       params.context.resolveGatewayContext,
@@ -47,6 +50,7 @@ export function createTalkRunCancel(params: {
       assertCurrent: params.assertCurrent,
       hookContext: { commandSource: "talk", senderId: params.connId },
       diagnosticReason: "talk",
+      onAborted,
     });
     if (stopped.failure) {
       throw stopped.failure.error;
