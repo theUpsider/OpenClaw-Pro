@@ -14,6 +14,8 @@ import {
   readSessionTranscriptMessageEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import * as windowReads from "../../../config/sessions/session-history.js";
+import * as transcriptReads from "../../../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
@@ -2810,6 +2812,66 @@ describe("talk realtime gateway relay", () => {
       released.mockRestore();
       pinned.mockRestore();
       stop.mockRestore();
+    }
+  });
+
+  it("never pins a final a steer-cancelled consult commits while its history is still read", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const final = (text: string, committedAtMs: number) => ({
+      type: "message",
+      timestamp: new Date(committedAtMs).toISOString(),
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      },
+    });
+    const events = [final("The answer saved before the cancel", Date.now() - 1_000)];
+    const listed = createDeferred();
+    // The real history read, with its window listing held until the aborted run committed.
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockImplementation(async () => {
+        await listed.promise;
+        return [
+          { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+        ] as never;
+      });
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() => {
+            // Stamped after the abort's millisecond, as a commit that follows the abort is.
+            events.push(final("CANCELLED ROUND", Date.now() + 1));
+            listed.resolve();
+          }),
+        { once: true },
+      );
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(listing).toHaveBeenCalledOnce();
+      expect(pinned).toHaveBeenCalledOnce();
+      expect(pinned).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The answer saved before the cancel" }),
+      );
+      expect(released).not.toHaveBeenCalled();
+    } finally {
+      listed.resolve();
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
     }
   });
 

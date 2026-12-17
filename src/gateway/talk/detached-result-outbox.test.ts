@@ -12,6 +12,7 @@ import {
   detachedTalkResultKey,
   enqueueDetachedTalkResult,
   pinDetachedTalkResultIntent,
+  readDetachedTalkResultFinals,
   recordDetachedTalkResultIntent,
   releaseDetachedTalkResultIntent,
   startDetachedTalkResultOutbox,
@@ -746,6 +747,30 @@ it("recovers only the answers a cancellation pinned, never a final the aborted r
     ),
   ).toEqual([cancelled.text]);
   expect(listing).not.toHaveBeenCalled();
+});
+
+it("reads a cancelled run's finals only up to its abort and keeps any that may predate it", async () => {
+  const cancelled = detachedResult("https://inbox.example.test/ohr");
+  const abortedAtMs = 2_000;
+  mockSessionWindows([
+    {
+      sessionKey: cancelled.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(cancelled.runId, "Saved before the abort", "stop", 1_000),
+        transcriptFinal(cancelled.runId, "Saved in the abort's millisecond", "stop", abortedAtMs),
+        transcriptFinal(cancelled.runId, "Saved without a commit time"),
+        // Committed while the cancellation still read the windows.
+        transcriptFinal(cancelled.runId, "CANCELLED ROUND", "stop", abortedAtMs + 1),
+      ],
+    },
+  ]);
+
+  await expect(readDetachedTalkResultFinals(runIntent(cancelled), abortedAtMs)).resolves.toEqual([
+    "Saved before the abort",
+    "Saved in the abort's millisecond",
+    "Saved without a commit time",
+  ]);
 });
 
 // Windows are listed by their latest write, then by session ID, so the older window can come first.

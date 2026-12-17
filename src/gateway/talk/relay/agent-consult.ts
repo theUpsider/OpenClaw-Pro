@@ -54,14 +54,15 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // committed before it, and hearing it twice (live and from the inbox) is tolerated. Each run's
 // history is read once: when its source settles, or when a cancellation (an abort close,
 // `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
-// consult's tool call) aborts it. A steered run can commit several finals, so the read joins
-// every final of the run into its one inbox entry. A history holding a final, or a staged final,
-// keeps the run's intent and offers that entry at close; the read first pins that entry to the
-// intent, so a restart before the close recovers the staged finals too, and neither the close
-// nor that restart offers a final an aborted run commits later. Only a fully readable history
-// without a final, and none staged, releases the intent, so a final
-// committed after a cancellation's read is never offered; an unreadable one keeps the intent
-// for the next start. A cancellation never touches a run it did not abort:
+// consult's tool call) aborts it; a cancellation's read counts only finals committed up to the
+// abort. A steered run can commit several finals, so the read joins every final of the run into
+// its one inbox entry. A history holding a final, or a staged final, keeps the run's intent and
+// offers that entry at close; the read first pins that entry to the intent, so a restart before
+// the close recovers the staged finals too, and neither the close nor that restart offers a
+// final an aborted run commits later. Only a fully readable history without a final, and none
+// staged, releases the intent, so a final committed after a cancellation is never offered; an
+// unreadable one keeps the intent for the next start. A cancellation never touches a run it did
+// not abort:
 // one a continuity reset detached, one that already settled, or one whose controller refused
 // the abort because its finalization already froze cancellation. A run stays tracked until its
 // read and the resulting release or hand-off settled, and close waits for both. The inbox stores
@@ -95,7 +96,7 @@ async function trackRelayDetachedAnswer(
     runId,
     url,
     deviceId,
-    read: () => readDetachedTalkResultFinals(intent),
+    read: (abortedAtMs) => readDetachedTalkResultFinals(intent, abortedAtMs),
     release: () => releaseDetachedTalkResultIntent(intent),
     pin: (text) => pinDetachedTalkResultIntent({ ...intent, text }),
   };
@@ -128,7 +129,11 @@ async function trackRelayDetachedAnswer(
  * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
  * start.
  */
-function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer) {
+function readRelayDetachedAnswer(
+  session: RelaySession,
+  answer: RelayDetachedAnswer,
+  abortedAtMs?: number,
+) {
   if (answer.reading) {
     return answer.reading;
   }
@@ -143,7 +148,7 @@ function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAns
   const staged = (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) =>
     text ? [text] : [],
   );
-  const read = answer.read().then(
+  const read = answer.read(abortedAtMs).then(
     async (finals) => {
       const text = joinDetachedTalkResultFinals([...finals, ...staged]);
       if (text) {
@@ -231,9 +236,12 @@ export async function releaseCancelledRelayDetachedAnswers(
   session: RelaySession,
   runIds: readonly string[],
 ): Promise<void> {
+  // Called in the aborts' own turn. The history read awaits the store, so an aborted run can
+  // commit a final meanwhile; the read leaves out every final committed after this time.
+  const abortedAtMs = Date.now();
   const reads = runIds.flatMap((runId) => {
     const answer = session.detachedAnswers?.get(runId);
-    return answer ? [readRelayDetachedAnswer(session, answer)] : [];
+    return answer ? [readRelayDetachedAnswer(session, answer, abortedAtMs)] : [];
   });
   const errors = (await Promise.allSettled(reads)).flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],

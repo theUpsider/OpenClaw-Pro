@@ -292,10 +292,12 @@ export function joinDetachedTalkResultFinals(finals: readonly string[]): string 
  * The run's committed final answers from its conversation's durable history, in order, or none
  * when every window was read and none holds one. A steered run commits a final per answer.
  * Rejects when the windows cannot be listed or any of them cannot be read, since an unread
- * window may hold more of the run's answers.
+ * window may hold more of the run's answers. `abortedAtMs`, the abort time of a cancelled run,
+ * leaves out each final committed after it, also one the run commits while this reads.
  */
 export async function readDetachedTalkResultFinals(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
+  abortedAtMs?: number,
 ): Promise<string[]> {
   const { agentId, sessionKey, storePath, runId } = intent;
   // Every transcript window of the conversation, most recently written first. The session
@@ -337,6 +339,11 @@ export async function readDetachedTalkResultFinals(
         // The transcript append owner stamps each event with its commit time.
         const atMs =
           typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
+        // A final committed in the abort's millisecond, or without a commit time, may predate
+        // the abort, so it is kept rather than risk losing it.
+        if (abortedAtMs !== undefined && atMs > abortedAtMs) {
+          return;
+        }
         finals.push({
           text,
           atMs: Number.isNaN(atMs) ? Infinity : atMs,

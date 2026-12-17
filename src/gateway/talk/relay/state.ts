@@ -285,8 +285,11 @@ export type RelayDetachedAnswer = {
   deviceId: string;
   /** The run's answers, joined, once its history read found them. */
   text?: string;
-  /** Reads the run's committed finals, in order, from its conversation's history. */
-  read: () => Promise<string[]>;
+  /**
+   * Reads the run's committed finals, in order, from its conversation's history; a cancelled
+   * run's read leaves out each final committed after its abort.
+   */
+  read: (abortedAtMs?: number) => Promise<string[]>;
   /** The one history read and its release or hand-off; it never rejects. */
   reading?: Promise<void>;
   /** The hand-off to the outbox in flight; it never rejects. */
