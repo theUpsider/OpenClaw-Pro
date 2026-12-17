@@ -3132,11 +3132,14 @@ describe("realtime relay close and detached answers", () => {
       unanswered: () => Promise.resolve(undefined),
     };
     const releases = new Map<string, ReturnType<typeof vi.fn>>();
+    const pins = new Map<string, ReturnType<typeof vi.fn>>();
     const answers = new Map(
       Object.entries(runs).map(([runId, read]) => {
         const release = vi.fn(async () => {});
+        const pin = vi.fn(async (_text: string) => {});
         releases.set(runId, release);
-        return [runId, { runId, read, release } as { runId: string; text?: string }];
+        pins.set(runId, pin);
+        return [runId, { runId, read, release, pin } as { runId: string; text?: string }];
       }),
     );
     // The relay stays open: a saved final waits in its tracking for the close to offer it.
@@ -3148,6 +3151,11 @@ describe("realtime relay close and detached answers", () => {
     expect(
       [...releases].flatMap(([runId, release]) => (release.mock.calls.length ? [runId] : [])),
     ).toEqual(["unanswered"]);
+    // The intent durably keeps the answer read here, so a restart before the close never offers
+    // a final the aborted run commits afterwards.
+    expect(
+      [...pins].flatMap(([runId, pin]) => pin.mock.calls.map(([text]) => [runId, text])),
+    ).toEqual([["saved", "The saved answer."]]);
     expect([...answers.keys()]).toEqual(["saved"]);
     expect(answers.get("saved")?.text).toBe("The saved answer.");
     expect(warn).toHaveBeenCalledWith(

@@ -293,6 +293,8 @@ export type RelayDetachedAnswer = {
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
   release: () => Promise<void>;
+  /** Pins the finals a cancellation read to the durable intent; rejects if it stays unpinned. */
+  pin: (text: string) => Promise<void>;
 };
 
 export type RelaySession = {

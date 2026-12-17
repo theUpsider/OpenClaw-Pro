@@ -18,7 +18,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
 // no provider confirms an answer was heard in full. An intent is released only when every window
 // of its conversation was read and none holds its run's final: after the run settled, or once a
-// relay cancellation aborted the run, which then waits for the delete. Recovery never drops one:
+// relay cancellation aborted the run, which then waits for the delete. A cancellation that finds
+// the run's finals pins them in its intent instead, so recovery offers exactly those and never a
+// final the aborted run commits later. Recovery never drops one:
 // an intent without a final waits for the next start, and so does one whose conversation has
 // any unreadable window, since that window may hold more of a steered run's answers and an
 // offer is one entry per run. Undelivered rows are never deleted. Delivery
@@ -53,8 +55,8 @@ type PendingResult = {
 };
 // Intents written by earlier builds also carry `sessionId`, or `sessionIds` and `atMs`.
 // Recovery reads the conversation's windows from its session store, never these fields, so
-// every recorded intent shape recovers.
-type StoredIntent = DetachedTalkResultIntent & { state: "intent" };
+// every recorded intent shape recovers. `text` holds the answers a relay cancellation pinned.
+type StoredIntent = DetachedTalkResultIntent & { state: "intent"; text?: string };
 type StoredResult = PendingResult | StoredIntent | { state: "delivered"; atMs: number };
 
 const RESULT_KIND = "result";
@@ -163,6 +165,25 @@ export async function releaseDetachedTalkResultIntent(
   const store = openStore();
   await writeRow(key, () =>
     store.lookup(key).then((row) => (row?.state === "intent" ? store.delete(key) : false)),
+  );
+}
+
+/**
+ * Pins the answers a relay cancellation read to its run's intent: recovery then offers exactly
+ * them, never a final the aborted run commits after that read. Resolves once the write commits
+ * and rejects when it fails; the intent then stays unpinned. An offered answer stays as it is.
+ */
+export async function pinDetachedTalkResultIntent(
+  result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId" | "text">,
+): Promise<void> {
+  const key = detachedTalkResultKey(result);
+  const store = openStore();
+  await writeRow(key, () =>
+    store
+      .lookup(key)
+      .then((row) =>
+        row?.state === "intent" ? store.register(key, { ...row, text: result.text }) : undefined,
+      ),
   );
 }
 
@@ -340,7 +361,8 @@ async function recoverIntent(
   const { url, deviceId, sessionKey, runId } = intent;
   let text: string | undefined;
   try {
-    text = await readDetachedTalkResultFinal(intent);
+    // A cancelled run's pinned answers are its entry; its history may hold a later final.
+    text = intent.text ?? (await readDetachedTalkResultFinal(intent));
   } catch {
     owner.warn(
       `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,

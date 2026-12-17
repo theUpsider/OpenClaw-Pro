@@ -22,6 +22,7 @@ import {
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
+  pinDetachedTalkResultIntent,
   readDetachedTalkResultFinal,
   recordDetachedTalkResultIntent,
   releaseDetachedTalkResultIntent,
@@ -49,9 +50,11 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
 // consult's tool call) aborts it. A steered run can commit several finals, so the read joins
 // every final of the run into its one inbox entry. A history holding a final keeps the run's
-// intent and offers that entry at close; only a fully readable history without a final releases
-// the intent, so a final committed after a cancellation's read is never offered; an unreadable
-// one keeps the intent for the next start. A cancellation never touches a run it did not abort:
+// intent and offers that entry at close; a cancellation's read first pins those finals to the
+// intent, so neither the close nor a restart before it offers a final the aborted run commits
+// later. Only a fully readable history without a final releases the intent, so a final
+// committed after a cancellation's read is never offered; an unreadable one keeps the intent
+// for the next start. A cancellation never touches a run it did not abort:
 // one a continuity reset detached, one that already settled, or one whose controller refused
 // the abort because its finalization already froze cancellation. A run stays tracked until its
 // read and the resulting release or hand-off settled, and close waits for both. The inbox stores
@@ -87,6 +90,7 @@ async function trackRelayDetachedAnswer(
     deviceId,
     read: () => readDetachedTalkResultFinal(intent),
     release: () => releaseDetachedTalkResultIntent(intent),
+    pin: (text) => pinDetachedTalkResultIntent({ ...intent, text }),
   };
   (session.detachedAnswers ??= new Map()).set(runId, answer);
   try {
@@ -102,7 +106,7 @@ async function trackRelayDetachedAnswer(
   }
   // A run commits every final before its source settles, so its settled history holds them all.
   const settled = () =>
-    void readRelayDetachedAnswer(session, answer).catch(() =>
+    void readRelayDetachedAnswer(session, answer, false).catch(() =>
       session.context.logGateway.warn(
         `talk ohr inbox: could not release the delivery intent for run ${runId}; the next start checks it again`,
       ),
@@ -112,10 +116,15 @@ async function trackRelayDetachedAnswer(
 
 /**
  * Reads the run's committed finals once. Finals are offered as one entry (at close, or at once
- * while closing) and keep the intent; a readable history without one releases the intent and
- * rejects when that delete fails; an unreadable one keeps the intent for the next start.
+ * while closing) and keep the intent; a cancellation's read pins them to it first and rejects
+ * when that write fails. A readable history without one releases the intent and rejects when
+ * that delete fails; an unreadable one keeps the intent for the next start.
  */
-function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer) {
+function readRelayDetachedAnswer(
+  session: RelaySession,
+  answer: RelayDetachedAnswer,
+  cancelled: boolean,
+) {
   if (answer.reading) {
     return answer.reading;
   }
@@ -128,8 +137,19 @@ function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAns
   const read = answer.read().then(
     async (text) => {
       if (text) {
-        answer.text = text;
-        return await offerRelayDetachedAnswer(session, answer);
+        try {
+          // The aborted run may still commit a final after this read. The pinned intent keeps a
+          // restart before the close to these finals, as the close's own offer does.
+          if (cancelled) {
+            await answer.pin(text);
+          }
+        } finally {
+          // Set only now, so a close waits for the pin through the read. Offered even when the
+          // pin failed, so the answer is never lost.
+          answer.text = text;
+          await offerRelayDetachedAnswer(session, answer);
+        }
+        return;
       }
       try {
         await answer.release();
@@ -194,9 +214,10 @@ export function offerRelayDetachedAnswers(session: RelaySession): void {
 
 /**
  * Reads the history of the runs a cancellation just aborted (their controller accepted the
- * abort): a run whose history holds a final keeps its intent and offers it, and only one whose
- * readable history holds none releases its intent, so nothing it commits afterwards is offered.
- * Settles once every read and delete settled and rejects when a delete failed.
+ * abort): a run whose history holds a final keeps its intent, pinned to those finals, and offers
+ * them, and only one whose readable history holds none releases its intent, so nothing it
+ * commits afterwards is offered. Settles once every read, pin, and delete settled and rejects
+ * when a pin or delete failed.
  */
 export async function releaseCancelledRelayDetachedAnswers(
   session: RelaySession,
@@ -204,7 +225,7 @@ export async function releaseCancelledRelayDetachedAnswers(
 ): Promise<void> {
   const reads = runIds.flatMap((runId) => {
     const answer = session.detachedAnswers?.get(runId);
-    return answer ? [readRelayDetachedAnswer(session, answer)] : [];
+    return answer ? [readRelayDetachedAnswer(session, answer, true)] : [];
   });
   const errors = (await Promise.allSettled(reads)).flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],

@@ -11,6 +11,7 @@ import {
 import {
   detachedTalkResultKey,
   enqueueDetachedTalkResult,
+  pinDetachedTalkResultIntent,
   recordDetachedTalkResultIntent,
   releaseDetachedTalkResultIntent,
   startDetachedTalkResultOutbox,
@@ -698,6 +699,39 @@ it("recovers a steered run's answers in order across transcript windows", async 
       ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
     ),
   ).toEqual([`The first answer\n\n${steered.text}`]);
+});
+
+it("recovers only the answers a cancellation pinned, never a final the aborted run commits later", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const cancelled = detachedResult(url, "The answer saved before the cancellation");
+  const key = detachedTalkResultKey(cancelled);
+  await recordDetachedTalkResultIntent(runIntent(cancelled));
+  // The relay stays open after the cancellation found the saved answer.
+  await pinDetachedTalkResultIntent(cancelled);
+  // The aborted run still commits a final, then the Gateway restarts before the relay closes.
+  const listing = mockSessionWindows([
+    {
+      sessionKey: cancelled.sessionKey,
+      sessionId: "session-a",
+      events: [
+        transcriptFinal(cancelled.runId, cancelled.text),
+        transcriptFinal(cancelled.runId, "CANCELLED ROUND"),
+      ],
+    },
+  ]);
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([cancelled.text]);
+  expect(listing).not.toHaveBeenCalled();
 });
 
 // Windows are listed by their latest write, then by session ID, so the older window can come first.
