@@ -242,8 +242,19 @@ function offerRelayDetachedAnswer(
   }
   const { context } = session;
   // A failed answer write keeps custody in the run's durable intent, so nothing here retries.
-  const handedOff = () => forgetRelayDetachedAnswer(session, answer);
-  const recording = enqueueDetachedTalkResult(
+  let recording!: Promise<void>;
+  const handedOff = (outcome: "recorded" | "duplicate" | "unrecorded") => {
+    if (answer.recording === recording) {
+      answer.recording = undefined;
+    }
+    // An unrecorded offer over a failed staged pin leaves no durable custody: keep the answer
+    // tracked so a close still reports the retained pin failure instead of passing over it.
+    if (outcome === "unrecorded" && answer.staging) {
+      return;
+    }
+    forgetRelayDetachedAnswer(session, answer);
+  };
+  recording = enqueueDetachedTalkResult(
     {
       url: answer.url,
       deviceId: answer.deviceId,
@@ -252,7 +263,12 @@ function offerRelayDetachedAnswer(
       text: answer.text,
     },
     { getConfig: context.getRuntimeConfig, warn: (message) => context.logGateway.warn(message) },
-  ).then(handedOff, handedOff);
+  ).then(handedOff, () => {
+    if (answer.recording === recording) {
+      answer.recording = undefined;
+    }
+    forgetRelayDetachedAnswer(session, answer);
+  });
   answer.recording = recording;
   return recording;
 }
