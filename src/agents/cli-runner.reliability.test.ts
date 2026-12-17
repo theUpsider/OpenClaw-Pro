@@ -1371,8 +1371,8 @@ describe("runCliAgent reliability", () => {
           ...sessionParams(sessionTarget, dir),
           persistAssistantTranscript: true,
           storePath,
-          prepareAssistantTranscriptMessage: (message) => {
-            preparedMessages.push(structuredClone(message));
+          prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+            preparedMessages.push({ message: structuredClone(message), write });
             return message;
           },
           ...(reason === "room_event" ? { currentInboundEventKind: "room_event" } : {}),
@@ -1384,9 +1384,13 @@ describe("runCliAgent reliability", () => {
       });
       await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
       if (reason === "before_message_write") {
-        // A blocked write keeps the answer out of the transcript, not from the run's preparer.
+        // A blocked write keeps the answer out of the transcript, not from the run's preparer,
+        // which learns the transcript refused it.
         expect(preparedMessages).toMatchObject([
-          { role: "assistant", content: [{ type: "text", text: "private CLI output" }] },
+          {
+            message: { role: "assistant", content: [{ type: "text", text: "private CLI output" }] },
+            write: { refused: true },
+          },
         ]);
         expect(hookRunner.runBeforeMessageWrite).toHaveBeenCalledOnce();
         expect(

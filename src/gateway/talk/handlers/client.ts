@@ -471,10 +471,11 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           const chatSendResult = handleTrustedInternalChatSend(chatSendOptions, undefined, {
             toolsAllow: authority.toolsAllow,
             transcript: { display: false },
-            prepareAssistantTranscriptMessage: (assistantMessage, sourceText) =>
+            prepareAssistantTranscriptMessage: (assistantMessage, sourceText, write) =>
               (relayRegistration?.prepareTranscript ?? prepareTalkAgentConsultTranscript)(
                 assistantMessage,
                 sourceText,
+                write,
               ),
             beforeDispatch: async ({ runId, assertCurrent, assertWorkAdmissionCurrent }) => {
               let releaseClient: void | (() => void);

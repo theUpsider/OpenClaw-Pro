@@ -482,12 +482,13 @@ export function createRelayAgentRunRegistration(
         }
         chatSessionId = sessionId;
       },
-      prepareTranscript(message, sourceText) {
+      prepareTranscript(message, sourceText, write) {
         // Staged also after a detach and without an admitted transcript, so the run's inbox
-        // entry carries every answer it prepared, even one whose own append fails, and a
-        // cancellation's staged snapshot holds every answer prepared before the abort. A final
-        // prepared after the run's accepted abort is never staged and stays hidden in Chat, so
-        // no detaching close shows a cancelled answer; those staged before the abort stay.
+        // entry carries every answer it prepared, even one whose own append fails or that the
+        // transcript refused, and a cancellation's staged snapshot holds every answer prepared
+        // before the abort. A final prepared after the run's accepted abort is never staged and
+        // stays hidden in Chat, so no detaching close shows a cancelled answer; those staged
+        // before the abort stay.
         const aborted = chat?.input.abortSignal.aborted === true;
         const staged = session.unspokenAnswers?.get(params.runId) ?? [];
         const text = extractAssistantPhaseText(message);
@@ -498,10 +499,11 @@ export function createRelayAgentRunRegistration(
           !staged.some((entry) => entry.text === text)
         ) {
           const answer = structuredClone(message);
-          const admitted = transcriptSession;
+          const admitted = write?.refused ? undefined : transcriptSession;
           // One stable key per staged answer, so each answer of a steered run appends once.
           const eventId = `talk-detached:${session.id}:${params.runId}:${staged.length}`;
-          // A close that already ran, or a run without an admitted transcript, appends nothing.
+          // A close that already ran, a run without an admitted transcript, or an answer the
+          // transcript refused (a blocking hook, a rebound session) appends nothing.
           const append = async (writer: ClientVoiceSessionWriter) => {
             if (!admitted) {
               return;

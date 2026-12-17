@@ -21,10 +21,16 @@ type AssistantDirectiveMessage = {
 
 type AssistantDeliveryFacts = NonNullable<AssistantHistoryMessage["openclawDelivery"]>;
 
-/** Turn-owned display preparation; source text precedes transcript-only hook rewrites. */
+/**
+ * Turn-owned display preparation; source text precedes transcript-only hook rewrites. An answer
+ * the transcript refused (a blocking before_message_write hook, a rebound session) arrives with
+ * `refused`: the preparer may keep it elsewhere (a Talk relay's inbox entry), never as a
+ * transcript copy of its own.
+ */
 export type PrepareAssistantTranscriptMessage = <T extends AssistantHistoryMessage>(
   message: T,
   sourceText: string | undefined,
+  write?: { refused: true },
 ) => T;
 
 /** Record display ownership without rewriting bytes used by runtime transcript identity. */

@@ -2947,6 +2947,64 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("stages a consult answer whose transcript write was refused without showing it at the detaching close", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      // A before_message_write hook blocked the Chat write; the run still hands over the answer.
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      await vi.waitFor(() =>
+        expect(relay.detachedAnswers?.get("run-1")?.text).toBe("The blocked answer"),
+      );
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      // The inbox entry carries the answer, and the detaching close writes no copy of it.
+      expect(enqueued).toHaveBeenCalledOnce();
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The blocked answer" }),
+        expect.anything(),
+      );
+      expect(
+        JSON.stringify(readSessionTranscriptMessageEvents({ agentId: "main", sessionId: "run-1" })),
+      ).not.toContain("The blocked answer");
+    } finally {
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
   it("recovers only the answers saved before a cancel after a restart, also when the cancellation could not pin them", async () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
     vi.stubGlobal("fetch", fetchMock);

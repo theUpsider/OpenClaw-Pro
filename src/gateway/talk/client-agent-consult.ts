@@ -205,8 +205,8 @@ export function createTalkClientAgentConsultRunner(params: {
       getPreparedSessionEntry: () => preparedSessionEntry,
       ...(params.registerRun
         ? {
-            prepareAssistantTranscriptMessage: (message, sourceText) =>
-              prepareRelayTranscript ? prepareRelayTranscript(message, sourceText) : message,
+            prepareAssistantTranscriptMessage: (message, sourceText, write) =>
+              prepareRelayTranscript ? prepareRelayTranscript(message, sourceText, write) : message,
           }
         : {}),
       onSessionIdChanged: (sessionId) => {

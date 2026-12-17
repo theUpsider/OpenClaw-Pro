@@ -67,6 +67,7 @@ export function createAssistantCommentaryMediaCustody(
   const prepareAssistantTranscriptMessage: PrepareAssistantTranscriptMessage = (
     message,
     sourceText,
+    write,
   ) => {
     // Delivery provenance comes from pre-hook text, never from local-file trust.
     const prepared =
@@ -75,7 +76,7 @@ export function createAssistantCommentaryMediaCustody(
         : message;
     // The caller's preparation decides visibility on its own, also after an abort: a Talk relay
     // hides a final its cancelled run prepares.
-    return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+    return params.prepareAssistantTranscriptMessage?.(prepared, sourceText, write) ?? prepared;
   };
   return {
     prepareAssistantTranscriptMessage,
