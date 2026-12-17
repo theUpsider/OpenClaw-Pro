@@ -34,7 +34,9 @@ import {
 } from "../detached-result-outbox.js";
 import { isTalkConsultSourceCurrent } from "../run-ownership.js";
 import {
+  drainingRelaySessions,
   hasRelayAgentRunRegistrations,
+  relaySessions,
   type RelayAgentRun,
   type RelayAgentRunRegistration,
   type RelayDetachedAnswer,
@@ -252,6 +254,34 @@ export async function releaseCancelledRelayDetachedAnswers(
       cause: errors.length === 1 ? errors[0] : new AggregateError(errors),
     });
   }
+}
+
+/**
+ * Releases the intents of consults a cancellation aborted while the session stays open, unless
+ * their history already holds a final, so an answer committed afterwards is never offered. The
+ * cancellation applied either way, so a failed delete only warns. A close waits for these.
+ */
+export function releaseCancelledConsultAnswers(
+  session: RelaySession,
+  runIds: readonly string[],
+): Promise<void> {
+  return releaseCancelledRelayDetachedAnswers(session, runIds).catch(() =>
+    session.context.logGateway.warn(
+      "talk ohr inbox: could not release the delivery intent of a cancelled consult; a later start can still deliver its answer",
+    ),
+  );
+}
+
+/**
+ * Decides the inbox intent of the relay-tracked run a Talk Stop just aborted, as a relay
+ * cancellation does, whichever entry selected the run: a relay's own steer, or the session-wide
+ * `talk.client.steer`, which selects a run by its connection. Call in the abort's own turn.
+ */
+export function releaseAbortedRelayRunAnswers(runId: string): Promise<void> {
+  const released = [...relaySessions.values(), ...drainingRelaySessions].flatMap((session) =>
+    session.detachedAnswers?.has(runId) ? [releaseCancelledConsultAnswers(session, [runId])] : [],
+  );
+  return Promise.all(released).then(() => {});
 }
 
 /**

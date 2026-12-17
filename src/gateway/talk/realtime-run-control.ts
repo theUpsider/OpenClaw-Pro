@@ -10,6 +10,7 @@ import {
 } from "../../talk/agent-run-control.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import type { GatewayRequestContext } from "../server-methods/shared-types.js";
+import { releaseAbortedRelayRunAnswers } from "./relay/agent-consult.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 const REALTIME_CONTROL_MAX_PENDING = 8;
@@ -18,16 +19,17 @@ export type TalkRunCancelContext = Parameters<typeof createChatAbortOps>[0] &
   Pick<GatewayRequestContext, "getRuntimeConfig">;
 
 /**
- * Cancels one exact Talk-owned run through the Gateway `client-run` Stop helper. `onAborted`
- * runs once the run's abort commits, also when a later Stop step fails and the cancel rejects.
+ * Cancels one exact Talk-owned run through the Gateway `client-run` Stop helper. Once the abort
+ * commits, a relay-tracked run's inbox intent is decided, and the cancel settles only after that,
+ * also when a later Stop step fails and the cancel rejects.
  */
 export function createTalkRunCancel(params: {
   context: TalkRunCancelContext;
   sessionTarget: PreparedTalkSessionTarget;
   connId: string;
   assertCurrent?: () => void;
-}): (runId: string, onAborted?: () => void) => Promise<boolean> {
-  return async (runId, onAborted) => {
+}): (runId: string) => Promise<boolean> {
+  return async (runId) => {
     const active = getRpcSourceForGateway(
       runId,
       params.context.resolveGatewayContext,
@@ -42,20 +44,29 @@ export function createTalkRunCancel(params: {
     }
     // Subagent cancellation stays off the Talk module graph until a cancel needs it.
     const { stopExactClientRun } = await import("../server-methods/chat-abort-exact-run.js");
-    const stopped = await stopExactClientRun({
-      ops: createChatAbortOps(params.context),
-      cfg: params.context.getRuntimeConfig(),
-      runId,
-      active,
-      assertCurrent: params.assertCurrent,
-      hookContext: { commandSource: "talk", senderId: params.connId },
-      diagnosticReason: "talk",
-      onAborted,
-    });
-    if (stopped.failure) {
-      throw stopped.failure.error;
+    let released: Promise<void> | undefined;
+    try {
+      const stopped = await stopExactClientRun({
+        ops: createChatAbortOps(params.context),
+        cfg: params.context.getRuntimeConfig(),
+        runId,
+        active,
+        assertCurrent: params.assertCurrent,
+        hookContext: { commandSource: "talk", senderId: params.connId },
+        diagnosticReason: "talk",
+        // Read in the abort's own turn, before the run's settlement can start an ordinary read
+        // that offers a final committed afterwards.
+        onAborted: () => {
+          released = releaseAbortedRelayRunAnswers(runId);
+        },
+      });
+      if (stopped.failure) {
+        throw stopped.failure.error;
+      }
+      return stopped.aborted;
+    } finally {
+      await released;
     }
-    return stopped.aborted;
   };
 }
 

@@ -32,6 +32,7 @@ import {
 import {
   createRelayAgentRunRegistration,
   offerRelayDetachedAnswers,
+  releaseCancelledConsultAnswers,
   releaseCancelledRelayDetachedAnswers,
   whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
@@ -472,22 +473,6 @@ export function submitTalkRealtimeRelayToolResult(params: {
 export const registerTalkRealtimeRelayAgentRun =
   createRelayAgentRunRegistration(getAgentRelaySession);
 
-/**
- * Releases the intents of consults a cancellation aborted while the session stays open, unless
- * their history already holds a final, so an answer committed afterwards is never offered. The
- * cancellation applied either way, so a failed delete only warns. A close waits for these.
- */
-function releaseCancelledConsultAnswers(
-  session: RelaySession,
-  runIds: readonly string[],
-): Promise<void> {
-  return releaseCancelledRelayDetachedAnswers(session, runIds).catch(() =>
-    session.context.logGateway.warn(
-      "talk ohr inbox: could not release the delivery intent of a cancelled consult; a later start can still deliver its answer",
-    ),
-  );
-}
-
 /** Retires one provider-owned tool call and aborts its exact relay consult, if started. */
 export function cancelTalkRealtimeRelayProviderToolCall(
   session: RelaySession,
@@ -625,20 +610,7 @@ export function prepareTalkRealtimeRelayAgentControl(
       text: params.text,
       mode: params.mode,
       recentEvents: session.harness.talk.recentEvents,
-      cancelRun: async (runId) => {
-        let released: Promise<void> | undefined;
-        try {
-          return await cancelRun(runId, () => {
-            // Like a turn cancellation. Read in the abort's own turn, before the run's
-            // settlement can start an ordinary read that offers a final committed afterwards.
-            released = releaseCancelledConsultAnswers(session, [runId]);
-          });
-        } finally {
-          // The steer returns or fails once the consult's intent is decided, also when Stop
-          // fails after the abort committed.
-          await released;
-        }
-      },
+      cancelRun,
     });
     if (relaySessions.get(session.id) !== session) {
       throw new Error("Realtime relay session closed while steering the agent run");

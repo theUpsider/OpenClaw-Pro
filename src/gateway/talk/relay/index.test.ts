@@ -39,6 +39,8 @@ import { createChatRunState } from "../../server-chat-state.js";
 import * as exactRun from "../../server-methods/chat-abort-exact-run.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import * as outbox from "../detached-result-outbox.js";
+import { talkClientHandlers } from "../handlers/client.js";
+import { createTalkHandlerCaller } from "../handlers/handler-invocation.test-support.js";
 import { cleanupTalkConnection, prepareTalkConnectionClose } from "../session-registry.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import {
@@ -2870,6 +2872,81 @@ describe("talk realtime gateway relay", () => {
       recorded.mockRestore();
       released.mockRestore();
       pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("decides a relay consult's inbox intent at the abort when the session-wide talk.client.steer cancels it", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const deleted = createDeferred();
+    const released = vi
+      .spyOn(outbox, "releaseDetachedTalkResultIntent")
+      .mockReturnValue(deleted.promise);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const events: unknown[] = [];
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() =>
+            // The cancelled round still commits its final, stamped after the abort.
+            events.push({
+              type: "message",
+              timestamp: new Date(Date.now() + 1).toISOString(),
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "CANCELLED ROUND" }],
+                __openclaw: { runId: "run-1" },
+              },
+            }),
+          ),
+        { once: true },
+      );
+      const respond = vi.fn();
+      // Selects the relay's run by the session and the caller's connection, not by the relay.
+      const steering = createTalkHandlerCaller(talkClientHandlers)("talk.client.steer", {
+        params: { sessionKey: "main", text: "cancel that", mode: "cancel" },
+        respond,
+        context: relay.context,
+      });
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+      expect(respond).not.toHaveBeenCalled();
+      deleted.resolve();
+      await steering;
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ mode: "cancel", aborted: true }),
+        undefined,
+      );
+      void stopRelay(relayTarget(session));
+      await expectDefined(relay.closing, "relay close").completion;
+      expect(pinned).not.toHaveBeenCalled();
+      expect(enqueued).not.toHaveBeenCalled();
+    } finally {
+      deleted.resolve();
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
       listing.mockRestore();
       loading.mockRestore();
     }
