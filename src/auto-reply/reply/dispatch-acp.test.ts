@@ -993,6 +993,63 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
 
+  it.each(["missing", "rebound"] as const)(
+    "hands a finished ACP answer to the run's preparer when its session is %s before the write",
+    async (sessionState) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const target = {
+          agentId: "codex-acp",
+          sessionId: `acp-${sessionState}-before-transcript`,
+          sessionKey,
+          storePath: path.join(state.sessionsDir("codex-acp"), "sessions.json"),
+        };
+        const cfg = createAcpTestConfig({ session: { store: target.storePath } });
+        setRuntimeConfigSnapshot(cfg);
+        onTestFinished(() => clearRuntimeConfigSnapshot());
+        if (sessionState === "rebound") {
+          const successor = { ...target, sessionId: "acp-successor" };
+          await upsertSessionEntryCore(successor, { sessionId: successor.sessionId, updatedAt: 2 });
+        }
+        managerMocks.resolveSessionAsync.mockResolvedValueOnce({
+          kind: "ready",
+          sessionKey,
+          agentId: target.agentId,
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
+          meta: createAcpSessionMeta(),
+        });
+        const text = "Finished answer without a transcript.";
+        mockVisibleTextTurn(text);
+        const actualTranscript = await vi.importActual<
+          typeof import("./dispatch-acp-transcript.runtime.js")
+        >("./dispatch-acp-transcript.runtime.js");
+        transcriptMocks.persistAcpDispatchTranscript.mockImplementationOnce(async (input) => {
+          await actualTranscript.persistAcpDispatchTranscript(
+            input as Parameters<typeof actualTranscript.persistAcpDispatchTranscript>[0],
+          );
+        });
+        const preparedMessages: unknown[] = [];
+        await runDispatch({
+          bodyForAgent: "Answer without a session.",
+          runId: target.sessionId,
+          cfg,
+          prepareAssistantTranscriptMessage: (message) => {
+            preparedMessages.push(structuredClone(message));
+            return message;
+          },
+        });
+        expect({
+          preparedMessages,
+          persistedMessages: await loadTranscriptEvents(target),
+        }).toMatchObject({
+          preparedMessages: [
+            { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" },
+          ],
+          persistedMessages: [],
+        });
+      });
+    },
+  );
+
   it("records an ACP error when output finalization fails", async () => {
     mockVisibleTextTurn("visible output");
     const { dispatcher } = createDispatcher();

@@ -88,6 +88,23 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
 }
 
+function buildTextTurnAssistantMessage(
+  params: Pick<PersistTextTurnTranscriptParams, "assistant" | "assistantIdempotencyKey">,
+  replyText: string,
+) {
+  return {
+    role: "assistant" as const,
+    ...(params.assistantIdempotencyKey ? { idempotencyKey: params.assistantIdempotencyKey } : {}),
+    content: replyText ? [{ type: "text" as const, text: replyText }] : [],
+    api: params.assistant.api,
+    provider: params.assistant.provider,
+    model: params.assistant.model,
+    usage: resolveTranscriptUsage(params.assistant.usage),
+    stopReason: params.assistant.stopReason,
+    timestamp: Date.now(),
+  };
+}
+
 async function persistTextTurnTranscript(
   params: PersistTextTurnTranscriptParams,
 ): Promise<PersistTextTurnTranscriptResult> {
@@ -146,17 +163,7 @@ async function persistTextTurnTranscript(
   let prepareUnpersistedAssistant: (() => void) | undefined;
   if (replyText || persistAssistantUsage) {
     const prepareAssistantTranscriptMessage = params.prepareAssistantTranscriptMessage;
-    const assistantMessage = {
-      role: "assistant" as const,
-      ...(params.assistantIdempotencyKey ? { idempotencyKey: params.assistantIdempotencyKey } : {}),
-      content: replyText ? [{ type: "text" as const, text: replyText }] : [],
-      api: params.assistant.api,
-      provider: params.assistant.provider,
-      model: params.assistant.model,
-      usage: resolveTranscriptUsage(params.assistant.usage),
-      stopReason: params.assistant.stopReason,
-      timestamp: Date.now(),
-    };
+    const assistantMessage = buildTextTurnAssistantMessage(params, replyText);
     prepareUnpersistedAssistant = () => {
       prepareUnpersistedAssistant = undefined;
       prepareAssistantTranscriptMessage?.(assistantMessage, replyText);
@@ -274,17 +281,47 @@ export async function persistAcpTurnTranscript(
     terminalOutcome: AgentRunTerminalOutcome;
   },
 ): Promise<PersistTextTurnTranscriptResult> {
-  const outcome = classifyAgentRunTerminalOutcome(params.terminalOutcome);
   return await persistTextTurnTranscript({
     ...params,
     ...(params.userInput ? { userMessage: buildPersistedUserTurnMessage(params.userInput) } : {}),
-    assistant: {
-      api: "openai-responses",
-      provider: "openclaw",
-      model: "acp-runtime",
-      stopReason: outcome === "success" ? "stop" : outcome === "failure" ? "error" : "aborted",
-    },
+    assistant: resolveAcpTurnAssistant(params.terminalOutcome),
   });
+}
+
+/**
+ * Hands an ACP answer that no session transcript can take to the run's preparer, as a failed or
+ * rebound append does: a Talk relay stages it for its inbox entry.
+ */
+export function prepareUnpersistedAcpTurnAssistant(params: {
+  finalText: string;
+  terminalOutcome: AgentRunTerminalOutcome;
+  assistantIdempotencyKey?: string;
+  prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
+}): void {
+  if (params.finalText) {
+    params.prepareAssistantTranscriptMessage?.(
+      buildTextTurnAssistantMessage(
+        {
+          assistant: resolveAcpTurnAssistant(params.terminalOutcome),
+          assistantIdempotencyKey: params.assistantIdempotencyKey,
+        },
+        params.finalText,
+      ),
+      params.finalText,
+    );
+  }
+}
+
+function resolveAcpTurnAssistant(
+  terminalOutcome: AgentRunTerminalOutcome,
+): PersistTextTurnTranscriptParams["assistant"] {
+  const outcome = classifyAgentRunTerminalOutcome(terminalOutcome);
+  return {
+    api: "openai-responses",
+    provider: "openclaw",
+    model: "acp-runtime",
+    stopReason: outcome === "success" ? "stop" : outcome === "failure" ? "error" : "aborted",
+  };
 }
 
 export async function persistCliTurnTranscript(
