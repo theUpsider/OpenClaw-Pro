@@ -2879,6 +2879,68 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("never stages or shows a final a cancelled consult prepares after its abort", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const final = (text: string) =>
+      ({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      }) as never;
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      registration.prepareTranscript(final("The answer before the cancel"), "What is the status?");
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(abortController.signal.aborted).toBe(true);
+      // The cancelled run still saves a final; Chat keeps only its hidden copy.
+      expect(
+        registration.prepareTranscript(final("CANCELLED ROUND"), "What is the status?"),
+      ).toMatchObject({ display: false });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      // The detaching close shows only the answer prepared before the cancel.
+      const shown = readSessionTranscriptMessageEvents({ agentId: "main", sessionId: "run-1" })
+        .map(({ event }) => (event as { message?: Record<string, unknown> }).message)
+        .filter((message) => message?.display !== false)
+        .map((message) => JSON.stringify(message?.content));
+      expect(shown).toEqual([
+        JSON.stringify([{ type: "text", text: "The answer before the cancel" }]),
+      ]);
+      expect(enqueued).toHaveBeenCalledOnce();
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The answer before the cancel" }),
+        expect.anything(),
+      );
+      expect(JSON.stringify(pinned.mock.calls)).not.toContain("CANCELLED ROUND");
+    } finally {
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
   it("decides a relay consult's inbox intent at the abort when the session-wide talk.client.steer cancels it", async () => {
     const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
     const deleted = createDeferred();

@@ -479,10 +479,14 @@ export function createRelayAgentRunRegistration(
       prepareTranscript(message, sourceText) {
         // Staged also after a detach and without an admitted transcript, so the run's inbox
         // entry carries every answer it prepared, even one whose own append fails, and a
-        // cancellation's staged snapshot holds every answer prepared before the abort.
+        // cancellation's staged snapshot holds every answer prepared before the abort. A final
+        // prepared after the run's accepted abort is never staged and stays hidden in Chat, so
+        // no detaching close shows a cancelled answer; those staged before the abort stay.
+        const aborted = chat?.input.abortSignal.aborted === true;
         const staged = session.unspokenAnswers?.get(params.runId) ?? [];
         const text = extractAssistantPhaseText(message);
         if (
+          !aborted &&
           isTalkAgentConsultFinalMessage(message) &&
           // A repeated prepare of the same answer stages it once; the inbox entry joins it once.
           !staged.some((entry) => entry.text === text)
@@ -546,7 +550,7 @@ export function createRelayAgentRunRegistration(
         }
         // Speech owns Chat only while a detaching close can append the answer's visible copy; a
         // native delegation has no admitted transcript, so Chat keeps the run's own copy.
-        return run.detached || !transcriptSession
+        return !aborted && (run.detached || !transcriptSession)
           ? message
           : prepareTalkAgentConsultTranscript(message, sourceText);
       },
