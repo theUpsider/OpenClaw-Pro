@@ -37,6 +37,7 @@ export function createTalkCommandOwnerStandIn(params: {
         messageProvider: opts.messageProvider,
         abortSignal: opts.abortSignal,
         userTurnTranscriptRecorder: opts.userTurnTranscriptRecorder,
+        prepareAssistantTranscriptMessage: opts.prepareAssistantTranscriptMessage,
         preparedRunAdmission: admission,
       });
     } finally {

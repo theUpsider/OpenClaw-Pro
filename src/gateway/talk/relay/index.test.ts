@@ -3021,6 +3021,68 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("stages a native consult's answers without hiding them, also one saved in its abort's millisecond", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const abortedAtMs = Date.now() + 60_000;
+    const final = (text: string) => ({
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      __openclaw: { runId: "run-1" },
+    });
+    // The first answer's own append failed; the second committed in the abort's millisecond.
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockResolvedValue([
+      {
+        type: "message",
+        timestamp: new Date(abortedAtMs).toISOString(),
+        message: final("The answer saved in the abort's millisecond"),
+      },
+    ] as never);
+    try {
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      // A native delegation registers its run without a tool call or an admitted transcript.
+      const registration = await registerRun(session, undefined);
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      for (const text of [
+        "The answer whose append failed",
+        "The answer saved in the abort's millisecond",
+      ]) {
+        const prepared = registration.prepareTranscript(final(text) as never, text);
+        // No detaching close appends a native answer, so Chat keeps the run's own copy.
+        expect(prepared).not.toHaveProperty("display");
+      }
+      const now = vi.spyOn(Date, "now").mockReturnValue(abortedAtMs);
+      const cancelled = releaseCancelledRelayDetachedAnswers(relay, ["run-1"]);
+      now.mockRestore();
+      await cancelled;
+      expect(released).not.toHaveBeenCalled();
+      expect(pinned).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: "run-1",
+          text: "The answer whose append failed\n\nThe answer saved in the abort's millisecond",
+        }),
+      );
+      registration.release();
+    } finally {
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
   it.each([
     ["the run's own append of its answer failed", [], ["The answer"], "The answer"],
     [

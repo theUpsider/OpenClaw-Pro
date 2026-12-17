@@ -2,6 +2,7 @@ import type {
   AdmittedRunContext,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
@@ -55,6 +56,7 @@ export function createTalkClientAgentRuntime(params: {
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
+  prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
 }) {
   const agentRuntime = createPluginRuntime().agent;
   if (params.assertCurrent) {
@@ -178,6 +180,7 @@ export function createTalkClientAgentRuntime(params: {
             // Provider-owned work can outlive or replace its audio transport. Unlike
             // chat-backed Talk, it has no independent Chat terminal delivery; hiding
             // its final transcript would lose the answer when no spoken replacement arrives.
+            // A relay's preparation keeps that copy and stages the answer for its inbox entry.
             const result = await execution.withTalkConsultPublishedRuntime(
               {
                 agentId,
@@ -268,6 +271,7 @@ export function createTalkClientAgentRuntime(params: {
                     },
                     // Speech is mirrored separately. Hide generated input from the transcript UI,
                     // but retain it in model history after dispatch to preserve the session prefix.
+                    prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
                     userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
                       sessionLifecyclePatch: { lastInteractionAt: Date.now() },
                       input: {

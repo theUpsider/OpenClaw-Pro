@@ -1,6 +1,7 @@
 import { prepareEmbeddedAgentRunCompletionClaim } from "../../agents/embedded-agent-runner/runs.js";
 import type { OperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { registerRequesterFinalAttachment } from "../../agents/subagents/requester-final-attachment.js";
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -112,6 +113,8 @@ export function createTalkClientAgentConsultRunner(params: {
     release: () => void;
     isCurrent: (phase?: "active" | "completion") => boolean;
     onSessionIdChanged?: (sessionId: string) => void;
+    /** Prepares each assistant message the run persists, so its relay keeps every answer. */
+    prepareTranscript?: PrepareAssistantTranscriptMessage;
   }>;
 }) {
   const { agentId, sessionKey, canonicalKey, storePath } = params.sessionTarget;
@@ -195,10 +198,17 @@ export function createTalkClientAgentConsultRunner(params: {
     let currentSessionId: string | undefined;
     let registeredSource: RpcSourceRef | undefined;
     let advanceRelaySession: ((sessionId: string) => void) | undefined;
+    let prepareRelayTranscript: PrepareAssistantTranscriptMessage | undefined;
     const resolveGatewayContext = params.context.resolveGatewayContext;
     const runtime = createTalkClientAgentRuntime({
       config,
       getPreparedSessionEntry: () => preparedSessionEntry,
+      ...(params.registerRun
+        ? {
+            prepareAssistantTranscriptMessage: (message, sourceText) =>
+              prepareRelayTranscript ? prepareRelayTranscript(message, sourceText) : message,
+          }
+        : {}),
       onSessionIdChanged: (sessionId) => {
         advanceRelaySession?.(sessionId);
         currentSessionId = sessionId;
@@ -314,11 +324,7 @@ export function createTalkClientAgentConsultRunner(params: {
           onRunStarted: async ({ runId, sessionId, timeoutMs }) => {
             currentSessionId = sessionId;
             let registeredRun:
-              | {
-                  release: () => void;
-                  isCurrent: (phase?: "active" | "completion") => boolean;
-                  onSessionIdChanged?: (sessionId: string) => void;
-                }
+              | Awaited<ReturnType<NonNullable<typeof params.registerRun>>>
               | undefined;
             const assertRunCurrent = () => {
               signal?.throwIfAborted();
@@ -388,6 +394,7 @@ export function createTalkClientAgentConsultRunner(params: {
                 });
                 releaseVoice = registeredRun.release;
                 advanceRelaySession = registeredRun.onSessionIdChanged;
+                prepareRelayTranscript = registeredRun.prepareTranscript;
               } else {
                 releaseVoice = await registerClientVoiceConsultRun({
                   agentId,

@@ -241,6 +241,39 @@ describe("Talk client agent consult admission", () => {
     },
   );
 
+  it("hands every assistant message a relay consult persists to its run registration", async () => {
+    const final = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "The answer" }],
+    };
+    // The relay stages each final, so an answer whose own append fails still reaches the inbox.
+    const prepareTranscript = vi.fn((message: object) => ({ ...message, staged: true }));
+    const registerRun = vi.fn(async () => ({
+      release: vi.fn(),
+      isCurrent: () => true,
+      prepareTranscript,
+    }));
+    let persisted: unknown;
+    mocks.runEmbeddedAgentCore.mockImplementationOnce(
+      async (params: {
+        prepareAssistantTranscriptMessage?: (message: object, text: string) => unknown;
+      }) => {
+        // The command owner prepares each assistant message before its append.
+        persisted = params.prepareAssistantTranscriptMessage?.(final, "The answer");
+        return {
+          payloads: [],
+          meta: { durationMs: 0, terminalReply: { disposition: "visible", text: "done" } },
+        };
+      },
+    );
+    await expect(createRunner(registerRun).runPrompt({ prompt: "first task" })).resolves.toEqual({
+      text: "done",
+    });
+    expect(prepareTranscript).toHaveBeenCalledWith(final, "The answer");
+    expect(persisted).toEqual({ ...final, staged: true });
+  });
+
   it.each(["runOwnedArgs", "runPrompt"] as const)(
     "steers and claims the registered owner through %s",
     async (entrypoint) =>

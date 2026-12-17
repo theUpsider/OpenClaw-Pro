@@ -544,7 +544,11 @@ export function createRelayAgentRunRegistration(
           staged.push({ text, append });
           (session.unspokenAnswers ??= new Map()).set(params.runId, staged);
         }
-        return run.detached ? message : prepareTalkAgentConsultTranscript(message, sourceText);
+        // Speech owns Chat only while a detaching close can append the answer's visible copy; a
+        // native delegation has no admitted transcript, so Chat keeps the run's own copy.
+        return run.detached || !transcriptSession
+          ? message
+          : prepareTalkAgentConsultTranscript(message, sourceText);
       },
       isCurrent,
       release,
