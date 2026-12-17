@@ -14,9 +14,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // An inbox-bound run is admitted only after its durable intent is recorded, before any answer
 // exists. An offered answer's row carries its text until the inbox acknowledges it; when that row
 // write fails, the answer stays in memory while the process lives, and each delivery attempt and
-// the outbox stop, also during a retry wait, write the row again, so storage that recovers before
-// a restart still keeps it. Every Gateway
-// start resumes those rows, whatever the current inbox config, and recovers each remaining intent
+// the outbox stop, also during a retry wait, write the row again, also over a row recovery wrote
+// with fewer of its answers, so storage that recovers before a restart still keeps it. Every
+// Gateway start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
 // no provider confirms an answer was heard in full. An intent is released only when every window
@@ -131,9 +131,9 @@ function writeRow<T>(key: string, write: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Writes an answer only memory holds unless the run's entry is already stored, and forgets it
- * once stored. Resolves the row's earlier state; rejects when the write fails, and memory keeps
- * the answer.
+ * Writes an answer only memory holds over any undelivered row, also one recovery wrote from a
+ * pin or history that misses a steered run's later answers, and forgets it once the row holds
+ * it. Resolves the row's earlier state; rejects when the write fails, and memory keeps it.
  */
 function recordUnrecorded(
   key: string,
@@ -142,7 +142,7 @@ function recordUnrecorded(
   const store = openStore();
   return writeRow(key, async () => {
     const row = await store.lookup(key);
-    if (row?.state !== "pending" && row?.state !== "delivered") {
+    if (row?.state !== "delivered") {
       await store.register(key, entry);
     }
     return row?.state;

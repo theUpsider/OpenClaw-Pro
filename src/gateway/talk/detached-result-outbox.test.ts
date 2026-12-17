@@ -323,6 +323,64 @@ it.each([503, 403])(
   },
 );
 
+it("stores a steered run's answers memory holds over the shorter row recovery wrote", async () => {
+  // Stale attempts from before an in-process restart hold every delivery slot.
+  let releaseSlots!: () => void;
+  const slotsHeld = new Promise<void>((resolve) => {
+    releaseSlots = resolve;
+  });
+  closers.push(() => releaseSlots());
+  let steeredReply = 503;
+  const url = "https://inbox.example.test/ohr";
+  const steered = detachedResult(url, "Answer A\n\nAnswer B");
+  const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+    if ((JSON.parse(String(init.body)) as { runId: string }).runId === steered.runId) {
+      return new Response(null, { status: steeredReply });
+    }
+    await slotsHeld;
+    return new Response(null);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const owner = deliveryOwner(url);
+  const key = detachedTalkResultKey(steered);
+  startOutbox(owner);
+  for (const index of [1, 2, 3, 4]) {
+    await enqueueDetachedTalkResult(detachedResult(url, `Other answer ${index}`), owner);
+  }
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+  // The relay read pinned only the first answer; the second one's pin failed.
+  await recordDetachedTalkResultIntent(runIntent(steered));
+  await pinDetachedTalkResultIntent({ ...steered, text: "Answer A" });
+
+  // Both answers' write fails, also while the outbox stops; storage recovers before it starts.
+  const writes = failStateWrites("register");
+  await expect(enqueueDetachedTalkResult(steered, owner)).resolves.toBe("unrecorded");
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  writes.mockRestore();
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+  // Recovery offers the pinned answer while the steered attempt waits for a slot.
+  await vi.waitFor(async () => expect(await storedText(key)).toBe("Answer A"));
+  releaseSlots();
+  await vi.waitFor(() =>
+    expect(fetchMock.mock.calls.some(([, init]) => String(init.body).includes(steered.runId))).toBe(
+      true,
+    ),
+  );
+  await expect(storedText(key)).resolves.toBe(steered.text);
+
+  // A fresh process has only the stored row.
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  resetPluginStateStoreForTests();
+  steeredReply = 200;
+  fetchMock.mockClear();
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  const sent = fetchMock.mock.calls
+    .map(([, init]) => JSON.parse(String(init.body)) as { runId: string; text: string })
+    .filter((body) => body.runId === steered.runId);
+  expect(sent.map((body) => body.text)).toEqual([steered.text]);
+});
+
 it("commits accepted answers before stop resolves and resumes the backlog four at a time", async () => {
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);
