@@ -452,11 +452,11 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
   // The settled run's history read is held open until the close returned.
   const readStarted = createDeferred();
   const releaseRead = createDeferred();
-  const readFinal = outbox.readDetachedTalkResultFinal;
+  const readFinal = outbox.readDetachedTalkResultFinals;
   const heldRead =
     scenario === "unpublished-final-abort"
       ? vi
-          .spyOn(outbox, "readDetachedTalkResultFinal")
+          .spyOn(outbox, "readDetachedTalkResultFinals")
           .mockImplementation(async (...args: Parameters<typeof readFinal>) => {
             readStarted.resolve();
             await releaseRead.promise;

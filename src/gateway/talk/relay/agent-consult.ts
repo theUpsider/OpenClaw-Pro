@@ -10,8 +10,12 @@ import {
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-session-lifecycle.js";
-import type { ClientVoiceSessionSource } from "../../../talk/client-voice-session-source.js";
+import type {
+  ClientVoiceSessionSource,
+  ClientVoiceSessionWriter,
+} from "../../../talk/client-voice-session-source.js";
 import { registerClientVoiceConsultRun } from "../../../talk/client-voice-session.js";
 import type { RealtimeVoiceAgentConsultRunner } from "../../../talk/provider-types.js";
 import { abortChatRunById } from "../../chat-abort.js";
@@ -22,8 +26,9 @@ import {
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
+  joinDetachedTalkResultFinals,
   pinDetachedTalkResultIntent,
-  readDetachedTalkResultFinal,
+  readDetachedTalkResultFinals,
   recordDetachedTalkResultIntent,
   releaseDetachedTalkResultIntent,
 } from "../detached-result-outbox.js";
@@ -39,8 +44,9 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 
 // One late-answer publisher serves every consult path (client tool calls through Chat, forced
 // consults, and native provider delegations). This conversation's committed transcript supplies
-// the text, so an answer whose persistence failed is never offered, and one whose live
-// publication failed after its durable append is still found.
+// the text, followed by the final the live consult staged for a detaching close to append, so
+// an answer whose own append failed is still offered, and one whose live publication failed
+// after its durable append is still found.
 //
 // Delivery rule: an answer is never lost. No provider confirms that the user heard a whole
 // answer: an accepted tool result, a socket write, or a result queued across a reconnect only
@@ -49,10 +55,10 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // history is read once: when its source settles, or when a cancellation (an abort close,
 // `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
 // consult's tool call) aborts it. A steered run can commit several finals, so the read joins
-// every final of the run into its one inbox entry. A history holding a final keeps the run's
-// intent and offers that entry at close; a cancellation's read first pins those finals to the
+// every final of the run into its one inbox entry. A history holding a final, or a staged final,
+// keeps the run's intent and offers that entry at close; a cancellation's read first pins those finals to the
 // intent, so neither the close nor a restart before it offers a final the aborted run commits
-// later. Only a fully readable history without a final releases the intent, so a final
+// later. Only a fully readable history without a final, and none staged, releases the intent, so a final
 // committed after a cancellation's read is never offered; an unreadable one keeps the intent
 // for the next start. A cancellation never touches a run it did not abort:
 // one a continuity reset detached, one that already settled, or one whose controller refused
@@ -88,7 +94,7 @@ async function trackRelayDetachedAnswer(
     runId,
     url,
     deviceId,
-    read: () => readDetachedTalkResultFinal(intent),
+    read: () => readDetachedTalkResultFinals(intent),
     release: () => releaseDetachedTalkResultIntent(intent),
     pin: (text) => pinDetachedTalkResultIntent({ ...intent, text }),
   };
@@ -115,8 +121,8 @@ async function trackRelayDetachedAnswer(
 }
 
 /**
- * Reads the run's committed finals once. Finals are offered as one entry (at close, or at once
- * while closing) and keep the intent; a cancellation's read pins them to it first and rejects
+ * Reads the run's committed finals once, followed by the one staged for a detaching close.
+ * Finals are offered as one entry (at close, or at once while closing) and keep the intent; a cancellation's read pins them to it first and rejects
  * when that write fails. A readable history without one releases the intent and rejects when
  * that delete fails; an unreadable one keeps the intent for the next start.
  */
@@ -134,8 +140,12 @@ function readRelayDetachedAnswer(
       session.detachedAnswers.delete(runId);
     }
   };
+  // The final a detaching close appends follows the committed ones, also when the run's own
+  // append of it failed. Taken now, so a cancellation never includes a final staged after it.
+  const staged = session.unspokenAnswers?.get(runId)?.text;
   const read = answer.read().then(
-    async (text) => {
+    async (finals) => {
+      const text = joinDetachedTalkResultFinals(staged ? [...finals, staged] : finals);
       if (text) {
         try {
           // The aborted run may still commit a final after this read. The pinned intent keeps a
@@ -415,7 +425,7 @@ export function createRelayAgentRunRegistration(
           const answer = structuredClone(message);
           session.unspokenAnswers ??= new Map();
           const admitted = transcriptSession;
-          session.unspokenAnswers.set(params.runId, async (writer) => {
+          const append = async (writer: ClientVoiceSessionWriter) => {
             const { agentId, canonicalKey: sessionKey, storePath } = session.sessionTarget;
             const assertCurrent = composeSessionSourceAssertion(
               [writer.assertCurrent],
@@ -461,6 +471,10 @@ export function createRelayAgentRunRegistration(
                 messageId: appended.messageId,
               });
             }
+          };
+          session.unspokenAnswers.set(params.runId, {
+            text: extractAssistantPhaseText(answer),
+            append,
           });
         }
         return prepareTalkAgentConsultTranscript(message, sourceText);

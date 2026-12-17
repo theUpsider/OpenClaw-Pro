@@ -283,10 +283,10 @@ export type RelayDetachedAnswer = {
   runId: string;
   url: string;
   deviceId: string;
-  /** Every final the run committed, joined, once its history read found them. */
+  /** The run's answers, joined, once its history read found them. */
   text?: string;
-  /** Reads the run's committed finals from its conversation's history. */
-  read: () => Promise<string | undefined>;
+  /** Reads the run's committed finals, in order, from its conversation's history. */
+  read: () => Promise<string[]>;
   /** The one history read and its release or hand-off; it never rejects. */
   reading?: Promise<void>;
   /** The hand-off to the outbox in flight; it never rejects. */
@@ -315,8 +315,14 @@ export type RelaySession = {
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
-  /** Keep completed consult answers until the transport can no longer speak them. */
-  unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
+  /**
+   * Keep completed consult answers until the transport can no longer speak them: a detaching
+   * close appends each, and the run's inbox entry includes its text.
+   */
+  unspokenAnswers?: Map<
+    string,
+    { text?: string; append: (writer: ClientVoiceSessionWriter) => Promise<void> }
+  >;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;

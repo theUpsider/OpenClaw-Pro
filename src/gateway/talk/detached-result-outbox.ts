@@ -280,16 +280,21 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   };
 }
 
+/** A run's one inbox entry: each distinct answer once, in the given order. */
+export function joinDetachedTalkResultFinals(finals: readonly string[]): string | undefined {
+  // A detaching close may append a copy of an answer; the first copy keeps its place.
+  return finals.length > 0 ? [...new Set(finals)].join("\n\n") : undefined;
+}
+
 /**
- * The run's committed final answers from its conversation's durable history, joined in order
- * into its one entry, or undefined when every window was read and none holds one. A steered run
- * commits a final per answer, and a detaching close may append a copy of one, so each distinct
- * text appears once. Rejects when the windows cannot be listed or any of them cannot be read,
- * since an unread window may hold more of the run's answers.
+ * The run's committed final answers from its conversation's durable history, in order, or none
+ * when every window was read and none holds one. A steered run commits a final per answer.
+ * Rejects when the windows cannot be listed or any of them cannot be read, since an unread
+ * window may hold more of the run's answers.
  */
-export async function readDetachedTalkResultFinal(
+export async function readDetachedTalkResultFinals(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
-): Promise<string | undefined> {
+): Promise<string[]> {
   const { agentId, sessionKey, storePath, runId } = intent;
   // Every transcript window of the conversation, most recently written first. The session
   // store commits a successor window before a run can write there, so the window holding the
@@ -341,15 +346,11 @@ export async function readDetachedTalkResultFinal(
       cause: unreadable.error,
     });
   }
-  if (finals.length === 0) {
-    return undefined;
-  }
   // Answers follow their commit time. The window listing is no chronology: it follows each
   // window's latest write, so a tie or a later copy into an older window reorders it. Answers
   // without a commit time follow, older listed windows first, each window in transcript order.
-  // The first copy of each text keeps its place.
   finals.sort((a, b) => a.atMs - b.atMs || b.window - a.window || a.seq - b.seq);
-  return [...new Set(finals.map(({ text }) => text))].join("\n\n");
+  return finals.map(({ text }) => text);
 }
 
 /** An intent left by a relay that detached or died: its run's committed final is the answer. */
@@ -362,7 +363,7 @@ async function recoverIntent(
   let text: string | undefined;
   try {
     // A cancelled run's pinned answers are its entry; its history may hold a later final.
-    text = intent.text ?? (await readDetachedTalkResultFinal(intent));
+    text = intent.text ?? joinDetachedTalkResultFinals(await readDetachedTalkResultFinals(intent));
   } catch {
     owner.warn(
       `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
