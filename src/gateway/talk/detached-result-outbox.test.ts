@@ -694,39 +694,61 @@ it("recovers a steered run's answers in order across transcript windows", async 
   ).toEqual([`The first answer\n\n${steered.text}`]);
 });
 
-it("keeps scanning past an unreadable window and still recovers the answer", async () => {
+it("keeps the intent while any window is unreadable and recovers every answer once all read", async () => {
   const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
   vi.stubGlobal("fetch", fetchMock);
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);
-  const result = detachedResult(url, "Answer behind a broken window");
-  const key = detachedTalkResultKey(result);
-  // The answer is in session-b; the newer archived session-c cannot be read.
+  const steered = detachedResult(url, "The second answer");
+  const key = detachedTalkResultKey(steered);
+  // The steered run answered in session-a, then again in session-c, which cannot be read yet.
   const windows = [
-    { sessionKey: result.sessionKey, sessionId: "session-d", events: [] },
-    { sessionKey: result.sessionKey, sessionId: "session-c", events: [] },
+    { sessionKey: steered.sessionKey, sessionId: "session-d", events: [] },
     {
-      sessionKey: result.sessionKey,
-      sessionId: "session-b",
-      events: [transcriptFinal(result.runId, result.text)],
+      sessionKey: steered.sessionKey,
+      sessionId: "session-c",
+      events: [transcriptFinal(steered.runId, steered.text)],
     },
-    { sessionKey: result.sessionKey, sessionId: "session-a", events: [] },
+    { sessionKey: steered.sessionKey, sessionId: "session-b", events: [] },
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-a",
+      events: [transcriptFinal(steered.runId, "The first answer")],
+    },
   ];
-  vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockImplementation(
-    async ({ sessionKey, sessionId }) => {
-      if (sessionId === "session-c") {
+  let unreadable: string | undefined = "session-c";
+  const loads = vi
+    .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+    .mockImplementation(async ({ sessionKey, sessionId }) => {
+      if (sessionId === unreadable) {
         throw new Error("corrupt archived transcript");
       }
       return (windows.find(
         (window) => window.sessionKey === sessionKey && window.sessionId === sessionId,
       )?.events ?? []) as never;
-    },
-  );
+    });
   vi.spyOn(windowReads, "listSessionTranscriptInstancesInWorker").mockImplementation(
     async () => windows.map(({ sessionKey, sessionId }) => ({ sessionKey, sessionId })) as never,
   );
-  await recordDetachedTalkResultIntent(runIntent(result));
+  await recordDetachedTalkResultIntent(runIntent(steered));
 
+  resetPluginStateStoreForTests();
+  const outbox = startDetachedTalkResultOutbox(owner);
+  closers.push(outbox.stop);
+  // Stop waits for the resume, so the intent has been decided.
+  await vi.waitFor(() => expect(owner.warn).toHaveBeenCalledOnce());
+  await outbox.stop();
+  // The scan reads past the broken window, but the first answer alone is never offered.
+  expect(loads.mock.calls.map(([{ sessionId }]) => sessionId)).toEqual([
+    "session-d",
+    "session-c",
+    "session-b",
+    "session-a",
+  ]);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await expect(storedRow(key)).resolves.toMatchObject({ state: "intent" });
+
+  unreadable = undefined;
   resetPluginStateStoreForTests();
   startOutbox(owner);
   await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
@@ -734,7 +756,7 @@ it("keeps scanning past an unreadable window and still recovers the answer", asy
     fetchMock.mock.calls.map(
       ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
     ),
-  ).toEqual([result.text]);
+  ).toEqual([`The first answer\n\n${steered.text}`]);
 });
 
 it("resumes stored answers on a start with the inbox unset and delivers once it is back", async () => {

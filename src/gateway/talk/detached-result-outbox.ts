@@ -19,7 +19,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // no provider confirms an answer was heard in full. An intent is released only when every window
 // of its conversation was read and none holds its run's final: after the run settled, or once a
 // relay cancellation aborted the run, which then waits for the delete. Recovery never drops one:
-// an intent without a final, or with an unreadable window, waits for the next start. Undelivered rows are never deleted. Delivery
+// an intent without a final waits for the next start, and so does one whose conversation has
+// any unreadable window, since that window may hold more of a steered run's answers and an
+// offer is one entry per run. Undelivered rows are never deleted. Delivery
 // is at least once per key: a lost acknowledgment resends the same key, so the inbox must
 // deduplicate by key durably. Delivered keys are kept for 30 days, longer than any consult run
 // lasts, so a repeated final is never offered again. Audible exactly-once is not a Gateway
@@ -261,8 +263,8 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
  * The run's committed final answers from its conversation's durable history, joined in order
  * into its one entry, or undefined when every window was read and none holds one. A steered run
  * commits a final per answer, and a detaching close may append a copy of one, so each distinct
- * text appears once. Rejects when the windows cannot be listed, or when no readable window
- * holds a final but one could not be read, since it may hold the finals.
+ * text appears once. Rejects when the windows cannot be listed or any of them cannot be read,
+ * since an unread window may hold more of the run's answers.
  */
 export async function readDetachedTalkResultFinal(
   intent: Pick<DetachedTalkResultIntent, "agentId" | "sessionKey" | "storePath" | "runId">,
@@ -292,8 +294,7 @@ export async function readDetachedTalkResultFinal(
         sessionId: window.sessionId,
       });
     } catch (error) {
-      // One unreadable window (for example a corrupt archived transcript) must not hide
-      // older windows that may hold the final.
+      // The remaining windows are still read, so each start checks the whole conversation.
       unreadable ??= { error };
       continue;
     }
@@ -309,16 +310,17 @@ export async function readDetachedTalkResultFinal(
       perWindow.push(texts);
     }
   }
+  if (unreadable) {
+    // Inconclusive, even with finals found: offering only part of a steered run's answers would
+    // lose the rest. Callers keep the intent, and the next start reads the conversation again.
+    throw new Error("A transcript window of the conversation could not be read", {
+      cause: unreadable.error,
+    });
+  }
   if (perWindow.length > 0) {
     // Windows are listed most recently written first, so an older window's answers come first.
     const texts = perWindow.reverse().flat();
     return [...new Set(texts)].join("\n\n");
-  }
-  if (unreadable) {
-    // Inconclusive: callers keep the intent, and the next start reads the conversation again.
-    throw new Error("A transcript window of the conversation could not be read", {
-      cause: unreadable.error,
-    });
   }
   return undefined;
 }
