@@ -483,20 +483,34 @@ const transcriptFinal = (
   },
 });
 
+type SessionWindow = {
+  sessionKey: string;
+  sessionId: string;
+  /** Window creation time; by default each window was created before the ones listed above it. */
+  createdAt?: number;
+  events: unknown[];
+};
+
+/** Lists the session store's transcript windows, most recently written first. */
+function mockWindowListing(windows: SessionWindow[]) {
+  return vi.spyOn(windowReads, "listSessionTranscriptInstancesInWorker").mockImplementation(
+    async () =>
+      windows.map(({ sessionKey, sessionId, createdAt }, index) => ({
+        sessionKey,
+        sessionId,
+        sourceMetadata: { createdAt: createdAt ?? windows.length - index },
+      })) as never,
+  );
+}
+
 /** The session store's transcript windows, most recently written first, and their events. */
-function mockSessionWindows(
-  windows: Array<{ sessionKey: string; sessionId: string; events: unknown[] }>,
-) {
+function mockSessionWindows(windows: SessionWindow[]) {
   vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockImplementation(
     async ({ sessionKey, sessionId }) =>
       (windows.find((window) => window.sessionKey === sessionKey && window.sessionId === sessionId)
         ?.events ?? []) as never,
   );
-  return vi
-    .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
-    .mockImplementation(
-      async () => windows.map(({ sessionKey, sessionId }) => ({ sessionKey, sessionId })) as never,
-    );
+  return mockWindowListing(windows);
 }
 
 it("recovers a final from a successor window after the conversation moved on, and never drops an unanswered intent", async () => {
@@ -749,6 +763,7 @@ it.each([
     {
       sessionKey: steered.sessionKey,
       sessionId: "session-a",
+      createdAt: 500,
       events: [
         transcriptFinal(steered.runId, "The first answer", "stop", 1_000),
         ...(copied ? [transcriptFinal(steered.runId, steered.text, "stop", 3_000)] : []),
@@ -757,6 +772,49 @@ it.each([
     {
       sessionKey: steered.sessionKey,
       sessionId: "session-b",
+      createdAt: 1_500,
+      events: [transcriptFinal(steered.runId, steered.text, "stop", 2_000)],
+    },
+  ]);
+  await recordDetachedTalkResultIntent(runIntent(steered));
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(
+    fetchMock.mock.calls.map(
+      ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+    ),
+  ).toEqual([`The first answer\n\n${steered.text}`]);
+});
+
+it("orders a steered run's answers saved in the same millisecond by window creation", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  const url = "https://inbox.example.test/ohr";
+  const owner = deliveryOwner(url);
+  const steered = detachedResult(url, "The second answer");
+  const key = detachedTalkResultKey(steered);
+  // session-b succeeded session-a; each holds one answer, saved in the same millisecond. A later
+  // write into session-a lists it first.
+  mockSessionWindows([
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-a",
+      createdAt: 1_000,
+      events: [
+        transcriptFinal(steered.runId, "The first answer", "stop", 2_000),
+        {
+          type: "message",
+          timestamp: new Date(3_000).toISOString(),
+          message: { role: "user", content: [{ type: "text", text: "Anything else?" }] },
+        },
+      ],
+    },
+    {
+      sessionKey: steered.sessionKey,
+      sessionId: "session-b",
+      createdAt: 1_500,
       events: [transcriptFinal(steered.runId, steered.text, "stop", 2_000)],
     },
   ]);
@@ -805,9 +863,7 @@ it("keeps the intent while any window is unreadable and recovers every answer on
         (window) => window.sessionKey === sessionKey && window.sessionId === sessionId,
       )?.events ?? []) as never;
     });
-  vi.spyOn(windowReads, "listSessionTranscriptInstancesInWorker").mockImplementation(
-    async () => windows.map(({ sessionKey, sessionId }) => ({ sessionKey, sessionId })) as never,
-  );
+  mockWindowListing(windows);
   await recordDetachedTalkResultIntent(runIntent(steered));
 
   resetPluginStateStoreForTests();

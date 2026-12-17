@@ -306,8 +306,8 @@ export async function readDetachedTalkResultFinals(
     includeParticipants: false,
   });
   let unreadable: { error: unknown } | undefined;
-  const finals: Array<{ text: string; atMs: number; window: number; seq: number }> = [];
-  for (const [windowIndex, window] of windows.entries()) {
+  const finals: Array<{ text: string; atMs: number; createdAt: number; seq: number }> = [];
+  for (const window of windows) {
     if (window.sessionKey !== sessionKey) {
       continue;
     }
@@ -335,7 +335,12 @@ export async function readDetachedTalkResultFinals(
         // The transcript append owner stamps each event with its commit time.
         const atMs =
           typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-        finals.push({ text, atMs: Number.isNaN(atMs) ? Infinity : atMs, window: windowIndex, seq });
+        finals.push({
+          text,
+          atMs: Number.isNaN(atMs) ? Infinity : atMs,
+          createdAt: window.sourceMetadata.createdAt,
+          seq,
+        });
       }
     });
   }
@@ -347,9 +352,11 @@ export async function readDetachedTalkResultFinals(
     });
   }
   // Answers follow their commit time. The window listing is no chronology: it follows each
-  // window's latest write, so a tie or a later copy into an older window reorders it. Answers
-  // without a commit time follow, older listed windows first, each window in transcript order.
-  finals.sort((a, b) => a.atMs - b.atMs || b.window - a.window || a.seq - b.seq);
+  // window's latest write, so a later write into an older window reorders it. A run writes to a
+  // successor window only once the session store created it, so answers committed in the same
+  // millisecond, and answers without a commit time, follow window creation, each window in its
+  // append order.
+  finals.sort((a, b) => a.atMs - b.atMs || a.createdAt - b.createdAt || a.seq - b.seq);
   return finals.map(({ text }) => text);
 }
 
