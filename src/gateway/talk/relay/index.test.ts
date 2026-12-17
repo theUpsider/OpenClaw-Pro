@@ -52,6 +52,7 @@ import {
 } from "../voice-selection.js";
 import {
   bindTalkRealtimeRelayAgentConsult,
+  offerRelayDetachedAnswers,
   releaseCancelledRelayDetachedAnswers,
   whenRelayDetachedAnswersRecorded,
 } from "./agent-consult.js";
@@ -81,6 +82,7 @@ import {
   drainingRelaySessions,
   relaySessions,
   type RelayAgentRun,
+  type RelayDetachedAnswer,
   type RelaySession,
 } from "./state.js";
 import { MAX_RELAY_TOOL_CALL_IDENTITIES } from "./tool-call-ledger.js";
@@ -3552,6 +3554,50 @@ describe("realtime relay close and detached answers", () => {
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("could not read the answer for run unreadable"),
     );
+  });
+
+  it("offers a cancelled run's staged answer at close when its history read and its pin both failed", async () => {
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const release = vi.fn(async () => {});
+    const pin = vi.fn(async (_pinned: unknown) => {
+      throw new Error("Synthetic state write failure");
+    });
+    const answer = {
+      runId: "run-1",
+      url: "https://inbox.example.test/ohr",
+      deviceId: "ohr-device-1",
+      read: () => Promise.reject(new Error("Synthetic transcript read failure")),
+      release,
+      pin,
+    } as RelayDetachedAnswer;
+    const answers = new Map([["run-1", answer]]);
+    // The run's own append of its answer failed, so only the staged copy holds it.
+    const session = {
+      detachedAnswers: answers,
+      unspokenAnswers: new Map([["run-1", [{ text: "The staged answer.", append: vi.fn() }]]]),
+      sessionTarget: { canonicalKey: "agent:main:main" },
+      context: { logGateway: { warn: vi.fn() }, getRuntimeConfig: () => ({}) },
+    } as unknown as RelaySession;
+    try {
+      await expect(releaseCancelledRelayDetachedAnswers(session, ["run-1"])).rejects.toThrow(
+        "Realtime relay could not release an Ohr inbox delivery intent",
+      );
+      expect(pin).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
+      // The intent stays unpinned, so a restart cannot find the staged answer: the relay keeps it
+      // for its close.
+      expect(answers.get("run-1")?.text).toBe("The staged answer.");
+      session.closing = {} as RelaySession["closing"];
+      offerRelayDetachedAnswers(session);
+      await answer.recording;
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The staged answer." }),
+        expect.anything(),
+      );
+      expect(answers.size).toBe(0);
+    } finally {
+      enqueued.mockRestore();
+    }
   });
 
   it("completes close in the same turn as its last empty check, after every hand-off in flight", async () => {

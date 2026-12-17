@@ -139,7 +139,8 @@ async function trackRelayDetachedAnswer(
  * answers are pinned to the intent, then offered as one entry (at close, or at once while
  * closing); the read rejects when the pin fails. A readable history without one releases the
  * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
- * start, pinned to the staged answers and abort time, and rejects when that pin fails.
+ * start, pinned to the staged answers and abort time, and rejects when that pin fails, offering
+ * the staged answers at close instead.
  */
 function readRelayDetachedAnswer(
   session: RelaySession,
@@ -179,6 +180,7 @@ function readRelayDetachedAnswer(
       }
     },
     async () => {
+      let pinned = false;
       try {
         if (staged.length > 0 || abortedAtMs !== undefined) {
           // The next start joins the staged answers to the history it reads up to the abort, so
@@ -186,11 +188,20 @@ function readRelayDetachedAnswer(
           // or offered.
           await answer.pin({ staged, abortedAtMs });
         }
+        pinned = true;
       } finally {
-        forget();
         session.context.logGateway.warn(
           `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
         );
+        // An unpinned intent cannot recover the staged answers after a restart, so the close
+        // offers them; the run's entry then holds only those.
+        const text = pinned ? undefined : joinDetachedTalkResultFinals(staged);
+        if (text) {
+          answer.text = text;
+          await offerRelayDetachedAnswer(session, answer);
+        } else {
+          forget();
+        }
       }
     },
   );
