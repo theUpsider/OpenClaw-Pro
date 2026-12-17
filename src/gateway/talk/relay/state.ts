@@ -293,7 +293,7 @@ export type RelayDetachedAnswer = {
   recording?: Promise<void>;
   /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
   release: () => Promise<void>;
-  /** Pins the finals a cancellation read to the durable intent; rejects if it stays unpinned. */
+  /** Pins the answers its read found to the durable intent; rejects if it stays unpinned. */
   pin: (text: string) => Promise<void>;
 };
 
@@ -316,12 +316,12 @@ export type RelaySession = {
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
   /**
-   * Keep completed consult answers until the transport can no longer speak them: a detaching
-   * close appends each, and the run's inbox entry includes its text.
+   * Keep completed consult answers until the transport can no longer speak them, every answer of
+   * a run in order: a detaching close appends each, and the run's inbox entry includes them.
    */
   unspokenAnswers?: Map<
     string,
-    { text?: string; append: (writer: ClientVoiceSessionWriter) => Promise<void> }
+    Array<{ text?: string; append: (writer: ClientVoiceSessionWriter) => Promise<void> }>
   >;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;

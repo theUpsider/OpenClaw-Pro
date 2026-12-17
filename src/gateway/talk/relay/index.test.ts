@@ -2821,12 +2821,19 @@ describe("talk realtime gateway relay", () => {
       ["The first answer", "The second answer"],
       "The first answer\n\nThe second answer",
     ],
+    [
+      "a steered run's own appends of both answers failed",
+      [],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+    ],
   ])(
     "offers the answer a detaching close appends when %s",
     async (_case, saved, prepared, expected) => {
       const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
       const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue(saved);
       const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+      const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
       const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
       try {
         setRuntimeConfigSnapshot({});
@@ -2864,6 +2871,12 @@ describe("talk realtime gateway relay", () => {
         await vi.waitFor(() => expect(relay.detachedAnswers?.get("run-1")?.text).toBe(expected));
         expect(read).toHaveBeenCalledOnce();
         expect(released).not.toHaveBeenCalled();
+        // Pinned at the run's ordinary settlement, before any offer: a restart before the close
+        // recovers the staged answers no transcript holds.
+        expect(pinned).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: "run-1", text: expected }),
+        );
+        expect(enqueued).not.toHaveBeenCalled();
         void stopRelay(relayTarget(session));
         await vi.waitFor(() =>
           expect(enqueued).toHaveBeenCalledWith(
@@ -2877,6 +2890,7 @@ describe("talk realtime gateway relay", () => {
         recorded.mockRestore();
         read.mockRestore();
         released.mockRestore();
+        pinned.mockRestore();
         enqueued.mockRestore();
       }
     },

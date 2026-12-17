@@ -44,7 +44,7 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 
 // One late-answer publisher serves every consult path (client tool calls through Chat, forced
 // consults, and native provider delegations). This conversation's committed transcript supplies
-// the text, followed by the final the live consult staged for a detaching close to append, so
+// the text, followed by every final the live consult staged for a detaching close to append, so
 // an answer whose own append failed is still offered, and one whose live publication failed
 // after its durable append is still found.
 //
@@ -56,9 +56,10 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
 // consult's tool call) aborts it. A steered run can commit several finals, so the read joins
 // every final of the run into its one inbox entry. A history holding a final, or a staged final,
-// keeps the run's intent and offers that entry at close; a cancellation's read first pins those finals to the
-// intent, so neither the close nor a restart before it offers a final the aborted run commits
-// later. Only a fully readable history without a final, and none staged, releases the intent, so a final
+// keeps the run's intent and offers that entry at close; the read first pins that entry to the
+// intent, so a restart before the close recovers the staged finals too, and neither the close
+// nor that restart offers a final an aborted run commits later. Only a fully readable history
+// without a final, and none staged, releases the intent, so a final
 // committed after a cancellation's read is never offered; an unreadable one keeps the intent
 // for the next start. A cancellation never touches a run it did not abort:
 // one a continuity reset detached, one that already settled, or one whose controller refused
@@ -112,25 +113,22 @@ async function trackRelayDetachedAnswer(
   }
   // A run commits every final before its source settles, so its settled history holds them all.
   const settled = () =>
-    void readRelayDetachedAnswer(session, answer, false).catch(() =>
+    void readRelayDetachedAnswer(session, answer).catch(() =>
       session.context.logGateway.warn(
-        `talk ohr inbox: could not release the delivery intent for run ${runId}; the next start checks it again`,
+        `talk ohr inbox: could not update the delivery intent for run ${runId}; the next start checks it again`,
       ),
     );
   void source.input.settlement.promise.then(settled, settled);
 }
 
 /**
- * Reads the run's committed finals once, followed by the one staged for a detaching close.
- * Finals are offered as one entry (at close, or at once while closing) and keep the intent; a cancellation's read pins them to it first and rejects
- * when that write fails. A readable history without one releases the intent and rejects when
- * that delete fails; an unreadable one keeps the intent for the next start.
+ * Reads the run's committed finals once, followed by those staged for a detaching close. Found
+ * answers are pinned to the intent, then offered as one entry (at close, or at once while
+ * closing); the read rejects when the pin fails. A readable history without one releases the
+ * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
+ * start.
  */
-function readRelayDetachedAnswer(
-  session: RelaySession,
-  answer: RelayDetachedAnswer,
-  cancelled: boolean,
-) {
+function readRelayDetachedAnswer(session: RelaySession, answer: RelayDetachedAnswer) {
   if (answer.reading) {
     return answer.reading;
   }
@@ -140,19 +138,19 @@ function readRelayDetachedAnswer(
       session.detachedAnswers.delete(runId);
     }
   };
-  // The final a detaching close appends follows the committed ones, also when the run's own
-  // append of it failed. Taken now, so a cancellation never includes a final staged after it.
-  const staged = session.unspokenAnswers?.get(runId)?.text;
+  // The finals a detaching close appends follow the committed ones, also when the run's own
+  // appends of them failed. Taken now, so a cancellation never includes a final staged after it.
+  const staged = (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) =>
+    text ? [text] : [],
+  );
   const read = answer.read().then(
     async (finals) => {
-      const text = joinDetachedTalkResultFinals(staged ? [...finals, staged] : finals);
+      const text = joinDetachedTalkResultFinals([...finals, ...staged]);
       if (text) {
         try {
-          // The aborted run may still commit a final after this read. The pinned intent keeps a
-          // restart before the close to these finals, as the close's own offer does.
-          if (cancelled) {
-            await answer.pin(text);
-          }
+          // A restart before the close recovers exactly these answers: the staged ones no
+          // transcript may hold, and never a final an aborted run commits after this read.
+          await answer.pin(text);
         } finally {
           // Set only now, so a close waits for the pin through the read. Offered even when the
           // pin failed, so the answer is never lost.
@@ -235,7 +233,7 @@ export async function releaseCancelledRelayDetachedAnswers(
 ): Promise<void> {
   const reads = runIds.flatMap((runId) => {
     const answer = session.detachedAnswers?.get(runId);
-    return answer ? [readRelayDetachedAnswer(session, answer, true)] : [];
+    return answer ? [readRelayDetachedAnswer(session, answer)] : [];
   });
   const errors = (await Promise.allSettled(reads)).flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
@@ -421,10 +419,18 @@ export function createRelayAgentRunRegistration(
         if (run.detached) {
           return message;
         }
-        if (transcriptSession && isTalkAgentConsultFinalMessage(message)) {
+        const staged = session.unspokenAnswers?.get(params.runId) ?? [];
+        const text = extractAssistantPhaseText(message);
+        if (
+          transcriptSession &&
+          isTalkAgentConsultFinalMessage(message) &&
+          // A repeated prepare of the same answer stages it once; the inbox entry joins it once.
+          !staged.some((entry) => entry.text === text)
+        ) {
           const answer = structuredClone(message);
-          session.unspokenAnswers ??= new Map();
           const admitted = transcriptSession;
+          // One stable key per staged answer, so each answer of a steered run appends once.
+          const eventId = `talk-detached:${session.id}:${params.runId}:${staged.length}`;
           const append = async (writer: ClientVoiceSessionWriter) => {
             const { agentId, canonicalKey: sessionKey, storePath } = session.sessionTarget;
             const assertCurrent = composeSessionSourceAssertion(
@@ -442,7 +448,6 @@ export function createRelayAgentRunRegistration(
               sessionId: admitted.sessionId,
               env: writer.options.env,
             };
-            const eventId = `talk-detached:${session.id}:${params.runId}`;
             const result = await appendExpectedSessionTranscriptTurn(target, {
               keyFormat: "agent-qualified",
               expectedSessionId: admitted.sessionId,
@@ -472,10 +477,8 @@ export function createRelayAgentRunRegistration(
               });
             }
           };
-          session.unspokenAnswers.set(params.runId, {
-            text: extractAssistantPhaseText(answer),
-            append,
-          });
+          staged.push({ text, append });
+          (session.unspokenAnswers ??= new Map()).set(params.runId, staged);
         }
         return prepareTalkAgentConsultTranscript(message, sourceText);
       },

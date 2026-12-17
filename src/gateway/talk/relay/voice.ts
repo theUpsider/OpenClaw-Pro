@@ -223,7 +223,7 @@ export function closeRelayVoiceSession(
       const errors: unknown[] = [];
       try {
         if (disposition === "detach") {
-          for (const { append } of session.unspokenAnswers?.values() ?? []) {
+          for (const { append } of [...(session.unspokenAnswers?.values() ?? [])].flat()) {
             try {
               // The stable-key transcript turn reconciles any earlier commit before inserting.
               await withRelayTranscriptRetries(() => append(writer), true);

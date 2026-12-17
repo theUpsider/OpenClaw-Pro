@@ -141,9 +141,9 @@ it.each([
     source: { assertCurrent() {}, prepareCurrent: async () => {} },
     release,
   });
-  session.unspokenAnswers = new Map([["first", { append: first }]]);
+  session.unspokenAnswers = new Map([["first", [{ append: first }]]]);
   if (hasLater) {
-    session.unspokenAnswers.set("later", { append: later });
+    session.unspokenAnswers.set("later", [{ append: later }]);
   }
   if (firstCalls === 2) {
     first.mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
