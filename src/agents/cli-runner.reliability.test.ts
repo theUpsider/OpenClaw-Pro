@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
@@ -17,6 +17,7 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/transcript-write-context.js";
+import * as transcriptModule from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   markMcpLoopbackRequestFinished,
@@ -1434,6 +1435,50 @@ describe("runCliAgent reliability", () => {
       {
         message: { role: "assistant", content: [{ type: "text", text: "late CLI answer" }] },
         write: { refused: true },
+      },
+    ]);
+  });
+
+  it("hands a CLI answer whose transcript append throws before its preparer to the run's preparer", async () => {
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "unsaved CLI answer" }));
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const context = buildPreparedContext({
+      sessionKey: "agent:main:main",
+      runId: "run-cli-append-throws",
+    });
+    context.preparedBackend.backend.sessionMode = "none";
+    context.backendResolved.config = context.preparedBackend.backend;
+    // The append's session read fails before its keyed preparer runs.
+    const append = vi
+      .spyOn(transcriptModule, "appendExactAssistantMessageToSessionTranscript")
+      .mockRejectedValueOnce(new Error("session entry read failed"));
+    onTestFinished(() => append.mockRestore());
+    const prepared: unknown[] = [];
+    const result = await runPreparedCliAgent(
+      withParams(context, {
+        ...sessionParams(sessionTarget, dir),
+        persistAssistantTranscript: true,
+        storePath,
+        prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+          prepared.push({ message: structuredClone(message), write });
+          return message;
+        },
+      }),
+    );
+    expect(result.payloads).toEqual([{ text: "unsaved CLI answer" }]);
+    // Unsaved, so the answer stays unowned for a fallback writer; the preparer (a Talk relay's
+    // inbox staging) still receives it as a failed save, not a refused one.
+    expect(getReplyPayloadMetadata(result.payloads?.[0] ?? {})?.assistantTranscriptOwned).not.toBe(
+      true,
+    );
+    await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
+    expect(prepared).toEqual([
+      {
+        message: expect.objectContaining({
+          role: "assistant",
+          content: [{ type: "text", text: "unsaved CLI answer" }],
+        }),
+        write: undefined,
       },
     ]);
   });

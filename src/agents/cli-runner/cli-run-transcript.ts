@@ -321,6 +321,31 @@ export async function persistCliAssistantTranscript(params: {
         }
       : {}),
   };
+  const beforeMessageWrite = (write: {
+    message: AgentMessage;
+    agentId?: string;
+    sessionKey?: string;
+  }) => {
+    prepared = true;
+    const message = runAgentHarnessBeforeMessageWriteHook({
+      ...write,
+      message: projectAgentHarnessTranscriptMessageForDisplay({
+        runId: runParams.runId,
+        hidden: runParams.privateCompletion === true,
+        inputProvenance: runParams.inputProvenance,
+        message: write.message,
+      }),
+      prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
+    });
+    return message
+      ? projectAgentHarnessTranscriptMessageForDisplay({
+          runId: runParams.runId,
+          hidden: runParams.privateCompletion === true,
+          inputProvenance: runParams.inputProvenance,
+          message,
+        })
+      : null;
+  };
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
       ...writeTarget,
@@ -332,27 +357,7 @@ export async function persistCliAssistantTranscript(params: {
       onMessageCommitted: () => {
         committed = true;
       },
-      beforeMessageWrite: (write) => {
-        prepared = true;
-        const message = runAgentHarnessBeforeMessageWriteHook({
-          ...write,
-          message: projectAgentHarnessTranscriptMessageForDisplay({
-            runId: runParams.runId,
-            hidden: runParams.privateCompletion === true,
-            inputProvenance: runParams.inputProvenance,
-            message: write.message,
-          }),
-          prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
-        });
-        return message
-          ? projectAgentHarnessTranscriptMessageForDisplay({
-              runId: runParams.runId,
-              hidden: runParams.privateCompletion === true,
-              inputProvenance: runParams.inputProvenance,
-              message,
-            })
-          : null;
-      },
+      beforeMessageWrite,
       message: assistantMessage,
     });
     if (!result.ok) {
@@ -379,7 +384,26 @@ export async function persistCliAssistantTranscript(params: {
     };
   } catch (error) {
     log.warn(`CLI assistant transcript persistence failed: ${formatErrorMessage(error)}`);
-    return committed ? { owned: true, idempotencyKey } : { owned: false };
+    if (committed) {
+      return { owned: true, idempotencyKey };
+    }
+    if (!prepared) {
+      // The append failed before its keyed preparer ran (a session read, say). Prepare the answer
+      // as for any failed save, so the run's preparer still sees it (a Talk relay stages it for its
+      // inbox entry) and a blocking hook still refuses it.
+      try {
+        beforeMessageWrite({
+          message: assistantMessage,
+          agentId: runParams.agentId,
+          sessionKey: runParams.sessionKey,
+        });
+      } catch (prepareError) {
+        log.warn(
+          `CLI assistant transcript preparation failed: ${formatErrorMessage(prepareError)}`,
+        );
+      }
+    }
+    return { owned: false };
   }
 }
 

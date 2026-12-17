@@ -1,7 +1,8 @@
 import path from "node:path";
-import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
+import { afterAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import * as transcriptModule from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
 import type { AssistantMessage } from "../../llm/types.js";
@@ -207,3 +208,39 @@ it.each([
     ]);
   },
 );
+
+it("hands a held CLI answer whose append throws before its preparer to the run's preparer", async () => {
+  const { target, runParams, persist } = await transcriptFixture("held-failure");
+  // The held answer's session read fails before its keyed preparer runs; the final saves.
+  const append = vi
+    .spyOn(transcriptModule, "appendExactAssistantMessageToSessionTranscript")
+    .mockRejectedValueOnce(new Error("session entry read failed"));
+  onTestFinished(() => append.mockRestore());
+  const prepared: unknown[] = [];
+  const result = await persist({
+    runParams: {
+      ...runParams,
+      prepareAssistantTranscriptMessage: (message, sourceText, write) => {
+        prepared.push({ sourceText, write });
+        return message;
+      },
+    },
+    text: "CHILD_DONE",
+    nativeIdentity: { cliSessionId: "native-held", externalId: "answer-1" },
+    nativeReplies: ["PARENT_DONE", "CHILD_DONE"].map((text, index) => ({
+      timestamp: index + 1,
+      cliSessionId: "native-held",
+      externalId: `answer-${index}`,
+      text,
+    })),
+  });
+  expect(result.owned).toBe(true);
+  expect(await transcriptMessages(target)).toMatchObject([
+    { content: [{ type: "text", text: "CHILD_DONE" }] },
+  ]);
+  // A Talk relay's inbox entry then carries both answers, the unsaved one from its staging.
+  expect(prepared).toEqual([
+    { sourceText: "PARENT_DONE", write: undefined },
+    { sourceText: "CHILD_DONE", write: undefined },
+  ]);
+});
