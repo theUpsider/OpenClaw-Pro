@@ -221,6 +221,62 @@ it("resumes a pending answer after a Gateway restart", async () => {
   expect([...inbox.stored.keys()]).toEqual([key]);
 });
 
+it("stores an answer whose write failed once storage recovers, so a restart delivers it once", async () => {
+  const inbox = await startInbox([]);
+  inbox.setDefaultReply(503);
+  // A hook refused the answer's append and its pins failed: neither history nor intent holds it.
+  mockSessionWindows([]);
+  const result = detachedResult(inbox.url, "The answer only memory holds");
+  const owner = deliveryOwner(inbox.url);
+  const key = detachedTalkResultKey(result);
+  await recordDetachedTalkResultIntent(runIntent(result));
+  startOutbox(owner);
+
+  const writes = failStateWrites("register");
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("unrecorded");
+  await vi.waitFor(() => expect(inbox.requests).toHaveLength(1));
+  // Storage writes again while the inbox is still down: the next attempt stores the answer.
+  writes.mockRestore();
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "pending" }));
+  await vi.waitFor(() => expect(inbox.requests).toHaveLength(2));
+
+  // The process restarts before the next retry; only the stored row survives.
+  await startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  resetPluginStateStoreForTests();
+  inbox.setDefaultReply(200);
+  closers.push(startDetachedTalkResultOutbox(owner).stop);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }), {
+    timeout: 5_000,
+  });
+  await delay(300);
+  expect(inbox.requests.map((request) => request.headers["idempotency-key"])).toEqual([
+    key,
+    key,
+    key,
+  ]);
+  expect([...inbox.stored.values()]).toEqual([expect.objectContaining({ text: result.text })]);
+});
+
+it("stores and delivers an answer whose write failed during a stop at the next start in the same process", async () => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  mockSessionWindows([]);
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url, "The answer only memory holds");
+  const owner = deliveryOwner(url);
+  const key = detachedTalkResultKey(result);
+  await recordDetachedTalkResultIntent(runIntent(result));
+  // The outbox is stopped, as during an in-process restart, and the answer's write fails.
+  const writes = failStateWrites("register");
+  await expect(enqueueDetachedTalkResult(result, owner)).resolves.toBe("unrecorded");
+  writes.mockRestore();
+
+  resetPluginStateStoreForTests();
+  startOutbox(owner);
+  await vi.waitFor(async () => expect(await storedRow(key)).toMatchObject({ state: "delivered" }));
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
 it("commits accepted answers before stop resolves and resumes the backlog four at a time", async () => {
   const url = "https://inbox.example.test/ohr";
   const owner = deliveryOwner(url);

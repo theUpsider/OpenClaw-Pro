@@ -1005,21 +1005,28 @@ export async function runTalkRelayDetachedInboxDelivery(input: {
     }
     if (scenario === "write-failure-restart") {
       await writeFailed.promise;
-      // The relay keeps neither the answer nor a retry timer, and the stopped outbox sent nothing.
+      // The close already finished, so the relay hands the answer to the outbox, which holds it
+      // in memory; the stopped outbox sent nothing.
       await vi.waitFor(() => expect(session.detachedAnswers?.size ?? 0).toBe(0));
       expect(relaySessions.has(relay.relaySessionId)).toBe(false);
       await wait(300);
       expect(inbox.requests).toEqual([]);
       await expect(outboxRow()).resolves.toMatchObject({ state: "intent" });
-      // Restart: fresh store handles and a fresh outbox; only durable rows and the transcript
-      // remain. The shared state database stays open because the rest of this Gateway suite
-      // reads through it.
+      // Storage recovers, and the Gateway restarts in this process: fresh store handles and a
+      // fresh outbox. The shared state database stays open because the rest of this Gateway
+      // suite reads through it.
       resetPluginStateStoreForTests({ closeDatabase: false });
       writesFail = false;
       runningOutbox = outbox.startDetachedTalkResultOutbox({
         getConfig: context.getRuntimeConfig,
         warn: () => {},
       });
+      // The resumed answer is stored before it is sent, so a later restart still holds it.
+      await vi.waitFor(() =>
+        expect(outboxRow()).resolves.toMatchObject({
+          state: expect.stringMatching(/^(pending|delivered)$/u),
+        }),
+      );
     }
     if (unreadable) {
       // The relay never learned the answer, so the close offered nothing.
