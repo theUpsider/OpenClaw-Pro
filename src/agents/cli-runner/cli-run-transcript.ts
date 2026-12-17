@@ -296,6 +296,7 @@ export async function persistCliAssistantTranscript(params: {
       : cliAssistantItemId(runParams.runId);
   let committed = false;
   let prepared = false;
+  let refused = false;
   const assistantMessage: SessionTranscriptAssistantMessage = {
     ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
     ...buildAssistantMessage({
@@ -337,14 +338,16 @@ export async function persistCliAssistantTranscript(params: {
       }),
       prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
     });
-    return message
-      ? projectAgentHarnessTranscriptMessageForDisplay({
-          runId: runParams.runId,
-          hidden: runParams.privateCompletion === true,
-          inputProvenance: runParams.inputProvenance,
-          message,
-        })
-      : null;
+    if (!message) {
+      refused = true;
+      return null;
+    }
+    return projectAgentHarnessTranscriptMessageForDisplay({
+      runId: runParams.runId,
+      hidden: runParams.privateCompletion === true,
+      inputProvenance: runParams.inputProvenance,
+      message,
+    });
   };
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
@@ -390,7 +393,8 @@ export async function persistCliAssistantTranscript(params: {
     if (!prepared) {
       // The append failed before its keyed preparer ran (a session read, say). Prepare the answer
       // as for any failed save, so the run's preparer still sees it (a Talk relay stages it for its
-      // inbox entry) and a blocking hook still refuses it.
+      // inbox entry) and a blocking hook still refuses it. A refused answer stays owned, so no
+      // fallback writer saves it past that hook.
       try {
         beforeMessageWrite({
           message: assistantMessage,
@@ -403,7 +407,7 @@ export async function persistCliAssistantTranscript(params: {
         );
       }
     }
-    return { owned: false };
+    return { owned: refused };
   }
 }
 
