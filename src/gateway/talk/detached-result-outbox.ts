@@ -334,6 +334,9 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
       for (const release of waitingForSlot.splice(0)) {
         release(false);
       }
+      // Drain accepted writes first: a pending enqueue can fail during this wait and add its
+      // answer to memory, which the final flush then stores too.
+      await Promise.allSettled(recording);
       // The process may exit after this: an answer only memory holds is written now, so the next
       // process resumes its row. One whose write still fails resumes at a start in this process.
       await Promise.allSettled([...unrecorded].map(([key, entry]) => recordUnrecorded(key, entry)));

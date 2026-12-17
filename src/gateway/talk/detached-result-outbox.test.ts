@@ -323,6 +323,54 @@ it.each([503, 403])(
   },
 );
 
+it("stores an answer whose pending write fails while the outbox stop drains", async () => {
+  const fetchMock = vi.fn(async () => new Response(null));
+  vi.stubGlobal("fetch", fetchMock);
+  mockSessionWindows([]);
+  const url = "https://inbox.example.test/ohr";
+  const result = detachedResult(url, "The answer in flight at stop");
+  const owner = deliveryOwner(url);
+  const key = detachedTalkResultKey(result);
+  await recordDetachedTalkResultIntent(runIntent(result));
+  let releaseStart!: () => void;
+  const started = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  let failRegister!: (error: Error) => void;
+  let attempts = 0;
+  const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+  const writes = vi
+    .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+    .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
+      const store = createStore<T>(options);
+      return {
+        ...store,
+        register: async (rowKey: string, value: T) => {
+          attempts += 1;
+          if (attempts === 1) {
+            releaseStart();
+            await new Promise<never>((_resolve, reject) => {
+              failRegister = reject;
+            });
+          }
+          await store.register(rowKey, value);
+        },
+      } as unknown as typeof store;
+    });
+  startOutbox(owner);
+  const enqueue = enqueueDetachedTalkResult(result, owner);
+  await started;
+  const stopping = startDetachedTalkResultOutbox({ getConfig: () => ({}), warn: () => {} }).stop();
+  failRegister(new Error("Synthetic state write failure"));
+  await stopping;
+  writes.mockRestore();
+  await expect(enqueue).resolves.toBe("unrecorded");
+  // The failed in-flight write joined memory before the stop flushed it.
+  resetPluginStateStoreForTests();
+  await expect(storedRow(key)).resolves.toMatchObject({ state: "pending" });
+  await expect(storedText(key)).resolves.toBe(result.text);
+});
+
 it("stores a steered run's answers memory holds over the shorter row recovery wrote", async () => {
   // Stale attempts from before an in-process restart hold every delivery slot.
   let releaseSlots!: () => void;
