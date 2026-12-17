@@ -15,7 +15,8 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // exists. An offered answer's row carries its text until the inbox acknowledges it; when that row
 // write fails, the answer stays in memory while the process lives, and each delivery attempt and
 // the outbox stop, also during a retry wait, write the row again, also over a row recovery wrote
-// with fewer of its answers, so storage that recovers before a restart still keeps it. Every
+// with fewer of its answers, so storage that recovers before a restart still keeps it. The stop
+// first joins the Talk teardown, so an answer a closing relay offers during shutdown counts. Every
 // Gateway start resumes those rows, whatever the current inbox config, and recovers each remaining intent
 // from the run's committed transcript final in any window of its conversation, so neither a
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
@@ -277,11 +278,16 @@ export async function enqueueDetachedTalkResult(
 }
 
 /**
- * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers, writes
- * the answers only memory holds, and waits for durable writes to commit, so shutdown closes the
- * state database after them.
+ * Resumes stored deliveries after a Gateway start. The returned handle stops retry timers, joins
+ * the Talk teardown, writes the answers only memory holds, and waits for durable writes to
+ * commit, so shutdown closes the state database after them.
  */
-export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
+export function startDetachedTalkResultOutbox(
+  owner: DeliveryOwner & {
+    /** The Gateway's Talk teardown, whose relay closes can still offer answers during a stop. */
+    drainTalkPersistence?: () => Promise<void>;
+  },
+): {
   name: string;
   stop: () => Promise<void>;
 } {
@@ -334,6 +340,10 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
       for (const release of waitingForSlot.splice(0)) {
         release(false);
       }
+      // Shutdown stops this before the Talk teardown settles: a closing relay offers an answer
+      // only once its pending pin settles, so the flush below waits for that hand-off. The
+      // teardown reports its own failure.
+      await owner.drainTalkPersistence?.().catch(() => {});
       // Drain accepted writes first: a pending enqueue can fail during this wait and add its
       // answer to memory, which the final flush then stores too.
       await Promise.allSettled(recording);

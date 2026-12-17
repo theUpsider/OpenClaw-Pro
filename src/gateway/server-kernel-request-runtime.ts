@@ -189,6 +189,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           chatMetadataLifecycle,
           gatewayRequestContext,
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
+          drainTalkPersistence: runtime.drainTalkPersistence,
           minimalTestGateway,
           canStartUsageBackfill:
             getResourceProfile() === "lean"

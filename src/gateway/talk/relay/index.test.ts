@@ -18,6 +18,7 @@ import * as windowReads from "../../../config/sessions/session-history.js";
 import * as transcriptReads from "../../../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import * as pluginStateStore from "../../../plugin-state/plugin-state-store.js";
 import { createCorePluginStateKeyedStore } from "../../../plugin-state/plugin-state-store.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
@@ -3177,6 +3178,133 @@ describe("talk realtime gateway relay", () => {
       read.mockRestore();
       pinned.mockRestore();
       enqueued.mockRestore();
+    }
+  });
+
+  it("stores a hook-refused answer whose pin settles while the Gateway stops, so the next start sends it once", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal("fetch", fetchMock);
+    const inbox = { talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } };
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    // Every staged pin fails, and the read's pin is still pending when the Gateway stops.
+    const pinning = createDeferred();
+    const pinned = vi
+      .spyOn(outbox, "pinDetachedTalkResultIntent")
+      .mockImplementation(async (result) => {
+        if (result.text === undefined) {
+          throw new Error("Synthetic state write failure");
+        }
+        await pinning.promise;
+      });
+    // Storage fails the answer's write once, then writes again before the stop ends.
+    let failNextWrite = false;
+    const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+    const writes = vi
+      .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+      .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
+        const store = createStore<T>(options);
+        return {
+          ...store,
+          register: async (rowKey: string, value: T) => {
+            if (failNextWrite) {
+              failNextWrite = false;
+              throw new Error("Synthetic state write failure");
+            }
+            await store.register(rowKey, value);
+          },
+        } as typeof store;
+      });
+    const store = createStore<{ state: string; body?: string }>({
+      ownerId: "core:talk-ohr-inbox",
+      namespace: "detached-results",
+      retention: "retained",
+    });
+    const key = outbox.detachedTalkResultKey({
+      deviceId: "ohr-device-1",
+      sessionKey: "agent:main:main",
+      runId: "run-1",
+    });
+    const talkClose = prepareTalkConnectionClose([{ connId: "conn-1" }], { warn: vi.fn() });
+    let running: { stop: () => Promise<void> } | undefined;
+    let restarted: { stop: () => Promise<void> } | undefined;
+    try {
+      // An earlier test's close can leave its offered answer under this run's key.
+      await store.delete(key);
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      running = outbox.startDetachedTalkResultOutbox({
+        getConfig: () => inbox,
+        warn: vi.fn(),
+        drainTalkPersistence: talkClose.drain,
+      });
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      // A blocking hook refused the answer's write, so no transcript holds it.
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      await vi.waitFor(() =>
+        expect(pinned).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "The blocked answer" }),
+        ),
+      );
+      // Shutdown fences Talk before the lifetime sidecars, the outbox among them, stop.
+      talkClose.beginClose();
+      const stopping = running.stop();
+      running = undefined;
+      // The pin fails during the stop, and so does the answer's own write.
+      failNextWrite = true;
+      pinning.reject(new Error("Synthetic state write failure"));
+      await stopping;
+      expect(failNextWrite).toBe(false);
+      writes.mockRestore();
+      const row = await store.lookup(key);
+      expect(row).toMatchObject({ state: "pending" });
+      expect(JSON.parse(row?.body ?? "{}")).toMatchObject({ text: "The blocked answer" });
+
+      // The next start finds the stored answer and sends it once.
+      restarted = outbox.startDetachedTalkResultOutbox({ getConfig: () => inbox, warn: vi.fn() });
+      await vi.waitFor(async () =>
+        expect(await store.lookup(key)).toMatchObject({ state: "delivered" }),
+      );
+      const posts = fetchMock.mock.calls.filter(
+        ([, init]) => (init.headers as Record<string, string>)["idempotency-key"] === key,
+      );
+      expect(posts.map(([, init]) => JSON.parse(init.body as string))).toEqual([
+        expect.objectContaining({ text: "The blocked answer" }),
+      ]);
+      await drainGlobalSingletonLifecycleState("restart");
+    } finally {
+      pinning.resolve();
+      writes.mockRestore();
+      await running?.stop();
+      await restarted?.stop();
+      await talkClose.drain().catch(() => {});
+      await store.delete(key);
+      vi.unstubAllGlobals();
+      read.mockRestore();
+      pinned.mockRestore();
     }
   });
 

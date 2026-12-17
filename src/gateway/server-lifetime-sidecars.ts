@@ -29,6 +29,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   chatMetadataLifecycle: GatewayChatMetadataLifecycle;
   gatewayRequestContext: GatewayRequestContext;
   flushPendingSessionsChangedEvents: (context?: object) => Promise<void>;
+  drainTalkPersistence: () => Promise<void>;
   minimalTestGateway: boolean;
   canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
@@ -62,6 +63,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
       startDetachedTalkResultOutbox({
         getConfig: params.gatewayRequestContext.getRuntimeConfig,
         warn: params.logWarning,
+        drainTalkPersistence: params.drainTalkPersistence,
       }),
     );
   }
