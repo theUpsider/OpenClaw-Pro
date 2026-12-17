@@ -3312,12 +3312,24 @@ describe("talk realtime gateway relay", () => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
     vi.stubGlobal("fetch", fetchMock);
     const pinDetachedTalkResultIntent = outbox.pinDetachedTalkResultIntent;
-    // Only the pin of the answers the cancellation found fails.
+    // Only the pin of the answers the cancellation found fails, and storage commits the abort
+    // time only after the history read finished.
+    const historyRead = createDeferred();
+    let abortTimeStored = false;
+    let textPinnedAfterAbortTime: boolean | undefined;
     const pinned = vi
       .spyOn(outbox, "pinDetachedTalkResultIntent")
       .mockImplementation(async (result) => {
         if (result.text !== undefined) {
+          textPinnedAfterAbortTime = abortTimeStored;
           throw new Error("Synthetic state write failure");
+        }
+        if (result.abortedAtMs !== undefined) {
+          await historyRead.promise;
+          await nextEventLoopTurn();
+          await pinDetachedTalkResultIntent(result);
+          abortTimeStored = true;
+          return;
         }
         await pinDetachedTalkResultIntent(result);
       });
@@ -3339,7 +3351,10 @@ describe("talk realtime gateway relay", () => {
       ] as never);
     const loading = vi
       .spyOn(transcriptReads, "loadSessionTranscriptEvents")
-      .mockImplementation(async () => events as never);
+      .mockImplementation(async () => {
+        historyRead.resolve();
+        return events as never;
+      });
     // An earlier test's close can leave its offered answer under this run's key.
     const forgetStoredRow = () =>
       createCorePluginStateKeyedStore({
@@ -3370,6 +3385,9 @@ describe("talk realtime gateway relay", () => {
       expect(pinned).toHaveBeenLastCalledWith(
         expect.objectContaining({ text: "The answer saved before the cancel" }),
       );
+      // The read's own pin runs, and the cancellation returns, only once the abort time is stored.
+      expect(textPinnedAfterAbortTime).toBe(true);
+      expect(abortTimeStored).toBe(true);
       // The Gateway restarts before the relay closes; the next start recovers the intent.
       restarted = outbox.startDetachedTalkResultOutbox({
         getConfig: () => ({ talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } }),

@@ -61,8 +61,8 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // holding a final, or a staged final, keeps the run's intent and
 // offers that entry at close; the read first pins that entry to the intent, so a restart before
 // the close recovers the staged finals too, and neither the close nor that restart offers a
-// final an aborted run commits later. A cancellation pins its abort time before it reads, so a
-// restart never offers such a final, also when that later pin fails. A final the run prepares
+// final an aborted run commits later. A cancellation waits for its abort time to be pinned so
+// recovery can exclude later finals even if the answer pin fails. A final the run prepares
 // after its abort is neither staged nor shown in Chat. Only a fully readable history without a
 // final, and none staged, releases the intent, so a final committed after a cancellation is
 // never offered; an unreadable one keeps the intent for the next start. A cancellation never
@@ -150,8 +150,8 @@ function stagedRelayAnswers(session: RelaySession, runId: string): string[] {
 
 /**
  * Reads the run's committed finals once, merged with those staged for a detaching close. A
- * cancellation first pins its abort time and the staged answers to the intent. Found answers are
- * pinned to the intent, then offered as one entry (at close, or at once while closing); the read
+ * cancellation starts pinning its abort time and staged answers alongside the read. Found
+ * answers are pinned to the intent and offered as one entry at close or while closing. The read
  * rejects when the pin fails. A readable history without one releases the
  * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
  * start, pinned to the staged answers and abort time, and rejects when that pin fails, offering
@@ -174,9 +174,14 @@ function readRelayDetachedAnswer(
   // pin or delete: a restart during the read, or after that pin or delete failed, then offers
   // only the answers committed before the abort and those staged, never a later final.
   const cutoff = abortedAtMs === undefined ? undefined : answer.pin({ staged, abortedAtMs });
-  void cutoff?.catch(() => {});
+  const cutoffSettled = cutoff?.catch(() => {});
   const read = answer.read(abortedAtMs).then(
     async (finals) => {
+      // Even an immediate pin or delete failure must leave recovery a settled cutoff.
+      // If the cutoff itself failed, still try to save the answer or release the intent.
+      if (cutoffSettled) {
+        await cutoffSettled;
+      }
       const text = joinDetachedTalkResultFinals(finals, staged);
       if (text) {
         try {
