@@ -270,7 +270,7 @@ describe("Talk client agent consult admission", () => {
     await expect(createRunner(registerRun).runPrompt({ prompt: "first task" })).resolves.toEqual({
       text: "done",
     });
-    expect(prepareTranscript).toHaveBeenCalledWith(final, "The answer");
+    expect(prepareTranscript).toHaveBeenCalledWith(final, "The answer", undefined);
     expect(persisted).toEqual({ ...final, staged: true });
   });
 
