@@ -20,8 +20,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // of its conversation was read and none holds its run's final: after the run settled, or once a
 // relay cancellation aborted the run, which then waits for the delete. A relay read that finds
 // the run's answers pins them in its intent instead, so recovery offers exactly those, including
-// answers whose own append failed, and never a final an aborted run commits later. Recovery
-// never drops one:
+// answers whose own append failed, and never a final an aborted run commits later. A relay
+// cancellation pins its abort time before that read, so recovery reads the history only up to
+// the abort when the read's own pin or delete fails. Recovery never drops one:
 // an intent without a final waits for the next start, and so does one whose conversation has
 // any unreadable window, since that window may hold more of a steered run's answers and an
 // offer is one entry per run. Undelivered rows are never deleted. Delivery
@@ -178,8 +179,8 @@ export async function releaseDetachedTalkResultIntent(
 /**
  * Pins the answers a relay read found to its run's intent: recovery then offers exactly them,
  * including answers whose own append failed, never a final an aborted run commits after that
- * read. A read that failed pins the staged answers and abort time instead: recovery joins them
- * to the history, read only up to the abort. Resolves once the write commits and rejects when it
+ * read. A cancellation, before its read, and a read that failed pin the staged answers and abort
+ * time instead: recovery joins them to the history, read only up to the abort. Resolves once the write commits and rejects when it
  * fails; the intent then stays unpinned. An offered answer stays as it is.
  */
 export async function pinDetachedTalkResultIntent(

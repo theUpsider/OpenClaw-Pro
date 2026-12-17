@@ -59,10 +59,12 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // its one inbox entry. A history holding a final, or a staged final, keeps the run's intent and
 // offers that entry at close; the read first pins that entry to the intent, so a restart before
 // the close recovers the staged finals too, and neither the close nor that restart offers a
-// final an aborted run commits later. Only a fully readable history without a final, and none
-// staged, releases the intent, so a final committed after a cancellation is never offered; an
-// unreadable one keeps the intent for the next start. A cancellation never touches a run it did
-// not abort:
+// final an aborted run commits later. A cancellation pins its abort time before it reads, so a
+// restart never offers such a final, also when that later pin fails. A final the run prepares
+// after its abort is neither staged nor shown in Chat. Only a fully readable history without a
+// final, and none staged, releases the intent, so a final committed after a cancellation is
+// never offered; an unreadable one keeps the intent for the next start. A cancellation never
+// touches a run it did not abort:
 // one a continuity reset detached, one that already settled, or one whose controller refused
 // the abort because its finalization already froze cancellation. A run stays tracked until its
 // read and the resulting release or hand-off settled, and close waits for both. The inbox stores
@@ -135,9 +137,10 @@ async function trackRelayDetachedAnswer(
 }
 
 /**
- * Reads the run's committed finals once, followed by those staged for a detaching close. Found
- * answers are pinned to the intent, then offered as one entry (at close, or at once while
- * closing); the read rejects when the pin fails. A readable history without one releases the
+ * Reads the run's committed finals once, followed by those staged for a detaching close. A
+ * cancellation first pins its abort time and the staged answers to the intent. Found answers are
+ * pinned to the intent, then offered as one entry (at close, or at once while closing); the read
+ * rejects when the pin fails. A readable history without one releases the
  * intent and rejects when that delete fails; an unreadable one keeps the intent for the next
  * start, pinned to the staged answers and abort time, and rejects when that pin fails, offering
  * the staged answers at close instead.
@@ -157,6 +160,11 @@ function readRelayDetachedAnswer(
   const staged = (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) =>
     text ? [text] : [],
   );
+  // A cancellation pins its abort time and the staged answers at once, ahead of the read's own
+  // pin or delete: a restart during the read, or after that pin or delete failed, then offers
+  // only the answers committed before the abort and those staged, never a later final.
+  const cutoff = abortedAtMs === undefined ? undefined : answer.pin({ staged, abortedAtMs });
+  void cutoff?.catch(() => {});
   const read = answer.read(abortedAtMs).then(
     async (finals) => {
       const text = joinDetachedTalkResultFinals([...finals, ...staged]);
@@ -182,12 +190,10 @@ function readRelayDetachedAnswer(
     async () => {
       let pinned = false;
       try {
-        if (staged.length > 0 || abortedAtMs !== undefined) {
-          // The next start joins the staged answers to the history it reads up to the abort, so
-          // neither an answer whose append failed nor a final committed after the abort is lost
-          // or offered.
-          await answer.pin({ staged, abortedAtMs });
-        }
+        // The next start joins the staged answers to the history it reads up to the abort, so
+        // neither an answer whose append failed nor a final committed after the abort is lost
+        // or offered.
+        await (cutoff ?? (staged.length > 0 ? answer.pin({ staged }) : undefined));
         pinned = true;
       } finally {
         session.context.logGateway.warn(

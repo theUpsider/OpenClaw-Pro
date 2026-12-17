@@ -18,6 +18,7 @@ import * as windowReads from "../../../config/sessions/session-history.js";
 import * as transcriptReads from "../../../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import { createCorePluginStateKeyedStore } from "../../../plugin-state/plugin-state-store.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
@@ -2805,7 +2806,11 @@ describe("talk realtime gateway relay", () => {
       );
       expect(history).toEqual(["CANCELLED ROUND"]);
       expect(read).toHaveBeenCalledOnce();
-      expect(pinned).not.toHaveBeenCalled();
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
       expect(relaySessions.get(session.relaySessionId)?.detachedAnswers?.has("run-1")).toBe(false);
       stopFailed.resolve();
       await expect(steering).rejects.toThrow("Synthetic stop failure");
@@ -2864,10 +2869,11 @@ describe("talk realtime gateway relay", () => {
       );
       await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
       expect(listing).toHaveBeenCalledOnce();
-      expect(pinned).toHaveBeenCalledOnce();
-      expect(pinned).toHaveBeenCalledWith(
-        expect.objectContaining({ runId: "run-1", text: "The answer saved before the cancel" }),
-      );
+      // The abort time is pinned first, then the answer the read found.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+        [expect.objectContaining({ runId: "run-1", text: "The answer saved before the cancel" })],
+      ]);
       expect(released).not.toHaveBeenCalled();
     } finally {
       listed.resolve();
@@ -2941,6 +2947,89 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
+  it("recovers only the answers saved before a cancel after a restart, also when the cancellation could not pin them", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal("fetch", fetchMock);
+    const pinDetachedTalkResultIntent = outbox.pinDetachedTalkResultIntent;
+    // Only the pin of the answers the cancellation found fails.
+    const pinned = vi
+      .spyOn(outbox, "pinDetachedTalkResultIntent")
+      .mockImplementation(async (result) => {
+        if (result.text !== undefined) {
+          throw new Error("Synthetic state write failure");
+        }
+        await pinDetachedTalkResultIntent(result);
+      });
+    const final = (text: string, committedAtMs: number) => ({
+      type: "message",
+      timestamp: new Date(committedAtMs).toISOString(),
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      },
+    });
+    const events = [final("The answer saved before the cancel", Date.now() - 1_000)];
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    // An earlier test's close can leave its offered answer under this run's key.
+    const forgetStoredRow = () =>
+      createCorePluginStateKeyedStore({
+        ownerId: "core:talk-ohr-inbox",
+        namespace: "detached-results",
+        retention: "retained",
+      }).delete(
+        outbox.detachedTalkResultKey({
+          deviceId: "ohr-device-1",
+          sessionKey: "agent:main:main",
+          runId: "run-1",
+        }),
+      );
+    let restarted: { stop: () => Promise<void> } | undefined;
+    try {
+      await forgetStoredRow();
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      abortController.signal.addEventListener(
+        "abort",
+        // Stamped after the abort's millisecond, as a commit that follows the abort is.
+        () => queueMicrotask(() => events.push(final("CANCELLED ROUND", Date.now() + 1))),
+        { once: true },
+      );
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(pinned).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "The answer saved before the cancel" }),
+      );
+      // The Gateway restarts before the relay closes; the next start recovers the intent.
+      restarted = outbox.startDetachedTalkResultOutbox({
+        getConfig: () => ({ talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } }),
+        warn: vi.fn(),
+      });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      expect(
+        fetchMock.mock.calls.map(
+          ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+        ),
+      ).toEqual(["The answer saved before the cancel"]);
+    } finally {
+      await restarted?.stop();
+      await forgetStoredRow();
+      vi.unstubAllGlobals();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
   it("decides a relay consult's inbox intent at the abort when the session-wide talk.client.steer cancels it", async () => {
     const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
     const deleted = createDeferred();
@@ -3003,7 +3092,11 @@ describe("talk realtime gateway relay", () => {
       );
       void stopRelay(relayTarget(session));
       await expectDefined(relay.closing, "relay close").completion;
-      expect(pinned).not.toHaveBeenCalled();
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
       expect(enqueued).not.toHaveBeenCalled();
     } finally {
       deleted.resolve();
@@ -3071,7 +3164,11 @@ describe("talk realtime gateway relay", () => {
       // The cancellation read the run's history without a final, so a later final is never offered.
       expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" }));
       expect(relay.detachedAnswers?.has("run-1")).toBe(false);
-      expect(pinned).not.toHaveBeenCalled();
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
       expect(enqueued).not.toHaveBeenCalled();
     } finally {
       recorded.mockRestore();
@@ -3606,7 +3703,7 @@ describe("realtime relay close and detached answers", () => {
     const answers = new Map(
       releases.map((release, index) => [
         `run-${index}`,
-        { runId: `run-${index}`, read: async () => [], release },
+        { runId: `run-${index}`, read: async () => [], release, pin: async () => {} },
       ]),
     );
     const session = { detachedAnswers: answers } as unknown as RelaySession;
@@ -3662,14 +3759,16 @@ describe("realtime relay close and detached answers", () => {
     expect(
       [...releases].flatMap(([runId, release]) => (release.mock.calls.length ? [runId] : [])),
     ).toEqual(["unanswered"]);
-    // The intent durably keeps the answer read here, so a restart before the close never offers
-    // a final the aborted run commits afterwards. An unreadable history pins the staged answers
-    // and the abort time, so a restart offers the staged answer and reads only up to the abort.
+    // Each intent first durably keeps the abort time and the staged answers, so a restart reads
+    // only up to the abort and offers the staged answer. The intent then keeps the answer read
+    // here, so a restart before the close never offers a final the aborted run commits later.
     expect(
       [...pins].flatMap(([runId, pin]) => pin.mock.calls.map(([pinned]) => [runId, pinned])),
     ).toEqual([
+      ["saved", { staged: [], abortedAtMs: expect.any(Number) }],
       ["saved", { text: "The saved answer." }],
       ["unreadable", { staged: ["The staged answer."], abortedAtMs: expect.any(Number) }],
+      ["unanswered", { staged: [], abortedAtMs: expect.any(Number) }],
     ]);
     const unreadablePin = pins.get("unreadable")?.mock.calls[0]?.[0] as { abortedAtMs: number };
     expect(unreadablePin.abortedAtMs).toBeGreaterThanOrEqual(before);
