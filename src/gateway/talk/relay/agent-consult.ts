@@ -56,7 +56,9 @@ import { captureRelayVoiceSessionSource, ensureRelayVoiceSession } from "./voice
 // `talk.session.cancelOutput`, `talk.session.steer` cancel, or the provider cancelling the
 // consult's tool call) aborts it; a cancellation's read counts only finals committed up to the
 // abort. A steered run can commit several finals, so the read joins every final of the run into
-// its one inbox entry. A history holding a final, or a staged final, keeps the run's intent and
+// its one inbox entry. Each staged final is pinned to the run's intent as it is staged, so a
+// restart before that read merges it with the history, also when its own append failed. A history
+// holding a final, or a staged final, keeps the run's intent and
 // offers that entry at close; the read first pins that entry to the intent, so a restart before
 // the close recovers the staged finals too, and neither the close nor that restart offers a
 // final an aborted run commits later. A cancellation pins its abort time before it reads, so a
@@ -136,8 +138,12 @@ async function trackRelayDetachedAnswer(
   void source.input.settlement.promise.then(settled, settled);
 }
 
+function stagedRelayAnswers(session: RelaySession, runId: string): string[] {
+  return (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) => (text ? [text] : []));
+}
+
 /**
- * Reads the run's committed finals once, followed by those staged for a detaching close. A
+ * Reads the run's committed finals once, merged with those staged for a detaching close. A
  * cancellation first pins its abort time and the staged answers to the intent. Found answers are
  * pinned to the intent, then offered as one entry (at close, or at once while closing); the read
  * rejects when the pin fails. A readable history without one releases the
@@ -155,11 +161,9 @@ function readRelayDetachedAnswer(
   }
   const { runId } = answer;
   const forget = () => forgetRelayDetachedAnswer(session, answer);
-  // The finals a detaching close appends follow the committed ones, also when the run's own
+  // The finals a detaching close appends merge with the committed ones, also when the run's own
   // appends of them failed. Taken now, so a cancellation never includes a final staged after it.
-  const staged = (session.unspokenAnswers?.get(runId) ?? []).flatMap(({ text }) =>
-    text ? [text] : [],
-  );
+  const staged = stagedRelayAnswers(session, runId);
   // A cancellation pins its abort time and the staged answers at once, ahead of the read's own
   // pin or delete: a restart during the read, or after that pin or delete failed, then offers
   // only the answers committed before the abort and those staged, never a later final.
@@ -167,7 +171,7 @@ function readRelayDetachedAnswer(
   void cutoff?.catch(() => {});
   const read = answer.read(abortedAtMs).then(
     async (finals) => {
-      const text = joinDetachedTalkResultFinals([...finals, ...staged]);
+      const text = joinDetachedTalkResultFinals(finals, staged);
       if (text) {
         try {
           // A restart before the close recovers exactly these answers: the staged ones no
@@ -555,6 +559,17 @@ export function createRelayAgentRunRegistration(
           };
           staged.push({ text, append });
           (session.unspokenAnswers ??= new Map()).set(params.runId, staged);
+          // Every answer staged so far is pinned to the run's intent at once, so a restart before
+          // the run's history read recovers it with the history, also when its own append fails.
+          // A failed pin keeps the earlier one; the next staged answer and the read pin it again.
+          void session.detachedAnswers
+            ?.get(params.runId)
+            ?.pin({ staged: stagedRelayAnswers(session, params.runId) })
+            .catch(() =>
+              session.context.logGateway.warn(
+                `talk ohr inbox: could not pin a staged answer for run ${params.runId}; its history read pins it again`,
+              ),
+            );
         }
         // Speech owns Chat only while a detaching close can append the answer's visible copy; a
         // native delegation has no admitted transcript, so Chat keeps the run's own copy.

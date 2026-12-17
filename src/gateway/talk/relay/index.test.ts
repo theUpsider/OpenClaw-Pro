@@ -3383,6 +3383,125 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    ["a run's own append of its one answer failed", [], ["The answer"], "The answer", 0],
+    [
+      "a steered run's append of its first answer failed and its second saved",
+      ["The second answer"],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+      0,
+    ],
+    [
+      "a steered run's appends and the pin of its first staged answer failed",
+      [],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+      1,
+    ],
+  ])(
+    "recovers the staged answers after a restart before the run settles when %s",
+    async (_case, saved, prepared, expected, failedPins) => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+      vi.stubGlobal("fetch", fetchMock);
+      const pinDetachedTalkResultIntent = outbox.pinDetachedTalkResultIntent;
+      let failing = failedPins;
+      const pinned = vi
+        .spyOn(outbox, "pinDetachedTalkResultIntent")
+        .mockImplementation(async (result) => {
+          if (result.staged && failing-- > 0) {
+            throw new Error("Synthetic state write failure");
+          }
+          await pinDetachedTalkResultIntent(result);
+        });
+      const listing = vi
+        .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+        .mockResolvedValue([
+          { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+        ] as never);
+      const loading = vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockResolvedValue(
+        saved.map((text) => ({
+          type: "message",
+          timestamp: new Date().toISOString(),
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text }],
+            __openclaw: { runId: "run-1" },
+          },
+        })) as never,
+      );
+      const store = createCorePluginStateKeyedStore<Record<string, unknown>>({
+        ownerId: "core:talk-ohr-inbox",
+        namespace: "detached-results",
+        retention: "retained",
+      });
+      const key = outbox.detachedTalkResultKey({
+        deviceId: "ohr-device-1",
+        sessionKey: "agent:main:main",
+        runId: "run-1",
+      });
+      let restarted: { stop: () => Promise<void> } | undefined;
+      try {
+        // An earlier test's close can leave its offered answer under this run's key.
+        await store.delete(key);
+        setRuntimeConfigSnapshot({});
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: "agent:main:main" },
+          { sessionId: "run-1", updatedAt: Date.now() },
+        );
+        const { session } = await createAbortableRelayRunFixture(undefined, {
+          backend: embeddedBackend(),
+          inbox: true,
+          register: false,
+        });
+        const registration = await registerTalkRealtimeRelayAgentRun({
+          ...relayTarget(session),
+          callId: "call-1",
+          runId: "run-1",
+          sessionKey: "agent:main:main",
+          transcriptSessionId: "run-1",
+        });
+        for (const text of prepared) {
+          registration.prepareTranscript(
+            {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text }],
+              __openclaw: { runId: "run-1" },
+            } as never,
+            "What is the status?",
+          );
+        }
+        // Each staged answer is pinned to the run's intent when staged, before any history read;
+        // a later one also pins an earlier answer whose own pin failed.
+        await vi.waitFor(async () =>
+          expect(await store.lookup(key)).toMatchObject({ state: "intent", staged: prepared }),
+        );
+        // The Gateway restarts before the run settles; the next start recovers the intent.
+        restarted = outbox.startDetachedTalkResultOutbox({
+          getConfig: () => ({ talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } }),
+          warn: vi.fn(),
+        });
+        await vi.waitFor(async () =>
+          expect(await store.lookup(key)).toMatchObject({ state: "delivered" }),
+        );
+        expect(
+          fetchMock.mock.calls.map(
+            ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+          ),
+        ).toEqual([expected]);
+      } finally {
+        await restarted?.stop();
+        await store.delete(key);
+        vi.unstubAllGlobals();
+        pinned.mockRestore();
+        listing.mockRestore();
+        loading.mockRestore();
+      }
+    },
+  );
+
   it("finalizes accepted cancel calls independently when another provider result rejects", async () => {
     const backend = embeddedBackend();
     const submitToolResult = vi

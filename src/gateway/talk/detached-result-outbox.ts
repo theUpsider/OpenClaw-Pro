@@ -18,7 +18,9 @@ import { isTalkAgentConsultFinalMessage } from "./agent-consult-transcript.js";
 // failed write nor a restart loses the inbox copy. Live speech never releases an intent, because
 // no provider confirms an answer was heard in full. An intent is released only when every window
 // of its conversation was read and none holds its run's final: after the run settled, or once a
-// relay cancellation aborted the run, which then waits for the delete. A relay read that finds
+// relay cancellation aborted the run, which then waits for the delete. The relay pins each answer
+// it stages to the intent as it stages it, so recovery merges those with the history, also an
+// answer whose own append failed. A relay read that finds
 // the run's answers pins them in its intent instead, so recovery offers exactly those, including
 // answers whose own append failed, and never a final an aborted run commits later. A relay
 // cancellation pins its abort time before that read, so recovery reads the history only up to
@@ -61,8 +63,9 @@ type PendingResult = {
 type StoredIntent = DetachedTalkResultIntent & { state: "intent" } & DetachedTalkResultPin;
 
 /**
- * What a relay read pins to its run's intent: the answers it found, or, when the history could
- * not be read, the answers staged before it and a cancelled run's abort time.
+ * What a relay pins to its run's intent: the answers staged so far, as each is staged; the
+ * answers a read found; or, when the history could not be read, the answers staged before it and
+ * a cancelled run's abort time.
  */
 export type DetachedTalkResultPin = { text?: string; staged?: string[]; abortedAtMs?: number };
 type StoredResult = PendingResult | StoredIntent | { state: "delivered"; atMs: number };
@@ -179,9 +182,10 @@ export async function releaseDetachedTalkResultIntent(
 /**
  * Pins the answers a relay read found to its run's intent: recovery then offers exactly them,
  * including answers whose own append failed, never a final an aborted run commits after that
- * read. A cancellation, before its read, and a read that failed pin the staged answers and abort
- * time instead: recovery joins them to the history, read only up to the abort. Resolves once the write commits and rejects when it
- * fails; the intent then stays unpinned. An offered answer stays as it is.
+ * read. Each staged answer, a cancellation before its read, and a read that failed pin the staged
+ * answers (and a cancellation's abort time) instead: recovery merges them with the history, read
+ * only up to a pinned abort. Resolves once the write commits and rejects when it fails; the intent
+ * then keeps its earlier pin. An offered answer stays as it is.
  */
 export async function pinDetachedTalkResultIntent(
   result: Pick<DetachedTalkResult, "deviceId" | "sessionKey" | "runId"> & DetachedTalkResultPin,
@@ -296,10 +300,29 @@ export function startDetachedTalkResultOutbox(owner: DeliveryOwner): {
   };
 }
 
-/** A run's one inbox entry: each distinct answer once, in the given order. */
-export function joinDetachedTalkResultFinals(finals: readonly string[]): string | undefined {
+/**
+ * A run's one inbox entry: each distinct answer once, the committed finals merged with the
+ * answers its relay staged. A run stages each final as it prepares it, before its append, so a
+ * staged answer missing from the history (its append failed) keeps its place before the next
+ * committed final it staged.
+ */
+export function joinDetachedTalkResultFinals(
+  finals: readonly string[],
+  staged: readonly string[] = [],
+): string | undefined {
+  const answers: string[] = [];
+  let next = 0;
+  for (const text of finals) {
+    const at = staged.indexOf(text, next);
+    if (at >= 0) {
+      answers.push(...staged.slice(next, at));
+      next = at + 1;
+    }
+    answers.push(text);
+  }
+  answers.push(...staged.slice(next));
   // A detaching close may append a copy of an answer; the first copy keeps its place.
-  return finals.length > 0 ? [...new Set(finals)].join("\n\n") : undefined;
+  return answers.length > 0 ? [...new Set(answers)].join("\n\n") : undefined;
 }
 
 /**
@@ -397,13 +420,13 @@ async function recoverIntent(
   try {
     // Pinned answers are the run's entry: they include answers no transcript holds, and an
     // aborted run's history may hold a later final. Without them, the history up to a pinned
-    // abort is followed by the answers staged before it.
+    // abort is merged with the answers the relay staged, pinned as each was staged.
     text =
       intent.text ??
-      joinDetachedTalkResultFinals([
-        ...(await readDetachedTalkResultFinals(intent, intent.abortedAtMs)),
-        ...(intent.staged ?? []),
-      ]);
+      joinDetachedTalkResultFinals(
+        await readDetachedTalkResultFinals(intent, intent.abortedAtMs),
+        intent.staged,
+      );
   } catch {
     owner.warn(
       `talk ohr inbox: could not read the answer for run ${runId}; the next start retries`,
