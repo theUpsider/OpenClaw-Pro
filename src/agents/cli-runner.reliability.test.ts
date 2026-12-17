@@ -1365,11 +1365,16 @@ describe("runCliAgent reliability", () => {
         context.preparedBackend.backend.sessionMode = "none";
         context.backendResolved.config = context.preparedBackend.backend;
       }
+      const preparedMessages: unknown[] = [];
       const result = await runPreparedCliAgent(
         withParams(context, {
           ...sessionParams(sessionTarget, dir),
           persistAssistantTranscript: true,
           storePath,
+          prepareAssistantTranscriptMessage: (message) => {
+            preparedMessages.push(structuredClone(message));
+            return message;
+          },
           ...(reason === "room_event" ? { currentInboundEventKind: "room_event" } : {}),
         }),
       );
@@ -1379,6 +1384,10 @@ describe("runCliAgent reliability", () => {
       });
       await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
       if (reason === "before_message_write") {
+        // A blocked write keeps the answer out of the transcript, not from the run's preparer.
+        expect(preparedMessages).toMatchObject([
+          { role: "assistant", content: [{ type: "text", text: "private CLI output" }] },
+        ]);
         expect(hookRunner.runBeforeMessageWrite).toHaveBeenCalledOnce();
         expect(
           callArg(hookRunner.runBeforeMessageWrite, 0, 1, "before_message_write context"),

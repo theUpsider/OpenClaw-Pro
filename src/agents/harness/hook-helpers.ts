@@ -85,7 +85,15 @@ export function runAgentHarnessBeforeMessageWriteHook(params: {
           return result?.block ? null : (result?.message ?? params.message);
         }) ?? null)
       : params.message;
-  return message?.role === "assistant" &&
+  if (!message) {
+    // A blocked write keeps the answer out of the transcript, not from the run's preparer: a
+    // Talk relay stages it for its inbox entry.
+    if (sourceText !== undefined && params.message.role === "assistant") {
+      params.prepareAssistantTranscriptMessage?.(params.message, sourceText);
+    }
+    return null;
+  }
+  return message.role === "assistant" &&
     Reflect.get(message, "display") !== false &&
     sourceText !== undefined &&
     params.prepareAssistantTranscriptMessage
