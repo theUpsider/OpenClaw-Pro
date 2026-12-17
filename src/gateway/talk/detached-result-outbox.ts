@@ -92,7 +92,7 @@ let deliveriesInFlight = 0;
 // also one a later start resumes, writes the row again until it holds the answer or the inbox
 // acknowledged it.
 const unrecorded = new Map<string, PendingResult>();
-// Durable writes that have not settled; stop waits for them.
+// Stop waits for durable writes and relay handoffs already in progress.
 const recording = new Set<Promise<unknown>>();
 // The last row write of each key. A key's writes run in order, so a release that read an intent
 // never deletes the answer offered after that read.
@@ -240,6 +240,11 @@ export async function pinDetachedTalkResultIntent(
   );
 }
 
+/** Keep a settled run's history read, pin and enqueue together through the shutdown flush. */
+export function holdDetachedTalkResultHandoff(handoff: Promise<void>): void {
+  void track(handoff);
+}
+
 /**
  * Takes custody of one detached answer and starts its delivery. Resolves "recorded" once its
  * row is committed, "duplicate" when the key was already offered or delivered, and
@@ -340,12 +345,10 @@ export function startDetachedTalkResultOutbox(
       for (const release of waitingForSlot.splice(0)) {
         release(false);
       }
-      // Shutdown stops this before the Talk teardown settles: a closing relay offers an answer
-      // only once its pending pin settles, so the flush below waits for that hand-off. The
-      // teardown reports its own failure.
+      // Closing live connections can start more handoffs. Talk reports its own failures.
       await owner.drainTalkPersistence?.().catch(() => {});
-      // Drain accepted writes first: a pending enqueue can fail during this wait and add its
-      // answer to memory, which the final flush then stores too.
+      // A relay that already closed or disconnected can still be pinning its answer. Wait
+      // through enqueue so a failed write reaches memory before the final flush.
       await Promise.allSettled(recording);
       // The process may exit after this: an answer only memory holds is written now, so the next
       // process resumes its row. One whose write still fails resumes at a start in this process.

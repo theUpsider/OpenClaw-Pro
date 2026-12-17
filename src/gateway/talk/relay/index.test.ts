@@ -3181,12 +3181,14 @@ describe("talk realtime gateway relay", () => {
     }
   });
 
-  it("stores a hook-refused answer whose pin settles while the Gateway stops, so the next start sends it once", async () => {
+  const closeOrder = ["shutdown", "provider close", "disconnect"] as const;
+  it.each(closeOrder)("recovers a hook-refused answer once (%s first)", async (first) => {
     const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
     vi.stubGlobal("fetch", fetchMock);
     const inbox = { talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } };
     const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
     // Every staged pin fails, and the read's pin is still pending when the Gateway stops.
+    const pinStarted = createDeferred<string>();
     const pinning = createDeferred();
     const pinned = vi
       .spyOn(outbox, "pinDetachedTalkResultIntent")
@@ -3194,6 +3196,7 @@ describe("talk realtime gateway relay", () => {
         if (result.text === undefined) {
           throw new Error("Synthetic state write failure");
         }
+        pinStarted.resolve(result.text);
         await pinning.promise;
       });
     // Storage fails the answer's write once, then writes again before the stop ends.
@@ -3224,7 +3227,9 @@ describe("talk realtime gateway relay", () => {
       sessionKey: "agent:main:main",
       runId: "run-1",
     });
-    const talkClose = prepareTalkConnectionClose([{ connId: "conn-1" }], { warn: vi.fn() });
+    // The Gateway's connected clients; a disconnected one is gone when shutdown begins.
+    const clients = [{ connId: "conn-1" }];
+    const talkClose = prepareTalkConnectionClose(clients, { warn: vi.fn() });
     let running: { stop: () => Promise<void> } | undefined;
     let restarted: { stop: () => Promise<void> } | undefined;
     try {
@@ -3238,13 +3243,13 @@ describe("talk realtime gateway relay", () => {
       running = outbox.startDetachedTalkResultOutbox({
         getConfig: () => inbox,
         warn: vi.fn(),
-        drainTalkPersistence: talkClose.drain,
+        drainTalkPersistence: () => talkClose.drain(),
       });
-      const { session } = await createAbortableRelayRunFixture(undefined, {
-        backend: embeddedBackend(),
-        inbox: true,
-        register: false,
-      });
+      const { captured, session } = await createRunRelay(
+        {},
+        { backend: embeddedBackend(), inbox: true, register: false },
+      );
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
       const registration = await registerTalkRealtimeRelayAgentRun({
         ...relayTarget(session),
         callId: "call-1",
@@ -3264,43 +3269,66 @@ describe("talk realtime gateway relay", () => {
         { refused: true },
       );
       await expectDefined(relayRunSettlements.at(-1), "run settlement")();
-      await vi.waitFor(() =>
-        expect(pinned).toHaveBeenCalledWith(
-          expect.objectContaining({ text: "The blocked answer" }),
-        ),
-      );
+      await expect(pinStarted.promise).resolves.toBe("The blocked answer");
+      if (first !== "shutdown") {
+        // The relay ends before shutdown, and its voice close finishes while the pin is pending.
+        if (first === "provider close") {
+          captured.request?.onClose?.("completed");
+        } else {
+          cleanupTalkConnection("conn-1", { warn: vi.fn() });
+          clients.length = 0;
+        }
+        await expectDefined(relay.voiceSessionClose, "voice close");
+        expect(drainingRelaySessions.has(relay)).toBe(false);
+        expect(relaySessions.has(session.relaySessionId)).toBe(false);
+      }
       // Shutdown fences Talk before the lifetime sidecars, the outbox among them, stop.
       talkClose.beginClose();
       const stopping = running.stop();
       running = undefined;
+      if (first !== "shutdown") {
+        // The connection drain no longer owns this relay. Let stop reach its final flush
+        // while the answer is still waiting for its pin.
+        await talkClose.drain();
+        await nextEventLoopTurn();
+      }
       // The pin fails during the stop, and so does the answer's own write.
       failNextWrite = true;
       pinning.reject(new Error("Synthetic state write failure"));
       await stopping;
+      await relay.closing?.completion?.catch(() => {});
+      const posts = () =>
+        fetchMock.mock.calls.flatMap(([, init]) => {
+          if (typeof init.body !== "string") {
+            throw new Error("Expected a JSON inbox request");
+          }
+          const body = JSON.parse(init.body) as { runId: string };
+          return body.runId === "run-1"
+            ? [{ method: init.method, key: new Headers(init.headers).get("idempotency-key"), body }]
+            : [];
+        });
+      expect(posts()).toHaveLength(0);
       expect(failNextWrite).toBe(false);
       writes.mockRestore();
       const row = await store.lookup(key);
-      expect(row).toMatchObject({ state: "pending" });
-      expect(JSON.parse(row?.body ?? "{}")).toMatchObject({ text: "The blocked answer" });
 
       // The next start finds the stored answer and sends it once.
       restarted = outbox.startDetachedTalkResultOutbox({ getConfig: () => inbox, warn: vi.fn() });
       await vi.waitFor(async () =>
         expect(await store.lookup(key)).toMatchObject({ state: "delivered" }),
       );
-      const posts = fetchMock.mock.calls.filter(
-        ([, init]) => (init.headers as Record<string, string>)["idempotency-key"] === key,
-      );
-      expect(posts.map(([, init]) => JSON.parse(init.body as string))).toEqual([
-        expect.objectContaining({ text: "The blocked answer" }),
-      ]);
-      await drainGlobalSingletonLifecycleState("restart");
+      // Check the pre-restart row too. Delivery from process memory alone would hide a lost write.
+      const answer = { key, runId: "run-1", text: "The blocked answer" };
+      expect(row).toMatchObject({ state: "pending" });
+      expect(JSON.parse(row?.body ?? "{}")).toMatchObject(answer);
+      expect(posts()).toEqual([{ method: "POST", key, body: expect.objectContaining(answer) }]);
     } finally {
       pinning.resolve();
       writes.mockRestore();
       await running?.stop();
       await restarted?.stop();
       await talkClose.drain().catch(() => {});
+      await drainGlobalSingletonLifecycleState("restart");
       await store.delete(key);
       vi.unstubAllGlobals();
       read.mockRestore();

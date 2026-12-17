@@ -26,6 +26,7 @@ import {
 import type { TalkAgentConsultRequest } from "../client-agent-consult.types.js";
 import {
   enqueueDetachedTalkResult,
+  holdDetachedTalkResultHandoff,
   joinDetachedTalkResultFinals,
   pinDetachedTalkResultIntent,
   readDetachedTalkResultFinals,
@@ -228,7 +229,8 @@ function readRelayDetachedAnswer(
   );
   // A later caller, such as an abort close after the abort's own read began, sees its failure.
   answer.reading = read;
-  void read.catch(() => {});
+  // The connection can disappear before this read finishes pinning and offering the answer.
+  holdDetachedTalkResultHandoff(read);
   return read;
 }
 
@@ -248,7 +250,6 @@ function offerRelayDetachedAnswer(
   const { context } = session;
   // The outbox owns a failed answer write: it retries the write until storage holds the answer
   // or the inbox acknowledged it, so nothing here retries.
-  let recording!: Promise<void>;
   const forget = () => forgetRelayDetachedAnswer(session, answer);
   const handedOff = (outcome: "recorded" | "duplicate" | "unrecorded") => {
     if (answer.recording === recording) {
@@ -263,7 +264,7 @@ function offerRelayDetachedAnswer(
     }
     forget();
   };
-  recording = enqueueDetachedTalkResult(
+  const recording: Promise<void> = enqueueDetachedTalkResult(
     {
       url: answer.url,
       deviceId: answer.deviceId,
