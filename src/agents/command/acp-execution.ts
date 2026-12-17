@@ -284,6 +284,7 @@ export async function runAcpAgentCommand(params: {
       transcriptBody: params.transcriptBody,
       inputProvenance: params.opts.inputProvenance,
       privateCompletion: params.opts.privateCompletion,
+      prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
       userTurnTranscriptRecorder: params.opts.userTurnTranscriptRecorder,
       ...(!params.opts.userTurnTranscriptRecorder &&
       params.opts.suppressPromptPersistence !== true &&

@@ -141,25 +141,32 @@ async function persistTextTurnTranscript(
     });
   }
 
+  // A run's preparer can keep the answer elsewhere (a Talk relay stages it for its inbox entry),
+  // so it sees the answer once, also when the append fails or is rebound before preparing it.
+  let prepareUnpersistedAssistant: (() => void) | undefined;
   if (replyText || persistAssistantUsage) {
     const prepareAssistantTranscriptMessage = params.prepareAssistantTranscriptMessage;
+    const assistantMessage = {
+      role: "assistant" as const,
+      ...(params.assistantIdempotencyKey ? { idempotencyKey: params.assistantIdempotencyKey } : {}),
+      content: replyText ? [{ type: "text" as const, text: replyText }] : [],
+      api: params.assistant.api,
+      provider: params.assistant.provider,
+      model: params.assistant.model,
+      usage: resolveTranscriptUsage(params.assistant.usage),
+      stopReason: params.assistant.stopReason,
+      timestamp: Date.now(),
+    };
+    prepareUnpersistedAssistant = () => {
+      prepareUnpersistedAssistant = undefined;
+      prepareAssistantTranscriptMessage?.(assistantMessage, replyText);
+    };
     messages.push({
       idempotencyLookup: "scan-assistant" as const,
-      message: {
-        role: "assistant",
-        ...(params.assistantIdempotencyKey
-          ? { idempotencyKey: params.assistantIdempotencyKey }
-          : {}),
-        content: replyText ? [{ type: "text", text: replyText }] : [],
-        api: params.assistant.api,
-        provider: params.assistant.provider,
-        model: params.assistant.model,
-        usage: resolveTranscriptUsage(params.assistant.usage),
-        stopReason: params.assistant.stopReason,
-        timestamp: Date.now(),
-      },
+      message: assistantMessage,
       workerPreparation: {
         prepareMessageAfterIdempotencyCheck: (message: unknown) => {
+          prepareUnpersistedAssistant = undefined;
           // SAFETY: This append creates the assistant row above; the preparer cannot receive another row.
           const assistant = message as Parameters<PrepareAssistantTranscriptMessage>[0];
           return projectAgentHarnessTranscriptMessageForDisplay({
@@ -175,31 +182,38 @@ async function persistTextTurnTranscript(
     });
   }
 
-  const turn = await persistSessionTranscriptTurn(
-    {
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      sessionFile: params.sessionFile,
-      sessionEntry: params.sessionEntry,
-      sessionStore: params.sessionStore,
-      storePath: params.storePath,
-      agentId: params.sessionAgentId,
-      threadId: params.threadId,
-    },
-    {
-      config: params.config,
-      cwd: params.sessionCwd,
-      messages,
-      runId: params.runId,
-      publishWhen: "always",
-      touchSessionEntry: true,
-      updateMode: params.runId ? "inline" : "file-only",
-      expectedSessionId:
-        params.expectedSessionId ??
-        (params.sessionStore && params.storePath ? params.sessionId : undefined),
-    },
-  );
+  let turn: Awaited<ReturnType<typeof persistSessionTranscriptTurn>>;
+  try {
+    turn = await persistSessionTranscriptTurn(
+      {
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        sessionFile: params.sessionFile,
+        sessionEntry: params.sessionEntry,
+        sessionStore: params.sessionStore,
+        storePath: params.storePath,
+        agentId: params.sessionAgentId,
+        threadId: params.threadId,
+      },
+      {
+        config: params.config,
+        cwd: params.sessionCwd,
+        messages,
+        runId: params.runId,
+        publishWhen: "always",
+        touchSessionEntry: true,
+        updateMode: params.runId ? "inline" : "file-only",
+        expectedSessionId:
+          params.expectedSessionId ??
+          (params.sessionStore && params.storePath ? params.sessionId : undefined),
+      },
+    );
+  } catch (error) {
+    prepareUnpersistedAssistant?.();
+    throw error;
+  }
   if (turn.rejectedReason === "session-rebound") {
+    prepareUnpersistedAssistant?.();
     return { kind: "session-rebound", sessionEntry: undefined };
   }
   const persistedUser = turn.messages.find(
