@@ -38,6 +38,7 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import { classifyGoalWaitInvocation } from "../goal-wait-invocation.js";
 import {
   ConversationScribeWork,
   createConversationScribeToolBindings,
@@ -112,6 +113,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       })
     : undefined;
   const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const goalWaitInvocation = classifyGoalWaitInvocation({
+    trigger: attempt.trigger,
+    spawnedBy: attempt.spawnedBy,
+    admissionSource: attempt.admittedRunContext.admissionSource,
+    sessionKey: attempt.sessionKey,
+  });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -446,6 +453,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,
+        goalWaitInvocation,
         // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
         // One host owns selection and launch. A plugin's mutable config or exec

@@ -1,7 +1,7 @@
 // The wait belongs to an eligible invocation on the session that owns the goal.
-// The host classifies the run first: a scheduler admission, a scheduled-origin
-// successor, a cron envelope and every spawned subagent run are not eligible,
-// and a run the host cannot classify is refused as well. Independently of that,
+// The host classifies the run first: every top-level turn on a conversation
+// session is eligible, whatever started it, while spawned runs, isolated cron
+// runs and runs the host cannot classify are refused. Independently of that,
 // cron-run keys and every subagent-envelope session - hidden, nested, incognito,
 // a visible spawn and a child with an active binding - are refused too. Both
 // checks run before any wait state is written, so a refused run neither stores a
@@ -158,7 +158,7 @@ describe("goal_wait run eligibility", () => {
     expect(result.details).toMatchObject(refusal);
     // The refusal text is pinned verbatim, not only through the shared constant.
     expect((result.details as { error: string }).error).toBe(
-      "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
+      "goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.",
     );
     expect(s.readGoal()?.wait).toBeUndefined();
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
@@ -256,16 +256,9 @@ describe("goal_wait run eligibility", () => {
     expect(peekGoalWaitTimer(s.sessionKey)).toBeUndefined();
   });
 
-  for (const invocation of [
-    "scheduler",
-    "cron",
-    "scheduled-origin",
-    "subagent",
-    "unclassified",
-  ] as const) {
+  for (const invocation of ["cron", "subagent", "unclassified"] as const) {
     it(`refuses an invocation the host classified as ${invocation}`, async () => {
-      // An in-session automation runs under its conversation's own key, so the
-      // classification - not the key shape - has to refuse it.
+      // The classification refuses on its own, even on a conversation key.
       const s = scope("agent:ops:main", { goal: makeGoal() }, { invocation });
       await s.seed();
       const result = await s.tool().execute(`call-${invocation}`, {
@@ -302,39 +295,70 @@ describe("goal_wait run eligibility", () => {
 });
 
 describe("goal_wait invocation classification", () => {
-  it("narrows eligibility on every host fact", () => {
-    expect(classifyGoalWaitInvocation({ admissionSource: "operator-schedule" })).toBe("scheduler");
-    expect(classifyGoalWaitInvocation({ admissionSource: "requester-schedule" })).toBe("scheduler");
-    expect(classifyGoalWaitInvocation({ trigger: "cron" })).toBe("cron");
-    expect(classifyGoalWaitInvocation({ operatorOriginStartGrant: "operator.cron" })).toBe("cron");
-    expect(classifyGoalWaitInvocation({ spawnedBy: "agent:ops:main" })).toBe("subagent");
-    expect(classifyGoalWaitInvocation({ sessionEventScheduledOrigin: true })).toBe(
-      "scheduled-origin",
+  const conversation = "agent:ops:main";
+
+  it("admits every top-level turn on a conversation session", () => {
+    // A user turn, a goal continuation (queued with the user trigger) and a goal
+    // or other session-event wake.
+    expect(classifyGoalWaitInvocation({ trigger: "user", sessionKey: conversation })).toBe(
+      "conversation",
     );
-    // A plain user turn and a goal wake (an unscheduled session event) stay eligible.
-    expect(classifyGoalWaitInvocation({ trigger: "user" })).toBe("conversation");
-    expect(
-      classifyGoalWaitInvocation({ trigger: "event", sessionEventScheduledOrigin: false }),
-    ).toBe("conversation");
+    expect(classifyGoalWaitInvocation({ trigger: "event", sessionKey: conversation })).toBe(
+      "conversation",
+    );
+    // A heartbeat or another in-session automation, and a scheduled-origin successor.
+    for (const admissionSource of ["operator-schedule", "requester-schedule"] as const) {
+      expect(
+        classifyGoalWaitInvocation({ trigger: "cron", admissionSource, sessionKey: conversation }),
+      ).toBe("conversation");
+      expect(
+        classifyGoalWaitInvocation({ trigger: "event", admissionSource, sessionKey: conversation }),
+      ).toBe("conversation");
+    }
   });
 
-  it("is fail-closed: empty or unreadable facts are refused, never a conversation", () => {
-    // No trustworthy facts at all must not read as an eligible turn.
-    expect(classifyGoalWaitInvocation({})).toBe("unclassified");
-    // An internal continuation or a manual run must not widen eligibility either.
-    expect(classifyGoalWaitInvocation({ trigger: "memory" })).toBe("unclassified");
-    expect(classifyGoalWaitInvocation({ trigger: "overflow" })).toBe("unclassified");
-    expect(classifyGoalWaitInvocation({ trigger: "manual" })).toBe("unclassified");
-    expect(isGoalWaitInvocationEligible("unclassified")).toBe(false);
-    // A fully populated conversation fact set stays eligible.
+  it("refuses spawned and isolated cron runs", () => {
     expect(
       classifyGoalWaitInvocation({
-        admissionSource: undefined,
         trigger: "user",
-        spawnedBy: null,
-        operatorOriginStartGrant: undefined,
-        sessionEventScheduledOrigin: false,
+        spawnedBy: "agent:ops:main",
+        sessionKey: conversation,
       }),
-    ).toBe("conversation");
+    ).toBe("subagent");
+    // A scheduled spawn stays a spawn.
+    expect(
+      classifyGoalWaitInvocation({
+        trigger: "cron",
+        admissionSource: "operator-schedule",
+        spawnedBy: "agent:ops:main",
+        sessionKey: conversation,
+      }),
+    ).toBe("subagent");
+    for (const sessionKey of ["agent:ops:cron:backup:run:abc123", "agent:ops:cron:backup"]) {
+      expect(
+        classifyGoalWaitInvocation({
+          trigger: "cron",
+          admissionSource: "operator-schedule",
+          sessionKey,
+        }),
+      ).toBe("cron");
+    }
+  });
+
+  it("is fail-closed: missing authority or an internal non-turn is refused", () => {
+    expect(classifyGoalWaitInvocation({})).toBe("unclassified");
+    // A scheduler trigger without its admission, or without the run's session.
+    expect(classifyGoalWaitInvocation({ trigger: "cron", sessionKey: conversation })).toBe(
+      "unclassified",
+    );
+    expect(
+      classifyGoalWaitInvocation({ trigger: "cron", admissionSource: "operator-schedule" }),
+    ).toBe("unclassified");
+    for (const trigger of ["memory", "overflow", "manual"] as const) {
+      expect(classifyGoalWaitInvocation({ trigger, sessionKey: conversation })).toBe(
+        "unclassified",
+      );
+    }
+    expect(isGoalWaitInvocationEligible("unclassified")).toBe(false);
   });
 });

@@ -45,11 +45,6 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
-  /**
-   * Host classification of the run that assembled this tool surface. Absent
-   * means the adapter supplied no trustworthy invocation facts, which is
-   * refused exactly like a run the host classified as ineligible.
-   */
   goalWaitInvocation?: GoalWaitInvocation;
 };
 
@@ -211,33 +206,9 @@ const GoalWaitToolSchema = Type.Object({
   ),
 });
 
-/**
- * A wait belongs to an eligible invocation on the session that owns the goal: the
- * host classification says the run is a top-level conversation turn, and the
- * session key plus stored entry say it is neither a cron run nor a subagent
- * envelope. Both facts are required and both are checked before any state
- * change (no wait, no timer, no budget), so a caller never stores a wait that
- * its own run cannot serve.
- *
- * The classification is the primary gate: an in-session automation runs under
- * its conversation's own key, so key shape alone cannot decide eligibility. The
- * key-shape check stays as an independent second gate so a misclassified or
- * unclassified adapter cannot widen the tool by omitting the classification.
- */
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
-  "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+  "goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
-/**
- * Whether this session can take the wake that a stored wait would arm.
- *
- * The rule is the dispatcher's own classification, not a second notion of
- * "session": refused are cron runs and *every* subagent-envelope session -
- * hidden, nested, incognito, a visible spawn and a child with an active binding
- * alike. Today the classification is key-shaped: an in-session automation that
- * runs under its conversation's own key is not yet distinguished here, which is
- * a known gap recorded in the ADR. Only a top-level session that owns the goal
- * may wait.
- */
 async function canTakeGoalWaitWake(params: {
   sessionKey: string;
   agentId: string;

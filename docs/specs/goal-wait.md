@@ -86,16 +86,20 @@ operator `/goal pause|complete|block` or `/goal resume`) and may then wait again
 
 **Eligibility.** The host resolves the classification once per attempt from
 host-authored facts (`classifyGoalWaitInvocation`,
-`src/agents/goal-wait-invocation.ts`); the tool refuses before any state change.
-Only a top-level conversation turn (`trigger` `user`, or an unscheduled session
-event) is eligible. Refused with `code: goal-wait-unwakeable-run` are scheduler
-admissions (`admissionSource` `operator-schedule`/`requester-schedule`),
-scheduled-origin successors, cron envelopes (a cron trigger or the `operator.cron`
-start grant), every spawned run (hidden, nested, incognito, visible spawn, bound
-child - a binding changes nothing) and any run the host cannot classify
-(fail-closed). Session-key shape (`isCronRunSessionKey` and
-`isSubagentEnvelopeSession`, with the same session-entry read
-`session-event-target.ts` uses) is an independent second gate.
+`src/agents/goal-wait-invocation.ts`); the embedded runner, the native harness host
+(`createToolSurfaceAsync`) and the Gateway loopback for CLI backends all set it,
+after any plugin-supplied options. The tool refuses before any state change. Every
+top-level turn on the session that owns the goal is eligible: a user turn, a goal
+continuation, a session-event wake, and a heartbeat or other in-session automation
+(`trigger: "cron"` with a scheduler `admissionSource`) including a scheduled-origin
+successor. The wake is a session event on that session, independent of the run
+that armed it. Refused with `code: goal-wait-unwakeable-run` are every spawned run
+(hidden, nested, incognito, visible or scheduled spawn, bound child - a binding
+changes nothing), isolated cron runs (a cron trigger on a `cron:` session) and any
+run without trustworthy facts (a cron trigger without its admission, memory flush,
+compaction, manual internal runs, no trigger; fail-closed). Session-key shape
+(`isCronRunSessionKey` and `isSubagentEnvelopeSession`, with the same session-entry
+read `session-event-target.ts` uses) is an independent second gate.
 
 ## Non-goals
 
