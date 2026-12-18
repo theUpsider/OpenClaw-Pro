@@ -84,11 +84,17 @@ and reason). Nothing changes: no wait, no counter, no attention marker, no wait
 budget. The model clears the standing wait first (a user turn, `update_goal`, an
 operator `/goal pause|complete|block` or `/goal resume`) and may then wait again.
 
-**Eligibility.** The host resolves the classification once per attempt from
-host-authored facts (`classifyGoalWaitInvocation`,
-`src/agents/goal-wait-invocation.ts`); the embedded runner, the native harness host
+**Eligibility.** The host binds the one session the run may wait on, once per
+attempt, from host-authored facts (`resolveGoalWaitBinding`,
+`src/agents/goal-wait-invocation.ts`), together with the session store and wait
+limits from the host's own config; the embedded runner, the native harness host
 (`createToolSurfaceAsync`) and the Gateway loopback for CLI backends all set it,
-after any plugin-supplied options. The tool refuses before any state change. Every
+after any plugin-supplied options, so a plugin's config cannot move the wait to
+another store or change its limits. The public plugin SDK tool factories never
+carry a binding, so a wait through them is refused. The tool refuses before any
+state change when its effective target session differs from that session, or
+when the run has no session of its own (a missing key never falls back to
+`main`). Every
 top-level turn on the session that owns the goal is eligible: a user turn, a goal
 continuation, a session-event wake, and a heartbeat or other in-session automation
 (`trigger: "cron"` with a scheduler `admissionSource`) including a scheduled-origin

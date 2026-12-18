@@ -28,7 +28,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
-import { isGoalWaitInvocationEligible, type GoalWaitInvocation } from "../goal-wait-invocation.js";
+import type { GoalWaitBinding } from "../goal-wait-invocation.js";
 import { stringEnum } from "../schema/typebox.js";
 import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
@@ -45,7 +45,7 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
-  goalWaitInvocation?: GoalWaitInvocation;
+  goalWaitBinding?: GoalWaitBinding;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -209,13 +209,8 @@ const GoalWaitToolSchema = Type.Object({
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
   "goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
-async function canTakeGoalWaitWake(params: {
-  sessionKey: string;
-  agentId: string;
-  storePath: string;
-  cfg: OpenClawConfig;
-}): Promise<boolean> {
-  const { sessionKey, cfg } = params;
+async function canTakeGoalWaitWake(params: GoalWaitBinding): Promise<boolean> {
+  const { sessionKey, config: cfg } = params;
   if (isCronRunSessionKey(sessionKey)) {
     return false;
   }
@@ -248,7 +243,8 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const scope = resolveGoalSessionScope(options);
-      const settings = resolveGoalWaitSettings(options.config ?? {});
+      const binding = options.goalWaitBinding;
+      const settings = resolveGoalWaitSettings(binding?.config ?? options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
         // is not on the agent-facing surface, so reaching this is a caller error.
@@ -263,15 +259,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       // session must be able to take the wake. Both checks run before any state
       // change, so a refused run neither stores a wait nor arms a timer nor
       // spends wait budget.
-      if (
-        !isGoalWaitInvocationEligible(options.goalWaitInvocation) ||
-        !(await canTakeGoalWaitWake({
-          sessionKey: scope.sessionKey,
-          agentId: scope.agentId,
-          storePath: scope.storePath,
-          cfg: options.config ?? {},
-        }))
-      ) {
+      if (binding?.sessionKey !== scope.sessionKey || !(await canTakeGoalWaitWake(binding))) {
         return jsonResult({
           status: "error",
           code: "goal-wait-unwakeable-run",
@@ -295,9 +283,12 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       if (!request.ok) {
         return jsonResult({ status: "error", error: request.error });
       }
+      const { sessionKey, agentId, storePath } = binding;
       const result = await setSessionGoalWait({
-        ...scope,
-        actor: { type: "agent", id: scope.sessionKey },
+        sessionKey,
+        agentId,
+        storePath,
+        actor: { type: "agent", id: sessionKey },
         untilMs: request.untilMs,
         kind: request.kind,
         reason: texts.reason,
@@ -327,9 +318,9 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       }
       const until = result.goal.wait?.untilMs ?? request.untilMs;
       armGoalWaitForSession({
-        sessionKey: scope.sessionKey,
-        storePath: scope.storePath,
-        agentId: scope.agentId,
+        sessionKey,
+        storePath,
+        agentId,
         untilMs: until,
         ...(result.goal.wait ? { setAtMs: result.goal.wait.setAtMs } : {}),
       });

@@ -22,7 +22,7 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
-import { classifyGoalWaitInvocation } from "../agents/goal-wait-invocation.js";
+import { resolveGoalWaitBinding } from "../agents/goal-wait-invocation.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
@@ -407,13 +407,15 @@ export async function resolveGatewayScopedTools(
     sessionPortalTarget,
     gatewayManagementActionsAllowed,
     requesterIsSubagent: subagentPolicy !== undefined,
-    goalWaitInvocation:
+    goalWaitBinding:
       surface === "loopback" && params.admittedRunContext
-        ? classifyGoalWaitInvocation({
+        ? resolveGoalWaitBinding({
             trigger: params.trigger,
             spawnedBy: params.spawnedBy,
             admissionSource: params.admittedRunContext.admissionSource,
-            sessionKey: params.sessionKey,
+            sessionKey: params.originSessionKey,
+            agentId: sessionAgentId,
+            config: params.cfg,
           })
         : undefined,
     agentSessionKey: params.sessionKey,

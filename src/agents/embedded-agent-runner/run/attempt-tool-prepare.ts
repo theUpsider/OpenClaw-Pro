@@ -30,7 +30,7 @@ import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
-import { classifyGoalWaitInvocation } from "../../goal-wait-invocation.js";
+import { resolveGoalWaitBinding } from "../../goal-wait-invocation.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -114,12 +114,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
   const participationCeiling = pluginExecutionAuthority?.participationCeiling;
-  const goalWaitInvocation = classifyGoalWaitInvocation({
-    trigger: attempt.trigger,
-    spawnedBy: attempt.spawnedBy,
-    admissionSource: attempt.admittedRunContext.admissionSource,
-    sessionKey: attempt.sessionKey,
-  });
   const pluginExecutionSkillsSnapshot = attempt.skillsSnapshot;
   const workspaceReadiness = captureAgentWorkspaceReadiness(attempt.sessionKey);
   const captureBaseline = attempt.awaitSessionDiffBaseline;
@@ -276,6 +270,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
   // Tool construction binds these; the catalog reuses those bindings only when they match.
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const goalWaitBinding = resolveGoalWaitBinding({
+    trigger: attempt.trigger,
+    spawnedBy: attempt.spawnedBy,
+    admissionSource: attempt.admittedRunContext.admissionSource,
+    sessionKey: attempt.sessionKey,
+    agentId: params.setup.sessionAgentId,
+    config: toolConfig,
+  });
   const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   // Rebuild at each call: permission refresh observes the current attempt fields.
   const buildConversationContext = () => ({
@@ -409,7 +411,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
-        goalWaitInvocation,
+        goalWaitBinding,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
