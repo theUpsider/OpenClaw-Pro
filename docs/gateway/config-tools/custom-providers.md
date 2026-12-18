@@ -66,7 +66,7 @@ Configuring a custom/local provider `baseUrl` is also the narrow network trust d
 Set `models.providers.<id>.name` and `icon` to customize how a provider appears
 in model pickers and provider settings. These fields are presentation only: the
 provider ID, model references, credentials, routing, and existing sessions stay
-unchanged. Omit them to keep the existing appearance.
+unchanged. Omit `name` to use the label that the provider plugin declares.
 
 ```json5
 {
@@ -174,12 +174,13 @@ migration is needed.
     | `supportsInstructions` | Responses API only: accepts the system prompt via top-level `instructions` instead of embedded in `input`. Defaults to `true` only for native OpenAI and xAI's main route — the two routes with confirmed contract evidence. Every other route, bundled or custom, defaults to `false`; set explicitly once verified against that endpoint. |
     | `cachesInstructions` | Responses API only: caches top-level `instructions`. Set `false` to send the system prompt as input so it can be cached. |
     | `supportsTools` | Supports structured tool/function calling. Set `false` to disable tools. |
-    | `supportsStrictMode` | Accepts the `strict` tool field. On compatible Completions and Responses routes, `true` permits explicit `strict: false` so optional tool arguments remain optional. |
+    | `supportsStrictMode` | Accepts the `strict` tool field. When the route accepts it (native OpenAI, Azure OpenAI and OpenRouter by default, any other route when set `true`), every tool is sent `strict: false`, so optional tool arguments remain optional and requests avoid strict-mode latency; OpenAI Responses treats an omitted field as strict. Unset on a custom endpoint, or `false`, omits the field; on a native OpenAI Responses route, omitting it turns server-side strict mode on. |
     | `requiresStringContent` | Requires plain-string Chat Completions message content. |
     | `strictMessageKeys` | Requires outgoing messages to contain only accepted keys. |
     | `visibleReasoningDetailTypes` | Names reasoning detail block types safe to show in transcripts. |
     | `supportedReasoningEfforts` | Lists the endpoint's accepted reasoning labels. Requests are clamped to this ladder. Unknown models default to `low`, `medium`, and `high`. |
     | `reasoningEffortMap` | Maps OpenClaw thinking labels to endpoint-specific labels. Unknown Completions and Responses routes omit effort for `off` by default; an explicit off mapping can send the endpoint's accepted disable value. |
+    | `numericReasoningEfforts` | Replaces the string effort mapping with JSON numbers for chat-template routes that take a numeric `reasoning_effort`, for example `{ low: 40, medium: 50, high: 70, xhigh: 80, max: 100 }`. A non-empty map sends `chat_template_kwargs.reasoning_effort` for mapped levels, drops the top-level `reasoning_effort`, carries the binary state in `chat_template_kwargs.thinking`, and sends no effort for unmapped levels. Numbers only. |
     | `maxTokensField` | Selects `max_tokens` or `max_completion_tokens`. |
     | `thinkingFormat` | Selects the endpoint's reasoning payload dialect. |
     | `requiresToolResultName` | Requires a tool name on tool-result messages. |

@@ -26,8 +26,10 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     subagentRole: entry.subagentRole,
     subagentControlScope: entry.subagentControlScope,
+    subagentMessageToolEnabled: entry.subagentMessageToolEnabled,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource),
     delegatedToolPolicy: structuredClone(entry.delegatedToolPolicy),
     inheritedToolAllow: Array.isArray(entry.inheritedToolAllow)
       ? [...entry.inheritedToolAllow]

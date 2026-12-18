@@ -57,7 +57,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.providers.*.localService":
     "Optional on-demand local model server process for this provider. OpenClaw checks healthUrl, starts the command when needed, waits for readiness, and then sends the model request.",
   "models.providers.*.remote":
-    "Watchdog-only hosted timing override for local relays in front of hosted APIs. When true, the LLM idle and first-event watchdogs use hosted timing even with a local baseUrl, provider ID, localService, or local auth marker. Absent or false preserves locality detection. Explicit timeoutSeconds and run or agent budgets keep their precedence.",
+    "Marks a local relay as a hosted provider. Chat reply details omit generation speed for this provider. When true, the LLM idle and first-event watchdogs use hosted timing even with a local baseUrl, provider ID, localService, or local auth marker. Absent or false preserves locality detection. Explicit timeoutSeconds and run or agent budgets keep their precedence.",
   "models.providers.*.localService.command":
     "Absolute executable path for the local model server process. Keep this path explicit so provider startup is predictable and does not depend on shell PATH lookup.",
   "models.providers.*.localService.args":
@@ -186,6 +186,24 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Opt in to usage-ranked Code Mode, Tool Search, and MCP tool directory prompt indexes in the embedded OpenClaw runtime (default: false). Stores only tool IDs, decayed scores, and timestamps in operator-owned agent storage for 90 days; excludes incognito sessions. Rankings stay frozen until a prompt-prefix boundary. Does not change tool permissions or Codex. Inspect, import past usage, or reset with openclaw tools usage.",
   "agents.defaults.experimental.localModelLean":
     "Advanced troubleshooting override that restricts optional tools such as browser, automations, and message. Off by default; supported local runtimes use automatic Tool Search without this restriction. Explicit tool allows and required delivery tools are preserved.",
+  "agents.defaults.experimental.goalCompletionVerification":
+    "Global opt-in for adversarial session-goal completion verification (default: false; requires explicit true). When armed, a goal created with its own verification opt-in stays open until an independent verifier passes its objective; the verifier runs as a separate model call and may incur provider charges. Goals created without their own opt-in are never affected. See the Goal completion verification spec for the trigger gates, loop cap, and data handling.",
+  "agents.defaults.experimental.goalVerificationModel":
+    "Model reference (provider/model) used for adversarial goal-completion verification. Defaults to the owning agent's primary model; the executing model is never used as its own verifier.",
+  "agents.defaults.experimental.goalVerificationCooldownMs":
+    "Minimum delay in milliseconds between two verifier runs for the same session goal (default: 15000). Prevents a tight continuation loop from repeating an expensive verification before anything changed.",
+  "agents.defaults.experimental.goalVerificationMaxContinuationTurns":
+    "Maximum automatic goal-continuation turns allowed for an armed goal (default: 12). At the cap OpenClaw stops scheduling automatic turns and surfaces the unresolved criteria once; the goal stays active and incomplete.",
+  "agents.defaults.experimental.goalVerificationMaxAttempts":
+    "Maximum verifier attempts per goal, including errors and timeouts (default: 6). At the cap OpenClaw stops verifying and surfaces the latest verdict or error once.",
+  "agents.defaults.experimental.goalWait":
+    "Global opt-in for explicit durable session-goal waits (default: false; requires explicit true). When armed, a model can call goal_wait to pause automatic goal turns until a deadline; the goal stays active and exactly one wake resumes it, while update_goal, an operator pause and an ordinary user turn clear the wait. Waits are counted and budgeted per goal and the tool is absent from the catalog while the switch is off. See the Goal tool documentation.",
+  "agents.defaults.experimental.goalWaitDefaultMs":
+    "Default ceiling in milliseconds for a goal wait that does not pass its own max_wait (default: 14400000, 4 hours). A wait is clamped to this ceiling and to a 24-hour hard cap.",
+  "agents.defaults.experimental.goalWaitMaxCount":
+    "Maximum goal waits allowed per goal and automation window (default: 3). Beyond the cap the goal_wait call fails loudly, the goal gets a one-time wait-budget attention marker, and no wait is stored.",
+  "agents.defaults.experimental.goalWaitMaxTotalMs":
+    "Maximum total waited milliseconds allowed per goal and automation window (default: 43200000, 12 hours). Beyond the cap the goal_wait call fails loudly and earns the same wait-budget attention marker.",
   "agents.defaults.startupContext":
     'Runtime-owned first-turn prelude for bare "/new" and "/reset". Use this to control whether recent daily memory files are preloaded into the first prompt instead of asking the model to decide what to read.',
   "agents.defaults.startupContext.enabled":
@@ -232,9 +250,11 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "memory.search.extraPaths.*.evergreen":
     "Keeps matching extra-path reference files out of filesystem-mtime temporal decay. This changes recency ranking only; it does not make the content trusted, promote it, or change source provenance.",
   "memory.search.multimodal":
-    'Optional multimodal memory settings for indexing image and audio files from configured extra paths. Keep this off unless your embedding model explicitly supports cross-modal embeddings, and set `memory.search.fallback` to "none" while it is enabled. Matching files are uploaded to the configured remote embedding provider during indexing.',
+    'Optional multimodal memory settings for indexing image and audio files from configured extra paths. The embedding model must support every selected modality unless partial indexing is enabled. Set `memory.search.fallback` to "none" while it is enabled. Matching files are uploaded to the configured remote embedding provider during indexing.',
   "memory.search.multimodal.enabled":
-    "Enables image/audio memory indexing from extraPaths. This currently requires Gemini embedding-2, keeps the default memory roots Markdown-only, disables memory-search fallback providers, and uploads matching binary content to the configured remote embedding provider.",
+    "Enables image/audio memory indexing from extraPaths. Needs an embedding model that embeds media, such as Gemini embedding-2; keeps the default memory roots Markdown-only, disables memory-search fallback providers, and uploads matching binary content to the configured remote embedding provider.",
+  "memory.search.multimodal.allowPartial":
+    "Allows indexing to skip media that the embedding model does not support (default: false). Memory status lists skipped modalities; rebuilding removes unsupported media from the index, not from disk.",
   "memory.search.multimodal.modalities":
     'Selects which multimodal file types are indexed from extraPaths: "image", "audio", or "all". Keep this narrow to avoid indexing large binary corpora unintentionally.',
   "memory.search.multimodal.maxFileBytes":

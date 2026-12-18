@@ -49,7 +49,8 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
-import type { GroupHistoryEntry } from "./inbound-context.js";
+import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
+import { clearGroupHistoryThrough, type GroupHistoryEntry } from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -128,7 +129,7 @@ export function createWebOnMessageHandler(params: {
     groupHistoryKey: string,
     opts?: {
       groupHistory?: GroupHistoryEntry[];
-      suppressGroupHistoryClear?: boolean;
+      onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -350,15 +351,12 @@ export function createWebOnMessageHandler(params: {
         const conversationGroupPolicy =
           inboundPolicy.resolveConversationGroupPolicy(conversationId);
         if (conversationGroupPolicy.allowlistEnabled && !conversationGroupPolicy.allowed) {
-          const accountId = inboundPolicy.account.accountId;
-          const warnKey = JSON.stringify([accountId, conversationId, "group registry"]);
-          if (!groupDropWarned.check(warnKey)) {
-            const groupsPath = resolveWhatsAppGroupsConfigPath({ cfg, accountId });
-            params.replyLogger.warn(
-              { conversationId, accountId, groupsPath },
-              `WhatsApp group ${conversationId} not in ${groupsPath} — inbound dropped. Add the group JID to ${groupsPath} (or add "*" there to admit all groups). Sender authorization still applies.`,
-            );
-          }
+          warnWhatsAppGroupNotRegistered({
+            cfg,
+            accountId: inboundPolicy.account.accountId,
+            conversationId,
+            warn: params.replyLogger.warn.bind(params.replyLogger),
+          });
           logVerbose(
             `Dropping message from unregistered WhatsApp group ${conversationId}. Add the group JID to channels.whatsapp.groups, or add "*" there to admit all groups. Sender authorization still applies.`,
           );
@@ -545,6 +543,7 @@ export function createWebOnMessageHandler(params: {
       const groupHistorySnapshot = isGroupConversation
         ? [...(params.groupHistories.get(groupHistoryKey) ?? [])]
         : undefined;
+      let consumedThrough: GroupHistoryEntry | undefined;
 
       await runGroupThread({
         cfg,
@@ -587,7 +586,9 @@ export function createWebOnMessageHandler(params: {
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
             groupHistory: turn.round === 1 ? groupHistorySnapshot : [],
-            suppressGroupHistoryClear: true,
+            onGroupHistoryConsumed: (lastRead) => {
+              consumedThrough = lastRead;
+            },
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -597,9 +598,7 @@ export function createWebOnMessageHandler(params: {
         },
       });
 
-      if (isGroupConversation) {
-        params.groupHistories.set(groupHistoryKey, []);
-      }
+      clearGroupHistoryThrough(params.groupHistories, groupHistoryKey, consumedThrough);
 
       return;
     }

@@ -555,6 +555,12 @@ untracked files and operator-staged changes remain outside the backup commit,
 even inside a backup scope. Already-committed unrelated files remain in Git;
 backup creation does not scrub their history or remove them from later trees.
 
+Repository Git hooks still run. Before reporting success or pushing, OpenClaw checks
+that the committed tree matches the prepared snapshot. If a hook unstages or
+changes an artifact, creation fails and the backup run is recorded as failed.
+The commit remains in the local repository for inspection; OpenClaw does not
+rewrite history. Correct the hook and create a new backup before relying on it.
+
 `--push` pushes the current branch to `origin`. A push failure after a successful local commit is a warning and does not discard or mark the local backup as failed.
 
 <Warning>
@@ -912,6 +918,14 @@ existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
 capture instead of an anchor-only copy. Other filenames under the state directory
 or an agent directory alone do not establish database ownership.
 
+When activated, Codex declares its durable databases in each configured agent's
+`codex-home`: state, goals, both memory stores, the user-message queue, thread
+history, the agent message board, and the Guardian message board. These receive
+consistent snapshots even when Codex checkpoints its WAL during capture. This
+does not extend to a custom Codex `sqlite_home` or databases retained under a
+disabled plugin. Diagnostic log exclusions for local-companion checkpoints are
+unchanged.
+
 Managed SQLite databases are captured with SQLite's online backup API and compacted
 offline with `VACUUM`. Committed write-ahead log (WAL) changes are included,
 deleted-page remnants are removed, and sidecars are omitted. Shared and agent
@@ -920,6 +934,11 @@ their expected role and agent owner. Unsafe aliasing or an owner mismatch stops 
 also stops the backup rather than falling back to a direct file copy. Restore
 the required SQLite capabilities or use the plugin's own backup procedure before
 retrying. This also applies to newly recognized database filenames.
+
+If a managed SQLite database appears during capture (for example, when the Gateway
+starts), backup discards that attempt and retries with fresh snapshots, up to
+three attempts in total. It publishes no archive if it cannot snapshot every newly
+observed database or if databases are still appearing on the last attempt.
 
 Other SQLite files under state and configured agent roots, including their
 sidecars, are copied as opaque bytes. Creation reports each filename in
@@ -959,9 +978,10 @@ target resolves unambiguously to an archived regular file. Missing or ambiguous
 targets are rejected instead of selecting different recovery data.
 
 Installer-managed and rebuildable runtime roots under the state directory are
-also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/`, `tmp/`, and
-`tools/`. These contain managed checkouts, package trees, compiler caches,
-temporary files, and downloaded runtimes rather than authoritative user state;
+also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
+`plugin-runtime-deps/`, `tmp/`, and `tools/`. These contain managed checkouts,
+package trees, compiler caches, temporary files, and downloaded runtimes rather
+than authoritative user state;
 reinstall or update the corresponding runtime or plugin after restore.
 Effectively activated, loadable plugins can declare additional durable or
 regenerable state- or agent-relative roots through

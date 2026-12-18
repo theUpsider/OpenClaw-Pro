@@ -9,11 +9,13 @@ import {
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
 } from "./worker-exec-approval-schemas.js";
 import {
+  WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOL_METHODS,
   WorkerToolSurfaceSchema,
 } from "./worker-gateway-tool.js";
+import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "./worker-model-observation.js";
 import {
   WORKER_PROTOCOL_MAX_FEATURES,
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
@@ -22,10 +24,13 @@ import {
   LiveIntegerSchema,
   LiveSequenceSchema,
   LiveTextSchema,
+  WorkerMessageTextSchema,
+  WORKER_MESSAGE_MAX_TEXT_BYTES,
   WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WorkerAdmissionFailureReasonSchema,
   WorkerErrorShapeSchema,
   WorkerIdentifierSchema,
+  WorkerProviderIdSchema,
   WorkerProtocolCloseReasonSchema,
   WorkerProviderReplayStateSchema,
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
@@ -48,6 +53,9 @@ export {
   WORKER_TRANSCRIPT_MAX_CONTENT_PARTS,
   WORKER_TRANSCRIPT_MAX_JSON_DEPTH,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
+  WORKER_MESSAGE_MAX_TEXT_BYTES,
+  WORKER_CONTEXT_MAX_TEXT_BYTES,
+  WORKER_PROTOCOL_MAX_NON_IMAGE_PAYLOAD_BYTES,
 } from "./worker-protocol-primitives.js";
 
 // Additive RPCs require exact build-bound features; bump only for an incompatible base set.
@@ -66,6 +74,7 @@ export const WORKER_PROTOCOL_METHODS = [
 ] as const;
 export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
 export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
+export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
 export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
 export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-context-v2";
 export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
@@ -81,12 +90,14 @@ export const WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE = "worker-local-inference-v
 export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
   "skill-resources-v1",
   "worker-heartbeat-v1",
   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   // Execution context is a build-bound V2 dialect. Do not advertise legacy
   // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
@@ -98,6 +109,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
+  WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
   "worker-inference-v1",
@@ -187,11 +199,28 @@ const WorkerHelloOkSchema = closedObject({
   }),
   credentialExpiresAtMs: Type.Integer({ minimum: 0 }),
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
+  reportModelCalls: Type.Optional(Type.Literal(true)),
+  observeToolAttempts: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),
   }),
 });
+
+/**
+ * Payload fields of the worker admission response this build understands. Workers validate the
+ * Gateway hello against this list and ignore unknown keys (see `worker-hello-tolerance.ts`), so a
+ * Gateway that runs ahead of an installed worker bundle cannot turn an added optional hello field
+ * into a terminal `invalid-handshake`.
+ */
+export const WORKER_HELLO_OK_PAYLOAD_KEYS: readonly string[] = Object.freeze(
+  Object.keys(WorkerHelloOkSchema.properties),
+);
+
+/** Nested hello object that a forward-running Gateway may extend; see the note above. */
+export const WORKER_HELLO_OK_POLICY_KEYS: readonly string[] = Object.freeze(
+  Object.keys(WorkerHelloOkSchema.properties.policy.properties),
+);
 
 export const WorkerAdmissionResponseFrameSchema = workerResponseSchema(WorkerHelloOkSchema);
 
@@ -228,8 +257,8 @@ export const WorkerHeartbeatRequestFrameSchema = workerRequestSchema(
 export const WorkerHeartbeatResponseFrameSchema = workerResponseSchema(WorkerHeartbeatResultSchema);
 
 const transcriptSchemas = workerMessageSchemas(
-  LiveTextSchema,
-  Type.String({ minLength: 1, maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES }),
+  WorkerMessageTextSchema,
+  Type.String({ minLength: 1, maxLength: WORKER_MESSAGE_MAX_TEXT_BYTES }),
   Type.Integer({ minimum: 0 }),
 );
 
@@ -243,13 +272,14 @@ export const WorkerTranscriptUserMessageSchema = closedObject({
 export const WorkerRuntimeContextFragmentsSchema = Type.Array(
   closedObject({
     kind: Type.Enum(["runtime-instruction", "conversation-data", "heartbeat-outcome"]),
-    text: Type.String(),
+    text: WorkerMessageTextSchema,
   }),
+  { maxItems: WORKER_TRANSCRIPT_MAX_CONTENT_PARTS },
 );
 
 const workerRuntimeContextFields = {
   role: Type.Literal("custom"),
-  content: Type.Union([Type.String(), transcriptSchemas.userContent]),
+  content: Type.Union([WorkerMessageTextSchema, transcriptSchemas.userContent]),
   display: Type.Literal(false),
   timestamp: Type.Integer({ minimum: 0 }),
 };
@@ -272,6 +302,15 @@ export const WorkerRuntimeContextMessageSchema = Type.Union([
     details: closedObject({
       kind: Type.Enum(["prompt-update", "runtime-context"]),
       turnScoped: Type.Boolean(),
+      replay: Type.Optional(Type.Literal("append")),
+      dataRanges: Type.Optional(
+        Type.Array(
+          closedObject({
+            start: Type.Integer({ minimum: 0 }),
+            end: Type.Integer({ minimum: 1 }),
+          }),
+        ),
+      ),
     }),
   }),
 ]);
@@ -357,9 +396,24 @@ const WorkerLiveThinkingPayloadSchema = closedObject({
 
 const WorkerLiveToolCommonProperties = {
   name: WorkerIdentifierSchema,
-  toolCallId: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
 };
+
+const WorkerToolAttemptFields = {
+  name: WorkerIdentifierSchema,
+  toolCallId: WorkerProviderIdSchema,
+  attemptId: WorkerIdentifierSchema,
+};
+const WorkerToolAttemptSchema = Type.Union([
+  closedObject({ ...WorkerToolAttemptFields, phase: Type.Literal("attempt_started") }),
+  closedObject({
+    ...WorkerToolAttemptFields,
+    phase: Type.Literal("attempt_completed"),
+    outcome: Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"]),
+  }),
+]);
+export type WorkerToolAttempt = Static<typeof WorkerToolAttemptSchema>;
 
 const WorkerLiveToolPayloadSchema = Type.Union([
   closedObject({
@@ -386,7 +440,7 @@ const WorkerLiveApprovalCommonProperties = {
   kind: Type.Enum(["exec", "plugin", "unknown"]),
   title: LiveTextSchema,
   itemId: Type.Optional(WorkerIdentifierSchema),
-  toolCallId: Type.Optional(WorkerIdentifierSchema),
+  toolCallId: Type.Optional(WorkerProviderIdSchema),
   approvalId: Type.Optional(WorkerIdentifierSchema),
   approvalSlug: Type.Optional(WorkerIdentifierSchema),
   command: OptionalLiveTextSchema,
@@ -512,6 +566,7 @@ export const WorkerLiveEventSchema = Type.Union([
   closedObject({ kind: Type.Literal("assistant"), payload: WorkerLiveAssistantPayloadSchema }),
   closedObject({ kind: Type.Literal("thinking"), payload: WorkerLiveThinkingPayloadSchema }),
   closedObject({ kind: Type.Literal("tool"), payload: WorkerLiveToolPayloadSchema }),
+  closedObject({ kind: Type.Literal("exec_audit"), payload: WorkerToolAttemptSchema }),
   closedObject({ kind: Type.Literal("approval"), payload: WorkerLiveApprovalPayloadSchema }),
   closedObject({ kind: Type.Literal("lifecycle"), payload: WorkerLiveLifecyclePayloadSchema }),
 ]);

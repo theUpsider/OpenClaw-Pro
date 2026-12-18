@@ -6,6 +6,7 @@ import {
 } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
+import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
@@ -13,6 +14,7 @@ import {
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
+import { assertCronRequesterOwnerMatchesAgent } from "../requester-owner-scope.js";
 import { declarativeFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
@@ -29,7 +31,7 @@ import {
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
-import type { CronStoredJob, CronStoreFile } from "../types.js";
+import type { CronJobPatch, CronStoredJob, CronStoreFile } from "../types.js";
 import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
@@ -75,6 +77,13 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
   return JSON.parse(JSON.stringify(definition));
 }
 
+/** Only an edit that can change what runs or who owns it must satisfy the requester-owner rule. */
+function cronUpdateTouchesRequesterOwnerScope(patch: CronJobPatch): boolean {
+  return ["agentId", "sessionKey", "sessionTarget", "owner", "payload"].some(
+    (field) => field in patch,
+  );
+}
+
 /** Both preparation and commit use this owner; only committed results are published. */
 export function planCronJobMutation(
   previous: CronStoreFile,
@@ -102,24 +111,47 @@ export function planCronJobMutation(
           ? undefined
           : decodePluginCommandSchedule(options.pluginCommand);
       const key = normalizeOptionalString(mutation.input.declarationKey);
+      if (mutation.input.activationPending && key) {
+        throw new TypeError("A script copy cannot replace an existing declaration.");
+      }
       const matches = key
-        ? previous.jobs.filter(
-            (job) =>
-              job.declarationKey === key &&
-              (!mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id)),
-          )
+        ? previous.jobs.filter((job) => {
+            if (
+              job.declarationKey !== key ||
+              (options.keepDeclarationFor &&
+                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
+            ) {
+              return false;
+            }
+            const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
+            if (options.keepDeclarationFor && !visible) {
+              // Includes a concurrent creation after admission. Never expose it or create a duplicate.
+              throw new Error("cron declarationKey is unavailable in the current scope; retry");
+            }
+            return visible;
+          })
         : [];
       if (matches.length > 1) {
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       previousJob = matches[0];
+      if (previousJob && options.keepDeclarationFor) {
+        plan.job = previousJob;
+        plan.created = false;
+        plan.updated = false;
+        return plan;
+      }
       if (previousJob && (previousJob.pluginCommand !== undefined || pluginCommand !== undefined)) {
         const existingCommandJob = previousJob;
         // A declaration retry is never fresh authority or a fresh run budget.
         const candidate = createJob(
           { deps: { nowMs: () => existingCommandJob.createdAtMs, defaultAgentId, cronConfig } },
           mutation.input,
-          { ...validation, scheduledToolPolicy: options.scheduledToolPolicy ?? undefined },
+          {
+            ...validation,
+            createdActor: previousJob.createdActor ?? options.createdActor,
+            scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
+          },
         );
         applyCronStreamSandboxTarget(candidate, options.streamSandbox);
         if (
@@ -193,6 +225,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
         );
@@ -281,8 +314,16 @@ export function planCronJobMutation(
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
       });
+      if (options.watchedCommandExited) {
+        nextJob.state.oneShotEnded = true;
+      }
     }
     if (previousJob?.pluginCommand !== undefined) {
+      // A plugin command schedule is created outside the Gateway handler; hold it to the same
+      // requester-owner rule before it can be published.
+      if (mutation.kind === "add" || cronUpdateTouchesRequesterOwnerScope(mutation.patch)) {
+        assertCronRequesterOwnerMatchesAgent(nextJob);
+      }
       // Disable preserves the original envelope, requester authority, and attempt count.
       plan.job = nextJob;
       plan.created = false;
@@ -318,6 +359,14 @@ export function planCronJobMutation(
     if (nextJob.runtimeAuthority) {
       // Native inference authority replaces, rather than supplements, host credentials.
       delete nextJob.inferenceBinding;
+    }
+    if (
+      nextJob.payload.kind !== "systemEvent" ||
+      nextJob.inferenceBinding ||
+      nextJob.runtimeAuthority ||
+      nextJob.runtimeAuthorityRecoveryRequired
+    ) {
+      delete nextJob.systemEventAccount;
     }
     reconcileCronChannelRequesterAuthority({
       job: nextJob,
@@ -358,6 +407,15 @@ export function planCronJobMutation(
       throw new TypeError(
         "Re-enable this stream from an authenticated turn before editing its source.",
       );
+    }
+    // A requester conversation must belong to the agent the job runs as: a run resolves it inside
+    // that agent's own session store, so a foreign one fails the first run with "SQLite session
+    // store path belongs to agent B; requested agent A." Every writer shares this mutation plan --
+    // the Gateway handler, the plugin cron API and the Template gateway -- so the rule is enforced
+    // here and not only at one handler. An edit that cannot change what runs or who owns it (a
+    // disable, a rename, a schedule change) stays possible for an automation that already mismatches.
+    if (mutation.kind === "add" || cronUpdateTouchesRequesterOwnerScope(mutation.patch)) {
+      assertCronRequesterOwnerMatchesAgent(nextJob);
     }
     plan.created = !previousJob;
     plan.updated =

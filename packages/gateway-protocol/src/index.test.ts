@@ -183,6 +183,26 @@ describe("Talk request policy", () => {
     },
   );
 
+  it("bounds the optional Talk session preRoll and its capability", () => {
+    const validate = p.validateTalkSessionCreateParams;
+    const request = { sessionKey: "agent:main:main", capabilities: ["talk-session-pre-roll"] };
+    expect(validate(request)).toBe(true);
+    expect(validate({ ...request, preRoll: { text: "x".repeat(2000) } })).toBe(true);
+    expect(
+      validate({ ...request, preRoll: { text: "Earlier talk", source: "ohr", capturedAtMs: 1 } }),
+    ).toBe(true);
+    for (const preRoll of [
+      { text: "" },
+      { text: "x".repeat(2001) },
+      { text: "Earlier talk", source: "x".repeat(65) },
+      { text: "Earlier talk", capturedAtMs: -1 },
+      { text: "Earlier talk", audioBase64: "AAAA" },
+    ]) {
+      expect(validate({ ...request, preRoll })).toBe(false);
+    }
+    expect(validate({ ...request, capabilities: ["unknown-capability"] })).toBe(false);
+  });
+
   it("accepts only the Gateway-owned control descriptor", () => {
     const result = {
       provider: "openai",

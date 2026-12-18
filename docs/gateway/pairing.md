@@ -228,6 +228,8 @@ Notes:
 - Reconnects with an unchanged surface reuse the pending request; repeated
   requests refresh the stored node metadata and the latest allowlisted
   declared command snapshot for operator visibility.
+- Requests for additional access use the device's approved name, including changes
+  made with `openclaw nodes rename`. First-time requests use the reported name.
 - Operator scope levels and approval-time checks are summarized in
   [Operator scopes](/gateway/operator-scopes).
 - `node.pair.approve` uses the pending request's declared commands to enforce
@@ -475,6 +477,9 @@ removal event is broadcast.
 
 Boundaries:
 
+- Each browser profile and each macOS or Linux desktop install keeps its own
+  pairing, even on a shared computer. If you stop using one, remove its pairing
+  with `openclaw devices remove <deviceId>`.
 - Only records whose latest approval was same-host local (`silent`) are
   eligible, as trigger and as target. Trusted-CIDR and SSH-verified pairings
   cross hosts where display metadata is not a machine identity, so they are

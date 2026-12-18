@@ -45,6 +45,7 @@ export type WorkboardDispatchSummary = {
   firstFailure: string | null;
   started: number;
   failures: number;
+  queued: number;
   promoted: number;
   blocked: number;
   reclaimed: number;
@@ -74,6 +75,8 @@ export type WorkboardUiState = {
   mutationReadiness: "ready" | "canonical_reload_required" | "stale_edit_draft";
   error: string | null;
   cards: WorkboardCard[];
+  inlinePreviews: Map<WorkboardCard, WorkboardCard>;
+  pendingDrops: Map<string, Pick<WorkboardCard, "status" | "position">>;
   nextCursor: WorkboardCardCursor | null;
   boards: WorkboardBoardSummary[];
   statuses: readonly WorkboardStatus[];
@@ -84,11 +87,21 @@ export type WorkboardUiState = {
   priorityFilter: Set<WorkboardPriority>;
   statusFilter: Set<WorkboardStatus>;
   attentionFilter: Set<WorkboardHealthKey>;
+  labelFilter: Set<string>;
   donePeriod: "all" | "week";
   agentFilter: string;
   boardFilter: string;
   showArchived: boolean;
+  /** "Needs you" lens: one ordered inbox of the cards waiting on the operator. */
+  attentionInbox: boolean;
+  /**
+   * The lens shows the operator's own steps in full and the "no agent" rest as one collapsed
+   * count row; this expands that row. Collapsed by default: housekeeping is not the operator's
+   * step, so opening it is a deliberate act. View state only, never stored.
+   */
+  inboxUnownedExpanded: boolean;
   layout: "comfortable" | "compact";
+  sort: "position" | "created" | "updated";
   viewMode: "board" | "list";
   emptyColumnMode: "show" | "collapse" | "hide";
   collapsedStatuses: Set<WorkboardStatus>;
@@ -113,6 +126,7 @@ export type WorkboardUiState = {
   detailTab: "overview" | "activity" | "session" | "details";
   detailCommentBody: string;
   detailCommentDrafts: Map<string, string>;
+  pendingArchives: Map<string, boolean>;
   busyCardIds: Set<string>;
   selectedCardIds: Set<string>;
   bulkDialog: WorkboardBulkDialog | null;

@@ -17,7 +17,12 @@ registerModelAccountListEnglish();
 type AccountInventoryScope = {
   owner: object;
   client: GatewayBrowserClient | null | undefined;
-  ownsScope: () => boolean;
+  /**
+   * Whether the owner still owns the scope. Optional for callers that key an
+   * inventory straight to a per-page owner (the New-session draft); an absent
+   * guard means the owner's lifetime is the scope.
+   */
+  ownsScope?: () => boolean;
 };
 
 type AccountInventory = {
@@ -47,7 +52,7 @@ function accountInventory(scope: AccountInventoryScope, selection?: ChatAccountS
         loaded: false,
         open: false,
         error: null,
-        isCurrent: () => inventories.get(scope.owner) === next && scope.ownsScope(),
+        isCurrent: () => inventories.get(scope.owner) === next && (scope.ownsScope?.() ?? true),
       },
       ["accounts", "nextCursor", "loaded", "loading", "open", "error"],
     );
@@ -102,7 +107,7 @@ function accountPrefetch(inventory: AccountInventory, client: AccountInventorySc
 }
 
 export function prefetchChatModelAccounts(scope: AccountInventoryScope) {
-  if (scope.client && scope.ownsScope()) {
+  if (scope.client && (scope.ownsScope?.() ?? true)) {
     accountPrefetch(accountInventory(scope), scope.client)?.();
   }
 }
@@ -117,6 +122,18 @@ export function renderChatModelAccountControl(
     disabled: boolean;
     ownsSelection?: () => boolean;
     onSelect: (account: UserModelAccount) => Promise<boolean>;
+    /**
+     * Lists the Gateway's shared auth profiles for the model's provider next to the
+     * caller's personal accounts. Only administrators should see these rows; the
+     * Gateway still authorizes the resulting `model@profile` pin.
+     */
+    showSharedProfiles?: boolean;
+    onSelectShared?: (authProfileId: string) => Promise<boolean>;
+    /**
+     * The menu opens with facts its owner may still need to load (for example the
+     * provider's shared profiles); the owner publishes them on this signal.
+     */
+    onOpen?: () => void;
     onAutomatic?: () => void;
     onManage?: () => void;
   },
@@ -160,6 +177,22 @@ export function renderChatModelAccountControl(
       ? account.authProfileId
       : undefined);
   const currentValue = "current";
+  const personalIds = new Set(currentInventory.accounts.map((account) => account.authProfileId));
+  const sharedProfiles =
+    params.showSharedProfiles && params.onSelectShared
+      ? profiles.filter(
+          (profile) =>
+            profile.profileId !== currentId &&
+            !personalIds.has(profile.profileId) &&
+            profile.status !== "missing" &&
+            profile.status !== "expired",
+        )
+      : [];
+  const sharedDescription = (profile: (typeof profiles)[number]) =>
+    profile.email ??
+    (profile.type === "api_key"
+      ? t("chat.modelAccounts.sharedApiKey")
+      : t("chat.modelAccounts.sharedSubscription"));
   const options: ReadonlyArray<{
     value: string;
     label: string;
@@ -182,6 +215,11 @@ export function renderChatModelAccountControl(
         label: account.label,
         description: description(account),
       })),
+    ...sharedProfiles.map((profile) => ({
+      value: `shared:${profile.profileId}`,
+      label: profile.displayName || profile.profileId,
+      description: sharedDescription(profile),
+    })),
     ...(params.onAutomatic
       ? [{ value: "automatic", label: t("chat.modelAccounts.automatic") }]
       : []),
@@ -199,6 +237,11 @@ export function renderChatModelAccountControl(
     } else if (value === "retry") {
       event.preventDefault();
       void loadAccounts(currentInventory, client, currentInventory.nextCursor);
+    } else if (value.startsWith("shared:")) {
+      const shared = sharedProfiles.find((profile) => `shared:${profile.profileId}` === value);
+      if (shared) {
+        void params.onSelectShared?.(shared.profileId);
+      }
     } else {
       const account = currentInventory.accounts.find(
         (candidate) =>
@@ -212,6 +255,9 @@ export function renderChatModelAccountControl(
   const toggleAccounts = () => {
     currentInventory.open = !currentInventory.open;
     if (currentInventory.open) {
+      // The owner lands facts the menu still needs (for example the provider's shared profiles).
+      params.onOpen?.();
+      // A failed load retries only through the explicit Retry option; loaded pages are reused.
       accountPrefetch(currentInventory, client)?.();
     }
   };

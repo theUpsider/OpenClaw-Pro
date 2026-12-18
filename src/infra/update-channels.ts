@@ -2,6 +2,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { parse as parseSemver, type SemVer } from "semver";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { normalizeLegacyDotBetaVersion } from "./semver.js";
+import { DEFAULT_UPDATE_BRANCH, readDevUpdateBranch } from "./update-dev-branch.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 
 const UPDATE_CHANNELS = ["stable", "extended-stable", "beta", "dev"] as const;
@@ -23,8 +24,21 @@ export const DEFAULT_GIT_CHANNEL: UpdateChannel = "dev";
  * channel split (`OPENCLAW_UPDATE_POST_CORE_CHANNEL` vs `…_REQUESTED_CHANNEL`).
  */
 export const UPDATE_EFFECTIVE_CHANNEL_ENV = "OPENCLAW_UPDATE_EFFECTIVE_CHANNEL";
-/** Git branch that represents the development update stream. */
-export const DEV_BRANCH = "main";
+/**
+ * Git branch that represents the development update stream. Defaults to "main"; a fork
+ * names its own line with `OPENCLAW_UPDATE_DEV_BRANCH`. Read once at module load so every
+ * dev update path shares one value; a malformed override falls back here and is refused
+ * where the update actually runs (see `update-dev-branch.ts`).
+ */
+export const DEV_BRANCH = resolveDevBranchConstant();
+
+function resolveDevBranchConstant(): string {
+  try {
+    return readDevUpdateBranch().branch;
+  } catch {
+    return DEFAULT_UPDATE_BRANCH;
+  }
+}
 
 /** Normalizes config or CLI channel input to a supported update channel. */
 export function normalizeUpdateChannel(value?: string | null): UpdateChannel | null {

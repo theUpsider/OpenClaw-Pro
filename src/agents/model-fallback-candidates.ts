@@ -3,8 +3,11 @@ import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 /** Resolves ordered model and image fallback candidate chains. */
 import {
   resolveAgentModelFallbackValues,
+  resolveAgentModelPrimaryThinkingValue,
   resolveAgentModelPrimaryValue,
+  type AgentModelChainEntry,
 } from "../config/model-input.js";
+import type { AgentThinkingLevel } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasUtilityModelSeparationMigrationMarker } from "../config/utility-model-separation-migration.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
@@ -23,7 +26,7 @@ import {
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
 import { resolveContextTokensForModelFromCache } from "./context-resolution.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { extractObservedOverflowTokenCount } from "./embedded-agent-helpers/context-overflow-observation.js";
 import { isFailoverError } from "./failover/error.js";
 import type {
@@ -32,15 +35,16 @@ import type {
   ModelFallbackRouteOrigin,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import {
   type ModelManifestNormalizationContext,
   modelKey,
-  normalizeModelRef,
   normalizeProviderId,
 } from "./model-ref-shared.js";
+import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
   buildModelAliasIndex,
-  resolveConfiguredModelFallbacks,
+  resolveConfiguredModelFallbackEntries,
   resolveConfiguredModelRef,
   resolveModelAliasFromPair,
   resolveModelRefFromString,
@@ -97,8 +101,9 @@ export function preferContextFitFallbackCandidates(params: {
 type ModelCandidateChainParams = ModelManifestNormalizationContext & {
   cfg: OpenClawConfig | undefined;
   agentId?: string;
-  provider: string;
-  model: string;
+  /** The requested route; omitted parts use the configured primary. */
+  provider?: string;
+  model?: string;
   /** An explicit list, including empty, replaces the configured model fallbacks. */
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
@@ -114,16 +119,31 @@ function createModelCandidateCollector() {
     candidate: ModelCandidate,
     routeOrigin: ModelFallbackRouteOrigin,
     routeResolution: ModelFallbackRouteResolution,
+    configuredFallbackProfileId?: string,
+    thinking?: AgentThinkingLevel,
   ) => {
     if (!candidate.provider || !candidate.model) {
       return;
     }
-    const key = JSON.stringify([candidate.provider, candidate.model]);
+    // The auth profile is part of the identity: the same model on two accounts
+    // is two candidates, and a plain repeat still deduplicates. An explicit
+    // `@profile` fallback carries the account as `configuredFallbackProfileId`.
+    const key = JSON.stringify([
+      candidate.provider,
+      candidate.model,
+      candidate.profile?.trim() || configuredFallbackProfileId?.trim() || null,
+    ]);
     if (seen.has(key)) {
       return;
     }
     seen.add(key);
-    candidates.push({ ...candidate, routeOrigin, routeResolution });
+    candidates.push({
+      ...candidate,
+      routeOrigin,
+      routeResolution,
+      ...(configuredFallbackProfileId ? { configuredFallbackProfileId } : {}),
+      ...(thinking ? { thinking } : {}),
+    });
   };
 
   return {
@@ -292,6 +312,33 @@ function resolveFallbackCandidateModelProviderCacheParts(cfg: OpenClawConfig | u
   }));
 }
 
+type ConfiguredPrimaryEntry = { thinking?: AgentThinkingLevel; profile?: string };
+
+/** The reasoning level and named account authored on the agent's (or default's) primary. */
+function resolveConfiguredPrimaryEntry(
+  cfg: OpenClawConfig,
+  agentId: string | undefined,
+): ConfiguredPrimaryEntry {
+  const agentModel = agentId
+    ? resolveAgentModelConfigForRuntime(resolveAgentConfig(cfg, agentId))
+    : undefined;
+  // An authored agent primary owns its level and account; only an inherited primary
+  // uses the defaults'. A missing primary yields no entry facts at all.
+  const authoredPrimary = resolveAgentModelPrimaryValue(agentModel);
+  const raw = authoredPrimary ?? resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model);
+  if (!raw) {
+    return {};
+  }
+  const { profile } = splitTrailingAuthProfile(raw);
+  const thinking = resolveAgentModelPrimaryThinkingValue(
+    authoredPrimary ? agentModel : cfg.agents?.defaults?.model,
+  );
+  return {
+    ...(thinking ? { thinking } : {}),
+    ...(profile ? { profile } : {}),
+  };
+}
+
 function resolveFallbackCandidatesUncached(
   params: ModelCandidateChainParams,
 ): ModelFallbackCandidate[] {
@@ -300,31 +347,17 @@ function resolveFallbackCandidatesUncached(
         cfg: params.cfg,
         agentId: params.agentId,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel: DEFAULT_MODEL,
         allowPluginNormalization: false,
         manifestPlugins: params.manifestPlugins,
       })
-    : null;
+    : undefined;
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
-  const defaultModel = primary?.model ?? DEFAULT_MODEL;
   const providerRaw = normalizeOptionalString(params.provider) || defaultProvider;
-  const modelRaw = normalizeOptionalString(params.model) || defaultModel;
+  // No requested and no configured model leaves only the configured fallbacks.
+  const modelRaw = normalizeOptionalString(params.model) || primary?.model;
   const allowPluginModelAliases =
     params.allowPluginNormalization !== false && params.cfg?.plugins?.enabled !== false;
   const requestedRouteResolution = params.requestedRouteResolution ?? "raw";
-  const normalizedPrimary =
-    requestedRouteResolution === "resolved"
-      ? { provider: normalizeProviderId(providerRaw), model: modelRaw }
-      : normalizeModelRef(providerRaw, modelRaw, {
-          allowPluginNormalization:
-            params.allowPluginNormalization !== false &&
-            allowsPluginModelNormalization({
-              cfg: params.cfg,
-              provider: providerRaw,
-              model: modelRaw,
-            }),
-          manifestPlugins: params.manifestPlugins,
-        });
   const aliasIndex = buildModelAliasIndex({
     cfg: params.cfg ?? {},
     agentId: params.agentId,
@@ -333,47 +366,81 @@ function resolveFallbackCandidatesUncached(
     manifestPlugins: params.manifestPlugins,
   });
   const { candidates, addCandidate } = createModelCandidateCollector();
-  let requestedCandidate = normalizedPrimary;
-  const exactRequestedRouteConfigured =
-    hasExactConfiguredProviderModel({
-      cfg: params.cfg,
-      provider: normalizedPrimary.provider,
-      model: normalizedPrimary.model,
-    }) || aliasIndex.byKey.has(modelKey(normalizedPrimary.provider, normalizedPrimary.model));
-  // Persisted legacy pairs may still contain aliases. Prepared routes already
-  // own their provider, so reparsing them can silently select another route.
-  if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
-    requestedCandidate =
-      resolveModelAliasFromPair({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        provider: providerRaw,
-        model: modelRaw,
-        defaultProvider,
-        aliasIndex,
-        allowPluginNormalization:
-          params.allowPluginNormalization !== false &&
-          allowsPluginModelNormalization({
+  const configuredPrimaryEntry =
+    params.cfg && params.fallbacksOverride === undefined
+      ? resolveConfiguredPrimaryEntry(params.cfg, params.agentId)
+      : {};
+  if (modelRaw) {
+    const normalizedPrimary =
+      requestedRouteResolution === "resolved"
+        ? { provider: normalizeProviderId(providerRaw), model: modelRaw }
+        : normalizeModelRef(providerRaw, modelRaw, {
             cfg: params.cfg,
-            provider: providerRaw,
-            model: modelRaw,
-          }),
-        manifestPlugins: params.manifestPlugins,
-      }) ?? normalizedPrimary;
+            allowPluginNormalization:
+              params.allowPluginNormalization !== false &&
+              allowsPluginModelNormalization({
+                cfg: params.cfg,
+                provider: providerRaw,
+                model: modelRaw,
+              }),
+            manifestPlugins: params.manifestPlugins,
+          });
+    let requestedCandidate: ModelCandidate = normalizedPrimary;
+    const exactRequestedRouteConfigured =
+      hasExactConfiguredProviderModel({
+        cfg: params.cfg,
+        provider: normalizedPrimary.provider,
+        model: normalizedPrimary.model,
+      }) || aliasIndex.byKey.has(modelKey(normalizedPrimary.provider, normalizedPrimary.model));
+    // Persisted legacy pairs may still contain aliases. Prepared routes already
+    // own their provider, so reparsing them can silently select another route.
+    if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
+      requestedCandidate =
+        resolveModelAliasFromPair({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider: providerRaw,
+          model: modelRaw,
+          defaultProvider,
+          aliasIndex,
+          allowPluginNormalization:
+            params.allowPluginNormalization !== false &&
+            allowsPluginModelNormalization({
+              cfg: params.cfg,
+              provider: providerRaw,
+              model: modelRaw,
+            }),
+          manifestPlugins: params.manifestPlugins,
+        }) ?? normalizedPrimary;
+    }
+    // The configured primary's reasoning level and named account belong to the primary
+    // attempt; the route runs as the requested candidate when no explicit model was asked for.
+    const requestedIsConfiguredPrimary = Boolean(
+      primary?.provider &&
+      primary.model &&
+      modelKey(requestedCandidate.provider, requestedCandidate.model) ===
+        modelKey(primary.provider, primary.model),
+    );
+    if (requestedIsConfiguredPrimary && configuredPrimaryEntry.profile) {
+      requestedCandidate = { ...requestedCandidate, profile: configuredPrimaryEntry.profile };
+    }
+    addCandidate(
+      requestedCandidate,
+      "requested",
+      params.manifestPlugins !== undefined ? "resolved" : requestedRouteResolution,
+      undefined,
+      requestedIsConfiguredPrimary ? configuredPrimaryEntry.thinking : undefined,
+    );
   }
-  addCandidate(
-    requestedCandidate,
-    "requested",
-    params.manifestPlugins !== undefined ? "resolved" : requestedRouteResolution,
-  );
 
-  const modelFallbacks =
+  const modelFallbackEntries: AgentModelChainEntry[] =
     params.fallbacksOverride !== undefined
-      ? params.fallbacksOverride
+      ? params.fallbacksOverride.map((model): AgentModelChainEntry => ({ model }))
       : params.cfg
-        ? resolveConfiguredModelFallbacks({ cfg: params.cfg, agentId: params.agentId })
+        ? resolveConfiguredModelFallbackEntries({ cfg: params.cfg, agentId: params.agentId })
         : [];
-  for (const raw of modelFallbacks) {
+  for (const entry of modelFallbackEntries) {
+    const raw = entry.model;
     const resolved = resolveModelRefFromString({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -387,8 +454,14 @@ function resolveFallbackCandidatesUncached(
       continue;
     }
     // Fallbacks are explicit user intent; do not silently filter them by the
-    // model allowlist.
-    addCandidate(resolved.ref, "configured-fallback", "resolved");
+    // model allowlist. An explicit `@profile` and reasoning level travel with the candidate.
+    addCandidate(
+      resolved.ref,
+      "configured-fallback",
+      "resolved",
+      splitTrailingAuthProfile(raw).profile,
+      entry.thinking,
+    );
   }
 
   if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {
@@ -404,7 +477,15 @@ function resolveFallbackCandidatesUncached(
           context: { provider: primary.provider, modelId: model },
         }) ?? model;
     }
-    addCandidate({ ...primary, model }, "configured-primary", "resolved");
+    addCandidate(
+      configuredPrimaryEntry.profile
+        ? { ...primary, model, profile: configuredPrimaryEntry.profile }
+        : { ...primary, model },
+      "configured-primary",
+      "resolved",
+      undefined,
+      configuredPrimaryEntry.thinking,
+    );
   }
   return candidates;
 }

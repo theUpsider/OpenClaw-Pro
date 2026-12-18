@@ -21,6 +21,7 @@ import { readAssistantDisplayContent } from "../shared/assistant-display-content
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { widgetResult } from "./server-chat.agent-events.test-harness.js";
+import { readDetachedTalkResultFinals } from "./talk/detached-result-outbox.js";
 import {
   dispatchInboundMessageMock,
   installGatewayTestHooks,
@@ -526,6 +527,12 @@ describe("Gateway ACP completion ownership", () => {
                 scenario.persistFail ? ["user"] : ["user", "assistant"],
               ).flat(),
         );
+        if (expectedState === "final" && !scenario.bound) {
+          // A restart before a Talk relay pinned the run's answer recovers it by the run's ID.
+          check(
+            await readDetachedTalkResultFinals({ agentId: "main", sessionKey, storePath, runId }),
+          ).toEqual([extractFirstTextBlock(assistant) ?? "missing assistant final"]);
+        }
         if (scenario.cancel && !scenario.rpcAbort) {
           check(assistant).toMatchObject({
             idempotencyKey: runId,

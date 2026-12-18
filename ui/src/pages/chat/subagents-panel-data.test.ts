@@ -298,6 +298,48 @@ describe("Subagents panel data ownership", () => {
     },
   );
 
+  it("publishes agent, model and thinking facts from the compact child row", async () => {
+    const known = child("known", {
+      model: "gpt-5.6-sol",
+      modelProvider: "openai",
+      thinkingLevel: "high",
+    });
+    const unknown = child("unknown");
+    const childRowModes: unknown[] = [];
+    const f = fixture((method, params) => {
+      if (method === "sessions.list") {
+        if (params.spawnedBy) {
+          childRowModes.push(params.rowMode);
+        }
+        return page(params.spawnedBy ? [known, unknown] : []);
+      }
+      if (method === "chat.history") {
+        return history(params.sessionKey === known.key ? known : unknown);
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    f.open();
+    await f.when(() => f.data.rows.length === 2);
+    // The panel reads compact rows; these facts must survive that projection.
+    expect(new Set(childRowModes)).toEqual(new Set(["compact"]));
+    expect(f.data.rows.map((row) => row.facts)).toEqual([
+      {
+        agentId: "worker",
+        model: "gpt-5.6-sol",
+        provider: "openai",
+        thinking: "high",
+        badge: { kind: "status", labelKey: "sessionsView.statusDone" },
+      },
+      {
+        agentId: "worker",
+        model: undefined,
+        provider: undefined,
+        thinking: undefined,
+        badge: { kind: "status", labelKey: "sessionsView.statusDone" },
+      },
+    ]);
+  });
+
   it("withdraws readable rows and their message subscription when the child list is denied", async () => {
     const row = runningChild("running");
     let denied = false;
@@ -373,6 +415,34 @@ describe("Subagents panel data ownership", () => {
     expect(f.request.mock.calls.filter(([method]) => method === "sessions.abort")).toEqual([
       ["sessions.abort", { key: row.key, agentId: "worker", runId: "replacement-run" }],
     ]);
+  });
+
+  it("shows a stopped child's failed partial save after the Stop answers", async () => {
+    const row = runningChild("stop-save", { activeRunIds: ["stopped-run"] });
+    const f = rowFixture(() => row);
+    await ready(f, () => view(f)?.canStop === true);
+    await f.data.stop(view(f)!);
+    expect(f.data.stopError).toBeNull();
+    const warning = "Stopped, but a reply could not be saved to history.";
+    // Another run's failure is not this Stop's outcome.
+    f.connection.publishEvent("chat", {
+      sessionKey: row.key,
+      runId: "other-run",
+      state: "error",
+      errorMessage: warning,
+      stopReason: "aborted-partial-persistence-failed",
+    });
+    expect(f.data.stopError).toBeNull();
+    f.connection.publishEvent("chat", {
+      sessionKey: row.key,
+      runId: "stopped-run",
+      state: "error",
+      errorMessage: warning,
+      stopReason: "aborted-partial-persistence-failed",
+    });
+    expect(f.data.stopError).toBe(warning);
+    await f.data.refresh();
+    expect(f.data.stopError).toBe(warning);
   });
 
   it("withdraws an exact count on an item-only live frame without losing public activity", async () => {

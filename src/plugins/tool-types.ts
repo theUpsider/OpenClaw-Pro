@@ -1,3 +1,4 @@
+import type { ChatWorkContext } from "../../packages/gateway-protocol/src/chat-work-context.js";
 import type { ConversationRecallContext } from "../agents/conversation-recall.types.js";
 import type { ToolFsPolicy } from "../agents/tool-fs-policy.types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -89,6 +90,11 @@ type OpenClawPluginToolContextBase = {
   backgroundRun?: { sourceSessionKey: string; ownerPluginId?: string };
   /** Out-of-band plugin-owned bindings attached by the current run initiator. */
   toolBindings?: Readonly<Record<string, unknown>>;
+  /**
+   * Bounded work context the Gateway captured from the initiating chat.send.
+   * Quoted send-time reference data, never instructions, routing, or authorization.
+   */
+  workContext?: ChatWorkContext;
   /** Host-prepared repository identities for project-aware tool behavior. */
   activeProjectKeys?: readonly string[];
   /** Trusted runtime-only authorization for one bounded cross-conversation recall pass. */
@@ -130,6 +136,8 @@ type OpenClawPluginToolContextBase = {
   nativeChannelId?: string;
   /** Trusted sender id from inbound context (runtime-provided, not tool args). */
   requesterSenderId?: string;
+  /** Person who initiated the admitted Control UI turn. Attribution, not a permission grant. */
+  requesterProfile?: Readonly<{ id: string }>;
   /** Trusted owner bit from inbound context (runtime-provided, not tool args). */
   senderIsOwner?: boolean;
   /** Host-resolved memory partition for this turn. Providers must not reconstruct it. */

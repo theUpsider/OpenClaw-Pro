@@ -63,6 +63,32 @@ export function requiredNumber(row: Row, key: string): number {
   return value;
 }
 
+export function findCardIdsByPrefix(db: WorkboardSqlConnection, prefix: string): string[] {
+  if (!prefix || !prefix.isWellFormed() || prefix.includes("\0")) {
+    return [];
+  }
+  // SQLite BINARY and PostgreSQL C collations both order these UTF-8 keys bytewise.
+  const chars = Array.from(prefix);
+  let upper: string | undefined;
+  for (let char = chars.pop(); char !== undefined; char = chars.pop()) {
+    const point = char.codePointAt(0) ?? 0;
+    if (point < 0x10ffff) {
+      upper = chars.join("") + String.fromCodePoint(point === 0xd7ff ? 0xe000 : point + 1);
+      break;
+    }
+  }
+  let query = getNodeSqliteKysely<WorkboardCardDatabase>(db)
+    .selectFrom("workboard_cards")
+    .select("id")
+    .where("id", ">=", prefix);
+  if (upper !== undefined) {
+    query = query.where("id", "<", upper);
+  }
+  return Array.from(iterateSqliteQuerySync(db, query.orderBy("id").limit(2)), (row) =>
+    requiredString(row, "id"),
+  );
+}
+
 function optional<T extends object>(value: T): T | undefined {
   return Object.keys(value).length > 0 ? value : undefined;
 }
@@ -218,6 +244,7 @@ function readEvents(
       toStatus: stringValue(row, "to_status") as WorkboardEvent["toStatus"],
       sessionKey: stringValue(row, "session_key"),
       runId: stringValue(row, "run_id"),
+      agentId: stringValue(row, "agent_id"),
     });
   });
   return events.length > 0 ? events : undefined;
@@ -360,6 +387,16 @@ function readMetadata(
   const claim = parseJson(row.claim_json) as WorkboardMetadata["claim"] | undefined;
   // SAFETY: insertCard serializes WorkboardMetadata.stale unchanged.
   const stale = parseJson(row.stale_json) as WorkboardMetadata["stale"] | undefined;
+  // SAFETY: insertCard serializes WorkboardMetadata.interaction unchanged.
+  const interaction = parseJson(row.interaction_json) as
+    | WorkboardMetadata["interaction"]
+    | undefined;
+  // SAFETY: insertCard serializes WorkboardMetadata.review unchanged.
+  const review = parseJson(row.review_json) as WorkboardMetadata["review"] | undefined;
+  // SAFETY: insertCard serializes WorkboardMetadata.reviewRequests unchanged.
+  const reviewRequests = parseJson(row.review_requests_json) as
+    | WorkboardMetadata["reviewRequests"]
+    | undefined;
   return optional(
     definedFields({
       attempts,
@@ -387,6 +424,9 @@ function readMetadata(
       templateId: stringValue(row, "template_id") as WorkboardMetadata["templateId"],
       archivedAt: numberValue(row, "archived_at"),
       stale: stale || undefined,
+      interaction: interaction || undefined,
+      review: review || undefined,
+      reviewRequests: reviewRequests || undefined,
       lifecycleStatusSourceUpdatedAt: numberValue(row, "lifecycle_status_source_updated_at"),
       failureCount: numberValue(row, "failure_count"),
     }),

@@ -6,7 +6,7 @@ import {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import { resolvePrimaryStringValue } from "../../packages/normalization-core/src/string-coerce.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
@@ -387,7 +387,10 @@ export function applyAgentDefaultModelPrimary(
   const defaults = cfg.agents?.defaults;
   const model = defaults?.model;
   const normalizedFallbacks = (typeof model === "string" ? undefined : model?.fallbacks)?.map(
-    normalizeAgentModelRefForConfig,
+    (entry) =>
+      typeof entry === "string"
+        ? normalizeAgentModelRefForConfig(entry)
+        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
   );
   const normalizedModels =
     defaults?.models === undefined ? undefined : normalizeAgentModelMapForConfig(defaults.models);

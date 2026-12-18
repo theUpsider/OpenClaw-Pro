@@ -74,6 +74,9 @@ when the account permits it; access, quota, and billing remain account-specific.
 The default model is `gpt-transcribe`; configured models, prompts, and language
 hints are sent through the same multipart request for either credential class.
 Custom endpoints and request overrides require an API-key profile.
+OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
+model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
+do not default to the unsupported `verbose_json` format.
 
 Automatic selection can try another provider or local backend when the OpenAI
 plugin rejects authentication or configuration before uploading audio. The
@@ -154,8 +157,9 @@ installation, run them once for that agent.
 The `profile` field is not required when OpenClaw can unambiguously select a
 compatible API-key profile, but it is strongly recommended. Explicit selection
 keeps audio routing fixed if another OpenAI API-key profile exists now or
-is added later. The auth order still keeps the OAuth profile first for ordinary
-provider resolution.
+is added later. If the pinned key is rate-limited, that model entry reports the
+rate limit instead of retrying with an environment key. The auth order still
+keeps the OAuth profile first for ordinary provider resolution.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an

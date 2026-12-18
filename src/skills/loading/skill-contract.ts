@@ -45,8 +45,17 @@ export function decodeSkillXml(value: string): string {
 
 export const COMPACT_DESCRIPTION_MAX_CHARS = 220;
 
+// Descriptions are untrusted metadata: strip C0/C1 control characters, fold any whitespace to a
+// single line, and leave XML escaping (applied at render time) to keep catalog tags intact.
+function normalizeSkillDescription(description: string): string {
+  return description
+    .replace(/[\u0000-\u001F\u007F-\u009F]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 function truncateSkillDescription(description: string, maxChars: number): string {
-  const normalized = description.replace(/\s+/g, " ").trim();
+  const normalized = normalizeSkillDescription(description);
   if (normalized.length <= maxChars) {
     return normalized;
   }
@@ -119,7 +128,9 @@ function formatSkillCatalog(
     lines.push(`    <name>${escapeXml(skill.name)}</name>`);
     const description = descriptionForSkill(skill);
     if (description !== undefined) {
-      lines.push(`    <description>${escapeXml(description)}</description>`);
+      lines.push(
+        `    <description>${escapeXml(normalizeSkillDescription(description))}</description>`,
+      );
     }
     lines.push(`    <location>${escapeXml(resolveSkillReadPath(skill))}</location>`);
     if (skill.locationNote) {

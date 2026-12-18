@@ -30,6 +30,7 @@ import {
   resetDiagnosticStabilityRecorderForTest,
   type DiagnosticExporterHealthUpdate,
 } from "../logging/diagnostic-stability.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { queuePluginSessionsChanged } from "./gateway-events.js";
 import { registerPluginHttpRoute, withPluginHttpRouteRegistry } from "./http-registry.js";
@@ -726,6 +727,48 @@ describe("startPluginServices", () => {
         errors: [{ message: expect.stringContaining("plugin service stop timed out after") }],
       });
       expect(stalledStop).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await stopping;
+      await handle.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a stalled plugin stop on the Gateway-close deadline budget and names it (S-552)", async () => {
+    vi.useFakeTimers();
+    const budgetMs = 5_000;
+    const release = createDeferredCore();
+    const stalledStop = vi.fn(() => release.promise);
+    const registry = createRegistry([{ id: "stalled-close", start() {}, stop: stalledStop }]);
+    const handle = await start(registry);
+    const scope = new AsyncWorkScope();
+    let settled = false;
+    const stopping = scope
+      .run(() => handle.stop({ deadlineAtMs: Date.now() + budgetMs }))
+      .catch((error: unknown) => error)
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    try {
+      await vi.advanceTimersByTimeAsync(budgetMs - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(await stopping).toMatchObject({
+        errors: [
+          {
+            message: expect.stringMatching(/plugin=plugin:test, service=stalled-close.*timed out/),
+          },
+        ],
+      });
+      expect(stalledStop).toHaveBeenCalledOnce();
+      expect(mockedLogger.warn).toHaveBeenCalledWith(
+        expect.stringMatching(/plugin=plugin:test, service=stalled-close/),
+      );
+      // The stalled cleanup must not keep a close work scope pending past the deadline.
+      expect(scope.hasPendingWork).toBe(false);
     } finally {
       release.resolve();
       await stopping;

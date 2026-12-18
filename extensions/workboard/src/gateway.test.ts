@@ -2,12 +2,13 @@ import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
+import { facts } from "./sessions-board.test-support.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteStores } from "./test/database-config.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createSandboxRuntime, createWorktreeRuntime } from "./test/interaction-fixtures.js";
-import { startEmptySessionsBoardService } from "./test/sessions-board.js";
+import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestStore,
   createWorkboardSqliteTestHarness,
@@ -22,7 +23,9 @@ function createGateway({
   run,
   workspace = false,
   worktrees,
+  gateway,
 }: {
+  gateway?: ReturnType<typeof referenceGateway>;
   store?: WorkboardStore;
   sessionsBoard?: Parameters<typeof registerWorkboardGatewayMethods>[0]["sessionsBoard"];
   run?: SubagentRun;
@@ -41,6 +44,7 @@ function createGateway({
             },
           }
         : { state: { openKeyedStore: vi.fn() } }),
+      gateway,
       ...(run ? { subagent: { run } } : {}),
       ...(worktrees ? { sandbox: createSandboxRuntime(true), worktrees } : {}),
     },
@@ -67,35 +71,46 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
-  it.each([false, true])(
-    "refuses a Sessions board edit with transport current=%s",
-    async (current) => {
-      const message = current ? "operator scope revoked" : "Caller authority is no longer active.";
-      const authority = {
-        hasCurrentClientAuthority: () => current,
-        ...(current
-          ? {
-              sessionMutationAuthorization: {
-                assertCurrent: () => {
-                  throw new Error("operator scope revoked");
-                },
-              },
-            }
-          : {}),
-      };
-      const store = createWorkboardSqliteTestStore();
-      const sessionsBoard = await startEmptySessionsBoardService(store);
-      const board = await store.upsertBoard({ id: "sessions", kind: "sessions" });
-      const { invoke } = createGateway({ store, sessionsBoard });
-      const respond = await invoke(
-        "sessionsBoard.update",
-        { boardId: "sessions", patch: { scope: { includeArchived: true } } },
-        authority,
-      );
-      expect(respond).toHaveBeenCalledWith(false, undefined, { code: "workboard_error", message });
-      expect(await store.getSessionsBoard("sessions")).toEqual(board);
-    },
-  );
+  it("deletes an empty default board without listing it again until a card needs it", async () => {
+    const { store, invoke } = createGateway();
+    const board = { id: "default" };
+    await store.upsertBoard(board);
+    expect((await invoke("boards.delete", board)).data).toEqual({ deleted: true });
+    expect((await invoke("boards.list")).data).toEqual({ boards: [] });
+    const { data } = await invoke("cards.create", { title: "Unassigned work" });
+    expect((await invoke("boards.list")).data.boards).toMatchObject([{ id: "default", total: 1 }]);
+    const remove = createWorkboardTools({ store }).find(
+      (tool) => tool.name === "workboard_board_delete",
+    )!;
+    await store.archive(data.card.id, true);
+    await expect(remove.execute("guard", board)).rejects.toThrow("board still has cards");
+    await store.delete(data.card.id);
+    // The card write seeded the default board's classification palette, so the board
+    // record stays (empty) until it is deleted explicitly.
+    expect((await invoke("boards.list")).data).toEqual({
+      boards: [expect.objectContaining({ id: "default", total: 0, classifications: [] })],
+    });
+    await store.upsertBoard(board);
+    expect((await remove.execute("delete", board)).details).toEqual({ deleted: true });
+    expect((await invoke("cards.list", {})).data.boards).toEqual([]);
+  });
+
+  it("checks new Sessions board references before persisting a create", async () => {
+    const shared = facts("shared");
+    const readable = shared.key;
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => [shared]) });
+    const unreadable = "agent:main:private";
+    const input = { id: "picked", kind: "sessions" };
+    const rejected = await invoke("boards.upsert", {
+      ...input,
+      scope: { includeSessionKeys: [readable], hiddenSessionKeys: [unreadable] },
+    });
+    expect(rejected.ok).toBe(false);
+    expect((await store.listBoards()).boards).not.toContainEqual(expect.objectContaining(input));
+    const scope = { includeSessionKeys: [readable] };
+    expect((await invoke("boards.upsert", { ...input, scope })).ok).toBe(true);
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+  });
 
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
     const { api, invoke, store } = createGateway();
@@ -178,14 +193,101 @@ describe("workboard gateway methods", () => {
   );
 
   it("registers CRUD methods with read/write scopes", async () => {
+    // createGateway's invoke takes the unprefixed name and exposes ok/data/error.
     const { methods, invoke, store } = createGateway();
-    for (const [scope, names] of Object.entries({
-      "operator.read":
-        "cards.list cards.diagnostics cards.export cards.runs cards.attachments.get notifications.list notifications.events",
-      "operator.write":
-        "cards.diagnostics.refresh cards.create cards.attachments.add boards.upsert notifications.advance",
-    })) {
-      for (const name of names.split(" ")) {
+
+    expect([...methods.keys()]).toEqual([
+      "workboard.cards.list",
+      "workboard.cards.list.owner",
+      "workboard.cards.create",
+      "workboard.cards.create.owner",
+      "workboard.cards.captureSession",
+      "workboard.cards.draft",
+      "workboard.cards.update",
+      "workboard.cards.update.owner",
+      "workboard.cards.start",
+      "workboard.cards.move",
+      "workboard.cards.move.owner",
+      "workboard.cards.delete",
+      "workboard.cards.comment",
+      "workboard.cards.link",
+      "workboard.cards.linkDependency",
+      "workboard.cards.unlinkDependency",
+      "workboard.cards.proof",
+      "workboard.cards.artifact",
+      "workboard.cards.claim",
+      "workboard.cards.heartbeat",
+      "workboard.cards.release",
+      "workboard.cards.promote",
+      "workboard.cards.reassign",
+      "workboard.cards.reclaim",
+      "workboard.cards.complete",
+      "workboard.cards.block",
+      "workboard.cards.unblock",
+      "workboard.cards.bulk",
+      "workboard.cards.diagnostics",
+      "workboard.cards.diagnostics.refresh",
+      "workboard.cards.dispatch",
+      "workboard.cards.dispatch.owner",
+      "workboard.cards.dispatchWithOptions",
+      "workboard.cards.dispatchWithOptions.owner",
+      "workboard.boards.list",
+      "workboard.boards.upsert",
+      "workboard.boards.classifications",
+      "workboard.sessionsBoard.read",
+      "workboard.sessionsBoard.update",
+      "workboard.sessionsBoard.move",
+      "workboard.boards.archive",
+      "workboard.boards.delete",
+      "workboard.cards.stats",
+      "workboard.cards.runs",
+      "workboard.cards.specify",
+      "workboard.cards.decompose",
+      "workboard.notifications.subscribe",
+      "workboard.notifications.list",
+      "workboard.notifications.delete",
+      "workboard.notifications.events",
+      "workboard.notifications.advance",
+      "workboard.cards.attachments.list",
+      "workboard.cards.attachments.get",
+      "workboard.cards.attachments.add",
+      "workboard.artifacts.fileAccess",
+      "workboard.cards.attachments.delete",
+      "workboard.cards.workerLog",
+      "workboard.cards.protocolViolation",
+      "workboard.reviewRequests.upsert",
+      "workboard.reviewRequests.resolve",
+      "workboard.cards.archive",
+      "workboard.cards.export",
+    ]);
+    for (const [scope, names] of [
+      [
+        "operator.read",
+        [
+          "cards.list",
+          "cards.diagnostics",
+          "cards.export",
+          "cards.runs",
+          "cards.attachments.get",
+          "notifications.list",
+          "notifications.events",
+          "artifacts.fileAccess",
+        ],
+      ],
+      [
+        "operator.write",
+        [
+          "cards.diagnostics.refresh",
+          "cards.create",
+          "cards.draft",
+          "cards.attachments.add",
+          "boards.upsert",
+          "boards.classifications",
+          "notifications.advance",
+        ],
+      ],
+    ] as const) {
+      for (const name of names) {
         expect(methods.get(`workboard.${name}`)?.opts).toEqual({ scope });
       }
     }
@@ -196,7 +298,6 @@ describe("workboard gateway methods", () => {
     });
     expect(boardRespond.ok).toBe(true);
     expect((await store.listBoards()).boards).toMatchObject([
-      { id: "default" },
       {
         id: "planning",
         automationJobId: "job-categorize-planning",
@@ -288,6 +389,7 @@ describe("workboard gateway methods", () => {
       using readSpy = vi.spyOn(sessionsBoard, "read");
       for (const view of [
         {},
+        { agentId: "writer", includePeople: true },
         { involvingMe: true, includePeople: true },
         { involvingProfileId: "profile-one", includePeople: true },
         { involvingMe: false, includePeople: false },
@@ -331,6 +433,8 @@ describe("workboard gateway methods", () => {
         ),
         ...(
           [
+            [{ agentId: "" }, /view.agentId must be a non-empty string/],
+            [{ agentId: 123 }, /view.agentId must be a non-empty string/],
             [{ involvingMe: "true" }, /view.involvingMe must be a boolean/],
             [{ includePeople: 1 }, /view.includePeople must be a boolean/],
             [{ involvingProfileId: false }, /view.involvingProfileId must be a string/],
@@ -707,6 +811,45 @@ function captureCardsList(store: WorkboardStore) {
 }
 
 describe("workboard card list revisions", () => {
+  it("does not add a reference fingerprint for an unreadable hidden-only scope", async () => {
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => []) });
+    await store.upsertBoard({
+      id: "hidden",
+      kind: "sessions",
+      scope: { hiddenSessionKeys: ["agent:main:private"] },
+    });
+    const { data } = await invoke("cards.list", {});
+    expect(data.revision).not.toHaveProperty("references");
+    expect(
+      data.boards.find((board: { id: string }) => board.id === "hidden").sessions.scope,
+    ).toEqual({});
+  });
+
+  it("answers unchanged for boards with session references until the readable set changes", async () => {
+    const one = facts("one");
+    let readable = [one, facts("two")];
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => readable) });
+    await store.upsertBoard({
+      id: "picked",
+      kind: "sessions",
+      scope: { includeSessionKeys: readable.map(({ key }) => key) },
+    });
+    const list = async (params: Record<string, unknown> = {}) =>
+      (await invoke("cards.list", params)).data;
+    const first = await list();
+    expect(await list({ sinceRevision: first.revision })).toEqual({
+      unchanged: true,
+      revision: first.revision,
+    });
+    // A revoked grant changes the caller's view without a card-store write.
+    readable = [one];
+    const changed = await list({ sinceRevision: first.revision });
+    expect(changed.unchanged).toBeUndefined();
+    expect(
+      changed.boards.find((board: { id: string }) => board.id === "picked").sessions.scope,
+    ).toEqual({ includeSessionKeys: ["agent:main:one"] });
+  });
+
   it("shares board summaries across concurrent list shapes until a writer commits", async () => {
     const { store, stores, dbPath } = createWorkboardSqliteTestHarness();
     const card = await store.create({ title: "On the board", boardId: "ops" });

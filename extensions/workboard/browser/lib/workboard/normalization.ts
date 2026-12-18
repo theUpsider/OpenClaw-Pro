@@ -1,6 +1,7 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import * as z from "zod";
 import { definedFields } from "../../../record-fields.js";
+import { t } from "../../i18n/index.ts";
 import {
   WORKBOARD_ATTEMPT_STATUSES,
   WORKBOARD_DIAGNOSTIC_KINDS,
@@ -14,17 +15,24 @@ import {
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
+  WORKBOARD_REVIEW_REQUEST_STATUSES,
   WORKBOARD_TEMPLATE_IDS,
   type WorkboardEvent,
   type WorkboardExecution,
   type WorkboardMetadata,
   isValidWorkboardBoardId,
   normalizeWorkboardSessionsBoardSpec,
+  WORKBOARD_CLASSIFICATION_COLORS,
   WORKBOARD_PRIORITIES,
   type WorkboardBoardSummary,
   type WorkboardCard,
   type WorkboardCardCursor,
+  type WorkboardCardDraft,
+  type WorkboardCardDraftResult,
+  type WorkboardClassification,
+  type WorkboardClassificationColor,
   type WorkboardPriority,
+  type WorkboardReviewRequest,
   type WorkboardStatus,
 } from "./types.ts";
 
@@ -259,8 +267,39 @@ const staleSchema = z
     ...(value.lastSessionUpdatedAt !== undefined
       ? { lastSessionUpdatedAt: value.lastSessionUpdatedAt }
       : {}),
-    reason: value.reason ?? "Session has not reported recent activity.",
+    reason: value.reason ?? t("workboard.staleSessionReason"),
   }))
+  .optional()
+  .catch(undefined);
+
+// A review request: the pointer to a document a human must review. Tolerant like its
+// neighbours: an entry the schema rejects whole drops, while every other entry and every
+// other metadata field stays. An unsafe link is kept as data; the row decides whether to
+// render it as a link.
+const reviewRequestSchema = sparseObject({
+  id: trimmedRequiredStringSchema,
+  documentId: trimmedRequiredStringSchema,
+  label: trimmedRequiredStringSchema,
+  reason: optionalStringSchema,
+  link: trimmedRequiredStringSchema,
+  status: z.enum(WORKBOARD_REVIEW_REQUEST_STATUSES),
+  createdAt: z
+    .number()
+    .finite()
+    .refine((value) => value !== 0),
+  updatedAt: optionalNumberSchema,
+  requestedBy: optionalStringSchema,
+  completedAt: optionalNumberSchema,
+});
+const reviewRequestsSchema = z
+  .array(z.unknown())
+  .transform((items) => {
+    const kept = items.flatMap((item) => {
+      const parsed = reviewRequestSchema.safeParse(item);
+      return parsed.success ? [parsed.data as WorkboardReviewRequest] : [];
+    });
+    return kept.length ? kept : undefined;
+  })
   .optional()
   .catch(undefined);
 
@@ -281,6 +320,7 @@ const workboardMetadataSchema = z
     templateId: z.enum(WORKBOARD_TEMPLATE_IDS).optional().catch(undefined),
     archivedAt: optionalNumberSchema,
     stale: staleSchema,
+    reviewRequests: reviewRequestsSchema,
     lifecycleStatusSourceUpdatedAt: z
       .number()
       .finite()
@@ -296,6 +336,21 @@ const workboardMetadataSchema = z
 
 function normalizeCount(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0;
+}
+
+// Shape check at the response boundary; the Gateway validates names and colors on write.
+function normalizeClassifications(value: unknown): WorkboardClassification[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  return value.flatMap((entry) =>
+    isRecord(entry) &&
+    typeof entry.name === "string" &&
+    entry.name.trim() &&
+    WORKBOARD_CLASSIFICATION_COLORS.includes(entry.color as WorkboardClassificationColor)
+      ? [{ name: entry.name.trim(), color: entry.color as WorkboardClassificationColor }]
+      : [],
+  );
 }
 
 function normalizeBoardSummary(value: unknown): WorkboardBoardSummary | null {
@@ -316,6 +371,7 @@ function normalizeBoardSummary(value: unknown): WorkboardBoardSummary | null {
   }
   const automationJobId =
     typeof value.automationJobId === "string" ? value.automationJobId.trim() : "";
+  const classifications = normalizeClassifications(value.classifications);
   return {
     id,
     ...(value.kind === "sessions"
@@ -332,6 +388,7 @@ function normalizeBoardSummary(value: unknown): WorkboardBoardSummary | null {
     ...(typeof value.icon === "string" && value.icon.trim() ? { icon: value.icon.trim() } : {}),
     ...(typeof value.color === "string" && value.color.trim() ? { color: value.color.trim() } : {}),
     ...(automationJobId && automationJobId.length <= 128 ? { automationJobId } : {}),
+    ...(classifications ? { classifications } : {}),
     ...(typeof value.updatedAt === "number" ? { updatedAt: value.updatedAt } : {}),
     ...(typeof value.archivedAt === "number" ? { archivedAt: value.archivedAt } : {}),
   };
@@ -422,7 +479,38 @@ export function normalizeCardsPayload(payload: unknown): {
 export function normalizeCardPayload(payload: unknown): WorkboardCard {
   const card = isRecord(payload) ? normalizeCard(payload.card) : null;
   if (!card) {
-    throw new Error("workboard response did not include a card");
+    throw new Error(t("workboard.cardResponseMissing"));
   }
   return card;
+}
+
+function isDraftText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// Shape check at the response boundary; `workboard.cards.draft` already limited every value.
+export function normalizeCardDraftPayload(payload: unknown): WorkboardCardDraftResult {
+  const draft = isRecord(payload) && isRecord(payload.draft) ? payload.draft : {};
+  const fields: WorkboardCardDraft = {};
+  if (isDraftText(draft.title)) {
+    fields.title = draft.title;
+  }
+  if (isDraftText(draft.notes)) {
+    fields.notes = draft.notes;
+  }
+  if (WORKBOARD_STATUSES.includes(draft.status as WorkboardStatus)) {
+    fields.status = draft.status as WorkboardStatus;
+  }
+  if (WORKBOARD_PRIORITIES.includes(draft.priority as WorkboardPriority)) {
+    fields.priority = draft.priority as WorkboardPriority;
+  }
+  const labels: unknown[] = Array.isArray(draft.labels) ? draft.labels : [];
+  if (labels.some(isDraftText)) {
+    fields.labels = labels.filter(isDraftText);
+  }
+  if (isDraftText(draft.agentId)) {
+    fields.agentId = draft.agentId;
+  }
+  const hints: unknown[] = isRecord(payload) && Array.isArray(payload.hints) ? payload.hints : [];
+  return { draft: fields, hints: hints.filter(isDraftText) };
 }

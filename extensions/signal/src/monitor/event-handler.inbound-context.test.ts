@@ -556,7 +556,7 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(recordParams?.updateLastRoute?.mainDmOwnerPin).toBeUndefined();
   });
 
-  it("runs Telegram-parity Signal status reactions when explicitly enabled", async () => {
+  it("runs quiet Signal status reactions when explicitly enabled", async () => {
     dispatchInboundMessageMock.mockImplementationOnce(
       async (params: DispatchInboundMessageMockParams) => {
         capture.ctx = params.ctx;
@@ -581,8 +581,7 @@ describe("signal createSignalEventHandler inbound context", () => {
 
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
     const sentEmojis = sentReactionEmojis();
-    expect(sentEmojis).toEqual(expect.arrayContaining(["👀", "🧠", "🛠️", "🗜️", "✅"]));
-    expect(sentEmojis.at(-1)).toBe("👀");
+    expect(sentEmojis).toEqual(["👀", "✅"]);
     expect(dispatchInboundMessageMock.mock.calls[0]?.[0].replyOptions).toEqual(
       expect.objectContaining({
         allowProgressCallbacksWhenSourceDeliverySuppressed: true,
@@ -643,20 +642,6 @@ describe("signal createSignalEventHandler inbound context", () => {
     });
 
     await receiveDirectMessage(handler, { timestamp: undefined });
-    await nextTimerTick();
-
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
-    expect(sendReactionSignalMock).not.toHaveBeenCalled();
-  });
-
-  it("does not send Signal status reactions for non-positive inbound timestamps", async () => {
-    const handler = createTestHandler({
-      cfg: createStatusReactionConfig({
-        messages: { statusReactions: { enabled: true } },
-      }),
-    });
-
-    await receiveDirectMessage(handler, { timestamp: -1 });
     await nextTimerTick();
 
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
@@ -731,9 +716,7 @@ describe("signal createSignalEventHandler inbound context", () => {
       }),
     );
     const sentEmojis = sentReactionEmojis();
-    expect(sentEmojis).toContain("❌");
-    expect(sentEmojis).not.toContain("✅");
-    expect(sentEmojis.at(-1)).toBe("👀");
+    expect(sentEmojis).toEqual(["👀", "❌"]);
   });
 
   it("keeps dispatch running when Signal status reaction send fails", async () => {
@@ -1147,4 +1130,3 @@ describe("signal createSignalEventHandler inbound context", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

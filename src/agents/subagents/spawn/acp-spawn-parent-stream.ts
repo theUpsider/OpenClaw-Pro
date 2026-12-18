@@ -100,10 +100,7 @@ export function startAcpSpawnParentStreamRelay(params: {
   requesterAgentId: string;
   expectedTarget: SessionEventTarget;
   childSessionKey: string;
-  childSessionId?: string;
   agentId: string;
-  ownerAgentId?: string;
-  env?: NodeJS.ProcessEnv;
   eventRouting: EventSessionRoutingPolicy;
   deliveryContext?: DeliveryContext;
   cfg?: OpenClawConfig;
@@ -123,9 +120,9 @@ export function startAcpSpawnParentStreamRelay(params: {
   const acpProjectionSettings = resolveAcpProjectionSettings(params.cfg ?? {});
   const eventSessionKey = resolveEventSessionKeyForPolicy(parentSessionKey, eventRouting);
   const deliveryContext = structuredClone(params.deliveryContext);
-  const emit = (text: string, contextKey: string) => {
+  const emit = (text: string, contextKey: string, options?: { replace?: boolean }) => {
     const cleaned = truncate(text.trim(), STREAM_BUFFER_MAX_CHARS);
-    if (disposed || !cleaned) {
+    if (disposed) {
       return;
     }
     try {
@@ -136,9 +133,13 @@ export function startAcpSpawnParentStreamRelay(params: {
         contextKey,
         deliveryContext,
         expectedTarget: params.expectedTarget,
+        ...(options?.replace ? { replace: true as const } : {}),
       });
       void receipt.settled.then((outcome) => {
-        if (outcome.status !== "completed") {
+        // A superseded replaceable progress occurrence is cancelled by design when
+        // a newer flush replaces it; that is not a relay failure. (S-87)
+        const expectedReplaceCancellation = options?.replace && outcome.status === "cancelled";
+        if (outcome.status !== "completed" && !expectedReplaceCancellation) {
           log.warn("ACP parent relay follow-up failed", { runId, contextKey, ...outcome });
         }
       });
@@ -170,37 +171,46 @@ export function startAcpSpawnParentStreamRelay(params: {
     flushTimer = undefined;
   };
 
+  // Finite progress categories: item ids are unbounded, so their progress shares
+  // one slot. (S-87)
+  const progressBucket = (kind: string) => (kind.startsWith("item:") ? "item" : kind);
+
   const flushPending = () => {
     clearFlushTimer();
     if (!pendingText) {
       return;
     }
     const snippet = truncate(pendingText.replace(/\s+/g, " ").trim(), STREAM_SNIPPET_MAX_CHARS);
+    const kind = pendingProgressKind ?? "unknown";
     pendingText = "";
     pendingProgressKind = undefined;
     if (!snippet) {
       return;
     }
-    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress`);
-  };
-
-  const scheduleFlush = () => {
-    if (disposed || flushTimer) {
-      return;
-    }
-    flushTimer = setTimeout(flushPending, STREAM_FLUSH_MS);
-    flushTimer.unref();
+    // Bound the parent queue: one replaceable slot per progress category, latest
+    // text wins, so a long-running child cannot fill the 20-slot session queue
+    // and make later deliveries (including host events) refused as full. The
+    // category must be a finite set: item progress is bucketed to a single
+    // `item` slot because item ids are unbounded. Distinct categories
+    // (commentary vs. ACP status vs. final answer) stay apart so a boundary
+    // still delivers both lines; a single shared key would retire the earlier
+    // line before its turn starts. (S-87)
+    emit(`${relayLabel}: ${snippet}`, `${contextPrefix}:progress:${progressBucket(kind)}`, {
+      replace: true,
+    });
   };
 
   const appendVisibleProgress = (delta: string, kind: string) => {
     if (stallNotified) {
       stallNotified = false;
-      emit(`${relayLabel} resumed output.`, `${contextPrefix}:resumed`);
+      // Latest stall/resume state replaces its own slot, so repeated stall cycles
+      // cannot append two slots each while the parent is busy. (S-87)
+      emit(`${relayLabel} resumed output.`, `${contextPrefix}:resumed`, { replace: true });
     }
 
     lastProgressAt = Date.now();
     firstVisibleOutputAt ??= lastProgressAt;
-    if (pendingText && pendingProgressKind && pendingProgressKind !== kind) {
+    if (pendingText && pendingProgressKind !== kind) {
       flushPending();
     }
     pendingProgressKind = kind;
@@ -212,16 +222,10 @@ export function startAcpSpawnParentStreamRelay(params: {
       flushPending();
       return;
     }
-    scheduleFlush();
-  };
-
-  const flushReplaceableAssistantSnapshot = () => {
-    const snapshot = replaceableAssistantSnapshot;
-    replaceableAssistantSnapshot = undefined;
-    if (!snapshot?.trim()) {
-      return;
+    if (!flushTimer) {
+      flushTimer = setTimeout(flushPending, STREAM_FLUSH_MS);
+      flushTimer.unref();
     }
-    appendVisibleProgress(snapshot, "assistant:replaceable");
   };
 
   const appendItemProgressSnapshot = (snapshot: { itemId: string; text: string }) => {
@@ -230,9 +234,8 @@ export function startAcpSpawnParentStreamRelay(params: {
       return;
     }
     const kind = `item:${snapshot.itemId}`;
-    const isPrefixUpdate = Boolean(previous && snapshot.text.startsWith(previous));
-    const hasPendingSnapshot = pendingProgressKind === kind && Boolean(pendingText);
-    if (previous && !isPrefixUpdate && hasPendingSnapshot) {
+    const isPrefixUpdate = snapshot.text.startsWith(previous);
+    if (!isPrefixUpdate && pendingProgressKind === kind) {
       pendingText = "";
     }
     itemProgressTextById.set(snapshot.itemId, snapshot.text);
@@ -257,18 +260,15 @@ export function startAcpSpawnParentStreamRelay(params: {
   };
 
   const noOutputWatcherTimer = setInterval(() => {
-    if (disposed || stallNotified || Date.now() - lastProgressAt < NO_OUTPUT_NOTICE_MS) {
+    if (stallNotified || Date.now() - lastProgressAt < NO_OUTPUT_NOTICE_MS) {
       return;
     }
     stallNotified = true;
-    emit(buildNoOutputNotice(), `${contextPrefix}:stall`);
+    emit(buildNoOutputNotice(), `${contextPrefix}:stall`, { replace: true });
   }, NO_OUTPUT_POLL_MS);
   noOutputWatcherTimer.unref();
 
   const relayLifetimeTimer = setTimeout(() => {
-    if (disposed) {
-      return;
-    }
     emit(
       `${relayLabel} stream relay timed out after ${Math.round(MAX_RELAY_LIFETIME_MS / 1000)}s without completion.`,
       `${contextPrefix}:timeout`,
@@ -278,10 +278,6 @@ export function startAcpSpawnParentStreamRelay(params: {
   relayLifetimeTimer.unref();
 
   const unsubscribe = onAgentEventForRun(runId, (event) => {
-    if (disposed || event.runId !== runId) {
-      return;
-    }
-
     if (event.stream === "assistant") {
       const data = event.data;
       const assistantPhase = normalizeAssistantPhase(data.phase);
@@ -368,7 +364,9 @@ export function startAcpSpawnParentStreamRelay(params: {
     if (phase !== "end" && phase !== "error") {
       return;
     }
-    flushReplaceableAssistantSnapshot();
+    if (replaceableAssistantSnapshot) {
+      appendVisibleProgress(replaceableAssistantSnapshot, "assistant:replaceable");
+    }
     flushPending();
     if (phase === "end") {
       const startedAt = asFiniteNumber(event.data.startedAt);

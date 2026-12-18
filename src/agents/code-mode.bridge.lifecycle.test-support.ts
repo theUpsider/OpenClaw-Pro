@@ -23,11 +23,13 @@ export function createSubscribedCodeModeHarness(params: {
   agent?: Agent;
   onBlockReplyFlush?: () => Promise<void>;
   onToolResult?: EmbeddedRunAttemptParams["onToolResult"];
+  onAgentToolResult?: EmbeddedRunAttemptParams["onAgentToolResult"];
   onBlockReply?: EmbeddedRunAttemptParams["onBlockReply"];
   onPartialReply?: EmbeddedRunAttemptParams["onPartialReply"];
   sourceReplyDeliveryMode?: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"];
   timeoutMs?: number;
   observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
+  trajectoryRecorder?: Parameters<typeof prepareEmbeddedAttemptStream>[0]["trajectoryRecorder"];
   onToolStreamBoundary?: EmbeddedRunAttemptParams["onToolStreamBoundary"];
 }) {
   const runId = `run-code-mode-${params.name}`;
@@ -70,6 +72,7 @@ export function createSubscribedCodeModeHarness(params: {
       sessionKey,
       replyOperation,
       onToolResult: params.onToolResult,
+      onAgentToolResult: params.onAgentToolResult,
       observeToolTerminal: params.observeToolTerminal,
       onToolStreamBoundary: params.onToolStreamBoundary,
       onPartialReply: params.onPartialReply,
@@ -86,7 +89,7 @@ export function createSubscribedCodeModeHarness(params: {
       sourceReplyCapableToolNames: new Set(),
       coreBuiltinToolNames: new Set(),
       replaySafeToolNames: new Set(),
-      codeModeExecToolNames: new Set(),
+      codeModeExecToolNames: new Set(["exec"]),
       sideEffectToolOwners: new Map(),
       trustedLocalMediaToolNames: new Set(),
     },
@@ -97,6 +100,7 @@ export function createSubscribedCodeModeHarness(params: {
     isReplaySafeTool: () => false,
     runAbortController,
     abortRun: () => runAbortController.abort(),
+    trajectoryRecorder: params.trajectoryRecorder,
     markExternalAbort: () => undefined,
     getRunState: () => ({
       aborted: runAbortController.signal.aborted,

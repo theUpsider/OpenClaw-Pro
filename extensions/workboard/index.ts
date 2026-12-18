@@ -1,5 +1,8 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
+import { resolveLivePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { definePluginEntry } from "./api.js";
@@ -8,20 +11,31 @@ import { createWorkboardAutomationNudgeService } from "./src/automation-nudge.js
 import { createWorkboardChangeEventService } from "./src/change-events.js";
 import { registerWorkboardCommand } from "./src/command.js";
 import {
+  createWorkboardFileAccessHandler,
+  createWorkboardFileAccessStore,
+  parseWorkboardFileRoots,
+  WORKBOARD_FILE_ACCESS_ROUTE_PATH,
+} from "./src/file-access.js";
+import {
   createWorkboardLifecycleService,
   readWorkboardLifecycleSessions,
   syncWorkboardSubagentEnded,
 } from "./src/lifecycle-sync.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
+import { resolveWorkboardClassificationsLimit } from "./src/store-constants.js";
 import { registerWorkboardStoreLifecycle } from "./src/store-lifecycle.js";
 import { strictObject } from "./src/tools-card-mutations.js";
+import { sessionsBoardScopeField } from "./src/tools-sessions-board-scope.js";
 import { createWorkboardTools } from "./src/tools.js";
+import { readVoiceBoardBinding, resolveBoundBoardId } from "./src/voice-board-binding.js";
 import {
   guardWorkboardToolsForWorkspaceAccess,
   WORKBOARD_CARD_TOOL_NAMES,
   WORKBOARD_SESSIONS_BOARD_TOOL_NAMES,
 } from "./src/workspace-access.js";
+
+const log = createSubsystemLogger("workboard");
 
 const boardIdField = Type.Optional(
   Type.String({
@@ -75,23 +89,7 @@ const sessionsBoardReadSchema = strictObject({ boardId: boardIdField });
 const sessionsBoardUpdateSchema = strictObject({
   boardId: boardIdField,
   columns: Type.Optional(Type.Array(columnSchema, { minItems: 2, maxItems: 12 })),
-  scope: Type.Optional(
-    strictObject({
-      agentIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
-      includeArchived: Type.Optional(Type.Boolean()),
-      includeAutomation: Type.Optional(
-        Type.Boolean({
-          description: "Include automation (cron) and system sessions. Defaults to false.",
-        }),
-      ),
-      includeHome: Type.Optional(
-        Type.Boolean({
-          description: "Include each agent's Home session. Defaults to false.",
-        }),
-      ),
-      maxAgeHours: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
-    }),
-  ),
+  scope: sessionsBoardScopeField,
 });
 
 const sessionsBoardMoveSchema = strictObject({
@@ -107,6 +105,37 @@ export default definePluginEntry({
   name: "Workboard",
   description: "Dashboard workboard for agent-owned issues and sessions.",
   register(api) {
+    // `maxClassifications` is operator configuration, read live so a change applies to
+    // the next write without a plugin restart (mirrors the fileRoots read below).
+    let lastInvalidClassificationsLimit: string | undefined;
+    const readClassificationsLimit = (): number => {
+      // The runtime config can be unprepared early in the lifecycle (and in
+      // registration-only tests); fall back to the startup plugin config so the
+      // default limit applies instead of failing the write.
+      let pluginConfig: unknown;
+      try {
+        pluginConfig = resolveLivePluginConfigObject(
+          // SAFETY: the SDK types the live config accessor as unknown; it yields the resolved OpenClawConfig.
+          () => api.runtime.config.current() as OpenClawConfig,
+          "workboard",
+          api.pluginConfig,
+        );
+      } catch {
+        pluginConfig = api.pluginConfig;
+      }
+      const raw = asNonArrayRecord(pluginConfig)?.maxClassifications;
+      const { limit, invalid } = resolveWorkboardClassificationsLimit(raw);
+      if (invalid !== undefined) {
+        const key = typeof invalid === "string" ? invalid : JSON.stringify(invalid);
+        if (key !== lastInvalidClassificationsLimit) {
+          lastInvalidClassificationsLimit = key;
+          log.warn(
+            `workboard: ignoring invalid plugins.entries.workboard.config.maxClassifications ${key}; using ${limit}.`,
+          );
+        }
+      }
+      return limit;
+    };
     api.registerCli(
       async ({ program }) => {
         const { registerWorkboardCli } = await import("./src/cli.js");
@@ -115,6 +144,7 @@ export default definePluginEntry({
           withStore: async (action) => {
             const cliStore = WorkboardStore.openSqlite(
               resolveWorkboardSqliteWorkerModuleUrl(api.runtimeSource),
+              { classificationLimit: readClassificationsLimit },
             );
             try {
               return await action(cliStore);
@@ -139,7 +169,10 @@ export default definePluginEntry({
     }
     const store = WorkboardStore.openSqlite(
       resolveWorkboardSqliteWorkerModuleUrl(api.runtimeSource),
-      { lazy: api.registrationMode === "tool-discovery" },
+      {
+        lazy: api.registrationMode === "tool-discovery",
+        classificationLimit: readClassificationsLimit,
+      },
     );
     const resourceServices: Array<{ stop(): void | Promise<void> }> = [];
     registerWorkboardStoreLifecycle(api, store, async () => {
@@ -185,7 +218,28 @@ export default definePluginEntry({
         requiredScopes: [scope],
       });
     }
-    registerWorkboardGatewayMethods({ api, store, sessionsBoard });
+    // File roots are operator configuration, read live so a reload needs no plugin restart.
+    const fileAccessStore = createWorkboardFileAccessStore();
+    const readFileRoots = () =>
+      parseWorkboardFileRoots(
+        resolveLivePluginConfigObject(
+          () => api.runtime.config.current() as OpenClawConfig,
+          "workboard",
+          api.pluginConfig,
+        ),
+      );
+    api.registerHttpRoute({
+      path: WORKBOARD_FILE_ACCESS_ROUTE_PATH,
+      auth: "plugin",
+      match: "prefix",
+      handler: createWorkboardFileAccessHandler(fileAccessStore),
+    });
+    registerWorkboardGatewayMethods({
+      api,
+      store,
+      sessionsBoard,
+      fileAccess: { store: fileAccessStore, roots: readFileRoots },
+    });
     registerWorkboardCommand({ api, store });
     for (const service of [changeEvents, automationNudge, sessionsBoard, lifecycleSync]) {
       api.registerService(service);
@@ -196,7 +250,7 @@ export default definePluginEntry({
       store.runOperation(async () => {
         await syncWorkboardSubagentEnded({
           store,
-          worktrees: api.runtime.worktrees,
+          runtime: api.runtime,
           event,
           onMatched: automationNudge.nudge,
         });
@@ -212,7 +266,7 @@ export default definePluginEntry({
     api.registerTool(
       (context) =>
         guardWorkboardToolsForWorkspaceAccess(
-          createWorkboardTools({ context, store }),
+          createWorkboardTools({ context, store, gateway: api.runtime.gateway }),
           context,
           api.runtime.sandbox.resolveWorkspaceAuthority,
         ),
@@ -227,6 +281,7 @@ export default definePluginEntry({
         contextVersion: 2,
         create: (ctx) => {
           const caller = { assertCurrent: ctx.assertInvocationCurrent };
+          const voiceBoard = readVoiceBoardBinding(ctx);
           const resolveBoardId = async (record: Record<string, unknown>): Promise<string> => {
             if (record.boardId !== undefined) {
               return readStringParam(record, "boardId", { required: true });
@@ -234,6 +289,10 @@ export default definePluginEntry({
             const boards = (await store.listBoards()).boards.filter(
               (board) => board.kind === "sessions",
             );
+            const bound = resolveBoundBoardId(voiceBoard, "sessions", boards);
+            if (bound) {
+              return bound;
+            }
             const board = boards[0];
             if (boards.length === 1 && board) {
               return board.id;
@@ -249,20 +308,23 @@ export default definePluginEntry({
               name: "workboard_sessions_board_read",
               label: "Sessions Board Read",
               description:
-                "Read a Sessions board and its session placements. Columns match Gateway-owned session status, observer health, and pull-request facts in order; operator pins take precedence. Card tools do not apply to Sessions boards.",
+                "Read a Sessions board, its saved scope, and matching sessions. Columns match Gateway-owned session status, observer health, and pull-request facts in order; operator pins take precedence. Card tools do not apply to Sessions boards.",
               parameters: sessionsBoardReadSchema,
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
-                return jsonResult(
-                  await sessionsBoard.read(await resolveBoardId(record), undefined, caller),
+                const result = await sessionsBoard.read(
+                  await resolveBoardId(record),
+                  undefined,
+                  caller,
                 );
+                return jsonResult(voiceBoard ? { ...result, voiceBoard } : result);
               },
             },
             {
               name: "workboard_sessions_board_update",
               label: "Sessions Board Update",
               description:
-                "Edit a Sessions board's columns, match rules, or scope. columns replaces the full ordered list; preserve ids when renaming labels. All fields in each rule must match; a match array accepts any rule, and the first matching column wins. Exactly one fallback is required. Card tools do not apply to Sessions boards.",
+                "Edit a Sessions board's columns, match rules, or scope. Read the board before changing scope: scope replaces the entire saved scope, so keep fields you are not changing, including hiddenSessionKeys. All scope filters apply together. columns replaces the full ordered list; preserve ids when renaming labels. All fields in each rule must match; a match array accepts any rule, and the first matching column wins. Exactly one fallback is required. Card tools do not apply to Sessions boards.",
               parameters: sessionsBoardUpdateSchema,
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
@@ -279,14 +341,13 @@ export default definePluginEntry({
               parameters: sessionsBoardMoveSchema,
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
-                return jsonResult(
-                  await sessionsBoard.move(
-                    await resolveBoardId(record),
-                    readStringParam(record, "sessionKey", { required: true }),
-                    readStringParam(record, "columnId", { required: true }),
-                    caller,
-                  ),
+                const { placement: _placement, ...snapshot } = await sessionsBoard.move(
+                  await resolveBoardId(record),
+                  readStringParam(record, "sessionKey", { required: true }),
+                  readStringParam(record, "columnId", { required: true }),
+                  caller,
                 );
+                return jsonResult(snapshot);
               },
             },
           ];

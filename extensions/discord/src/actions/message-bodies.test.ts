@@ -16,7 +16,10 @@ const channelId = "123456789012345678";
 const messageId = "223456789012345678";
 const guildId = "323456789012345678";
 const threadId = "623456789012345678";
-const token = "synthetic-message-body-token";
+// A Discord bot token whose leading segment base64-decodes to the bot user id,
+// so delegated edits can prove the message is the bot's own without a network probe.
+const botUserId = "123456789012345678";
+const token = "MTIzNDU2Nzg5MDEyMzQ1Njc4.synthetic.message-body-token";
 const attachment = { id: "423456789012345678", filename: "example.txt", size: 4 };
 const config = (overrides: DiscordConfig = {}): OpenClawConfig => ({
   channels: { discord: { token, groupPolicy: "open", ...overrides } },
@@ -27,6 +30,7 @@ let server: Server;
 let baseUrl: string;
 let requests: { method: string; path: string; body: Record<string, unknown> }[];
 let current: { content: string; attachments: (typeof attachment)[] };
+let acceptedEditContent: string | undefined;
 let unexpectedUrls: string[];
 let parentChannelType: number;
 let threadMessageIds: string[];
@@ -63,8 +67,11 @@ beforeAll(async () => {
                   ...(parentChannelType === 1 ? {} : { guild_id: guildId }),
                 }
             : { id: messageId, channel_id: channelId, ...current, ...body };
+        if (method === "PATCH" && acceptedEditContent !== undefined) {
+          result.content = acceptedEditContent;
+        }
         if (method === "GET" && path === `${messagePath()}/${messageId}`) {
-          result = { id: messageId, reactions: [] };
+          result = { id: messageId, author: { id: botUserId }, reactions: [] };
         } else if (method === "POST" && path === "/v10/users/@me/channels") {
           result = {
             id: body.recipient_id === "523456789012345678" ? channelId : "723456789012345678",
@@ -105,6 +112,7 @@ beforeEach(() => {
   lookupStarted = lookupResume = undefined;
   requests = [];
   unexpectedUrls = [];
+  acceptedEditContent = undefined;
   parentChannelType = 0;
   threadMessageIds = [];
   current = { content: "Initial caption", attachments: [attachment] };
@@ -329,11 +337,31 @@ describe("Discord action message bodies", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("deletes the exact message through the same target projection", async () => {
-    await mutate("delete", { to: `channel:${channelId}`, messageId });
-    expect(writes()).toEqual([
+  it("keeps edit and delete evidence private and uses Discord's accepted edit content", async () => {
+    acceptedEditContent = "accepted <@444>";
+    const edited = await edit("requested @name");
+    expectEdit(channelId, "requested @name");
+    const deleted = await mutate("delete", { to: `channel:${channelId}`, messageId });
+    expect(writes().slice(1)).toEqual([
       { method: "DELETE", path: `${messagePath()}/${messageId}`, body: {} },
     ]);
+    const message = {
+      id: messageId,
+      channel_id: channelId,
+      content: acceptedEditContent,
+      attachments: [attachment],
+    };
+    const target = { channelId, messageId, accountId: "default" };
+    for (const [result, payload, mutation] of [
+      [edited, { ok: true, message }, { ...target, text: message.content }],
+      [deleted, { ok: true }, target],
+    ] as const) {
+      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(payload) }]);
+      expect(result.details).toEqual(payload);
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toEqual(
+        mutation,
+      );
+    }
   });
 
   it.each(["send", "thread-reply", "thread-create", "sticker"] as const)(

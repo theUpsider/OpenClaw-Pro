@@ -104,8 +104,10 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   gateway:
     "Gateway runtime surface for bind mode, auth, web app, remote transport, and operational safety controls. Keep conservative defaults unless you intentionally expose the gateway beyond trusted local interfaces.",
   "gateway.resources": "Gateway resource profile selection. Changes require a Gateway restart.",
+  "gateway.resources.memoryBudgetMiB":
+    "Lean only: worker memory budget in MiB. Extra workers beyond each pool's minimum start only while measured memory stays under it. Overrides the default of 85% of a cgroup-v2 memory.max, or 40% of host RAM without a container limit. Changes require a Gateway restart.",
   "gateway.resources.profile":
-    "Resource profile: auto (default), standard, or lean. Auto selects lean below 8 GiB effective memory (the minimum of host RAM and visible cgroup-v2 memory.max limits); exactly 8 GiB selects standard. CPU count does not affect selection. Cgroup v1 limits are not detected; host RAM is used. Explicit profiles override detection. Both profiles currently use identical worker behavior.",
+    "Resource profile: auto (default), standard, or lean. Auto selects lean below 8 GiB effective memory (the minimum of host RAM and visible cgroup-v2 memory.max limits); exactly 8 GiB selects standard. CPU count does not affect selection. Cgroup v1 limits are not detected; host RAM is used. Explicit profiles override detection. Lean starts extra workers only within a memory budget (gateway.resources.memoryBudgetMiB).",
   "gateway.port":
     "TCP port used by the gateway listener for API, web app, and channel-facing ingress paths. Use a dedicated port and avoid collisions with reverse proxies or local developer services.",
   "gateway.mode":
@@ -206,6 +208,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Automatically approves new browser and native UI operator devices and same-key scope upgrades after the reverse proxy authenticates an allowed user. Default: false. Enable only when the proxy identity boundary is strong enough to replace manual device pairing.",
   "gateway.auth.trustedProxy.deviceAutoApprove.scopes":
     "Maximum scopes granted to auto-approved operator devices. Defaults to operator.read, operator.write, operator.approvals, and operator.questions. Requested scopes are capped to this list; requests without scopes receive this list. When unset, auto-approval also adds operator.questions for older UI clients; an explicit list is never widened. Explicitly listing operator.admin lets every proxy-authenticated user auto-approve full admin and makes scope-less requests receive full admin automatically; it also triggers a critical security audit finding and Gateway startup warning.",
+  "gateway.auth.trustedProxy.narrowToDeviceGrant":
+    "When true, an approved CLI or TUI device behind the trusted proxy that requests more than its paired scopes connects within them instead of filing a scope-upgrade request, and the TUI receives a device token. Browser clients are unaffected. Default false.",
   "gateway.roles":
     "Named operator-role catalog. A default enables enforcement for all identified profiles. Without a default, only current linked OpenClaw ID members use their profile role across sign-in routes. Enforced profiles without a resolvable role cannot connect.",
   "gateway.roles.default":
@@ -223,13 +227,21 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.roles.definitions.*.sessions":
     "Session-sharing permissions granted to this role for sessions created by other authenticated people; a person's own sessions remain owner-accessible.",
   "gateway.roles.definitions.*.sessions.others":
-    'Access to other people\'s sessions: "none" hides them even with explicit session membership, "invited" requires explicit membership, "view" allows reading, "suggest" permits the suggestion flow, and "write" permits participation without membership. Explicit session membership can raise "view" or "suggest" access for a specific session. Session creators and connections holding operator.admin retain their session access. A creator or admin can invite an explicitly configured "invited" profile with a selected human @mention; connection scopes and draft/incognito restrictions still apply.',
+    'Access to other people\'s sessions: "none" hides them even with explicit session membership, "invited" requires explicit membership, "view" allows reading, "suggest" permits the suggestion flow, and "write" permits participation without membership. Explicit session membership can raise "view" or "suggest" access for a specific session. Session creators and connections holding operator.admin retain their session access. A creator or admin can invite an explicitly configured "invited" profile, or a "view" or "suggest" profile whose role sets sessions.maxInvitedAccess, with a selected human @mention; connection scopes and draft/incognito restrictions still apply.',
+  "gateway.roles.definitions.*.sessions.maxInvitedAccess":
+    'Opt-in Participate ceiling for explicit session invitations: "read", "suggest", or "send". Requires sessions.others="invited", "view", or "suggest". With "view" or "suggest", it applies only to sessions where the person is a member; other sessions keep the role-wide access. Unspecified member levels resolve to "read"; omitting this setting preserves existing membership behavior. Connection scopes and draft/incognito restrictions remain independent.',
+  "gateway.roles.definitions.*.sessions.invitedPermission":
+    "Permission ceiling for invited-session participant turns: read-only, guarded, workspace (default), or full. Requires sessions.others=invited or sessions.maxInvitedAccess. Intersects the session permission mode, model ceilings and host policy. Captured at admission; queued and recovered inputs cannot gain authority after a config change. Files remain inside the session root even in full mode. Approvals route only to the session creator or admins.",
+  "gateway.roles.definitions.*.sessions.invitedTools":
+    "Replaces the invited participant tool defaults; an empty list permits no tools. Requires sessions.maxInvitedAccess. Cannot coexist with invitedAlsoAllow, even as empty lists. Accepts ordinary tool names, groups, and wildcards for otherwise offered and authorized core, plugin, and MCP tools. Defaults: read, write, edit, apply_patch, ls, exec, process, sessions_spawn, sessions_yield, github_publish, skills_search, skills_read, web_search, web_fetch, tool_search, tool_describe, dispatch_action, view_image, progress_card. Explicit tools delegate agent/Gateway capabilities, not sandbox isolation. Existing role/scopes use the admitted participant. The openclaw tool and Gateway config, role, membership, and restart mutations remain denied even with wildcards. Agent policy, approvals, sandbox and root boundaries still apply; children remain hidden, same-agent, Gateway-local OpenClaw sessions. Queued and recovered inputs must satisfy retained and current tool policies independently.",
+  "gateway.roles.definitions.*.sessions.invitedAlsoAllow":
+    "Adds to the invited participant tool defaults; an empty list keeps the defaults. Requires sessions.maxInvitedAccess. Cannot coexist with invitedTools, even as empty lists. Uses the same tool names, groups, wildcards, authorization checks, and self-authority restrictions as invitedTools. Explicit tools may use agent-owned or shared plugin, MCP, desktop, or channel resources; this is not sandbox isolation. Captured per input; queued and recovered work cannot gain tools from a wider role policy. For different per-person policies, duplicate the role.",
   "gateway.roles.definitions.*.sandbox":
     'Execution isolation for newly created sessions: "inherit" (default) uses the agent policy; "required" permanently requires a sandbox, even when the agent sandbox mode is off, and blocks execution if the backend is unavailable.',
   "gateway.roles.definitions.*.agents":
     'Agents available when this role creates sessions or starts runs: set "*" to allow every agent, list agent IDs to allow only those agents, or use an empty list to disable both.',
   "gateway.roles.definitions.*.modelPolicy":
-    "Optional model ceiling for this role's requests and descendants. An empty object allows only the source agent's configured primary and fallback models; omitting the policy leaves model access unchanged. Model aliases resolve before enforcement, and denied models cannot be used by retries or fallbacks. With config reload enabled, changes confined to existing roles' model policies apply when committed without restarting permitted work. Other role changes hot-apply and reconnect clients with current authority.",
+    "Optional model ceiling for this role's requests and descendants. An empty object allows only the source agent's configured primary and fallback models; omitting the policy leaves model access unchanged. Model aliases resolve before enforcement, and denied models cannot be used by retries or fallbacks. With config reload enabled, changes confined to existing roles' model policies or project grants apply when committed without restarting permitted work. Other role changes hot-apply and reconnect clients with current authority.",
   "gateway.roles.definitions.*.modelPolicy.sourceAgent":
     "Agent whose primary, fallbacks, and model aliases supply this role's model policy. Defaults to the configured system/default agent or the sole agent. Set this explicitly when a multi-agent Gateway has no ambient owner.",
   "gateway.roles.definitions.*.modelPolicy.allow":
@@ -238,6 +250,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     'Model references, source-agent aliases, or trailing prefix wildcards excluded from this role. A pattern such as "provider/family-*" excludes future members of that family too. Exclusions match resolved model identities and take precedence over allowed and source-agent models.',
   "gateway.roles.definitions.*.scopes":
     "Closed list of operator scopes granted as this role's maximum connection authority. Requested, paired, identity-granted, and upgraded scopes are intersected with this list.",
+  "gateway.roles.definitions.*.projects":
+    'Registered projects this role may discover and open in addition to public GitHub repositories: set "*" for every registered project or list project IDs. Local and non-GitHub projects are admitted as granted. A private GitHub repository is reachable this way only for people whose verified GitHub account can read it, checked with the Gateway GitHub service credential; no verified account, no credential, or no answer from GitHub denies. Callers with operator.write already reach every project. Sessions and spawns reach a project granted only this way through an isolated managed worktree. Unknown IDs are ignored; folder browsing, repository URLs, and remote search stay unchanged. Grant edits apply to the next request without reconnecting clients or stopping runs.',
   "gateway.roles.definitions.*.workerProfiles":
     "Cloud worker profiles this role may explicitly dispatch its own sessions to. Omitted or empty denies cloud dispatch; administrators retain access. Setup and moves to cloud profiles remain administrator-only.",
   "gateway.roles.definitions.*.accessPolicyPlugin":
@@ -332,10 +346,18 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Talk reasoning strategy: agent-consult for Gateway-mediated agent help, direct-tools for local tool calls, or none.",
   "talk.realtime.consultRouting":
     "Gateway relay fallback for final user transcripts when the realtime provider skips openclaw_agent_consult. provider-direct preserves provider replies; force-agent-consult routes through OpenClaw.",
+  "talk.transcription.provider":
+    'Talk speech-to-text provider. Set to "media-understanding" to use configured audio models instead of streaming. Leave unset to keep automatic selection.',
   "talk.consultThinkingLevel":
-    "Use this to override the thinking level for the regular agent run behind Talk realtime consults.",
+    "Use this to override the thinking level for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
+  "talk.ohrInbox":
+    "Off by default. Delivers a Talk consult answer that finishes after its relay session detached to an Ohr inbox, once per device and run.",
+  "talk.ohrInbox.url":
+    "Ohr inbox endpoint that receives detached Talk answers as JSON POST requests. Leave unset to keep delivery off.",
+  "talk.ohrInbox.token":
+    "Bearer token sent to the Ohr inbox. Accepts a plaintext string or a SecretRef; never logged.",
   "talk.consultFastMode":
-    "Use this to set true or false fast mode for the regular agent run behind Talk realtime consults.",
+    "Use this to set true or false fast mode for the agent run behind Talk realtime consults and speech-to-text plus voice replies.",
   "talk.speechLocale":
     'BCP 47 locale id for Talk speech recognition on device nodes and the iOS system-voice fallback, for example "ru-RU". Leave unset to use each device default.',
   "talk.interruptOnSpeech":
@@ -354,6 +376,10 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Fallback ACP target agent id used when ACP spawns do not specify an explicit target.",
   "acp.allowedAgents":
     "Allowlist of ACP target agent ids permitted for ACP runtime sessions. Empty means no additional allowlist restriction.",
+  "acp.pathScopeEnforcingAgents":
+    'ACP agent ids whose own harness enforces the requester\'s tools.pathScopes (for example a sandboxed launcher). A session with active path rules may start these ACP children only when tools.pathScopes.byModel["acp-<id>"] covers every path it hides; other ACP children stay refused.',
+  "acp.enforcePathScopesOnSpawn":
+    'When true, a session with active tools.pathScopes may start an ACP child only when the harness is listed in acp.pathScopeEnforcingAgents and tools.pathScopes.byModel["acp-<id>"] covers every path it hides. Default false: an ACP spawn is admitted from any session, because the ACP runtime does not carry the requester\'s path rules.',
   "acp.stream":
     "ACP streaming projection controls for chunk sizing, metadata visibility, and deduped delivery behavior.",
   "acp.stream.repeatSuppression":
@@ -380,6 +406,14 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Optional default skill allowlist inherited by agents that omit agents.entries.*.skills. Omit for unrestricted skills, set [] to give inheriting agents no skills, and remember explicit agents.entries.*.skills replaces this default instead of merging with it.",
   "agents.defaults.subagents.delegationMode":
     'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
+  "agents.defaults.subagents.thinkingByModel":
+    'Per-model sub-agent thinking default keyed by model id, e.g. {"vendor/model": "max", "*": "low"}. Matches an exact provider/model ref first, then a bare model id, then the "*" wildcard, and beats the generic agents.defaults.subagents.thinking default. An explicit sessions_spawn thinking value still wins; an unmapped model falls back to the generic sub-agent default.',
+  "agents.entries.*.subagents.thinkingByModel":
+    'Per-agent per-model sub-agent thinking default keyed by model id (with an optional "*" wildcard). Omit to inherit agents.defaults.subagents.thinkingByModel. Model-scoped entries beat any generic agents.entries.*.subagents.thinking value; an explicit sessions_spawn thinking value always wins.',
+  "agents.defaults.subagents.messageTool.enabled":
+    "Default for whether hidden native sub-agents get the message tool (default: false). An explicit sessions_spawn allowMessaging value wins; agents.entries.*.subagents.messageTool.enabled of the spawning agent wins over this default. tools.subagents.tools.deny and inherited requester denies still apply, collect=true children never get it, and a sub-agent can only pass it on if its own session has it.",
+  "agents.entries.*.subagents.messageTool.enabled":
+    "Per-agent override for whether sub-agents spawned by this agent get the message tool. Omit to inherit agents.defaults.subagents.messageTool.enabled (default: false); an explicit sessions_spawn allowMessaging value always wins.",
   "agents.entries.*.subagents.delegateToolsTo":
     "Exact configured native target agents that may omit this requester agent’s tools.deny at spawn. Requires allowAgents independently. Deny-only handoffs preserve all nonlocal restrictions; restrictive initial profiles/allowlists or unsupported transports refuse the handoff instead of widening them. Same-target native helpers preserve their own additional ceilings. Sender-restricted and ACP requests never use this grant. Revocation restores the original requester snapshot.",
   "agents.entries.*.subagents.delegationMode":
@@ -392,6 +426,8 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Per-agent override for max characters of each workspace bootstrap file injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapMaxChars.",
   "agents.entries.*.bootstrapTotalMaxChars":
     "Per-agent override for max total characters across all workspace bootstrap files injected into this agent's system prompt. Omit to inherit agents.defaults.bootstrapTotalMaxChars.",
+  "agents.entries.*.sharedUserDir":
+    "Directory holding a USER.md that several agents share. When set, this agent loads that USER.md in place of its workspace's own; personal USER.md overlays still apply. The directory stays outside the workspace path guard, so workspace file tools neither read nor edit it. Omit to keep the workspace USER.md.",
   "agents.entries.*.experimental":
     "Per-agent experimental flags. Omitted fields inherit agents.defaults.experimental.",
   "agents.entries.*.experimental.localModelLean":

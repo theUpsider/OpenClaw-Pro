@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigUiHint, ConfigUiHints } from "../api/types.ts";
 import { configHintTranslationKey } from "../i18n/lib/config-hint-translation.ts";
-import { translateActive } from "../i18n/lib/translate.ts";
+import { translateConfigHint } from "../i18n/lib/translate.ts";
 
 export function isEnvPlaceholder(value: string): boolean {
   return /^\$\{[^}]*\}$/.test(value.trim());
@@ -104,16 +104,10 @@ function resolveHintForPath(
   const segments = path.map(String);
   let wildcardHints = wildcardHintCache.get(hints);
   if (!wildcardHints) {
-    wildcardHints = new Map();
-    for (const [hintKey, hint] of Object.entries(hints)) {
-      if (!hintKey.includes("*")) {
-        continue;
-      }
-      const parts = hintKey.split(".");
-      const bucket = wildcardHints.get(parts.length) ?? [];
-      bucket.push([parts, hint]);
-      wildcardHints.set(parts.length, bucket);
-    }
+    const entries: Array<[string[], ConfigUiHint]> = Object.entries(hints)
+      .filter(([hintKey]) => hintKey.includes("*"))
+      .map(([hintKey, hint]) => [hintKey.split("."), hint]);
+    wildcardHints = Map.groupBy(entries, ([parts]) => parts.length);
     wildcardHintCache.set(hints, wildcardHints);
   }
   for (const [hintSegments, hint] of wildcardHints.get(segments.length) ?? []) {
@@ -162,10 +156,10 @@ export function localizedHintForPath(path: Array<string | number>, hints: Config
   return {
     ...hint,
     label: hint.label
-      ? (translateActive(configHintTranslationKey(hintPath, "label", hint.label)) ?? hint.label)
+      ? (translateConfigHint(configHintTranslationKey(hintPath, "label", hint.label)) ?? hint.label)
       : hint.label,
     help: hint.help
-      ? (translateActive(configHintTranslationKey(hintPath, "help", hint.help)) ?? hint.help)
+      ? (translateConfigHint(configHintTranslationKey(hintPath, "help", hint.help)) ?? hint.help)
       : hint.help,
   };
 }

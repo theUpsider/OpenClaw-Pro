@@ -179,7 +179,7 @@ describe("resolveGroupToolPolicy group context validation", () => {
     );
   });
 
-  it("keeps the generic message when a named account is removed from configuration", () => {
+  it("identifies an unlisted account without implying there is a scoped registry", () => {
     const params = {
       config,
       sessionKey: "agent:main:whatsapp:group:safe-room",
@@ -187,7 +187,7 @@ describe("resolveGroupToolPolicy group context validation", () => {
       requireConfiguredAccount: true,
     };
     expect(() => resolveGroupToolPolicy(params)).toThrow(
-      'Scheduled account "removed" is unavailable. Re-add it to the channel configuration',
+      'Scheduled account "removed" is unavailable on channel "whatsapp". Process registry: account not listed; scoped registry: no scope.',
     );
   });
 
@@ -245,6 +245,52 @@ describe("stored subagent tool policies", () => {
     );
     expectAllowed(policy, ["memory_search"], denied);
   });
+
+  it.each([
+    { name: "absent", optIn: {} },
+    { name: "a non-boolean value", optIn: { subagentMessageToolEnabled: "true" } },
+  ])("denies message when the stored opt-in is $name", async ({ optIn }) => {
+    const { config, sessionKey } = await storedSession({
+      spawnDepth: 1,
+      subagentRole: "orchestrator",
+      subagentControlScope: "children",
+      ...(optIn as Partial<SessionEntry>),
+    });
+    const policy = await withPreparedSessionCapabilityRead(() =>
+      resolveSubagentToolPolicyForSession(config, sessionKey),
+    );
+    expect(isToolAllowedByPolicyName("message", policy)).toBe(false);
+  });
+
+  it("lifts only message for a session spawned with the opt-in", async () => {
+    const { config, sessionKey } = await storedSession({
+      spawnDepth: 1,
+      subagentRole: "leaf",
+      subagentControlScope: "none",
+      subagentMessageToolEnabled: true,
+    });
+    const policy = await withPreparedSessionCapabilityRead(() =>
+      resolveSubagentToolPolicyForSession(config, sessionKey),
+    );
+    expect(isToolAllowedByPolicyName("message", policy)).toBe(true);
+    for (const tool of ["gateway", "sessions_send", "conversations_send", "session_status"]) {
+      expect(isToolAllowedByPolicyName(tool, policy), tool).toBe(false);
+    }
+  });
+
+  it.each([["message"], ["*"]])(
+    "keeps configured subagent deny %s ahead of the opt-in",
+    async (denied) => {
+      const { config, sessionKey } = await storedSession(
+        { spawnDepth: 1, subagentMessageToolEnabled: true },
+        { tools: { subagents: { tools: { deny: [denied] } } } },
+      );
+      const policy = await withPreparedSessionCapabilityRead(() =>
+        resolveSubagentToolPolicyForSession(config, sessionKey),
+      );
+      expect(isToolAllowedByPolicyName("message", policy)).toBe(false);
+    },
+  );
 
   it("inherits ACP policy without subagent metadata", async () => {
     const policy = await storedPolicy(

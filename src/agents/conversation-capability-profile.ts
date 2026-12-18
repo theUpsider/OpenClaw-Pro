@@ -41,7 +41,7 @@ import {
 import { prepareSandboxSessionTools } from "./tools/sessions-operator-authority.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
-function resolveManifestToolProfileNames(
+export function resolveManifestToolProfileNames(
   snapshot: Pick<PluginMetadataSnapshot, "plugins"> | undefined,
   profile: string | undefined,
 ): string[] {
@@ -58,6 +58,7 @@ function resolveManifestToolProfileNames(
 }
 
 export type ConversationCapabilityProfileParams = {
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   /** Captured policy owner; null excludes ambient request authority. */
@@ -156,7 +157,11 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     ...params,
     subagentSessionKey,
     agentId: effective.agentId,
-    messageProvider: callerContext.local ? messageProvider : callerContext.channel,
+    // Local scheduled creators use the execution channel only for account lookup.
+    // Keep the run's provider unchanged for independent reply and event routing.
+    messageProvider: callerContext.local
+      ? (messageProvider ?? params.messageChannel)
+      : callerContext.channel,
     groupId: trustedGroup.groupId,
     groupChannel: trustedGroupChannel,
     groupSpace: trustedGroupSpace,
@@ -223,6 +228,7 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
 
   return {
     ...effective,
+    operatorAuthority: params.pluginExecutionAuthority,
     sessionKey: params.sessionKey,
     subagentSessionKey,
     trustedGroup,
@@ -339,7 +345,10 @@ export function prepareDelegatedToolDenyFloor(
         policy.senderPolicy,
         policy.sandboxPolicy,
         policy.subagentPolicy,
-        continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
+        // A completion handoff replays the requester's own snapshot as its execution
+        // ceiling. That replay is a local fact, not a nonlocal restriction, so it must
+        // never reach a target's delegateToolsTo grant.
+        continuation ? policy.inheritedToolPolicy : policy.sessionInheritedToolPolicy,
         policy.runtimeToolPolicyForInheritance,
       ]),
       ...additionalDeny,

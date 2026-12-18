@@ -10,6 +10,7 @@ import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
 } from "../agents/run-cleanup-timeout.js";
+import { createSkillExposureReceiptCollector } from "../agents/skill-exposure-receipt.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -26,8 +27,6 @@ import {
   type AgentExecCliOptions,
 } from "./agent-exec-input.js";
 import { classifyAgentExecResult, type AgentExecEnvelope } from "./agent-exec-result.js";
-
-const AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS = 600;
 
 type AgentExecCommandResult = {
   envelope: AgentExecEnvelope;
@@ -91,6 +90,8 @@ export async function agentExecCommand(
   runtime: RuntimeEnv,
 ): Promise<AgentExecCommandResult> {
   const sessionId = randomUUID();
+  const runId = opts.skillExposureReceipt === true && opts.json === true ? randomUUID() : undefined;
+  const skillExposure = runId ? createSkillExposureReceiptCollector(runId) : undefined;
   const abortController = new AbortController();
   const signal = abortController.signal;
   const toolBudget = createAgentToolExecutionBudget({
@@ -120,6 +121,9 @@ export async function agentExecCommand(
     | undefined;
   try {
     signal.throwIfAborted();
+    if (opts.skillExposureReceipt === true && opts.json !== true) {
+      throw new Error("--skill-exposure-receipt requires --json.");
+    }
     const codeModeOverride = normalizeCodeMode(opts.codeMode);
     const prompt = await resolveAgentExecPrompt(positionalMessage, opts.messageFile);
     const cwd = await requireDirectory(opts.cwd ?? process.cwd(), "Working directory");
@@ -133,12 +137,15 @@ export async function agentExecCommand(
     // Cleanup owns only the temporary state directory, never the caller's --state-dir.
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
     configIo = await import("../config/io.js");
-    // Ambient loading publishes a snapshot, so capture the caller's snapshot first.
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
+    const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
     const snapshotIo = configIo;
     restoreRuntimeConfigSnapshot = () => {
       if (previousRuntimeConfigSnapshot) {
-        snapshotIo.setRuntimeConfigSnapshot(previousRuntimeConfigSnapshot);
+        snapshotIo.setRuntimeConfigSnapshot(
+          previousRuntimeConfigSnapshot,
+          previousRuntimeConfigSourceSnapshot ?? undefined,
+        );
       } else {
         snapshotIo.clearRuntimeConfigSnapshot();
       }
@@ -164,9 +171,15 @@ export async function agentExecCommand(
       }).publish();
     }
     const runConfig = buildExecRunConfig({ base: baseConfig, cwd, opts });
+    const runSourceConfig = buildExecRunConfig({
+      base: snapshotIo.projectConfigOntoRuntimeSourceSnapshot(baseConfig),
+      cwd,
+      opts,
+    });
     if (temporaryStateDir || opts.isolated) {
       // Throwaway state must never create stores in the operator's PostgreSQL namespaces.
       runConfig.database = { engine: "sqlite" };
+      runSourceConfig.database = runConfig.database;
     }
     // Plugin discovery and its index keep the operator's roots after state moves.
     const inheritInstalledPlugins = opts.isolated !== true && opts.authEnvOnly !== true;
@@ -174,8 +187,8 @@ export async function agentExecCommand(
       ? await import("../plugins/install-root-context.js")
       : undefined;
     const pluginInstallRoots = pluginInstallContext?.resolvePluginInstallRoots();
-    const timeout = opts.timeout ?? String(AGENT_EXEC_DEFAULT_TIMEOUT_SECONDS);
-    if (parseStrictNonNegativeInteger(timeout) === undefined) {
+    // Without --timeout the run's deadline owner resolves agents.defaults.timeoutSeconds.
+    if (opts.timeout !== undefined && parseStrictNonNegativeInteger(opts.timeout) === undefined) {
       throw new Error("--timeout must be a non-negative integer in seconds.");
     }
     const fallbacks = (opts.fallback ?? []).map((value) => value.trim()).filter(Boolean);
@@ -235,7 +248,7 @@ export async function agentExecCommand(
       ]);
     installDatabaseEngineSelection(await resolveDatabaseEngineSelection(runConfig));
     // Publish in memory; a temporary config file would expose resolved provider keys to tools.
-    snapshotIo.setRuntimeConfigSnapshot(runConfig);
+    snapshotIo.setRuntimeConfigSnapshot(runConfig, runSourceConfig);
     const [
       { withAuthProfileStoreAgentDir, withEnvOnlyAuthProfileStore },
       { withHostExecInheritedEnvOmitted },
@@ -260,13 +273,14 @@ export async function agentExecCommand(
         {
           message: prompt,
           sessionId,
+          ...(runId ? { runId } : {}),
           agentId: execAgentId,
           workspaceDir: cwd,
           cwd,
           model: opts.model,
           codeModeOverride,
           thinking: opts.thinking,
-          timeout,
+          timeout: opts.timeout,
           modelFallbacksOverride: fallbacks.length > 0 ? fallbacks : undefined,
           cleanupBundleMcpOnRunEnd: true,
           cleanupMemoryOnRunEnd: Boolean(temporaryStateDir),
@@ -280,6 +294,13 @@ export async function agentExecCommand(
           onResultErrorPayload: (message?: string) => {
             resultErrorPayload = message ?? true;
           },
+          ...(skillExposure
+            ? {
+                skillExposure,
+                onAgentToolResult: skillExposure.onAgentToolResult,
+                onActiveModelSelected: skillExposure.modelSelected,
+              }
+            : {}),
         },
         silentRuntime,
       );
@@ -329,6 +350,7 @@ export async function agentExecCommand(
             target: "agent state",
             onForeignOwner: "refuse",
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
+            signal: abortSignal,
             runLocal: run,
           }),
     );
@@ -367,6 +389,10 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
+  if (!cleanupError && temporaryDatabaseScope) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await waitForLocalBackgroundWork(abortSignal);
+  }
   // Delayed worker registration can outlive its lexical maintenance scope. Drain the
   // exact temporary owners before the scope closes and the filesystem root is removed.
   if (!cleanupError && temporaryStateDir) {
@@ -430,6 +456,9 @@ export async function agentExecCommand(
     }
   }
 
+  if (skillExposure) {
+    Object.assign(commandResult.envelope, skillExposure.finish(cleanupError === undefined));
+  }
   const receivedSignal = signalBridge?.getReceivedSignal();
   signalBridge?.dispose();
   if (receivedSignal) {

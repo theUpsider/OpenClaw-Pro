@@ -2,7 +2,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveUserPath } from "../../../utils.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../sandbox/runtime-status.js";
 import { resolveSpawnSandboxError } from "../../spawn-plan.js";
-import { resolveSenderRestrictedSpawnError } from "../../spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../../spawn-sender-policy.js";
 import type { SpawnedToolContext } from "../../spawned-context.js";
 
 export async function resolveAcpSpawnRuntimePolicyError(params: {
@@ -34,11 +34,16 @@ export function resolveAcpSenderSpawnError(
   if (targetError) {
     return targetError;
   }
+  const modeRestricted =
+    params.sessionPermissionPolicy !== undefined && params.sessionPermissionPolicy.mode !== "full";
   if (params.inheritedToolPolicySource !== "sender") {
-    return undefined;
+    // A host-side ACP harness cannot carry this session's filesystem boundary.
+    return modeRestricted
+      ? `ACP agents use their own permissions and require Full access. Use runtime="subagent" for this restricted session.`
+      : undefined;
   }
   const root = params.sessionPermissionPolicy?.root ?? params.workspaceDir;
-  return (params.sessionPermissionPolicy && params.sessionPermissionPolicy.mode !== "full") ||
+  return modeRestricted ||
     !root ||
     (params.cwd && resolveUserPath(params.cwd) !== resolveUserPath(root))
     ? `ACP cannot preserve this sender's session root restrictions. Use runtime="subagent" without a cwd override.`

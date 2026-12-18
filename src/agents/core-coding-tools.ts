@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
 import { canAccess } from "../infra/path-existence.js";
@@ -36,12 +37,24 @@ import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import {
+  filterConcealedDirectoryEntries,
+  type ResolvedPathScopePolicy,
+} from "./path-scope-policy.js";
+import {
+  refuseCoveredPath,
+  toHostScopePath,
+  wrapToolWithPathScopeGuard,
+} from "./path-scope-tool-guard.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
+import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
+import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
@@ -177,12 +190,15 @@ function wrapWorkspaceSkillRead(
 
 type CoreCodingToolsOptions = {
   abortSignal?: AbortSignal;
+  spillOwner?: SpillOwner;
   attachmentReadRoot?: string;
   codingRoot: string;
   containmentRoot: string;
   includeBaseCodingTools: boolean;
   shellTools: "disabled" | "patch-only" | "full";
   workspaceOnly: boolean;
+  /** Keep participant access within this root, except exact-session attachment reads. */
+  strictWorkspaceRoot?: boolean;
   readOnly: boolean;
   sandbox?: SandboxContext;
   skillsSnapshot?: SkillSnapshot;
@@ -193,6 +209,8 @@ type CoreCodingToolsOptions = {
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
   memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+  /** Per-model path visibility rules; every filesystem tool refuses covered paths through the guard. */
+  pathScopePolicy?: ResolvedPathScopePolicy;
   prepareHostFileMutation?: HostFileMutationPreparer;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
@@ -202,8 +220,17 @@ type CoreCodingToolsOptions = {
   recordToolPrepStage?: (name: string) => void;
 };
 
+/** Directory entries for a run that configured no workspace boundary of its own. */
+async function defaultReadDirectoryEntries(filePath: string) {
+  return (await readdir(filePath, { withFileTypes: true })).map((entry) => ({
+    name: entry.name,
+    isDirectory: entry.isDirectory(),
+  }));
+}
+
 /** Materialize only the core file and shell families selected by the runtime owner. */
 export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
+  const spillOwner = options.spillOwner;
   const sandbox = options.sandbox;
   const sandboxRoot = sandbox?.workspaceDir;
   const sandboxFsBridge = sandbox?.fsBridge;
@@ -216,7 +243,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     throw new Error("Sandbox filesystem bridge is unavailable.");
   }
 
-  const skillReadResources = options.skillReadResources ?? options.skillsSnapshot?.resolvedSkills;
+  const skillReadResources = options.strictWorkspaceRoot
+    ? undefined
+    : (options.skillReadResources ?? options.skillsSnapshot?.resolvedSkills);
   const skillReadRoots = sandboxRoot ? undefined : resolveSkillReadRoots(skillReadResources);
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
   const hostReadRoots = [
@@ -255,7 +284,16 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     : [];
   // Declared mount read exceptions do not grant writes or enumeration outside
   // the container workspace. Both sets reuse the same effective selection.
-  const sandboxReadMounts = sandboxFileMounts;
+  const sandboxReadMounts = options.strictWorkspaceRoot
+    ? sandboxFileMounts.filter(
+        (mount) =>
+          sandboxWorkspaceMounts.includes(mount) ||
+          (mount.containerRoot === SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT &&
+            options.attachmentReadRoot !== undefined &&
+            resolveSandboxHostPathViaExistingAncestor(mount.hostRoot) ===
+              resolveSandboxHostPathViaExistingAncestor(options.attachmentReadRoot)),
+      )
+    : sandboxFileMounts;
 
   const guardWorkspaceTool = (tool: AnyAgentTool) =>
     options.workspaceOnly
@@ -268,36 +306,69 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 containerWorkdir: sandbox.containerWorkdir,
                 bridge: sandboxFsBridge,
                 normalizeGuardedPathParams: true,
+                ...(options.pathScopePolicy ? { pathScopePolicy: options.pathScopePolicy } : {}),
               }
             : {
                 resolutionCwd: options.codingRoot,
                 containmentSource: options.applyPatchContainmentSource,
                 normalizeGuardedPathParams: true,
-                allowLinkedWorktrees: tool.name !== "ls",
+                allowLinkedWorktrees: !options.strictWorkspaceRoot && tool.name !== "ls",
+                ...(options.pathScopePolicy ? { pathScopePolicy: options.pathScopePolicy } : {}),
               },
         )
-      : tool;
+      : wrapToolWithPathScopeGuard(tool, {
+          pathScopePolicy: options.pathScopePolicy,
+          resolutionCwd: options.codingRoot,
+          // A sandbox addresses container paths while the rules name host paths; the bridge is what
+          // lets the guard compare the two namespaces instead of missing every rule.
+          ...(sandboxFsBridge ? { bridge: sandboxFsBridge } : {}),
+        });
 
   const base: AnyAgentTool[] = [];
   if (options.includeBaseCodingTools) {
     const readDirectory = sandboxFsBridge?.readDirectory?.bind(sandboxFsBridge);
+    // Concealed entries are removed where the entries exist. Every listing route shares this
+    // projection, so a directory path needs no filtering copy of its own.
+    const concealEntries = <T extends { name: string }>(directoryPath: string, entries: T[]): T[] =>
+      filterConcealedDirectoryEntries(options.pathScopePolicy, directoryPath, entries);
     const listingOperations: LsOperations | undefined = readDirectory
       ? {
-          readDirectory: (filePath, signal) =>
-            readDirectory({ filePath, cwd: sandbox?.containerWorkdir, signal }),
+          readDirectory: async (filePath, signal) =>
+            concealEntries(
+              // A sandbox lists container paths, but the rules are host paths, so the listing is
+              // filtered through the same projection the guard uses — including a remote bridge
+              // that reports no host path and only declares its mount table.
+              sandboxFsBridge
+                ? toHostScopePath(filePath, {
+                    bridge: sandboxFsBridge,
+                    resolutionCwd: sandbox?.containerWorkdir,
+                  })
+                : filePath,
+              await readDirectory({ filePath, cwd: sandbox?.containerWorkdir, signal }),
+            ),
         }
       : options.workspaceOnly && !sandbox
         ? {
             readDirectory: async (filePath) => {
               const root = await fsRoot(options.containmentRoot);
-              return (
-                await root.list(path.relative(options.containmentRoot, filePath), {
-                  withFileTypes: true,
-                })
-              ).map(({ name, isDirectory }) => ({ name, isDirectory }));
+              return concealEntries(
+                filePath,
+                (
+                  await root.list(path.relative(options.containmentRoot, filePath), {
+                    withFileTypes: true,
+                  })
+                ).map(({ name, isDirectory }) => ({ name, isDirectory })),
+              );
             },
           }
-        : undefined;
+        : options.pathScopePolicy && options.pathScopePolicy.entries.length > 0
+          ? {
+              // A plain run still owns its own listing when rules exist, so concealment cannot be
+              // skipped just because no workspace boundary was configured.
+              readDirectory: async (filePath) =>
+                concealEntries(filePath, await defaultReadDirectoryEntries(filePath)),
+            }
+          : undefined;
     if (!sandbox || readDirectory) {
       const ls = createLsTool(options.codingRoot, {
         operations: listingOperations,
@@ -331,6 +402,14 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           maxBytes: resolveAdaptiveReadMaxBytes(options),
           modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
           modelHasVision: options.modelHasVision,
+          // The variant search and the "Did you mean" list run inside the read tool, so the rules
+          // are admitted on the file it actually resolved rather than on the raw argument.
+          ...(options.pathScopePolicy
+            ? {
+                assertAdmissible: (absolutePath: string) =>
+                  refuseCoveredPath(options.pathScopePolicy, absolutePath),
+              }
+            : {}),
         });
     const guarded = options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(
@@ -342,13 +421,18 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 containerWorkdir: sandbox.containerWorkdir,
                 bridge: sandboxFsBridge,
                 readPathValidation: "bridge",
+                ...(options.pathScopePolicy ? { pathScopePolicy: options.pathScopePolicy } : {}),
               }
             : {
                 additionalRoots: hostReadRoots.length > 0 ? hostReadRoots : undefined,
                 containmentSource: options.applyPatchContainmentSource,
-                allowLinkedWorktrees: true,
+                allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
+                ...(options.pathScopePolicy ? { pathScopePolicy: options.pathScopePolicy } : {}),
+                ownFile: spillOwner
+                  ? (filePath) => resolveOwnSpillFile(spillOwner, filePath)
+                  : undefined,
               },
         )
       : read;
@@ -413,6 +497,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       createApplyPatchTool({
         cwd: options.codingRoot,
         root: options.containmentRoot,
+        pathScopePolicy: options.pathScopePolicy,
         sandbox:
           sandboxRoot && allowWorkspaceWrites
             ? {
@@ -422,6 +507,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               }
             : undefined,
         workspaceOnly: options.applyPatchWorkspaceOnly,
+        strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
         memoryWriteProvenance: options.memoryWriteProvenance,
         prepareHostFileMutation: options.prepareHostFileMutation,
@@ -434,6 +520,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       createLazyExecTool({
         ...options.execDefaults,
         scratchRoot: options.containmentRoot,
+        participationRoot: options.execDefaults.participation ? options.containmentRoot : undefined,
         ...(sandbox?.required ? { sandboxRequired: true } : {}),
         cwd: options.codingRoot,
         sandbox: sandbox
@@ -455,7 +542,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             }
           : undefined,
       }),
-      createLazyProcessTool(options.processDefaults),
+      createLazyProcessTool({
+        ...options.processDefaults,
+        ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
+      }),
     );
   }
   options.recordToolPrepStage?.("shell-tools");

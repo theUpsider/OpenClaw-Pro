@@ -12,8 +12,12 @@ export type {
   ControlUiAgentPickerProps,
   ControlUiComponentHandle,
   ControlUiComponents,
+  ControlUiComposerSendActionProps,
+  ControlUiComposerSessionControlsProps,
   ControlUiDashboardProps,
   ControlUiDialogProps,
+  ControlUiDictationControlProps,
+  ControlUiMarkdownProps,
 } from "./control-ui-components.js";
 export type { AgentsWorkspaceGetResult } from "@openclaw/gateway-protocol";
 export type { MemorySearchResponse } from "../../packages/memory-host-sdk/src/host/types.js";
@@ -360,7 +364,7 @@ export type ControlUiHost = {
   onEvent: (event: string, listener: (payload: unknown) => void) => ControlUiDisposer;
   subscribe: (listener: () => void) => ControlUiDisposer;
   sessions: {
-    /** The current application roster may be filtered and paginated. */
+    /** Read-only snapshot of the current application roster, which may be filtered and paginated. */
     readonly rows: readonly ControlUiSession[];
     readonly selectedKey: string;
     normalizeKey: (sessionKey: string) => string;

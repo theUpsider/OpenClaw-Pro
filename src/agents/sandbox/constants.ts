@@ -34,12 +34,14 @@ export const DEFAULT_TOOL_ALLOW = [
   "sessions_search",
   "sessions_send",
   "sessions_spawn",
+  "session_project",
   "sessions_yield",
   "subagents",
   "session_status",
   "get_goal",
   "create_goal",
   "update_goal",
+  "goal_wait",
 ] as const;
 
 // Provider docking: keep sandbox policy aligned with provider tool names.

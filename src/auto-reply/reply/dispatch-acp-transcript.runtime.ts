@@ -1,7 +1,10 @@
 // Bridges ACP transcript events into persisted OpenClaw session transcripts.
 import { resolveAcpSessionCwd } from "@openclaw/acp-core/runtime/session-identifiers";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { persistAcpTurnTranscript } from "../../agents/command/transcript-persistence.js";
+import {
+  persistAcpTurnTranscript,
+  prepareUnpersistedAcpTurnAssistant,
+} from "../../agents/command/transcript-persistence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
@@ -23,6 +26,8 @@ export async function persistAcpDispatchTranscript(params: {
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   assistantIdempotencyKey?: string;
+  /** Stamped on the assistant row, so a Talk inbox recovery finds the run's answer. */
+  runId?: string;
 }): Promise<ReplyDispatchAssistantTranscript | undefined> {
   const promptText = params.promptText.trim();
   const finalText = params.finalText.trim();
@@ -34,17 +39,25 @@ export async function persistAcpDispatchTranscript(params: {
   const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: sessionAgentId,
   });
-  const sessionEntry = await readSessionEntryReadOnlyInWorker({
-    agentId: sessionAgentId,
-    sessionKey: params.sessionKey,
-    storePath,
-  });
-  const sessionId = sessionEntry?.sessionId;
-  if (!sessionId) {
-    throw new Error(`unknown ACP session key: ${params.sessionKey}`);
-  }
-  if (params.expectedSessionId && sessionId !== params.expectedSessionId) {
-    throw new Error("ACP transcript session changed before the turn could be persisted.");
+  let sessionEntry: Awaited<ReturnType<typeof readSessionEntryReadOnlyInWorker>>;
+  let sessionId: string;
+  try {
+    sessionEntry = await readSessionEntryReadOnlyInWorker({
+      agentId: sessionAgentId,
+      sessionKey: params.sessionKey,
+      storePath,
+    });
+    if (!sessionEntry?.sessionId) {
+      throw new Error(`unknown ACP session key: ${params.sessionKey}`);
+    }
+    sessionId = sessionEntry.sessionId;
+    if (params.expectedSessionId && sessionId !== params.expectedSessionId) {
+      throw new Error("ACP transcript session changed before the turn could be persisted.");
+    }
+  } catch (error) {
+    // The caller persists a turn once, so the run's preparer still sees an answer no session takes.
+    prepareUnpersistedAcpTurnAssistant({ ...params, finalText });
+    throw error;
   }
 
   const result = await persistAcpTurnTranscript({
@@ -64,6 +77,7 @@ export async function persistAcpDispatchTranscript(params: {
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     assistantIdempotencyKey: params.assistantIdempotencyKey,
+    runId: params.runId,
   });
   if (result.kind === "session-rebound") {
     throw new Error("ACP transcript session changed before the turn could be persisted.");

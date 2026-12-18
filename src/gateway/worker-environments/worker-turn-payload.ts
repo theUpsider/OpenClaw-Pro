@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  readRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -38,6 +39,7 @@ import {
   runHarnessContextEngineMaintenance,
 } from "../../agents/harness/context-engine-lifecycle.js";
 import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -55,7 +57,10 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/tr
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { redactSensitiveText } from "../../logging/redact.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
+import {
+  isWorkerLaunchPlanWithinBudget,
+  type WorkerLaunchPlan,
+} from "../../worker/launch-descriptor.js";
 import {
   windowWorkerReplayMessages,
   fitWorkerReplayImages,
@@ -65,8 +70,12 @@ import {
   toWorkerTranscriptMessage,
   type WorkerProviderReplayUnavailable,
 } from "../../worker/transcript-message.js";
+import { WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES } from "../../worker/worker-connection-endpoint.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import { parseWorkerRuntimeResult } from "../../worker/worker-process-protocol.js";
+import {
+  parseWorkerRuntimeResult,
+  buildWorkerProcessTurn,
+} from "../../worker/worker-process-protocol.js";
 import {
   measureAgentRuntimeIdentityTokenBytes,
   mintAgentRuntimeIdentityToken,
@@ -309,7 +318,14 @@ function fitLaunchDescriptor(
   while (true) {
     const plan = build(initialMessages);
     const bytes = measure(plan);
-    if (bytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
+    if (
+      bytes <= WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES &&
+      isWorkerLaunchPlanWithinBudget(
+        plan,
+        buildWorkerProcessTurn({ ...plan, connectionEndpoint: null }, true, true),
+        WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES,
+      )
+    ) {
       return { kind: "launch", plan };
     }
     const replayIndex = initialMessages.findLastIndex(
@@ -599,6 +615,7 @@ export async function finalizeWorkerTurnResult(
 }
 
 export function assertSupportedTurn(params: SessionPlacementTurnParams) {
+  assertParticipationWorkerExecution(readRunOperatorAuthority(params)?.participationCeiling);
   if (params.clientTools?.length) {
     throw new Error("Cloud worker turns do not support client-provided tools");
   }

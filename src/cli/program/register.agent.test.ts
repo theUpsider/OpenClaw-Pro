@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   bind: vi.fn(),
   delete: vi.fn(),
   list: vi.fn(),
-  exit: vi.fn(),
   verbose: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
 }));
@@ -46,7 +45,7 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: One-shot command output must not exit the test process.
-vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: mocks.exit }));
+vi.mock("../one-shot-exit.js", () => ({ requestExitAfterOneShotOutput: () => undefined }));
 
 const handlers = vi.hoisted(() => ({
   create: vi.fn(),
@@ -105,18 +104,34 @@ describe("agent command registration", () => {
     );
   });
 
-  it("resolves parent and leaf exec options", async () => {
-    const overrides = ['{"tools":{"deny":["exec"]}}', '{"tools":{"deny":[]}}'];
-    await runCli([
-      ..."agent --timeout 30 exec fix --timeout 120".split(" "),
-      ...overrides.flatMap((value) => ["--config-override", value]),
-    ]);
-    expect(exec).toHaveBeenCalledWith(
+  it.each([
+    {
+      args: "agent --timeout 30 exec fix --timeout 120".split(" "),
+      timeout: "120",
+      receipt: false,
+    },
+    {
+      args: "agent exec fix --json --skill-exposure-receipt".split(" "),
+      timeout: "600",
+      receipt: true,
+    },
+  ])("resolves parent and leaf exec options for $args", async ({ args, timeout, receipt }) => {
+    await runCli(args);
+    expect(agentExecCommandMock).toHaveBeenCalledWith(
       "fix",
-      expect.objectContaining({ timeout: "120", configOverride: overrides }),
+      expect.objectContaining({ timeout, skillExposureReceipt: receipt }),
       runtime,
     );
-    expect(agent).not.toHaveBeenCalled();
+    expect(agentCliCommandMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["agent exec fix", undefined],
+    ["agent --timeout 30 exec fix", "30"],
+  ])("resolves agent exec's deadline for %s", async (args, timeout) => {
+    await runCli(args.split(" "));
+    // No leaf default: the run's deadline owner decides unless a parent flag supplies one.
+    expect(exec).toHaveBeenCalledWith("fix", expect.objectContaining({ timeout }), runtime);
   });
 
   it("selects agent creation posture", async () => {

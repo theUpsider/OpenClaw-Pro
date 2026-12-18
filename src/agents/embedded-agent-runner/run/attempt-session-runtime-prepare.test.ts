@@ -62,8 +62,8 @@ const mocks = vi.hoisted(() => ({
   >(async () => "/tmp/trajectory.jsonl"),
   prepareTransport: vi.fn(),
   restoreProjections: vi.fn(),
-  readToolUsage: vi.fn<typeof import("../../../config/sessions/tool-usage.js").readAgentToolUsage>(
-    async () => [],
+  readToolUsage: vi.fn(
+    async (): Promise<{ toolId: string; score: number; updatedAt: number }[]> => [],
   ),
 }));
 
@@ -72,7 +72,7 @@ vi.mock("../../anthropic-payload-log.js", () => ({
 }));
 vi.mock("../../../config/sessions/tool-usage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../config/sessions/tool-usage.js")>()),
-  readAgentToolUsage: mocks.readToolUsage,
+  readAgentToolUsageForRanking: async () => ({ rows: await mocks.readToolUsage(), firstSeen: {} }),
 }));
 vi.mock("../../cache-trace.js", () => ({ createCacheTrace: mocks.createCacheTrace }));
 vi.mock("../session-prompt-state.js", async (importOriginal) => ({
@@ -137,7 +137,6 @@ function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
 
 function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
   const fixture = createFixture();
-  fixture.transcriptPolicy.inHistorySystemUpdates = true;
   const entries: SessionEntry[] = [];
   const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
   Object.assign(fixture.sessionManager, {
@@ -190,7 +189,7 @@ function createFixture() {
     buildAbortSettlePromise: vi.fn(() => null),
     contextGuards: { remove: vi.fn() },
     trajectoryRecorder: { kind: "trajectory", recordEvent: vi.fn() },
-    transcriptPolicy: { repairToolUseResultPairing: true, inHistorySystemUpdates: false },
+    transcriptPolicy: { repairToolUseResultPairing: true },
     getUserTranscriptContexts: vi.fn(() => []),
     onSessionYieldReady: vi.fn(() => order.push("own-yield")),
     externalAbortController: {
@@ -201,6 +200,8 @@ function createFixture() {
     activeSession: f.activeSession,
     clientToolDefs: [{ name: "read" }, { name: "write" }],
     setActiveSessionSystemPrompt: vi.fn(),
+    // The trajectory call site reads the post-pin session surface from here.
+    getActiveToolNames: () => ["read", "write"],
   };
   const promptStateLease = { state: f.promptState, [Symbol.dispose]: vi.fn() };
   const transport = {
@@ -618,13 +619,11 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       const model = makeProviderModelFixture({ provider, id, api, baseUrl });
       const policy = resolveTranscriptPolicy({
         config: {},
-        directApiKey: true,
         provider: model.provider,
         modelApi: model.api,
         modelId: model.id,
         model,
       });
-      expect(policy.inHistorySystemUpdates).toBeFalsy();
       Object.assign(fixture.transcriptPolicy, policy);
       const userTurn = await prepareEmbeddedAttemptSessionRuntime(fixture.input);
       const admitted = await userTurn.prepareSystemPromptUpdate!(
@@ -811,11 +810,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
   );
 
   it("keeps permission admission retryable and restores a fresh rendering of the pinned policy", async () => {
-    const runtimeContext = buildRuntimeContextCustomMessage(
-      "Retained turn facts",
-      undefined,
-      true,
-    )!;
+    const runtimeContext = buildRuntimeContextCustomMessage("Retained turn facts")!;
     const fixture = createHistoryFixture([
       runtimeContext,
       buildSystemUpdateMessage("Retired override", "prompt-update", false),
@@ -879,6 +874,10 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         getUserTranscriptContexts: fixture.getUserTranscriptContexts,
         preparedUserTurnMessage: { role: "user", content: "hello" },
       }),
+    );
+    // The wire basis comes from the session's post-pin accessor, not the raw catalog.
+    expect(mocks.prepareTrajectory).toHaveBeenCalledWith(
+      expect.objectContaining({ wireToolNames: ["read", "write"] }),
     );
     expect(fixture.externalAbortController.setActiveSessionAbort).toHaveBeenCalledWith(
       fixture.abortActiveSession,
@@ -1008,7 +1007,7 @@ describe("trajectory preparation through the public runtime", () => {
         }
         return f.trajectoryRecorder;
       });
-      await expect(f.prepare()).rejects.toThrow("admitted run authority is no longer active");
+      await expect(f.prepare()).rejects.toThrow("This agent run is no longer active");
       expect(f.trajectoryRecorder.recordEvent).not.toHaveBeenCalled();
     },
   );

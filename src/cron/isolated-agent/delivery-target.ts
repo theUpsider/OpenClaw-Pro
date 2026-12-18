@@ -242,11 +242,12 @@ export async function resolveDeliveryTarget(
         directPolicy: jobPayload.directPolicy,
       },
     });
-    return resolved.channel !== "none" && resolved.to
+    const to = stripSelectedProviderPrefix({ channel: resolved.channel, to: resolved.to });
+    return resolved.channel !== "none" && to
       ? {
           ok: true,
           channel: resolved.channel,
-          to: resolved.to,
+          to,
           accountId: resolved.accountId,
           threadId: resolved.threadId,
           mode: "explicit",
@@ -380,7 +381,7 @@ export async function resolveDeliveryTarget(
     }
   }
 
-  // The shared main bucket is last-writer-wins across conversations (#91613).
+  // The shared main bucket is last-writer-wins across conversations.
   // Refuse keyless inheritance before durable enqueue, but allow a target
   // rerouted by allowFrom above or owned by the cron's explicit session.
   if (

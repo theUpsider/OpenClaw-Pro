@@ -5,9 +5,7 @@ import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
   enqueueSessionEventMock: vi.fn((_text: string, _options: Record<string, unknown>) => ({
-    id: "occurrence",
-    cancel: vi.fn(() => true),
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+    settled: Promise.resolve({ status: "completed" }),
   })),
 }));
 // mock-isolation: Capture parent relay events without starting reply turns or session lookups.
@@ -111,9 +109,14 @@ describe("startAcpSpawnParentStreamRelay", () => {
       "codex run completed in 2s.",
     ]);
     expect(enqueueSessionEventMock.mock.calls.map(([, options]) => options)).toEqual(
-      ["start", "progress", "done"].map((phase) =>
+      [
+        // S-87: the assistant progress key carries its finite category suffix; start/done stay plain.
+        "acp-spawn:run:start",
+        "acp-spawn:run:progress:assistant:unknown",
+        "acp-spawn:run:done",
+      ].map((contextKey) =>
         expect.objectContaining({
-          contextKey: `acp-spawn:run:${phase}`,
+          contextKey,
           sessionKey: "agent:main:main",
           deliveryContext,
           agentId: "main",

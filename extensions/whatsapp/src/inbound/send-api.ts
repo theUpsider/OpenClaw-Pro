@@ -45,7 +45,7 @@ export function createWebSendApi(params: {
   // When provided, lets outbound resolve `{phone}@s.whatsapp.net` to `{lid}@lid`
   // via Baileys' lid-mapping-{phone-digits}.json files in the auth dir, so
   // proactive sends to LID-addressed contacts reach the recipient instead of
-  // ending up in a sender-only ghost chat (#67378). Defaults to PN-only.
+  // ending up in a sender-only ghost chat. Defaults to PN-only.
   authDir?: string;
 }) {
   const resolveOutboundJid = (recipient: string): string =>
@@ -246,6 +246,42 @@ export function createWebSendApi(params: {
         },
       });
       return normalizeWhatsAppSendResult(result, "reaction");
+    },
+    editMessage: async (
+      chatJid: string,
+      messageId: string,
+      text: string,
+      fromMe: boolean,
+      participant?: string,
+    ): Promise<void> => {
+      // Resolve DM targets through the same LID-aware path as normal sends so
+      // the edit targets the delivered WhatsApp message key.
+      const jid = resolveOutboundJid(chatJid);
+      await params.sock.sendMessage(jid, {
+        text,
+        edit: {
+          remoteJid: jid,
+          id: messageId,
+          fromMe,
+          participant: participant ? toWhatsappJid(participant) : undefined,
+        },
+      });
+    },
+    deleteMessage: async (
+      chatJid: string,
+      messageId: string,
+      fromMe: boolean,
+      participant?: string,
+    ): Promise<void> => {
+      const jid = resolveOutboundJid(chatJid);
+      await params.sock.sendMessage(jid, {
+        delete: {
+          remoteJid: jid,
+          id: messageId,
+          fromMe,
+          participant: participant ? toWhatsappJid(participant) : undefined,
+        },
+      });
     },
     sendComposingTo: async (to: string): Promise<void> => {
       const jid = resolveOutboundJid(to);

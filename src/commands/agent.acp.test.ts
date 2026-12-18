@@ -14,6 +14,7 @@ import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import * as configIoModule from "../config/io.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { expectDefined } from "../plugin-sdk/expect-runtime.js";
 import { withTempHomeCore as withTempHomeBase } from "../plugin-sdk/test-helpers/temp-home.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -116,7 +117,7 @@ const runCommand = (opts: Partial<Parameters<typeof agentCommand>[0]> = {}) =>
   agentCommand({ message: "ping", sessionKey: "agent:codex:acp:test", ...opts }, runtime);
 
 type AcpConfig = Partial<NonNullable<OpenClawConfig["acp"]>>;
-function mockConfig(home: string, storePath: string, acpOverrides: AcpConfig = {}) {
+function mockConfig(home: string, storePath: string, acpOverrides: AcpConfig) {
   const cfg: OpenClawConfig = {
     acp: {
       enabled: true,
@@ -350,6 +351,62 @@ it("streams ACP visible text with the committed assistant occurrence identity", 
       unsubscribe();
     }
   }));
+
+it.each([
+  ["lands", false],
+  ["fails", true],
+] as const)(
+  "prepares an ACP answer for its run's transcript hook once when the append %s",
+  (_name, failAppend) =>
+    withAcpSession(async () => {
+      const prepareAssistantTranscriptMessage = vi.fn<
+        NonNullable<
+          Parameters<typeof persistAcpTurnTranscript>[0]["prepareAssistantTranscriptMessage"]
+        >
+      >((message) => ({ ...message, display: false }));
+      let transcriptTarget: Parameters<typeof loadTranscriptEvents>[0] | undefined;
+      attemptExecutionMocks.persistAcpTurnTranscript.mockImplementationOnce(async (transcript) => {
+        transcriptTarget = {
+          agentId: transcript.sessionAgentId,
+          sessionId: transcript.sessionId,
+          sessionKey: transcript.sessionKey,
+          storePath: transcript.storePath,
+        };
+        // A store below a regular file cannot open, so the append fails.
+        return await persistAcpTurnTranscript(
+          failAppend
+            ? { ...transcript, storePath: path.join(String(transcript.storePath), "x.sqlite") }
+            : transcript,
+        );
+      });
+      mockAcpManager({
+        runTurn: vi.fn(async (params: acpManagerModule.AcpRunTurnInput) => {
+          await params.onEvent?.({ type: "text_delta", text: "ACP answer" });
+          await params.onEvent?.({ type: "done", stopReason: "stop" });
+        }),
+      });
+      const result = await runCommand({ prepareAssistantTranscriptMessage });
+      // The answer is delivered either way; a failed append leaves it only to the hook.
+      expect(result?.payloads).toEqual([{ text: "ACP answer" }]);
+      expect(prepareAssistantTranscriptMessage).toHaveBeenCalledOnce();
+      expect(prepareAssistantTranscriptMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "ACP answer" }],
+        }),
+        "ACP answer",
+      );
+      if (!failAppend) {
+        const target = expectDefined(transcriptTarget, "transcript target");
+        expect(await loadTranscriptEvents(target)).toContainEqual(
+          expect.objectContaining({
+            message: expect.objectContaining({ role: "assistant", display: false }),
+          }),
+        );
+      }
+    }),
+);
 
 it.each(["", "NO_REPLY", " \tNO_REPLY\n"])(
   "fails result-required ACP completion without delivering %j",

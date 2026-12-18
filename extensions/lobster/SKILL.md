@@ -1,3 +1,8 @@
+---
+name: lobster
+description: "Run repeatable multi-step workflows with typed pipelines and approval checkpoints."
+---
+
 # Lobster
 
 Lobster executes multi-step workflows with approval checkpoints. Use it when:
@@ -89,6 +94,7 @@ Same as above, but halts for approval before returning.
 - **Approval gates**: `approve` command halts execution, returns token
 - **Resumable**: Use `resume` action with token to continue
 - **Structured output**: Always returns JSON envelope with `protocolVersion`
+- **Terminal decision halts**: a rejected `decision.evaluate` stops the run instead of picking a route, and the failure names the decision stage and the rejection reason so it is not mistaken for a crash
 
 ## Don't use Lobster for
 

@@ -199,19 +199,24 @@ describe("buildQaGatewayConfig", () => {
     expect(cfg.plugins?.entries?.openai).toEqual({ enabled: true });
   });
 
-  it("pins configured Codex cells through normal model runtime policy", () => {
-    const cfg = buildConfig({
-      providerMode: "live-frontier",
-      forcedRuntime: "codex",
-      runtimeSelection: "configured",
-      primaryModel: "openai/gpt-5.5",
-      alternateModel: "openai/gpt-5.5",
-    });
+  it.each(["openclaw", "codex"] as const)(
+    "pins configured %s cells through model runtime policy",
+    (runtime) => {
+      const cfg = buildConfig({
+        providerMode: "live-frontier",
+        forcedRuntime: runtime,
+        runtimeSelection: "configured",
+        primaryModel: "openai/gpt-5.5",
+        alternateModel: "openai/gpt-5.5",
+      });
 
-    expect(cfg.agents?.defaults?.models?.["openai/gpt-5.5"]).toEqual({
-      agentRuntime: { id: "codex" },
-    });
-  });
+      const entry = cfg.agents?.defaults?.models?.["openai/gpt-5.5"];
+      expect(entry?.agentRuntime).toEqual({ id: runtime });
+      if (runtime === "codex") {
+        expect(entry?.params).toBeUndefined();
+      }
+    },
+  );
 
   it("merges selected live provider configs into the isolated QA config", () => {
     const cfg = buildConfig({
@@ -247,6 +252,19 @@ describe("buildQaGatewayConfig", () => {
 
     expect(cfg.agents?.defaults?.thinkingDefault).toBe("xhigh");
     expect(cfg.agents?.defaults?.models?.["openai/gpt-5.6-luna"]?.params?.thinking).toBe("xhigh");
+  });
+
+  it("passes the ultra thinking level through to the QA gateway config unchanged", () => {
+    const cfg = buildConfig({
+      providerMode: "live-frontier",
+      primaryModel: "openai/gpt-5.6-luna",
+      alternateModel: "openai/gpt-5.6-sol",
+      thinkingDefault: "ultra",
+      ...createQaChannelTransportParams(),
+    });
+
+    expect(cfg.agents?.defaults?.thinkingDefault).toBe("ultra");
+    expect(cfg.agents?.defaults?.models?.["openai/gpt-5.6-luna"]?.params?.thinking).toBe("ultra");
   });
 
   it("can disable control ui for suite-only gateway children", () => {

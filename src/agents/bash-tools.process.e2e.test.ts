@@ -13,7 +13,8 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
@@ -52,9 +53,9 @@ await Promise.all([
 ]);
 
 let state: OpenClawTestState;
-const receipts: sessionEvents.SessionEventReceipt[] = [];
-const completions = new Map<string, sessionEvents.SessionEventReceipt>();
-const enqueue = sessionEvents.enqueueSessionEventForHost;
+const receipts: SessionEventReceipt[] = [];
+const completions = new Map<string, SessionEventReceipt>();
+const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
 let observe: MockInstance<typeof enqueue>;
 
 beforeAll(async () => {
@@ -80,7 +81,7 @@ beforeEach(() => {
     return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
   });
   observe = vi
-    .spyOn(sessionEvents, "enqueueSessionEventForHost")
+    .spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost")
     .mockImplementation((text, options) => {
       const receipt = enqueue(text, options);
       receipts.push(receipt);
@@ -252,6 +253,34 @@ function processActions(scopeKey: string, sessionId: string) {
       .toContain(expected);
   return { tool, call, waitFor, checkRunning, checkDetails };
 }
+
+test.skipIf(process.platform === "win32")("pastes the bytes requested by a terminal", async () => {
+  const scopeKey = "agent:main:paste-bytes";
+  const tool = createGatewayExecTool({ allowBackground: true, scopeKey, notifyOnExit: false });
+  const started = await tool.execute("start", {
+    command: [
+      "for mode in plain enabled disabled; do",
+      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; esac',
+      'echo "ready:$mode"; IFS= read -r answer || exit 1',
+      'echo "$mode:$(printf %s "$answer" | od -An -tx1 | tr -d " ")!"',
+      "done",
+    ].join("\n"),
+    pty: true,
+    background: true,
+  });
+  const { sessionId } = runningSession(started.details);
+  const { checkRunning, waitFor } = processActions(scopeKey, sessionId);
+  for (const [mode, hex] of [
+    ["plain", "796573"],
+    ["enabled", "1b5b3230307e7965731b5b3230317e"],
+    ["disabled", "796573"],
+  ]) {
+    await waitFor("log", `ready:${mode}`);
+    await checkRunning("paste", { text: "yes" });
+    await checkRunning("submit");
+    await waitFor("log", `${mode}:${hex}!`);
+  }
+});
 
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
 

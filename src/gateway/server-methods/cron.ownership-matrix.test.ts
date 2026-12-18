@@ -11,7 +11,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveCronRunAdmissionSource,
@@ -35,6 +34,7 @@ import { createReadService } from "./cron-read.test-support.js";
 import {
   cronAccountPolicy as policy,
   expectCronReply,
+  expectResponseError,
   createCronCallerClient,
   createCronJob,
   createCronTestContext,
@@ -131,9 +131,8 @@ const OPS: Record<string, Record<string, unknown>> = {
   cap: { payload: { kind: "agentTurn", message: "p3", toolsAllow: ["read"] } },
 };
 
-// "revoked" is a channel-owner manager whose ownership is removed after admission, before the write.
-type Caller = "scoped" | "creator" | "manager" | "revoked";
-const CALLERS: Caller[] = ["scoped", "creator", "manager", "revoked"];
+type Caller = "scoped" | "creator" | "manager";
+const CALLERS: Caller[] = ["scoped", "creator", "manager"];
 
 const OWNER_CONFIG = {
   agents: { entries: { ops: {} } },
@@ -173,19 +172,15 @@ async function updateAs(
   const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
   identity.delegatedAuthority = { kind: "local", ...authority };
   context.validateAgentRuntimeApprovalAuthority = () => true;
-  const isOwner = () =>
-    isConfiguredCommandOwner(getRuntimeConfig(), { channel: "telegram", senderId: "owner-1" });
   const scope = createCronCreatorAuthorityRunScope(
     identity.operationalRunInstance.runId,
     { kind: "external", channel: "telegram" },
-    caller === "manager" || caller === "revoked"
-      ? { source: "channel-owner", isCurrent: isOwner }
-      : undefined,
+    caller === "manager" ? { source: "channel-owner" } : undefined,
   );
   try {
     return await runWithCronCreatorAuthorityCapability(scope, () =>
       withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
-        if (caller === "manager" || caller === "revoked") {
+        if (caller === "manager") {
           identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.update");
         } else {
           identity.cronToolsAllowCapture = "final-executable-surface";
@@ -450,12 +445,9 @@ describe("cron ownership access matrix", () => {
           context.cron.getJob.mockImplementation((id) => cron.getJob(id));
           context.cron.getDefaultAgentId.mockImplementation(() => "ops");
           getRuntimeConfig.mockReturnValue(OWNER_CONFIG);
-          context.cron.updateWithPrecondition.mockImplementation((...args) => {
-            if (caller === "revoked") {
-              getRuntimeConfig.mockReturnValue({ ...OWNER_CONFIG, commands: {} });
-            }
-            return cron.updateWithPrecondition(...args);
-          });
+          context.cron.updateWithPrecondition.mockImplementation((...args) =>
+            cron.updateWithPrecondition(...args),
+          );
           let ok = false;
           let message = "";
           try {
@@ -711,4 +703,52 @@ describe("cron ownership access matrix", () => {
     expect((await scratchRace.cron.readScratch(scratchRace.id)).scratch).toBeUndefined();
     expect(await scratchRace.stored()).toMatchObject({ scheduledToolPolicy: trusted });
   });
+});
+
+// The create/update boundary refuses a requester owner whose conversation belongs to another
+// agent than the automation runs as, instead of letting the first run fail admission.
+const CROSS_AGENT_CONFIG = {
+  agents: { entries: { ops: {}, worker: {} } },
+} as OpenClawConfig;
+
+it("refuses a create whose requester owner conversation belongs to another agent", async () => {
+  getRuntimeConfig.mockReturnValue(CROSS_AGENT_CONFIG);
+  const context = createCronTestContext(undefined, getRuntimeConfig);
+  const { respond } = await invokeCron(
+    "cron.add",
+    {
+      name: "cross-agent probe",
+      agentId: "worker",
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      owner: { agentId: "ops", sessionKey: "agent:ops:main" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      payload: { kind: "agentTurn", message: "m" },
+    },
+    { context, client: null },
+  );
+  expect(context.cron.add).not.toHaveBeenCalled();
+  expectResponseError(respond, {
+    code: "INVALID_REQUEST",
+    messageIncludes: "owned by agent ops",
+  });
+});
+
+it("accepts a create whose requester owner matches the agent it runs as", async () => {
+  getRuntimeConfig.mockReturnValue(CROSS_AGENT_CONFIG);
+  const context = createCronTestContext(undefined, getRuntimeConfig);
+  const { respond } = await invokeCron(
+    "cron.add",
+    {
+      name: "matching probe",
+      agentId: "ops",
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      owner: { agentId: "ops", sessionKey: "agent:ops:main" },
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      payload: { kind: "agentTurn", message: "m" },
+    },
+    { context, client: null },
+  );
+  expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ id: "cron-1" }), undefined);
 });

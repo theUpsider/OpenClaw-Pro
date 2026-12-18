@@ -28,7 +28,7 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
-import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../../plugins/runtime/generation-state.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import type { WorkerInferenceExecutionParams } from "./inference-runtime.js";
@@ -58,7 +58,7 @@ export const MODEL = "gpt-5.4";
 const ALIAS = "fast";
 const BASE_URL = "https://chatgpt.com/backend-api";
 
-export const PROFILE = ["gateway", "profile"].join("-");
+const PROFILE = ["gateway", "profile"].join("-");
 export const AUTH_MARKER = ["gateway", "profile", "value"].join("-");
 export const SESSION_ID = "session-runtime-test";
 export const SESSION_KEY = "agent:runtime-agent:main";

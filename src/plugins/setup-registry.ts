@@ -134,19 +134,19 @@ const NOOP_LOGGER: PluginLogger = {
   error() {},
 };
 
-// Setup results cannot outlive their module owner or keep a retired graph alive.
-const setupRegistries = new WeakMap<
-  PluginCache,
-  {
-    snapshot: unknown;
-    results: LruCache<PluginSetupRegistry>;
-    // Setup registration sees only its record and the owner's module loader, so
-    // every registry view over the same snapshot record shares one registration.
-    records: WeakMap<PluginManifestRecord, SetupRecordRegistration>;
-  }
->();
+type SetupRegistryCache = {
+  snapshot: PluginMetadataSnapshot | undefined;
+  results: LruCache<PluginSetupRegistry>;
+  recordPositions?: Map<PluginManifestRecord, number>;
+  // Setup registration sees only its record and the owner's module loader, so
+  // every registry view over the same snapshot record shares one registration.
+  records: WeakMap<PluginManifestRecord, SetupRecordRegistration>;
+};
 
-function getSetupRegistryCache() {
+// Setup results cannot outlive their module owner or keep a retired graph alive.
+const setupRegistries = new WeakMap<PluginCache, SetupRegistryCache>();
+
+function getSetupRegistryCache(): SetupRegistryCache {
   const owner = getPluginCache();
   const { snapshot } = owner.metadata.current;
   let cached = setupRegistries.get(owner);
@@ -159,6 +159,29 @@ function getSetupRegistryCache() {
     setupRegistries.set(owner, cached);
   }
   return cached;
+}
+
+// Caller-supplied manifests may reuse results only when every record is, by object
+// identity, a record of the snapshot that scopes this cache; equal copies or foreign
+// records return null and register uncached. Positions keep the caller's record order.
+function resolveSnapshotRecordPositions(
+  cache: SetupRegistryCache,
+  manifestRegistry: PluginManifestRegistry,
+): number[] | null {
+  const snapshotRecords = cache.snapshot?.manifestRegistry.plugins;
+  if (!snapshotRecords) {
+    return null;
+  }
+  cache.recordPositions ??= new Map(snapshotRecords.map((record, index) => [record, index]));
+  const positions: number[] = [];
+  for (const record of manifestRegistry.plugins) {
+    const position = cache.recordPositions.get(record);
+    if (position === undefined) {
+      return null;
+    }
+    positions.push(position);
+  }
+  return positions;
 }
 function resolveSetupApiPath(
   rootDir: string,
@@ -231,12 +254,17 @@ function resolveLoadableSetupRuntimeSource(
   );
 }
 
-function resolveSetupRegistryCacheKey(params?: {
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
-  pluginIds?: readonly string[];
-}): string | null {
+function resolveSetupRegistryCacheKey(
+  params:
+    | {
+        config?: OpenClawConfig;
+        workspaceDir?: string;
+        env?: NodeJS.ProcessEnv;
+        pluginIds?: readonly string[];
+      }
+    | undefined,
+  recordPositions: readonly number[] | null,
+): string | null {
   const env = params?.env ?? process.env;
   if (env !== process.env) {
     return null;
@@ -251,6 +279,7 @@ function resolveSetupRegistryCacheKey(params?: {
     resolvePluginMetadataEnvFingerprint(env),
     process.cwd(),
     params?.pluginIds ? [...params.pluginIds].toSorted() : null,
+    recordPositions,
   ]);
 }
 
@@ -545,10 +574,16 @@ export const resolvePluginSetupRegistry = withPluginSetupCache(function (
   }
 
   // Implicit inventory requests reuse whole registries; caller-supplied manifest views reuse
-  // per-record registrations below.
-  const resultCacheKey = params?.manifestRegistry ? null : resolveSetupRegistryCacheKey(params);
+  // per-record registrations below, following the snapshot record order when records match.
   const setupCache = getSetupRegistryCache();
   const resultCache = setupCache.results;
+  const recordPositions = params?.manifestRegistry
+    ? resolveSnapshotRecordPositions(setupCache, params.manifestRegistry)
+    : null;
+  const resultCacheKey =
+    params?.manifestRegistry && !recordPositions
+      ? null
+      : resolveSetupRegistryCacheKey(params, recordPositions);
   if (resultCacheKey !== null) {
     const cached = resultCache.get(resultCacheKey);
     if (cached) {

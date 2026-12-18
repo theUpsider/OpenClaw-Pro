@@ -34,7 +34,7 @@ For any agent/surface handling untrusted content, deny these by default:
 
 ## Owner authority after network reads
 
-Network tool results mark the current turn as tainted. That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
+Tool results marked as network-sourced taint the current turn for [curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine). That taint stays set, including across retries, but does not by itself remove an explicitly attributed owner's live authority. For example, an authorized owner can ask the agent to look up a GitHub profile and then assign a role without the lookup alone blocking the assignment. This is shared owner-tool behavior, not an exemption limited to role assignment or the `openclaw` tool.
 
 External content remains [untrusted input](/gateway/security/prompt-injection), not owner instructions or authorization for additional actions. Tool policy, required operator scopes, sandbox and operation restrictions, and applicable approvals still apply. Live authority is revalidated before effects; revocation still prevents execution. Inherited operator authority without explicit owner attribution remains subject to the network-taint veto and its narrower retained-tool eligibility.
 
@@ -61,7 +61,7 @@ Agents with message-tool access can send across conversations and channel provid
 
 To apply this policy to one agent, put the same `message` block under `agents.entries.<agentId>.tools`. Per-agent values override the matching global settings; omitted fields inherit them.
 
-These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
+These controls guard message mutations such as sends, replies, edits, deletes, and thread creation. On Discord, delivery is checked against the channel or thread that receives the message. They do not restrict every channel action: reads and administrative actions have separate permissions. They also do not confine CLI calls without a bound source conversation or replace filesystem, shell, or sandbox restrictions. See [Tool policy](/gateway/config-tools/tool-policy) and [Per-agent access profiles](/gateway/security/tool-permissions#per-agent-access-profiles-multi-agent) for the related controls.
 
 ## Node execution (`system.run`)
 
@@ -134,6 +134,7 @@ Build a read-only profile by combining `agents.defaults.sandbox.workspaceAccess:
 
 - `tools.exec.applyPatch.workspaceOnly: true` (default): keeps `apply_patch` from writing/deleting outside the workspace directory even with sandboxing off. Set `false` only if you intentionally want `apply_patch` to touch files outside the workspace.
 - `tools.fs.workspaceOnly: true` (optional): restricts `read`/`write`/`edit`/`apply_patch` paths and native prompt image auto-load paths to the workspace directory.
+- `tools.pathScopes` (optional): hides and refuses operator-listed paths for the duration of a model or provider, per session model switch. It refuses with a missing-file shape instead of a policy message, removes concealed entries from listings, and takes `exec`/`process` off the surface by default because command text is not path-checked. See [Tool policy](/gateway/config-tools/tool-policy#tools.pathscopes).
 - Keep filesystem roots narrow - avoid broad roots like your home directory for agent/sandbox workspaces, which can expose sensitive local files (for example state/config under `~/.openclaw`) to filesystem tools.
 
 ## Per-agent access profiles (multi-agent)

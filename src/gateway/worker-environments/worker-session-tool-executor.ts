@@ -7,7 +7,7 @@ import {
 } from "../../agents/agent-tool-metadata.js";
 import { buildBlockedToolResult } from "../../agents/agent-tools.before-tool-call.wrapper.js";
 import { selectDelegatedToolPolicy } from "../../agents/delegated-tool-policy.js";
-import { resolveSenderRestrictedSpawnError } from "../../agents/spawn-requester-policy.js";
+import { resolveSenderRestrictedSpawnError } from "../../agents/spawn-sender-policy.js";
 import { buildSubagentExecutionSessionSpawnContext } from "../../agents/subagents/spawn/subagent-spawn-execution-identity.js";
 import { jsonResult, type AnyAgentTool } from "../../agents/tools/common.js";
 import {
@@ -235,6 +235,8 @@ export function createWorkerSessionToolExecutor(
               via: "spawn",
               actor: { type: "agent", id: source.agentId },
               requesterSessionKey: source.sessionKey,
+              // Worker spawns are forced visible; their label titles the task, as hidden spawns do.
+              unclaimedLabel: true,
               inheritedToolPolicy: {
                 version: 1,
                 allow: authorizedTools,
@@ -416,6 +418,9 @@ export function createWorkerSessionToolExecutor(
       agentSessionKey: operation.source.sessionKey,
       requesterTurnRunId: operation.identity.runId ?? undefined,
       requesterAgentIdOverride: operation.source.agentId,
+      // The path rules gate reads these two; without them a worker-spawned child would bypass the
+      // requester's restriction, because the gate cannot resolve any model from a bare session key.
+      config: getRuntimeConfig(),
       inheritedToolAllowlist: authorizedTools,
       inheritedToolDenylist: params.inheritedToolDenylist,
       inheritedToolPolicySource: params.inheritedToolPolicySource,
@@ -426,7 +431,6 @@ export function createWorkerSessionToolExecutor(
     const { toolCallId, ...args } = operation.request;
     return await tool.execute(toolCallId, {
       ...args,
-      expectsCompletionMessage: false,
       visible: true,
       worktree: true,
     });
@@ -471,7 +475,7 @@ export function createWorkerSessionToolExecutor(
       () => {
         request.signal?.throwIfAborted();
         if (!params.placements.isWorkerTurnToolAuthorized(source.turnClaim, request.toolName)) {
-          throw new Error("Worker session tool authority changed");
+          throw new Error("Worker turn ended or lacks this tool. Start a new turn.");
         }
       },
     );
@@ -487,7 +491,7 @@ export function createWorkerSessionToolExecutor(
       return errorResult(new Error(message));
     }
     if (started.kind === "unauthorized") {
-      throw new Error("Worker session tool authority changed");
+      throw new Error("Worker turn ended or lacks this tool. Start a new turn.");
     }
     const sourceClaimId = source.turnClaim.claimId;
     const operationIdentity = {
@@ -613,7 +617,12 @@ export async function createWorkerGatewayTools(
     throw new Error("Worker source turn has no operational owner");
   }
   const source = capability.sessionTarget;
-  const toolOptions = { agentSessionKey: source.sessionKey, workerPlacement: true };
+  const toolOptions = {
+    agentSessionKey: source.sessionKey,
+    workerPlacement: true,
+    // The path rules gate needs the config; a worker-spawned child must not bypass it.
+    config: getRuntimeConfig(),
+  };
   const portal = createAvailablePortalTools({
     workerScoped: true,
     sessionPortalTarget: {
@@ -634,7 +643,7 @@ export async function createWorkerGatewayTools(
   const assertAuthorized = (name: string) => {
     capability.receiptAuthority();
     if (!params.placements.isWorkerTurnToolAuthorized(claim, name)) {
-      throw new Error("Worker tool authority changed");
+      throw new Error("Worker turn ended or lacks this tool. Start a new turn.");
     }
   };
   const authorizeTool = (tool: AnyAgentTool, execute: AnyAgentTool["execute"]) =>

@@ -25,6 +25,7 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
+import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
 import {
   cloneHookIsolationValue,
@@ -153,8 +154,41 @@ export function createHookRunner(
   let runtimeDecisionOrdinal = 0;
   const limitSystemContext = createPluginSystemContextLimiter(logger);
 
-  const shouldCatchHookErrors = (hookName: PluginHookName): boolean =>
-    catchErrors && (failurePolicyByHook[hookName] ?? "fail-open") === "fail-open";
+  // The registrar folds operator config into hook.failurePolicy and leaves it
+  // unset when nothing is configured, so the Gateway default still applies.
+  const isFailClosed = (
+    hookName: PluginHookName,
+    hook?: { failurePolicy?: HookFailurePolicy },
+  ): boolean =>
+    resolveHookFailurePolicy({
+      hookName,
+      registrationPolicy: hook?.failurePolicy,
+      defaultPolicy: failurePolicyByHook[hookName],
+    }) === "fail-closed";
+
+  const shouldCatchHookErrors = (
+    hookName: PluginHookName,
+    hook?: { failurePolicy?: HookFailurePolicy },
+  ): boolean => catchErrors && !isFailClosed(hookName, hook);
+
+  // Fail-closed registrations surface a typed error so guarded callers can deny
+  // the operation instead of letting the unguarded payload through. Strict mode
+  // (catchErrors: false) rethrows fail-open errors as plain errors.
+  const toUncaughtHookError = (
+    hookName: PluginHookName,
+    hook: { pluginId: string; failurePolicy?: HookFailurePolicy },
+    msg: string,
+    cause: unknown,
+  ): Error => {
+    if (!isFailClosed(hookName, hook)) {
+      return new Error(msg, { cause });
+    }
+    if (catchErrors) {
+      // The caller turns this into a denial; keep the failure visible to operators.
+      logger?.error(`${msg} (failing closed)`);
+    }
+    return new HookFailureClosedError({ hookName, pluginId: hook.pluginId, message: msg, cause });
+  };
 
   const recordBeforeToolCallDecision = (params: {
     event: PluginHookBeforeToolCallEvent;
@@ -162,15 +196,13 @@ export function createHookRunner(
     token?: ExecutionIdentityAdmissionToken;
     result?: PluginHookBeforeToolCallResult;
     failOpen?: boolean;
-    receiptAuthority?: () => boolean | void;
+    receiptAuthority?: () => void;
   }): void => {
     if (!params.receiptAuthority) {
       return;
     }
     try {
-      if (params.receiptAuthority() === false) {
-        return;
-      }
+      params.receiptAuthority();
     } catch {
       return;
     }
@@ -308,13 +340,15 @@ export function createHookRunner(
     hookName: PluginHookName;
     pluginId: string;
     error: unknown;
+    /** Registration-level override; resolved before the Gateway default. */
+    failurePolicy?: HookFailurePolicy;
   }): never | void => {
     const msg = `[hooks] ${params.hookName} handler from ${params.pluginId} failed: ${formatHookErrorForLog(params.error)}`;
-    if (shouldCatchHookErrors(params.hookName)) {
+    if (shouldCatchHookErrors(params.hookName, params)) {
       logger?.error(msg);
       return;
     }
-    throw new Error(msg, { cause: params.error });
+    throw toUncaughtHookError(params.hookName, params, msg, params.error);
   };
 
   const sanitizeHookError = (error: unknown): string => {
@@ -353,8 +387,13 @@ export function createHookRunner(
         const msg =
           `[hooks] ${hookName} handler from ${hook.pluginId} returned a Promise; ` +
           `this hook is synchronous and the result was ignored.`;
-        if (!shouldCatchHookErrors(hookName)) {
-          throw new Error(msg);
+        if (!shouldCatchHookErrors(hookName, hook)) {
+          throw toUncaughtHookError(
+            hookName,
+            hook,
+            msg,
+            new Error("synchronous hook handler returned a Promise"),
+          );
         }
         logger?.warn?.(msg);
         return undefined;
@@ -376,11 +415,14 @@ export function createHookRunner(
       return { message: nextMessage };
     } catch (err) {
       const msg = `[hooks] ${hookName} handler from ${hook.pluginId} failed: ${String(err)}`;
-      if (shouldCatchHookErrors(hookName)) {
+      if (shouldCatchHookErrors(hookName, hook)) {
         logger?.error(msg);
         return undefined;
       }
-      throw new Error(msg, { cause: err });
+      if (err instanceof HookFailureClosedError) {
+        throw err;
+      }
+      throw toUncaughtHookError(hookName, hook, msg, err);
     }
   };
 
@@ -454,7 +496,12 @@ export function createHookRunner(
             registration = selection.current(hook);
           }
         } catch (err) {
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+          hookName,
+          pluginId: current.pluginId,
+          error: err,
+          failurePolicy: hook.failurePolicy,
+        });
         } finally {
           projected?.dispose();
         }
@@ -681,7 +728,12 @@ export function createHookRunner(
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
           firstError ??= sanitizeHookError(err);
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+          hookName,
+          pluginId: current.pluginId,
+          error: err,
+          failurePolicy: hook.failurePolicy,
+        });
           // An invoked ACP handler may already have started work, including after a timeout.
           // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {
@@ -732,7 +784,7 @@ export function createHookRunner(
     const token = { active: true };
     const assertActive = () => {
       if (!token.active) {
-        throw new Error("prompt tool authority is no longer active");
+        throw new Error("Prompt build ended. Start a new turn to retry.");
       }
       params.assertHostActive();
     };
@@ -870,7 +922,7 @@ export function createHookRunner(
     ctx: PluginHookToolContext,
     receipt?: Readonly<{
       token: ExecutionIdentityAdmissionToken;
-      assertAuthority: () => boolean | void;
+      assertAuthority: () => void;
       markOwnerDecision?: () => void;
     }>,
   ): Promise<PluginHookBeforeToolCallResult | undefined> {
@@ -1112,4 +1164,3 @@ export type SubagentLifecycleHookRunner = Pick<
   HookRunner,
   "hasHooks" | "runSubagentSpawned" | "runSubagentProgress" | "runSubagentEnded"
 >;
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

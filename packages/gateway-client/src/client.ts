@@ -204,6 +204,7 @@ export class GatewayClient {
   private stopped = false;
   private useLegacyNodeProtocolEnvelope = false;
   private nodeProtocolTransitionPending = false;
+  private omitRejectedComputerUse = false;
   private pendingDeviceTokenRetry = false;
   private deviceTokenRetryBudgetUsed = false;
   private approvalRuntimeTokenCompatibilityDisabled = false;
@@ -211,6 +212,7 @@ export class GatewayClient {
   private approvedGrantRetryPending = false;
   // Track last tick to detect silent stalls.
   private lastTick: number | null = null;
+  private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
   private readonly requestTimeoutMs: number;
@@ -246,8 +248,10 @@ export class GatewayClient {
       createSocket: (handlers) => this.createSocket(handlers),
       createRequestId: randomUUID,
       createRequestError: (error) => new GatewayClientRequestError(error),
-      createRequestTimeoutError: (method, timeoutMs, requestSent) =>
-        new GatewayClientRequestTimeoutError({ method, timeoutMs, requestSent }),
+      createRequestTimeoutError: (method, timeoutMs, requestSent) => {
+        this.requestTimedOutSinceLastActivity = true;
+        return new GatewayClientRequestTimeoutError({ method, timeoutMs, requestSent });
+      },
       createRequestAbortError: (method) =>
         createAbortError(`gateway request aborted for ${method}`),
       buildConnectPlan: ({ nonce, challengeTs, serverCapabilities, generation, ...authority }) => {
@@ -355,7 +359,10 @@ export class GatewayClient {
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
-            computerUse: useLegacyNodeProtocolEnvelope ? undefined : this.opts.computerUse,
+            computerUse:
+              useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
+                ? undefined
+                : this.opts.computerUse,
             workerRuns: useLegacyNodeProtocolEnvelope ? undefined : this.opts.workerRuns,
             permissions:
               this.opts.permissions && typeof this.opts.permissions === "object"
@@ -497,6 +504,7 @@ export class GatewayClient {
             this.useLegacyNodeProtocolEnvelope = false;
           }
           this.nodeProtocolTransitionPending = false;
+          this.omitRejectedComputerUse = false;
           this.pendingDeviceTokenRetry = false;
           this.deviceTokenRetryBudgetUsed = false;
           this.suppressedTransientPreHelloCleanCloses = 0;
@@ -567,6 +575,7 @@ export class GatewayClient {
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
       onActivity: () => {
         this.lastTick = Date.now();
+        this.requestTimedOutSinceLastActivity = false;
       },
       onCallbackError: (label, error) =>
         this.logDebug(
@@ -717,22 +726,16 @@ export class GatewayClient {
               Array.isArray(rawLocation) ? (rawLocation[0] ?? "") : rawLocation,
             )
           : undefined;
-        const message = `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"})${body ? `: ${body}` : ""}`;
         upgradeError = new GatewayClientRequestError({
           code: "UNAVAILABLE",
-          message,
+          message: `gateway rejected websocket upgrade (HTTP ${statusCode ?? "unknown"}). Check the gateway or proxy logs.`,
           retryable: true,
           details: {
             reason: "websocket-upgrade-rejected",
             ...(statusCode === undefined ? {} : { httpStatus: statusCode }),
             ...(location ? { location } : {}),
             ...(typeof gatewayError?.type === "string"
-              ? {
-                  gatewayErrorType: gatewayError.type,
-                  ...(typeof gatewayError.message === "string"
-                    ? { gatewayErrorMessage: gatewayError.message }
-                    : {}),
-                }
+              ? { gatewayErrorType: gatewayError.type }
               : {}),
           },
         });
@@ -888,6 +891,16 @@ export class GatewayClient {
     error: GatewayProtocolRequestError,
     assembled: AssembledConnect,
   ) {
+    // Both v3 and early v4 Gateways validate fields before negotiating the version.
+    if (
+      assembled.params.computerUse &&
+      shouldNegotiateLegacyNodeProtocol(this.opts) &&
+      this.isUnsupportedConnectField(error, "at root: unexpected property 'computeruse'")
+    ) {
+      this.omitRejectedComputerUse = true;
+      this.protocol.resetReconnectBackoff(250);
+      return { closeCode: 1008, closeReason: "connect retry" };
+    }
     if (this.shouldRetryWithAlternateNodeProtocol(error)) {
       const resetBackoff = !this.nodeProtocolTransitionPending;
       this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
@@ -937,7 +950,7 @@ export class GatewayClient {
     }
     if (
       assembled.authAgentRuntimeIdentityToken &&
-      this.isUnsupportedConnectAuthField(error, "agentruntimeidentitytoken")
+      this.isUnsupportedConnectField(error, "agentruntimeidentitytoken")
     ) {
       const unsupportedIdentityError = new Error(
         "gateway rejected required agent runtime identity auth field; refusing to retry without it",
@@ -950,7 +963,7 @@ export class GatewayClient {
     if (
       !this.approvalRuntimeTokenRetryBudgetUsed &&
       assembled.authApprovalRuntimeToken &&
-      this.isUnsupportedConnectAuthField(error, "approvalruntimetoken")
+      this.isUnsupportedConnectField(error, "approvalruntimetoken")
     ) {
       this.approvalRuntimeTokenCompatibilityDisabled = true;
       this.approvalRuntimeTokenRetryBudgetUsed = true;
@@ -1113,7 +1126,7 @@ export class GatewayClient {
     }
   }
 
-  private isUnsupportedConnectAuthField(error: unknown, field: string): boolean {
+  private isUnsupportedConnectField(error: unknown, field: string): boolean {
     if (!(error instanceof GatewayClientRequestError) || error.gatewayCode !== "INVALID_REQUEST") {
       return false;
     }
@@ -1157,9 +1170,10 @@ export class GatewayClient {
       }
       const allPendingRequestsHaveTimeouts =
         this.protocol.hasPendingRequests && !this.protocol.hasUnboundedPendingRequests;
-      // Finite requests own their deadline. One unbounded request keeps the
-      // transport watchdog active so a dead socket cannot strand it forever.
-      if (allPendingRequestsHaveTimeouts) {
+      // Finite requests own their deadline until one expires without further
+      // inbound activity. New overlapping requests must not defer a dead socket
+      // forever; unbounded requests never defer the transport watchdog.
+      if (allPendingRequestsHaveTimeouts && !this.requestTimedOutSinceLastActivity) {
         return;
       }
       const gap = Date.now() - this.lastTick;
@@ -1197,5 +1211,3 @@ export class GatewayClient {
     });
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

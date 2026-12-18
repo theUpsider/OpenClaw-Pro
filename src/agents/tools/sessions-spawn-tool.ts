@@ -22,10 +22,11 @@ import {
   formatAcpInheritedToolAllowError,
   formatAcpInheritedToolDenyError,
 } from "../inherited-tool-deny.js";
-import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
+import { resolveSpawnRequesterRefusal } from "../spawn-requester-policy.js";
 import { withParentExecutionIdentity } from "../subagents/spawn/execution-identity-spawn-context.js";
 import { resolveAcpSessionsSpawnImageAttachments } from "../subagents/spawn/subagent-attachments.js";
 import type { SpawnSubagentParams } from "../subagents/spawn/subagent-spawn-contract.js";
+import { resolveParticipationSpawnError } from "../subagents/spawn/subagent-spawn-participation.js";
 import { normalizeSubagentTaskName } from "../subagents/spawn/subagent-task-name.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
@@ -69,6 +70,7 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
+import { ALLOW_MESSAGING_SCHEMA, readAllowMessaging } from "./sessions-spawn-messaging.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -160,12 +162,20 @@ export function createSessionsSpawnTool(
   });
   const parameters = opts?.workerPlacement
     ? PlacedSessionsSpawnSchema
-    : createSessionsSpawnToolSchema({
-        acpAvailable,
-        threadAvailable,
-        subagentThreadAvailable: threadAvailability.subagent,
-        swarmEnabled: swarmConfig.enabled,
-      });
+    : (() => {
+        const schema = createSessionsSpawnToolSchema({
+          acpAvailable,
+          threadAvailable,
+          subagentThreadAvailable: threadAvailability.subagent,
+          swarmEnabled: swarmConfig.enabled,
+        });
+        // The factory result is frozen for caching; re-add the fork's per-child
+        // `message` opt-in, which upstream's extracted schema module does not carry.
+        return {
+          ...schema,
+          properties: { ...schema.properties, allowMessaging: ALLOW_MESSAGING_SCHEMA },
+        };
+      })();
   const tool: AnyAgentTool = {
     label: "Sessions",
     name: "sessions_spawn",
@@ -191,20 +201,9 @@ export function createSessionsSpawnTool(
           signal && opts?.signal
             ? AbortSignal.any([signal, opts.signal])
             : (signal ?? opts?.signal);
-        // A retained owner bit is rechecked per call: a requester who stopped being an
-        // owner spawns as a non-owner, and one revoked mid-call refuses the commit.
-        let senderIsOwner = opts?.senderIsOwner;
-        let assertSenderOwner: (() => void) | undefined;
-        if (senderIsOwner === true && opts?.assertSenderOwnerCurrent) {
-          try {
-            opts.assertSenderOwnerCurrent();
-            assertSenderOwner = opts.assertSenderOwnerCurrent;
-          } catch {
-            senderIsOwner = false;
-          }
-        }
+        const senderIsOwner = opts?.senderIsOwner;
         const assertSourceActive = composeSessionSourceAssertion(
-          [operatorSelection.assertCurrent, assertSenderOwner],
+          [operatorSelection.assertCurrent, opts?.assertActive],
           (assertSource) => {
             executionSignal?.throwIfAborted();
             assertSource();
@@ -230,6 +229,10 @@ export function createSessionsSpawnTool(
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
         assertActive();
+        const participationError = resolveParticipationSpawnError(params, opts, requesterAgentId);
+        if (participationError) {
+          return jsonResult({ status: "forbidden", error: participationError });
+        }
         if (params.outputSchema !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "outputSchema" requires collect=true.');
         }
@@ -271,7 +274,7 @@ export function createSessionsSpawnTool(
             error: taskNameResult.error,
           });
         }
-        const taskName = taskNameResult.taskName;
+
         const label = readToolStringParam(params, "label") ?? "";
         const runtime = params.runtime === "acp" ? "acp" : "subagent";
         if (runtime === "subagent" && opts?.delegatedToolPolicyUnavailable) {
@@ -294,18 +297,23 @@ export function createSessionsSpawnTool(
         if (params.blind === true && (runtime === "acp" || params.visible === true)) {
           throw new ToolInputError('blind=true requires a hidden runtime="subagent" child.');
         }
+        const allowMessaging = readAllowMessaging(params, runtime);
         const requestedAgentId = readToolStringParam(params, "agentId");
-        const requesterPolicyError = resolveSenderRestrictedSpawnError({
-          inheritedToolPolicySource: opts?.inheritedToolPolicySource,
+        const modelOverride = normalizeToolModelOverride(readToolStringParam(params, "model"));
+        const requesterPolicyError = resolveSpawnRequesterRefusal({
+          ...opts,
           requesterAgentId,
           targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
+          // The ACP path gate normalizes strictly and resolves the harness itself.
+          acpRequestedAgentId: runtime === "acp" ? requestedAgentId : undefined,
           visible: params.visible === true,
+          modelOverride,
+          agentRuntime: runtime, // ACP does not enforce the rules
         });
         if (requesterPolicyError) {
           return jsonResult({ status: "forbidden", error: requesterPolicyError });
         }
         const resumeSessionId = readToolStringParam(params, "resumeSessionId");
-        const modelOverride = normalizeToolModelOverride(readToolStringParam(params, "model"));
         const thinkingOverrideRaw = readToolStringParam(params, "thinking");
         const cyberAccessProgram = readSessionsSpawnCyberAccessProgram(params, runtime);
         const cwd = readToolStringParam(params, "cwd");
@@ -334,7 +342,7 @@ export function createSessionsSpawnTool(
           return maybeSpawnVisibleSession({
             raw: params,
             task,
-            taskName,
+            taskName: taskNameResult.taskName,
             label,
             runtime,
             requestedAgentId,
@@ -410,7 +418,7 @@ export function createSessionsSpawnTool(
         const parentExecutionIdentityToken = getGatewayToolCallerIdentity()?.executionIdentityToken;
         const spawnParams = {
           task,
-          taskName,
+          taskName: taskNameResult.taskName,
           label: label || undefined,
           agentId: requestedAgentId,
           model: modelOverride,
@@ -525,6 +533,7 @@ export function createSessionsSpawnTool(
             context,
             lightContext,
             ...(params.blind === true ? { blind: true } : {}),
+            allowMessaging,
             completionTarget,
             attachments,
             attachMountPath:

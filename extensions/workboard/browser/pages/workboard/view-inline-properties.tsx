@@ -8,9 +8,10 @@ import {
   createEffect,
   onSettled,
   For,
+  Show,
   untrack,
 } from "solid-js";
-import { AgentPicker } from "../../components/host-components.tsx";
+import { AgentPicker, DictationControl } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/listener.ts";
@@ -24,6 +25,12 @@ import {
 } from "../../lib/workboard/types.ts";
 import { buildAssignableAgentPickerOptions } from "./agent-filter.ts";
 import { moveCardToStatus } from "./view-card-actions.tsx";
+import { CardNotes } from "./view-card-notes.tsx";
+import {
+  ClassificationPaletteEditor,
+  createClassificationDraft,
+  focusClassificationEditor,
+} from "./view-classification-palette.tsx";
 import {
   formatPriorityLabel,
   formatStatusLabel,
@@ -33,7 +40,6 @@ import {
   type WorkboardProps,
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
-import { LabelChoices } from "./view-label-choices.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 function closePropertyPicker(input: HTMLInputElement) {
   const panel = input.closest<HTMLElement>("[popover]");
@@ -172,6 +178,7 @@ export function InlinePriority(input: {
           return updateWorkboardCardProperties({
             ...workboardMutationContext(input.workboard),
             card: input.card,
+            previewInline: true,
             patch: {
               priority,
             },
@@ -237,6 +244,7 @@ export function InlineAgent(input: {
             void updateWorkboardCardProperties({
               ...workboardMutationContext(input.workboard),
               card: input.card,
+              previewInline: true,
               patch: {
                 agentId,
               },
@@ -270,8 +278,8 @@ export function InlineText(props: InlineTextProps) {
   let editorInput: HTMLInputElement | HTMLTextAreaElement | undefined;
   let base: WorkboardCard | undefined;
   let editing = false;
+  // Title/notes: the field text. Labels: the Create field (names not yet on the card).
   let value = "";
-  let labels: string[] = [];
   let busy = false;
   const [saving, setSaving] = createOptimistic(false);
   const presentSaving = action(function* (
@@ -294,17 +302,27 @@ export function InlineText(props: InlineTextProps) {
   };
   const disabled = () =>
     props.disabled || props.readOnly || !props.owner.connected || !props.owner.client;
+  const classifications = createClassificationDraft({
+    owner: () => props.owner,
+    card: () => props.card,
+    base: () => base,
+    typed: () => value,
+    inert: () => disabled() || saving(),
+    revision,
+    publish,
+  });
   const changed = () => {
     revision();
     if (!base) {
       return false;
     }
     return props.field === "labels"
-      ? JSON.stringify(labels) !== JSON.stringify(base.labels)
+      ? JSON.stringify(classifications.payload()) !== JSON.stringify(base.labels)
       : value.trim() !== (base[props.field] ?? "").trim();
   };
   const finish = (restoreFocus = true) => {
     base = undefined;
+    classifications.reset();
     const doc = host.ownerDocument;
     const previousFocus = doc.activeElement;
     popover?.hidePopover();
@@ -320,8 +338,11 @@ export function InlineText(props: InlineTextProps) {
       }
     });
   };
-  const save = async () => {
+  const save = async (replaces?: string) => {
     if (busy || disabled() || !base || (props.field === "title" && !value.trim())) {
+      return;
+    }
+    if (props.field === "labels" && replaces === undefined && classifications.awaitOverwrite()) {
       return;
     }
     const doc = host.ownerDocument;
@@ -347,13 +368,15 @@ export function InlineText(props: InlineTextProps) {
       stopPointer();
     };
     busy = true;
+    classifications.setError(undefined);
     const owner = props.owner;
     const field = props.field;
     const observed = base;
     const patch =
       field === "labels"
         ? {
-            labels,
+            labels: classifications.payload(),
+            ...(replaces ? { replaces } : {}),
           }
         : {
             [field]: value,
@@ -363,11 +386,22 @@ export function InlineText(props: InlineTextProps) {
       const pending = updateWorkboardCardProperties({
         ...workboardMutationContext(owner),
         card: observed,
+        previewInline: field === "labels",
         patch,
+        // A refused label write stays at the field with the typed name; the card is unchanged.
+        ...(field === "labels"
+          ? { onError: (message: string) => classifications.refuse(message, host) }
+          : {}),
       });
-      // Publish the owner's busy state before joining the saving transition.
-      await Promise.resolve();
-      saved = await presentSaving(pending);
+      if (field === "labels") {
+        // Keep the submitted draft for retry, not the popover while saving.
+        popover?.hidePopover();
+        saved = await pending;
+      } else {
+        // Publish the owner's busy state before joining the text editor's saving transition.
+        await Promise.resolve();
+        saved = await presentSaving(pending);
+      }
     } finally {
       disposeSaveFocus?.();
       disposeSaveFocus = undefined;
@@ -385,16 +419,20 @@ export function InlineText(props: InlineTextProps) {
       base =
         getWorkboardState(owner.host).cards.find((card) => card.id === observed.id) ?? observed;
       publish();
+      if (field === "labels" && restoreFocus) {
+        requestAnimationFrame(() => {
+          if (host.isConnected && doc.activeElement === doc.body) {
+            trigger?.focus({ preventScroll: true });
+          }
+        });
+      }
     }
   };
   const openEditor = () => {
     if (!base || !changed()) {
       base = props.card;
-      if (props.field === "labels") {
-        labels = [...props.card.labels];
-      } else {
-        value = props.card[props.field] ?? "";
-      }
+      classifications.reset(props.card.labels);
+      value = props.field === "labels" ? "" : (props.card[props.field] ?? "");
     }
     editing = true;
     publish();
@@ -405,7 +443,11 @@ export function InlineText(props: InlineTextProps) {
       if (props.field === "labels") {
         popover?.showPopover();
       }
-      editorInput?.focus();
+      if (props.field === "labels") {
+        focusClassificationEditor(host, "open");
+      } else {
+        editorInput?.focus();
+      }
     });
   };
   createEffect(
@@ -415,6 +457,7 @@ export function InlineText(props: InlineTextProps) {
         base = undefined;
         editing = false;
         value = "";
+        classifications.reset();
         publish();
       }
     },
@@ -447,7 +490,7 @@ export function InlineText(props: InlineTextProps) {
           : "workboard.fieldLabels",
     );
   const labelsPopoverId = () => `workboard-detail-labels-${props.card.id}`;
-  const triggerDisabled = () => disabled() && !(props.field === "labels" && changed() && !saving());
+  const triggerDisabled = () => disabled() && !(props.field === "labels" && changed() && !busy);
   const TriggerContent = () => (
     <span class="workboard-detail__text-value">
       {props.field === "labels" ? (
@@ -460,6 +503,9 @@ export function InlineText(props: InlineTextProps) {
         ) : (
           t("workboard.inlineAddLabels")
         )
+      ) : props.field === "notes" && props.card.notes ? (
+        // Code-block copy buttons would nest controls inside the editor trigger.
+        <CardNotes notes={props.card.notes} chrome="none" />
       ) : (
         props.card[props.field] || t("workboard.inlineAddDescription")
       )}
@@ -482,6 +528,8 @@ export function InlineText(props: InlineTextProps) {
             const target = event.currentTarget;
             if (
               triggerDisabled() ||
+              // Links in rendered notes navigate instead of opening the editor.
+              (event.target instanceof Element && event.target.closest("a")) ||
               (selection &&
                 !selection.isCollapsed &&
                 target instanceof Node &&
@@ -529,10 +577,21 @@ export function InlineText(props: InlineTextProps) {
     event,
   ) => {
     value = event.currentTarget.value;
+    classifications.typed();
+    publish();
+  };
+  const appendTranscript = (text: string) => {
+    if (!editing) {
+      return;
+    }
+    // Dictation only fills the draft; Save stays the single owner of the write.
+    value = !value || /\s$/.test(value) ? `${value}${text}` : `${value} ${text}`;
     publish();
   };
   const Editor = () => {
     const bindValue = liveInputValue(draftValue);
+    const [dictating, setDictating] = createSignal(false);
+    const [dictationError, setDictationError] = createSignal<string>();
     const Input = dynamic(() => (props.field === "notes" ? "textarea" : "input"));
     return (
       <span
@@ -547,7 +606,7 @@ export function InlineText(props: InlineTextProps) {
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            if (!busy) {
+            if (!(props.field === "labels" && classifications.stepBack(host)) && !busy) {
               finish();
             }
           } else if (
@@ -564,19 +623,16 @@ export function InlineText(props: InlineTextProps) {
         }}
       >
         {props.field === "labels" ? (
-          <LabelChoices
-            owner={props.owner}
-            value={(revision(), labels)}
-            limit={12}
-            disabled={saving() || (disabled() && !props.readOnly)}
-            readOnly={props.readOnly}
-            inputRef={(element) => {
-              editorInput = element;
-            }}
-            onChange={(next) => {
-              labels = next;
-              publish();
-            }}
+          <ClassificationPaletteEditor
+            id={labelsPopoverId()}
+            draft={classifications}
+            typed={draftValue}
+            bindValue={bindValue}
+            onInput={input}
+            readOnly={Boolean(props.readOnly)}
+            inert={disabled() || saving()}
+            inputDisabled={saving() || (disabled() && !props.readOnly)}
+            onSave={(replaces) => void save(replaces)}
           />
         ) : (
           <Input
@@ -593,6 +649,20 @@ export function InlineText(props: InlineTextProps) {
           />
         )}
         <span class="workboard-detail__text-actions">
+          {props.field === "notes" && !props.readOnly ? (
+            <DictationControl
+              enabled={!disabled() && !saving()}
+              accessibleLabel={t("workboard.notesDictate")}
+              onStart={() => setDictationError(undefined)}
+              onTranscript={appendTranscript}
+              onError={(message) => setDictationError(message)}
+              onStateChange={({ active }) => setDictating(active)}
+              class={[
+                "workboard-detail__dictation",
+                dictating() ? "workboard-detail__dictation--active" : "",
+              ].join(" ")}
+            />
+          ) : null}
           <button
             type="button"
             class="btn"
@@ -604,6 +674,13 @@ export function InlineText(props: InlineTextProps) {
           <button type="button" class="btn" disabled={saving()} onClick={() => finish()}>
             {t("common.cancel")}
           </button>
+          <Show when={dictationError()}>
+            {(message) => (
+              <span class="workboard-voice__error" role="alert">
+                {message()}
+              </span>
+            )}
+          </Show>
         </span>
       </span>
     );
@@ -624,7 +701,7 @@ export function InlineText(props: InlineTextProps) {
         ) : props.field === "title" ? (
           props.card.title
         ) : props.card.notes ? (
-          <p class="workboard-detail__description">{props.card.notes}</p>
+          <CardNotes notes={props.card.notes} class="workboard-detail__description" />
         ) : null
       ) : props.field === "labels" ? (
         <>

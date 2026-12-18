@@ -2,7 +2,9 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
 /** Shared inbound message context types used by prompt templating and reply dispatch. */
+import type { ChatWorkContext } from "../../packages/gateway-protocol/src/chat-work-context.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
@@ -283,6 +285,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
+  /** Prepared transcript text without model-only attachment notices; keeps later link enrichment. */
+  MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
   MaxChars?: number;
@@ -376,18 +380,26 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
   /**
+   * Pending messages from this sender that the channel dropped from its own inbound batch for this
+   * Stop command, before dispatch. The Stop reply counts them as cancelled queued messages.
+   */
+  CommandCancelledQueuedCount?: number;
+  /**
    * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
    * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
    */
   AcpDispatchTailAfterReset?: boolean;
   /** Gateway client scopes when the message originates from the gateway. */
   GatewayClientScopes?: string[];
+  TurnGrant?: TurnGrant;
   /** Gateway client capabilities when the message originates from the gateway. */
   GatewayClientCaps?: string[];
   /** Server-bound requesting browser; never sourced from message text or rendered into prompts. */
   GatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Run-scoped plugin tool bindings; never rendered into prompt text. */
   GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
+  /** Captured chat.send work context for plugin tools; quoted reference data, never authority. */
+  GatewayRunWorkContext?: ChatWorkContext;
   /** Gateway device id allowed to review approvals initiated by this turn. */
   ApprovalReviewerDeviceId?: string;
   /** Thread identifier (Telegram topic id or Matrix thread event id). */

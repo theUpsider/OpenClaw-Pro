@@ -271,6 +271,29 @@ function collectTalkAssignments(params: ConfigCollectorParams): void {
       });
     }
   }
+  const ohrInbox = isRecord(talk.ohrInbox) ? talk.ohrInbox : undefined;
+  if (ohrInbox) {
+    const url = typeof ohrInbox.url === "string" ? ohrInbox.url.trim() : "";
+    collectSecretInputAssignment({
+      value: ohrInbox.token,
+      path: "talk.ohrInbox.token",
+      expected: "string",
+      defaults: params.defaults,
+      context: params.context,
+      active: url.length > 0,
+      inactiveReason: "talk.ohrInbox.url is not set.",
+      owner: {
+        ownerKind: "capability",
+        ownerId: "talk:ohr-inbox",
+        requiredForGateway: false,
+        disposition: "isolate",
+        contract: { url },
+      },
+      apply: (resolved) => {
+        ohrInbox.token = resolved;
+      },
+    });
+  }
 }
 
 function collectGatewayAssignments(params: ConfigCollectorParams): void {

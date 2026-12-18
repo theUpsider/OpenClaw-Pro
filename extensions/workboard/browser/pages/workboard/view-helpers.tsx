@@ -1,5 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { CronJob } from "@openclaw/gateway-protocol";
+import type { WorkboardSessionsBoardRead } from "@openclaw/workboard-contract";
 import type { JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -44,14 +45,23 @@ export type WorkboardProps = {
   detailBoardAutomation?: BoardAutomationState;
   host: object;
   client: GatewayBrowserClient | null;
+  /** Full Control UI host; set by the Workboard page so card details can offer voice. */
+  controlUi?: ControlUiHost;
   connected: boolean;
   canWrite?: boolean;
   canGrant?: boolean;
   canModelOverride?: boolean;
   agentsList: WorkboardAgentsList | null;
   defaultAgentId?: string | null;
-  sessions: GatewaySessionRow[];
+  sessions: ReadonlyMap<string, GatewaySessionRow>;
   sessionResolution?: WorkboardSessionResolution;
+  /**
+   * Dock-inclusive window for the card interaction fallback. Additive and separate from
+   * `sessions`: that list feeds the attention/"Needs you" filter, so mixing dock rows
+   * into it would move an unrelated read. Read only by `CardSession`, the session tab
+   * and the interaction's "Open session" affordance.
+   */
+  interactionSessions?: readonly GatewaySessionRow[];
   scopeAgentId?: string | null;
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
@@ -83,6 +93,7 @@ const eventLabelKeys: Record<WorkboardEvent["kind"], string> = {
   attempt_updated: "workboard.eventAttemptUpdated",
   comment_added: "workboard.eventCommentAdded",
   link_added: "workboard.eventLinkAdded",
+  unlinked: "workboard.eventUnlinked",
   proof_added: "workboard.eventProofAdded",
   artifact_added: "workboard.eventArtifactAdded",
   attachment_added: "workboard.eventAttachmentAdded",
@@ -183,10 +194,13 @@ export function dispatchSummaryMessage(state: WorkboardUiState) {
     reclaimed: String(summary.reclaimed),
     orchestrated: String(summary.orchestrated),
   });
-  return summary.firstFailure
+  const withFailure = summary.firstFailure
     ? `${message}
 ${t("workboard.dispatchFirstFailure", { message: formatUiExternalText(summary.firstFailure) })}`
     : message;
+  return summary.queued
+    ? `${withFailure} ${t("workboard.dispatchSummaryQueued", { count: String(summary.queued) })}`
+    : withFailure;
 }
 
 export function refreshStatusLabel(state: WorkboardUiState) {
@@ -284,8 +298,41 @@ export function matchesCardQuery(card: WorkboardCard, search: string): boolean {
     .some((value) => value.toLowerCase().normalize("NFC").includes(query));
 }
 
-export function isWorkboardSessionChoice(session: GatewaySessionRow): boolean {
-  if (session.archived || isReservedSessionKey(session.key)) {
+export function workboardSessionName(
+  session:
+    | {
+        key: string;
+        label?: string;
+        displayName?: string;
+        derivedTitle?: string;
+      }
+    | null
+    | undefined,
+): string | undefined {
+  if (!session) {
+    return undefined;
+  }
+  for (const title of [session.label, session.displayName, session.derivedTitle]) {
+    const name = title?.trim();
+    if (name && name !== session.key) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+export function workboardLinkedSessionTitle(session: Parameters<typeof workboardSessionName>[0]) {
+  return (
+    workboardSessionName(session) ??
+    t(session ? "workboard.untitledSession" : "workboard.linkedSession")
+  );
+}
+
+export function isWorkboardSessionChoice(
+  session: GatewaySessionRow,
+  alreadyLinked: boolean,
+): boolean {
+  if ((!alreadyLinked && session.archived) || isReservedSessionKey(session.key)) {
     return false;
   }
   const raw = [session.key, session.label, session.displayName]
@@ -293,6 +340,26 @@ export function isWorkboardSessionChoice(session: GatewaySessionRow): boolean {
     .join(":")
     .toLowerCase();
   return !/(^|:)heartbeat(:|$)/.test(raw);
+}
+
+// The roster names sessions the operator can see; the open board names sessions it already shows.
+export function workboardScopeSessionChoices(
+  boardSessions: Readonly<WorkboardSessionsBoardRead["sessions"]> | undefined,
+  roster: readonly GatewaySessionRow[],
+) {
+  const choices = new Map<string, string>();
+  for (const session of boardSessions ?? []) {
+    choices.set(session.key, session.label || session.derivedTitle || session.key);
+  }
+  for (const session of roster) {
+    if (isWorkboardSessionChoice(session, false)) {
+      choices.set(
+        session.key,
+        session.displayName || session.label || choices.get(session.key) || session.key,
+      );
+    }
+  }
+  return [...choices].map(([key, label]) => ({ key, label }));
 }
 
 export function engineBlockedByRuntime(
@@ -333,9 +400,14 @@ export function cardHasUnresolvedStartedRun(card: WorkboardCard): boolean {
   return card.status === "running" && Boolean(sessionKey && runId);
 }
 
+/** The running indicator for the interaction fallback; identical to the lifecycle one. */
+export function InteractionSpinner() {
+  return <span class="session-run-spinner" aria-hidden="true" />;
+}
+
 export function renderLifecycleIcon(lifecycle: WorkboardLifecycle) {
   if (lifecycle.state === "running") {
-    return <span class="session-run-spinner" aria-hidden="true" />;
+    return <InteractionSpinner />;
   }
   const icon =
     lifecycle.state === "failed" &&

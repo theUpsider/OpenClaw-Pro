@@ -13,6 +13,7 @@ import {
   isWorkboardWorktreeCleanupCandidate,
   type WorkboardWorktreeCleanupRuntime,
 } from "./dispatcher-workspace.js";
+import { reconcileDanglingWorkboardSession } from "./lifecycle-dangling.js";
 import {
   workboardCardMatchesLifecycleLink,
   workboardCardSessionLookupKey,
@@ -53,11 +54,19 @@ type WorkboardLifecycleSession = {
   status?: "running" | "done" | "failed" | "killed" | "timeout";
   hasActiveRun?: boolean;
   abortedLastRun?: boolean;
+  /** Set by the session row when a Gateway restart tombstoned the session. */
+  restartRecoveryStatus?: "tombstoned";
 };
 
 type WorkboardLifecycleSessionSnapshot = {
   sessions: WorkboardLifecycleSession[];
   complete: boolean;
+  /**
+   * True only when a keyed read actually consulted the Gateway. An empty list is a
+   * confirmed absence only then; while the Gateway is unavailable the same empty list
+   * means unknown, and absence conclusions must never be drawn from it.
+   */
+  authoritative?: boolean;
 };
 
 function sessionProvesPreparedAcceptance(session: WorkboardLifecycleSession): boolean {
@@ -177,7 +186,10 @@ async function syncWorkboardLifecycleEvent(params: {
 
 export async function syncWorkboardSubagentEnded(params: {
   store: WorkboardStore;
-  worktrees?: WorkboardWorktreeCleanupRuntime;
+  runtime?: {
+    worktrees: WorkboardWorktreeCleanupRuntime;
+    subagent: Pick<OpenClawPluginApi["runtime"]["subagent"], "waitForRun">;
+  };
   event: {
     targetSessionKey: string;
     runId?: string;
@@ -198,13 +210,18 @@ export async function syncWorkboardSubagentEnded(params: {
     now,
     ...(params.onMatched ? { onMatched: params.onMatched } : {}),
   });
-  if (params.worktrees) {
+  if (params.runtime) {
     for (const matched of synced.cards) {
       const card = await params.store.get(matched.id);
-      if (card) {
+      if (card && isWorkboardWorktreeCleanupCandidate(card)) {
+        // The end hook can precede command cleanup. Gateway replay waits for the
+        // command to release its worktree lease; removal still checks custody.
+        if (params.event.runId) {
+          await params.runtime.subagent.waitForRun({ runId: params.event.runId });
+        }
         await cleanupWorkboardCardWorktree({
           store: params.store,
-          worktrees: params.worktrees,
+          worktrees: params.runtime.worktrees,
           card,
         });
       }
@@ -306,6 +323,9 @@ function normalizeSession(value: unknown): WorkboardLifecycleSession | undefined
     ...(status ? { status } : {}),
     ...(typeof value.hasActiveRun === "boolean" ? { hasActiveRun: value.hasActiveRun } : {}),
     ...(value.abortedLastRun === true ? { abortedLastRun: true } : {}),
+    ...(value.restartRecoveryStatus === "tombstoned"
+      ? { restartRecoveryStatus: "tombstoned" as const }
+      : {}),
   };
 }
 
@@ -330,8 +350,12 @@ export async function readWorkboardLifecycleSessions(
       throw new Error("sessions.describe returned an invalid lifecycle snapshot");
     }
     const session = normalizeSession(payload.session);
-    // Completeness is scoped to the requested identity, never the catalog.
-    return { sessions: session ? [session] : [], complete: true };
+    // Completeness is scoped to the requested identity, never the catalog, but it does
+    // establish this identity: the Gateway was consulted, so an empty list is a
+    // confirmed absence rather than an unknown one. `authoritative` carries that
+    // confirmation to the fork's dangling-link reader, which only blocks on a keyed
+    // read that actually consulted the Gateway.
+    return { sessions: session ? [session] : [], complete: true, authoritative: true };
   }
   if (options.sessionKey.startsWith("subagent:workboard-")) {
     // Success and failure are shared only within this admitted sweep.
@@ -355,7 +379,7 @@ export async function readWorkboardLifecycleSessions(
         sessionKey: `agent:${agentId}:${options.sessionKey}`,
       });
       if (!exact.complete) {
-        return { sessions: [], complete: false };
+        return { sessions: [], complete: false, authoritative: true };
       }
       sessions.push(...exact.sessions);
     }
@@ -545,7 +569,39 @@ export function createWorkboardLifecycleService(params: {
                     });
                     continue;
                   }
+                  // Fork intent (dangling session link): a still-active card whose linked
+                  // session vanished is blocked once after two complete misses. Threaded into
+                  // the Upstream inline reconciliation (the fork's whole-function variant is
+                  // dropped) and adapted to this file's reader contract: a keyed read that
+                  // consulted the Gateway is the `authoritative` confirmation of absence.
+                  if (
+                    (!session || card.metadata?.automation?.danglingSession) &&
+                    (await reconcileDanglingWorkboardSession({
+                      store,
+                      card,
+                      session,
+                      complete: snapshot.complete,
+                      readSession: (sessionKey) => readSessions({ sessionKey }),
+                      now,
+                    }))
+                  ) {
+                    await onMatched({ cards: [card], sessionKey: cardSessionKey(card) });
+                  }
                   if (!session) {
+                    continue;
+                  }
+                  // Fork intent (restart tombstone): a session a Gateway restart tombstoned is
+                  // detected and recorded; replacing or resetting it stays an operator decision.
+                  if (session.restartRecoveryStatus === "tombstoned") {
+                    if (
+                      await store.blockRestartTombstonedSession(card.id, {
+                        expectedSessionKey: cardSessionKey(card),
+                        sessionKey: session.key,
+                        now,
+                      })
+                    ) {
+                      await onMatched({ cards: [card], sessionKey: session.key });
+                    }
                     continue;
                   }
                   const observation = lifecycleFromSession(session, now);

@@ -38,6 +38,10 @@ should use the nested request payload.
 - `approvalCapability.authorizeActorActionAsync` and
   `approvalCapability.getActionAvailabilityState` are the shared
   approval-auth interface.
+- Native controls pass the authenticated delivered `conversationId` through
+  `resolveApprovalOverGateway`. The approval-auth callback receives that fact
+  and the exact pending request, so channel policy can distinguish a group
+  decision from a direct-message decision, including explicit forwarding targets.
 - A channel that enforces host-configured, request-scoped plugin reviewer lists
   for native cards, forwarded prompts, and final decisions sets
   `approvalCapability.supportsScopedPluginApprovalApprovers: true`. When a
@@ -123,6 +127,11 @@ ideally via `createChannelApprovalNativeRuntimeAdapterAsync(...)` from
 `openclaw/plugin-sdk/approval-handler-adapter-runtime`, so core can assemble the
 handler and own request filtering, routing, dedupe, expiry, gateway
 subscription, and routed-elsewhere notices.
+
+Map approvers to DM targets with the channel's
+[`messaging.resolveDirectTarget`](/plugins/sdk-channel-outbound#direct-message-targets)
+inside `mapApprover`, so approval DMs and other direct messages share one
+user-to-DM mapping.
 
 Gateway-owned handlers use the applied configuration when admitting a new
 request. The request keeps that configuration through routing, presentation,

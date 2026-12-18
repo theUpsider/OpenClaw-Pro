@@ -31,6 +31,10 @@ const STATE = "openclaw.mcp.state";
 const GATEWAY = "openclaw.mcp.gateway";
 const LAUNCH = "openclaw.mcp.launch";
 const containerIdPattern = /^[a-f0-9]{64}$/u;
+// A saturated daemon can time out every CLI probe for minutes, then recover.
+// Custody stays retained while cleanup retries; only the reporting deadline grows.
+const CLEANUP_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000] as const;
+const CLEANUP_RETRY_BUDGET_MS = 30 * 60_000;
 const ownerSchema = z.object({
   instance: z.string().min(1),
   namespace: GatewayProcessNamespaceSchema,
@@ -326,6 +330,74 @@ function decodeOwner(value: string | undefined): Owner | undefined {
   }
 }
 
+/**
+ * Only daemon unavailability is transient. Identity, label, and host-process
+ * cleanup failures keep failing closed on the first attempt.
+ */
+function isTransientDockerFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object" || error instanceof CommandProcessCleanupError) {
+    return false;
+  }
+  if ("timedOut" in error && error.timedOut === true) {
+    return true;
+  }
+  return (
+    "stderr" in error &&
+    typeof error.stderr === "string" &&
+    /cannot connect to the docker daemon|error during connect|context deadline exceeded/iu.test(
+      error.stderr,
+    )
+  );
+}
+
+function waitForCleanupRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, delayMs);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Retries transient daemon failures; force (shutdown) ends retrying with the last error. */
+async function retryTransientCleanup(
+  launch: string,
+  signal: AbortSignal,
+  attempt: () => Promise<void>,
+): Promise<void> {
+  const deadline = Date.now() + CLEANUP_RETRY_BUDGET_MS;
+  for (let retry = 0; ; retry += 1) {
+    try {
+      await attempt();
+      if (retry > 0) {
+        log.info(`Docker MCP launch ${launch} cleanup confirmed after ${retry} retries`);
+      }
+      return;
+    } catch (error) {
+      const delayMs = CLEANUP_RETRY_DELAYS_MS[Math.min(retry, CLEANUP_RETRY_DELAYS_MS.length - 1)]!;
+      if (!isTransientDockerFailure(error) || signal.aborted || Date.now() + delayMs > deadline) {
+        throw error;
+      }
+      if (retry === 0) {
+        log.warn(
+          `Docker MCP launch ${launch} cleanup hit a transient Docker failure; retaining custody and retrying with backoff: ${formatErrorMessage(error)}`,
+        );
+      }
+      await waitForCleanupRetry(delayMs, signal);
+      if (signal.aborted) {
+        throw error;
+      }
+    }
+  }
+}
+
 /** Recovery only inspects the configured daemon and never treats unknown owners as dead. */
 export async function recoverMcpDockerContainers(
   binary: string,
@@ -506,10 +578,13 @@ export async function prepareMcpDockerLaunch(
               }
               await event;
             }
-            const ids = id ? [id] : await list(engine, labels);
-            for (const containerId of ids) {
-              await remove(engine, containerId, labels, force.signal);
-            }
+            const publishedId = id;
+            await retryTransientCleanup(launch, force.signal, async () => {
+              const ids = publishedId ? [publishedId] : await list(engine, labels);
+              for (const containerId of ids) {
+                await remove(engine, containerId, labels, force.signal);
+              }
+            });
             confirmed = true;
           } catch (error) {
             log.warn(

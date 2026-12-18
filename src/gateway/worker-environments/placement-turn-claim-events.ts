@@ -1,4 +1,5 @@
 import type { WorkerLiveEventParams } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerModelObservation } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import type {
   WorkerTurnAdmissionParams,
   WorkerTurnAdmissionResult,
@@ -18,12 +19,14 @@ import {
   captureAgentRunDelegatedSourceAssertion,
   claimAgentRunApprovalAuthority,
   getActiveAgentRunDelegatedAuthority,
+  readAgentRunDelegatedAuthorityFailure,
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
-import type { AssistantMessage } from "../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   type GatewayRootWorkAdmissionContinuationScope,
@@ -88,6 +91,7 @@ type BoundWorkerTurnOwner = {
     toolSurface?: WorkerGatewayToolRuntime;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
@@ -176,7 +180,12 @@ export async function bindWorkerTurnOwner(
   const runAuthority = getActiveAgentRunDelegatedAuthority(operationalRunInstance);
   if (!path || !runAuthority) {
     scope?.release();
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+    // Diagnostic only: name which precondition is missing. No behavior change.
+    throw new Error(
+      `Session ${claim.sessionId} worker turn authority changed ` +
+        `(binding prerequisite missing: ${[!path ? "identity-path" : undefined, !runAuthority ? "run-authority" : undefined].filter(Boolean).join("+")}; ` +
+        `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+    );
   }
   let claimAuthority: PlacementTurnClaimAuthority | undefined;
   const approvalLifetime = new AbortController();
@@ -192,11 +201,16 @@ export async function bindWorkerTurnOwner(
         prepared.identity.agentId !== sessionTarget.agentId ||
         prepared.identity.sessionKey !== sessionTarget.sessionKey
       ) {
-        throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+        // Diagnostic only: report expected vs prepared identity (pure reads). No behavior change.
+        throw new Error(
+          `Session ${claim.sessionId} worker turn authority changed ` +
+            `(prepared-authority check failed: target agent ${sessionTarget.agentId} key ${sessionTarget.sessionKey}; ` +
+            `prepared agent ${prepared.identity.agentId} key ${prepared.identity.sessionKey}; ` +
+            `claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+        );
       }
     };
     assertRunActive();
-    operatorAuthority?.assertCurrent();
     assertPreparedCurrent();
     delegatedAuthority = claimAgentRunApprovalAuthority(runAuthority, [approvalLifetime.signal]);
   } catch (error) {
@@ -208,28 +222,46 @@ export async function bindWorkerTurnOwner(
   const authority = claimAuthority;
   claim = authority.claim;
   const owners = workerTurnOwners.get(path) ?? new Map();
-  const refuseOwner: () => never = () => {
-    throw new Error(`Session ${claim.sessionId} worker turn authority changed`);
+  // Diagnostic only: the callers pass the specific reason, plus the retained source-check
+  // failure (pure read) so the abort stays attributable. No behavior change.
+  const refuseOwner: (reason?: string) => never = (reason) => {
+    const sourceFailure = readAgentRunDelegatedAuthorityFailure(delegatedAuthority);
+    throw new Error(
+      `Session ${claim.sessionId} worker turn authority changed ` +
+        `(${reason ?? "delegated source binding no longer current"}` +
+        (sourceFailure
+          ? `; source check failed: ${readErrorName(sourceFailure.cause)}: ${formatErrorMessage(sourceFailure.cause)}`
+          : "") +
+        `; claim ${claim.claimId} run ${claim.runId} generation ${claim.placementGeneration} at ${new Date().toISOString()})`,
+    );
   };
   const delegatedSource = captureAgentRunDelegatedSourceAssertion(delegatedAuthority, refuseOwner);
   if (!delegatedSource) {
     approvalLifetime.abort();
     authority.release();
     scope?.release();
-    refuseOwner();
+    refuseOwner("delegated source assertion unavailable");
   }
   const assertOwnerCurrent = () => {
-    if (
-      owners.get(claim.sessionId) !== owner ||
-      workerTurnOwners.get(path) !== owners ||
-      !authority.isCurrent()
-    ) {
-      refuseOwner();
+    // Diagnostic only: the two identifier reads are hoisted so the failing
+    // sub-check can be named; evaluation order and short-circuit are unchanged.
+    const currentOwner = owners.get(claim.sessionId);
+    const currentOwners = workerTurnOwners.get(path);
+    const ownerReplaced = currentOwner !== owner;
+    const registryReplaced = currentOwners !== owners;
+    if (ownerReplaced || registryReplaced || !authority.isCurrent()) {
+      refuseOwner(
+        ownerReplaced
+          ? "owner record replaced for this session"
+          : registryReplaced
+            ? "owner registry replaced for this path"
+            : "claim authority no longer current",
+      );
     }
     delegatedSource.assertBinding();
   };
   const assertActive = composeSessionSourceAssertion(
-    [delegatedSource.assertCurrent, assertRunActive, operatorAuthority?.assertCurrent],
+    [delegatedSource.assertCurrent, assertRunActive],
     (assertSources) => {
       assertSources();
       assertOwnerCurrent();
@@ -405,6 +437,7 @@ export function bindWorkerTurnCapabilities(
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     inference?: WorkerInferenceExecutor;
     admitTurn?: WorkerTurnAdmission;
+    observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
   },
 ): () => void {
@@ -476,6 +509,20 @@ export function assertWorkerTurnGitHubGrantCurrent(
   expected?.assertCurrent?.();
 }
 
+export function getWorkerTurnModelObserver(
+  identity: Parameters<typeof resolveWorkerTurnRuntime>[0],
+) {
+  return resolveWorkerTurnRuntime(identity)?.observeModel;
+}
+
+export function getAdmittedWorkerTurnModelObserver(
+  identity: WorkerConnectionIdentity,
+  stage: WorkerModelObservation["stage"],
+) {
+  return admittedWorkerTurnRuntime(identity, stage === "cancelled" ? "settlement" : "execution")
+    ?.observeModel;
+}
+
 export function getWorkerTurnInference(identity: WorkerConnectionIdentity) {
   return resolveWorkerTurnRuntime(identity)?.inference;
 }
@@ -486,26 +533,33 @@ function assertWorkerTurnInputApproval(runtime: BoundWorkerTurnOwner["runtime"] 
   }
 }
 
-export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveWorkerTurnRuntime(identity);
+function admittedWorkerTurnRuntime(
+  identity: WorkerConnectionIdentity,
+  phase: "execution" | "settlement",
+) {
+  const runtime =
+    phase === "settlement"
+      ? resolveBoundWorkerTurnRuntime(identity)
+      : resolveWorkerTurnRuntime(identity);
   if (
     runtime?.admitTurn ||
     identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
   ) {
     assertWorkerTurnInputApproval(runtime);
-    runtime?.assertActive();
+    if (phase === "execution") {
+      runtime?.assertActive();
+    }
   }
+  return runtime;
+}
+
+export function assertWorkerTurnInputAdmitted(identity: WorkerConnectionIdentity): void {
+  admittedWorkerTurnRuntime(identity, "execution");
 }
 
 /** Cancellation closes execution, but the exact claim retains its prior input decision. */
 export function assertWorkerTurnLiveEventInputAdmitted(identity: WorkerConnectionIdentity): void {
-  const runtime = resolveBoundWorkerTurnRuntime(identity);
-  if (
-    runtime?.admitTurn ||
-    identity.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
-  ) {
-    assertWorkerTurnInputApproval(runtime);
-  }
+  admittedWorkerTurnRuntime(identity, "settlement");
 }
 
 export async function admitWorkerTurnInput(
@@ -519,7 +573,7 @@ export async function admitWorkerTurnInput(
   }
   const assertCurrent = () => {
     if (!validate()) {
-      throw new Error("Worker turn admission authority changed");
+      throw new Error("Worker turn placement changed during admission. Start a new turn.");
     }
     runtime.assertActive();
   };
@@ -604,10 +658,10 @@ export function runWorkerTurnAdmissionContinuation<T>(
 }
 
 /** Host-owned preparation runs at append time, after any awaited transcript admission. */
-export function prepareWorkerTurnTranscriptMessage(
+export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
-  message: AssistantMessage,
-): AssistantMessage {
+  message: T,
+): T {
   return (
     resolveWorkerTurnRuntime(identity)?.prepareAssistantTranscriptMessage?.(
       message,

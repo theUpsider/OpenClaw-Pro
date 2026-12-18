@@ -2,6 +2,7 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { matchesBoardFilter } from "./board-filter.ts";
 import type {
   WorkboardCard,
+  WorkboardCardDraft,
   WorkboardDependencyState,
   WorkboardMetadata,
   WorkboardStatus,
@@ -10,6 +11,26 @@ import type {
 
 export function isActiveWorkboardCard(card: WorkboardCard): boolean {
   return !card.metadata?.archivedAt;
+}
+
+export function matchesWorkboardArchiveFilter(state: WorkboardUiState, card: WorkboardCard) {
+  return (
+    state.showArchived ||
+    !(state.pendingArchives.get(card.id) ?? Boolean(card.metadata?.archivedAt))
+  );
+}
+
+// A drop previews placement only. Detail, history and write receipts still read canonical cards.
+export function cardsWithPendingDrops(state: WorkboardUiState): WorkboardCard[] {
+  if (!state.pendingDrops.size || state.mutationReadiness !== "ready") {
+    return state.cards;
+  }
+  return state.cards
+    .map((card) => {
+      const placement = state.pendingDrops.get(card.id);
+      return placement ? { ...card, ...placement } : card;
+    })
+    .toSorted((left, right) => left.position - right.position);
 }
 
 export function nextWorkboardCardPosition(
@@ -205,6 +226,40 @@ export function resetDraftState(state: WorkboardUiState) {
   if (resolveStaleEdit) {
     state.mutationReadiness = "ready";
   }
+}
+
+/**
+ * Writes a spoken draft into the open New card form. Only fields the answer carries
+ * replace the operator's values; absent fields leave them.
+ */
+export function applyWorkboardCardDraft(
+  state: WorkboardUiState,
+  draft: WorkboardCardDraft,
+  defaultAgentId: string,
+) {
+  if (draft.title) {
+    state.draftTitle = draft.title;
+  }
+  if (draft.notes) {
+    state.draftNotes = draft.notes;
+  }
+  if (draft.status) {
+    state.draftStatus = draft.status;
+  }
+  if (draft.priority) {
+    state.draftPriority = draft.priority;
+  }
+  if (draft.labels?.length) {
+    state.draftLabels = [...draft.labels];
+  }
+  if (draft.agentId) {
+    // The form spells the default agent as "", like openCreateModal.
+    state.draftAgentId = draft.agentId === defaultAgentId ? "" : draft.agentId;
+  }
+}
+
+export function normalizeDraftLabels(value: string): string[] {
+  return normalizeUniqueTrimmedStringList(value.split(",")).slice(0, 12);
 }
 
 export function draftPayload(state: WorkboardUiState) {

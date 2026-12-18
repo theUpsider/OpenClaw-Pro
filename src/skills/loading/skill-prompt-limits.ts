@@ -54,7 +54,9 @@ export function prepareSkillsForPrompt(params: SkillsPromptParams): {
           format.kind === "compact"
             ? ` (compact format, ${format.descriptionMaxChars > 0 ? "descriptions shortened" : "descriptions omitted"})`
             : "";
-        limitNote = `⚠️ Skills truncated: included ${skills.length} of ${total}${compactDetails}. Run \`openclaw skills check\` to audit.`;
+        const hidden = total - skills.length;
+        // The footer names the hidden count and points at search so a truncated catalog stays usable.
+        limitNote = `⚠️ Skills truncated: included ${skills.length} of ${total}${compactDetails}. ${hidden} more skill${hidden === 1 ? "" : "s"} hidden; use skills.search. Run \`openclaw skills check\` to audit.`;
       } else if (format.kind === "compact") {
         const compactDetails =
           format.descriptionMaxChars > 0 ? "descriptions shortened" : "descriptions omitted";

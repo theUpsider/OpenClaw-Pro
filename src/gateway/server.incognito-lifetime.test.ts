@@ -65,6 +65,7 @@ async function startLifetime(
     chatMetadataLifecycle: { attachContext: vi.fn(async () => {}) } as never,
     gatewayRequestContext: context,
     flushPendingSessionsChangedEvents,
+    drainTalkPersistence: async () => {},
     minimalTestGateway: true,
     logWarning,
     publishSidecars: owner.publish,

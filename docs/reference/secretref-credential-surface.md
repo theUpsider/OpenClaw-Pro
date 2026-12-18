@@ -177,6 +177,7 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 
 #### `talk`
 
+- `talk.ohrInbox.token`
 - `talk.providers.*.apiKey`
 - `talk.realtime.providers.*.apiKey`
 

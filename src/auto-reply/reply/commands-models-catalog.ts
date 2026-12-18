@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { listCliRuntimeModelBackendBindings } from "../../agents/cli-backends.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   createModelCatalogDecisions,
   prepareModelCatalogDecisions,
@@ -35,6 +36,7 @@ import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.j
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import { getPreparedModelRuntimeAuthStore } from "../../agents/prepared-model-runtime-auth.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
+import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveProviderChannelLoginChoice } from "../../plugins/provider-login-options.js";
@@ -64,7 +66,8 @@ export type ModelsProviderData = {
   byProvider: Map<string, Set<string>>;
   pendingProviders?: readonly string[];
   providers: string[];
-  resolvedDefault: { provider: string; model: string };
+  /** Undefined when the agent has no configured model. */
+  resolvedDefault?: { provider: string; model: string };
   modelNames: Map<string, string>;
   modelMenu?: ModelsMenu;
   refreshWarning?: string;
@@ -135,6 +138,7 @@ export async function loadModelsProviderData(
     agentId,
     ...runtimeNormalization,
   });
+  const defaultProvider = resolvedDefault?.provider ?? DEFAULT_PROVIDER;
   const workspaceDir =
     options.workspaceDir ??
     (agentId ? resolveAgentWorkspaceDir(cfg, agentId) : undefined) ??
@@ -148,7 +152,7 @@ export async function loadModelsProviderData(
   const visibilityPolicy = createModelVisibilityPolicy({
     cfg,
     catalog,
-    defaultProvider: resolvedDefault.provider,
+    defaultProvider,
     defaultModel: resolvedDefault,
     agentId,
     ...runtimeNormalization,
@@ -179,7 +183,9 @@ export async function loadModelsProviderData(
   const decisions = await prepareModelCatalogDecisions(decisionParams);
   // Selecting the default clears the session runtime pin; other model callbacks retain it.
   const defaultDecisions =
-    decisionParams.runtimeOverride && resolveModelRuntimeRoute(resolvedDefault.provider)
+    decisionParams.runtimeOverride &&
+    resolvedDefault &&
+    resolveModelRuntimeRoute(resolvedDefault.provider)
       ? createModelCatalogDecisions({
           ...decisionParams,
           preparedPersonalCatalog: decisions.preparedPersonalCatalog,
@@ -187,7 +193,7 @@ export async function loadModelsProviderData(
         })
       : decisions;
   const decisionsForEntry = (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    normalizeProviderId(entry.provider) === resolvedDefault.provider &&
+    normalizeProviderId(entry.provider) === resolvedDefault?.provider &&
     entry.id === resolvedDefault.model
       ? defaultDecisions
       : decisions;
@@ -252,7 +258,7 @@ export async function loadModelsProviderData(
     cfg,
     metadataSnapshot: owner.metadataSnapshot,
     catalog,
-    defaultProvider: resolvedDefault.provider,
+    defaultProvider,
     defaultModel: resolvedDefault,
     selectedModel: resolvedDefault,
     agentId,
@@ -275,7 +281,7 @@ export async function loadModelsProviderData(
 
   const aliasIndex = buildModelAliasIndex({
     cfg,
-    defaultProvider: resolvedDefault.provider,
+    defaultProvider,
     agentId,
     ...runtimeNormalization,
   });
@@ -310,21 +316,21 @@ export async function loadModelsProviderData(
     if (!trimmed) {
       return;
     }
-    const defaultProvider = !trimmed.includes("/")
+    const rawDefaultProvider = !trimmed.includes("/")
       ? resolveBareModelDefaultProvider({
           cfg,
           catalog,
           model: trimmed,
-          defaultProvider: resolvedDefault.provider,
+          defaultProvider,
           agentId,
           manifestPlugins: runtimeNormalization.manifestPlugins,
         })
-      : resolvedDefault.provider;
+      : defaultProvider;
     const resolved = resolveModelRefFromString({
       cfg,
       agentId,
       raw: trimmed,
-      defaultProvider,
+      defaultProvider: rawDefaultProvider,
       aliasIndex,
       ...runtimeNormalization,
     });
@@ -367,6 +373,7 @@ export async function loadModelsProviderData(
   }
 
   if (
+    resolvedDefault &&
     !incompatibleModelKeys.has(
       resolveModelCatalogIdentityKey({
         provider: resolvedDefault.provider,
@@ -381,7 +388,7 @@ export async function loadModelsProviderData(
       addRawModelRef(modelConfig);
     } else if (modelConfig) {
       addRawModelRef(modelConfig.primary);
-      for (const fallback of modelConfig.fallbacks ?? []) {
+      for (const fallback of resolveAgentModelFallbackValues(modelConfig)) {
         addRawModelRef(fallback);
       }
     }

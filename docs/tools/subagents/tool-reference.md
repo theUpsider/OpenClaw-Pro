@@ -67,11 +67,12 @@ apply the inherited spawn limit.
 
 - **Model:** same-agent native sub-agents inherit the caller's active model, including session and one-shot overrides, unless you set `agents.defaults.subagents.model` (or per-agent `agents.entries.*.subagents.model`). The inherited model ID is preserved exactly, even when it contains a provider prefix. Cross-agent spawns use the target agent's configured model. ACP runtime spawns use the same configured subagent model when present; otherwise the ACP harness keeps its own default. An explicit `sessions_spawn.model` still wins.
 - **Account:** native children do not inherit the caller's selected account (a `/model ...@profile` pin or personal account), including with `context="fork"`; provider and model inheritance follow the Model rules above. An `@<profile>` suffix on the resolved child model pins its account, including an explicit `sessions_spawn.model`, a configured subagent model, or the target agent's primary model when used for a cross-agent spawn. Without a suffix, the child uses its target agent's [auth order](/tools/subagents/nesting#authentication). The suffix names a shared auth profile. A personal account cannot be selected this way: `visible: true` creation rejects it, because only an authenticated human can select one. Fallback from a pin follows the [pin rules](/concepts/multi-user#pin-and-default-rules), including the Claude CLI exception. ACP runtime spawns reject an `@<profile>` suffix on an explicit `sessions_spawn.model` override.
-- **Thinking:** native sub-agents inherit the caller's explicitly selected thinking level, including one-shot thinking overrides, unless you set `agents.defaults.subagents.thinking` (or per-agent `agents.entries.*.subagents.thinking`). Unselected native children use their own model default. ACP runtime spawns also apply the target agent's `thinkingDefault`, then its per-model `agents.entries.*.models["provider/model"].params.thinking` or the shared `agents.defaults.models["provider/model"].params.thinking`. An explicit `sessions_spawn.thinking` still wins. Native children save this preference at creation and use subsequent session preference edits when they launch.
+- **Thinking:** native sub-agents inherit the caller's explicitly selected thinking level, including one-shot thinking overrides, unless you set `agents.defaults.subagents.thinking` (or per-agent `agents.entries.*.subagents.thinking`), or a per-model `agents.defaults.subagents.thinkingByModel` / `agents.entries.*.subagents.thinkingByModel` entry for the child's model. A `thinkingByModel` key matches an exact `provider/model` ref first, then a bare model id, then the `"*"` wildcard, and a matched entry beats the generic `subagents.thinking` default; an unmapped model falls back to it. Unselected native children use their own model default. ACP runtime spawns also apply the target agent's `thinkingDefault`, then its per-model `agents.entries.*.models["provider/model"].params.thinking` or the shared `agents.defaults.models["provider/model"].params.thinking`. An explicit `sessions_spawn.thinking` still wins. Native children save this preference at creation and use subsequent session preference edits when they launch.
 - **Fast mode:** with swarm enabled, native sub-agents inherit the requester's setting only when the resolved child provider and model match the requester's active model. A different child model uses its own defaults. Explicit `sessions_spawn.fastMode` values (`true`, `false`, or `"auto"`) take precedence; aliases resolving to the same model preserve inheritance.
 - **Run timeout:** pass `runTimeoutSeconds` to set a timeout for a specific native, ACP, or visible sub-agent run. When omitted, OpenClaw uses `agents.defaults.subagents.runTimeoutSeconds` if configured; otherwise it falls back to `0` (no timeout). An explicit `0` disables the timeout for that run.
 - **Process lifetime:** a detached OpenClaw sub-agent has its own run lifecycle. A background task created inside an external CLI backend is different: it shares the parent CLI subprocess and stops if that parent reaches `agents.defaults.timeoutSeconds`.
 - **Task delivery:** hidden and visible native sub-agents receive their delegated task in a user message appended after any forked history. Model-only runtime context identifies the current assignment; the Control UI displays only the task text. Hidden sub-agents receive exact child and requester session identities (omitted for `blind` children), their label, and requester channel alongside the assignment. Their system prompt carries shared runtime rules, keeping its prefix reusable across equivalent child spawns. Inherited conversation remains background context.
+- **Parent provenance:** visible children receive a verified parent marker on their opening task and on `sessions_send` follow-ups from their stored spawning parent, including after a reset. The opening task is labeled as a spawning-parent assignment. Follow-ups keep the generic inter-session data warning while carrying the verified parent metadata. Parent messages remain agent-authored and do not grant additional tool permissions or override your explicit instructions; messages from other sessions keep the same warning without the parent marker.
 - **Audience:** when Draft sessions are enabled, a child spawned from a Draft session starts as Draft before receiving its task or forked history. This applies to hidden helpers, visible sessions, and admitted ACP children. `visible: true` controls navigation and persistence, not sharing. Publishing the parent later does not change the child's audience.
 - **Disabled Draft creation:** spawning a new child from an existing Draft is refused while Draft creation is disabled, including when the policy changes during preparation. Continue in the existing Draft or ask an administrator to enable Draft creation. Work in an already-created child can continue.
 
@@ -169,6 +170,8 @@ Then start the child using the selected identifiers:
 
 Cloud placement requires a live hosted Gateway session; standalone and local-embedded transports are rejected before creation. Cloud spawning waits for placement before returning acceptance; acceptance does not mean the task has finished. The result includes the resolved placement and the normal child session/run identifiers. The existing spawn policy, child limits, inherited tool restrictions, and Gateway placement authorization still apply.
 
+To run the child on a GitHub repository, add `projectGitUrl` (and optionally `worktreeBaseRef` for a branch, tag, or commit). With profile or device placement the remote worker checks the repository out itself after dispatch, through the same idle `repository` session flow as New session; the task is sent only once placement is active, and no Gateway clone is made. `worktreeName` is unavailable for this remote checkout.
+
 An error with `childSessionKey` means the child was retained. `initialTaskStatus: "not-sent"` means the tool did not submit its initial task; `"unknown"` means task admission was attempted but not confirmed. Inspect that child and its placement before retrying. Do not repeat the spawn merely because provisioning or the initial reply timed out. An attempted task that cannot be registered is settled through exact-run cancellation; its session and worker are preserved for inspection.
 
 To run the child on one paired device instead, pass that device's node ID (the `nodeId` the `nodes` tool reports):
@@ -236,7 +239,7 @@ In either mode, internal QA, research, coding, review, and test lanes use ordina
   Select a registered project through the same managed-project flow as New session. Native sub-agents only; hidden children ignore this selector unless `worktree: true`. Mutually exclusive with `projectGitUrl` and `cwd` when selecting a project. Registry selection does not grant arbitrary host-path access or bypass sandbox containment.
 </ParamField>
 <ParamField path="projectGitUrl" type="string">
-  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply.
+  Select a GitHub HTTPS or `git@github.com` repository URL for a managed clone through New session's existing preparation flow. Requires `visible: true`; mutually exclusive with `projectId` and `cwd`. With profile or device `placement`, the remote worker checks the repository out after dispatch instead (see [Cloud placement](#cloud-placement)). Local paths, file URLs, and non-GitHub hosts are rejected. Existing Gateway GitHub credentials and sandbox checks apply.
 </ParamField>
 <ParamField path="runtime" type='"subagent" | "acp"' default="subagent">
   `acp` is only for external ACP harnesses (`claude`, `droid`, `gemini`, `opencode`, or explicitly requested Codex ACP/acpx) and for `agents.entries.*` entries whose `runtime.type` is `acp`.
@@ -275,6 +278,9 @@ In either mode, internal QA, research, coding, review, and test lanes use ordina
 </ParamField>
 <ParamField path="completionTarget" type='"parent"'>
   Return the result in a private requester turn with no automatic channel delivery. The parent reviews the result, continues unfinished work, and records the outcome internally. If the parent yielded while waiting, it resumes and answers under the conversation's normal reply rules; message-tool-only rooms still require the `message` tool. Supported only for hidden native `mode: "run"` children; unavailable with ACP, `collect`, `visible`, `thread`, session mode, or `expectsCompletionMessage: false`. Omit to keep normal completion delivery. See [Private parent completion](/tools/subagents/announce#private-parent-completion).
+</ParamField>
+<ParamField path="allowMessaging" type="boolean" default="false">
+  Give this one child the `message` tool. Disabled by default: a sub-agent can only send messages when the spawn passes `allowMessaging: true`. Omitted falls back to the requester agent's `subagents.messageTool.enabled`, then `agents.defaults.subagents.messageTool.enabled`, then `false`; an explicit `false` always wins. Configured `tools.subagents.tools.deny` and inherited requester denies still apply. Hidden native children only: rejected with ACP, `visible`, or `collect`, and a sub-agent requester can only grant it when its own session has it. See [Tool policy](/tools/subagents/tool-policy#tool-policy).
 </ParamField>
 <ParamField path="sandbox" type='"inherit" | "require"' default="inherit">
   `require` rejects the spawn unless the target child runtime is sandboxed.
@@ -525,7 +531,8 @@ from user/model-provided spawn arguments.
 
 Later turns also include `Recently Completed Subagents`, capped at the eight
 newest children that ended in the last 30 minutes. This lists execution metadata,
-not an acknowledgment of result delivery.
+not an acknowledgment of result delivery. If a crash left a worker's execution
+unknown, the heading is `Recent Subagents` rather than `Recently Completed Subagents`.
 
 `Child results awaiting delivery` carries retained completion obligations for
 the requester or controller session, even when the child ended more than 30
@@ -570,6 +577,12 @@ Use `action: "cancel"` with a returned `runId` to stop that native run and its
 descendants. Cancellation requires current controller authority; read access to
 history or completion results does not grant control. ACP session controls,
 not this tool, own ACP cancellation.
+
+If the Gateway no longer has a live controller for the selected worker,
+cancellation can return `killed: true` with `reason: "no_controller_record"`.
+Local cancellation succeeded. The worker may still finish remotely.
+Check the original worker and its effects before retrying. If you requested
+`cleanup: "delete"`, cancellation can remove the local child session.
 
 Messages and control have distinct effects. `sessions_send` with
 `mode: "steer"` injects guidance into an active supported run and rejects an

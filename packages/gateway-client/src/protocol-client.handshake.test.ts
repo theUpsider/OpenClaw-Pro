@@ -15,7 +15,10 @@ import {
   stopProtocolClients,
   type Connection,
 } from "./protocol-client.test-support.js";
-import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "./timeouts.js";
+import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  STABLE_CONNECTION_BACKOFF_RESET_MS,
+} from "./timeouts.js";
 beforeEach(() => {
   vi.spyOn(Math, "random").mockReturnValue(0);
   vi.useFakeTimers();
@@ -600,4 +603,36 @@ test("delivers a gap-revealing chat abort before recovery retires its socket", (
   });
   expect(calls).toEqual(["event", "listener", "gap"]);
   expect(connection.close).toHaveBeenCalledOnce();
+});
+
+it("resets reconnect backoff only after a connection stays up past the stable window", async () => {
+  vi.useFakeTimers();
+  const { client, connections, onReconnectScheduled } = createHandshakeClient();
+  const connectAndClose = async (index: number, connectedMs: number) => {
+    const connection = connections[index];
+    assert(connection);
+    receiveConnectChallenge(connection);
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.connected).toBe(true);
+    await vi.advanceTimersByTimeAsync(connectedMs);
+    connection.close(1006, "transport lost");
+    const delayMs = onReconnectScheduled.mock.lastCall?.[0];
+    assert(delayMs !== undefined);
+    await vi.advanceTimersByTimeAsync(delayMs);
+    expect(connections).toHaveLength(index + 2);
+    return delayMs;
+  };
+  try {
+    client.start();
+    // initialMs 10, multiplier 2, no jitter draw.
+    expect(await connectAndClose(0, 0)).toBe(10);
+    // Hello succeeded, but the socket died inside the window: backoff keeps growing.
+    expect(await connectAndClose(1, STABLE_CONNECTION_BACKOFF_RESET_MS - 1)).toBe(20);
+    expect(await connectAndClose(2, 1_000)).toBe(40);
+    // A connection that outlived the window restarts at the initial delay.
+    expect(await connectAndClose(3, STABLE_CONNECTION_BACKOFF_RESET_MS)).toBe(10);
+  } finally {
+    client.stop();
+  }
 });

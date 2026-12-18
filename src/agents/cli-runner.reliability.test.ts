@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
@@ -17,6 +17,7 @@ import {
   type SessionTranscriptRuntimeTarget,
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/transcript-write-context.js";
+import * as transcriptModule from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   markMcpLoopbackRequestFinished,
@@ -475,7 +476,6 @@ describe("runCliAgent reliability", () => {
       .mockResolvedValueOnce(makeManagedRun({ stdout: "fresh fallback" }));
     const prepareForkRetry = vi.fn(async () => true);
     const claimFork = vi.fn(async () => true);
-    const restoreFork = vi.fn(async () => {});
     const clearBeforeRetry = vi.fn(async () => true);
     const context = checkpointContext({
       sessionKey: "agent:main:old-claude",
@@ -488,7 +488,6 @@ describe("runCliAgent reliability", () => {
       withParams(context, {
         onBeforeForkedCliSessionRetry: prepareForkRetry,
         claimCliSessionFork: claimFork,
-        restoreCliSessionFork: restoreFork,
         persistCliSessionForkSuccessor: vi.fn(async () => {}),
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       }),
@@ -497,7 +496,6 @@ describe("runCliAgent reliability", () => {
     expect(result.payloads).toEqual([{ text: "fresh fallback" }]);
     expect(prepareForkRetry).toHaveBeenCalledOnce();
     expect(claimFork).toHaveBeenCalledOnce();
-    expect(restoreFork).toHaveBeenCalledOnce();
     expect(clearBeforeRetry).toHaveBeenCalledWith({
       provider: "claude-cli",
       reason: "timeout",
@@ -530,7 +528,6 @@ describe("runCliAgent reliability", () => {
         withParams(context, {
           forkCliSessionOnResume: true,
           claimCliSessionFork: vi.fn(async () => true),
-          restoreCliSessionFork: vi.fn(async () => {}),
           persistCliSessionForkSuccessor: vi.fn(async () => {}),
           onBeforeFreshCliSessionRetry: clearBeforeRetry,
         }),
@@ -1369,11 +1366,16 @@ describe("runCliAgent reliability", () => {
         context.preparedBackend.backend.sessionMode = "none";
         context.backendResolved.config = context.preparedBackend.backend;
       }
+      const preparedMessages: unknown[] = [];
       const result = await runPreparedCliAgent(
         withParams(context, {
           ...sessionParams(sessionTarget, dir),
           persistAssistantTranscript: true,
           storePath,
+          prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+            preparedMessages.push({ message: structuredClone(message), write });
+            return message;
+          },
           ...(reason === "room_event" ? { currentInboundEventKind: "room_event" } : {}),
         }),
       );
@@ -1383,11 +1385,114 @@ describe("runCliAgent reliability", () => {
       });
       await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
       if (reason === "before_message_write") {
+        // A blocked write keeps the answer out of the transcript, not from the run's preparer,
+        // which learns the transcript refused it.
+        expect(preparedMessages).toMatchObject([
+          {
+            message: { role: "assistant", content: [{ type: "text", text: "private CLI output" }] },
+            write: { refused: true },
+          },
+        ]);
         expect(hookRunner.runBeforeMessageWrite).toHaveBeenCalledOnce();
         expect(
           callArg(hookRunner.runBeforeMessageWrite, 0, 1, "before_message_write context"),
         ).toEqual({ agentId: "main", sessionKey: "agent:main:main" });
       }
+    },
+  );
+
+  it("hands a CLI answer whose session was replaced before its write to the run's preparer", async () => {
+    supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "late CLI answer" }));
+    const { dir, sessionTarget, storePath } = createSessionFixture();
+    const context = buildPreparedContext({
+      sessionKey: "agent:main:main",
+      runId: "run-cli-rebound",
+    });
+    context.preparedBackend.backend.sessionMode = "none";
+    context.backendResolved.config = context.preparedBackend.backend;
+    const prepared: unknown[] = [];
+    const result = await runPreparedCliAgent(
+      withParams(context, {
+        ...sessionParams(sessionTarget, dir),
+        // The run started in a session the store has since replaced with "s1".
+        sessionId: "s0",
+        persistAssistantTranscript: true,
+        storePath,
+        prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+          prepared.push({ message: structuredClone(message), write });
+          return message;
+        },
+      }),
+    );
+    expect(result.payloads).toEqual([{ text: "late CLI answer" }]);
+    expect(getReplyPayloadMetadata(result.payloads?.[0] ?? {})).toMatchObject({
+      assistantTranscriptOwned: true,
+    });
+    // The successor session stays untouched; the preparer (a Talk relay's inbox staging) still
+    // receives the answer, marked as refused by the transcript.
+    await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
+    expect(prepared).toMatchObject([
+      {
+        message: { role: "assistant", content: [{ type: "text", text: "late CLI answer" }] },
+        write: { refused: true },
+      },
+    ]);
+  });
+
+  it.each([
+    // Unsaved, so the answer stays unowned for a fallback writer; the preparer (a Talk relay's
+    // inbox staging) still receives it as a failed save, not a refused one.
+    { hook: "none", owned: false, write: undefined },
+    // A refusing hook keeps the answer owned, so no fallback writer saves it past that hook.
+    { hook: "block", owned: true, write: { refused: true } },
+  ] as const)(
+    "hands a CLI answer whose transcript append throws before its preparer to the run's preparer (hook: $hook)",
+    async ({ hook, owned, write }) => {
+      if (hook === "block") {
+        setHookRunnerForTest({
+          hasHooks: vi.fn((hookName: string) => hookName === "before_message_write"),
+          runBeforeMessageWrite: vi.fn(() => ({ block: true })),
+        });
+      }
+      supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: "unsaved CLI answer" }));
+      const { dir, sessionTarget, storePath } = createSessionFixture();
+      const context = buildPreparedContext({
+        sessionKey: "agent:main:main",
+        runId: "run-cli-append-throws",
+      });
+      context.preparedBackend.backend.sessionMode = "none";
+      context.backendResolved.config = context.preparedBackend.backend;
+      // The append's session read fails before its keyed preparer runs.
+      const append = vi
+        .spyOn(transcriptModule, "appendExactAssistantMessageToSessionTranscript")
+        .mockRejectedValueOnce(new Error("session entry read failed"));
+      onTestFinished(() => append.mockRestore());
+      const prepared: unknown[] = [];
+      const result = await runPreparedCliAgent(
+        withParams(context, {
+          ...sessionParams(sessionTarget, dir),
+          persistAssistantTranscript: true,
+          storePath,
+          prepareAssistantTranscriptMessage: (message, _sourceText, write) => {
+            prepared.push({ message: structuredClone(message), write });
+            return message;
+          },
+        }),
+      );
+      expect(result.payloads).toEqual([{ text: "unsaved CLI answer" }]);
+      expect(
+        getReplyPayloadMetadata(result.payloads?.[0] ?? {})?.assistantTranscriptOwned === true,
+      ).toBe(owned);
+      await expect(readTranscriptMessages(sessionTarget)).resolves.toEqual([]);
+      expect(prepared).toEqual([
+        {
+          message: expect.objectContaining({
+            role: "assistant",
+            content: [{ type: "text", text: "unsaved CLI answer" }],
+          }),
+          write,
+        },
+      ]);
     },
   );
 
@@ -1983,5 +2088,3 @@ describe("runCliAgent reliability", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

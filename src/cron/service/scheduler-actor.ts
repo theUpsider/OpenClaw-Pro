@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BroadcastChannel } from "node:worker_threads";
 import { isAbortError, waitForAbortSignal } from "../../infra/abort-signal.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   beginGatewayRootWorkAdmissionWhenOpen,
   GatewayDrainingError,
@@ -17,11 +18,13 @@ import {
 } from "../../state/openclaw-state-worker-store.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../agent-id.js";
 import { getCronJobsStoreRevision } from "../store.js";
+import { cronStoreKey } from "../store/key.js";
 import type {
   CronSchedulerOperations,
   CronSchedulerResult,
 } from "../store/scheduler-actor.types.js";
 import { locked } from "./locked.js";
+import { watchCronProviderPushback } from "./provider-backoff.js";
 import { registerCronSchedulerRefresh } from "./run-queue-wake.js";
 import {
   adoptCronRunRequests,
@@ -48,10 +51,15 @@ type ActorConnection = {
   pending: Promise<void>;
   refreshAfter?: Promise<unknown>;
   nativeLost?: boolean;
+  /** The worker accepted this actor; earlier failures belong to the starting caller. */
+  armed: boolean;
 };
 
 const connections = new WeakMap<CronServiceState, ActorConnection>();
 const recoveries = new WeakSet<CronServiceState>();
+
+/** Bounded backoff for replacing a scheduler connection whose worker lease died. */
+const REARM_DELAYS_MS = [1_000, 5_000, 30_000, 120_000, 600_000];
 
 function executeScheduler(
   state: CronServiceState,
@@ -126,6 +134,7 @@ async function publish(
 export async function startCronScheduler(
   state: CronServiceState,
   skipJobIds: ReadonlySet<string>,
+  waitForStartupRuns = true,
 ): Promise<void> {
   if (connections.has(state)) {
     return;
@@ -160,6 +169,7 @@ export async function startCronScheduler(
     unregister: () => {},
     releaseRefresh: () => {},
     pending: Promise.resolve(),
+    armed: false,
   };
   connections.set(state, connection);
   connection.releaseRefresh = registerCronSchedulerRefresh(
@@ -186,9 +196,11 @@ export async function startCronScheduler(
       await (state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(run) : run());
     }).catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: scheduling delayed; worker will retry");
+      recoverClosedCronSchedulerLease(state, connection, error);
     });
   });
-  connection.unsubscribe = sessionChanges.subscribe((change) => {
+  const stopPushbackWatch = watchCronProviderPushback();
+  const stopConfigWatch = sessionChanges.subscribe((change) => {
     if (
       !("all" in change) ||
       typeof change.scope !== "string" ||
@@ -198,6 +210,10 @@ export async function startCronScheduler(
     }
     refreshCronScheduler(state);
   });
+  connection.unsubscribe = () => {
+    stopConfigWatch();
+    stopPushbackWatch();
+  };
   let started = false;
   try {
     await lease?.ready;
@@ -225,9 +241,15 @@ export async function startCronScheduler(
       generation,
     );
     started = true;
+    connection.armed = true;
     state.schedulerStarted = true;
     const publishedRevision = await publish(state, result, observedRevision);
     await locked(state, () => launchCronRunQueueResult(state, result, context, publishedRevision));
+    // The run queue owns accepted execution and shutdown settlement. Recovery must
+    // release its busy owner so another native loss can reconnect while jobs run.
+    if (!waitForStartupRuns) {
+      return;
+    }
     // Readiness observers keep queued custody without holding Gateway initialization.
     const preparingReceiptIds = new Set(
       result.preparing.map(({ runReceipt }) => runReceipt.receiptId),
@@ -237,7 +259,7 @@ export async function startCronScheduler(
         .filter((request) => !preparingReceiptIds.has(request.runReceipt.receiptId))
         .map((request) => request.completion),
     );
-    const failed = completed.find((completion) => completion.status === "rejected");
+    const failed = completed.find((outcome) => outcome.status === "rejected");
     if (failed?.status === "rejected") {
       throw failed.reason;
     }
@@ -284,7 +306,7 @@ function recoverCronScheduler(state: CronServiceState): void {
         lost.assertCurrent();
         connections.delete(state);
         try {
-          await startCronScheduler(state, new Set());
+          await startCronScheduler(state, new Set(), false);
         } catch (error) {
           // Failed startup removed its own connection; keep the lost slot for the next attempt.
           if (!connections.has(state)) {
@@ -423,7 +445,92 @@ export function refreshCronScheduler(state: CronServiceState): void {
     })
     .catch((error: unknown) => {
       state.deps.log.warn({ err: String(error) }, "cron: worker refresh delayed");
+      recoverClosedCronSchedulerLease(state, connection, error);
     });
+}
+
+function recoverClosedCronSchedulerLease(
+  state: CronServiceState,
+  connection: ActorConnection,
+  error: unknown,
+): void {
+  if (error instanceof SqliteWorkerError && error.code === "closed") {
+    const lostLease = connection.lease;
+    if (lostLease) {
+      recoverLostCronSchedulerLease(state, lostLease);
+    }
+  }
+}
+
+/**
+ * A native worker loss retires the scheduler lease and takes the worker-side
+ * actor and its wake timer with it, so this connection can never tick again
+ * while schedulerStarted stays true. Drop it and start a new one through the
+ * normal start path; lifecycle stop rotates the generation and closes
+ * schedulerScope, which cancels a pending attempt.
+ */
+function recoverLostCronSchedulerLease(
+  state: CronServiceState,
+  lease: OpenClawStateWorkerLease,
+): void {
+  const connection = connections.get(state);
+  if (connection?.lease !== lease || !connection.armed || state.stopped) {
+    return;
+  }
+  const generation = state.lifecycleGeneration;
+  state.deps.log.warn({}, "cron: scheduler worker lease lost; re-arming");
+  // closeConnection unpublishes synchronously, so repeated loss signals join this recovery.
+  void stopCronScheduler(state)
+    .catch((error: unknown) => {
+      state.deps.log.warn({ err: String(error) }, "cron: lost scheduler lease cleanup failed");
+    })
+    .then(() => scheduleCronSchedulerRearm(state, generation, 0));
+}
+
+function scheduleCronSchedulerRearm(
+  state: CronServiceState,
+  generation: number,
+  attempt: number,
+): void {
+  if (state.stopped || state.lifecycleGeneration !== generation) {
+    return;
+  }
+  const delayMs = REARM_DELAYS_MS[attempt];
+  if (delayMs === undefined) {
+    state.deps.log.error(
+      { attempts: attempt },
+      "cron: scheduler could not re-arm after losing its worker lease; restart the gateway",
+    );
+    return;
+  }
+  const current = () => !state.stopped && state.lifecycleGeneration === generation;
+  state.schedulerScope.schedule({
+    id: `cron:scheduler-rearm:${cronStoreKey(state.deps.storePath)}`,
+    delayMs,
+    run: async () => {
+      if (!current() || connections.has(state)) {
+        return;
+      }
+      // Live host runs stay in the request list the worker receives; boot-only
+      // interrupted-run recovery does not apply to this process.
+      const start = () => startCronScheduler(state, new Set());
+      try {
+        await (state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(start) : start());
+      } catch (error) {
+        state.deps.log.warn(
+          { err: String(error), attempt: attempt + 1 },
+          "cron: scheduler re-arm attempt failed",
+        );
+      }
+      if (!current()) {
+        await stopCronScheduler(state);
+      } else if (connections.has(state)) {
+        state.deps.log.info({ attempt: attempt + 1 }, "cron: scheduler re-armed");
+      } else {
+        scheduleCronSchedulerRearm(state, generation, attempt + 1);
+      }
+    },
+  });
 }
 
 export async function stopCronScheduler(state: CronServiceState): Promise<void> {

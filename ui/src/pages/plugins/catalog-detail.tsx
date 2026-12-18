@@ -120,7 +120,7 @@ function CatalogDetailContent(props: {
   };
   return (
     <PluginDetailShell
-      registerRemovalHeading={props.state.registerRemovalHeading}
+      registerHeading={props.state.registerRemovalHeading}
       id="plugin-catalog-detail"
       name={catalog().name}
       summary={catalog().summary}
@@ -139,7 +139,6 @@ function CatalogDetailContent(props: {
           loading={artworkLoading(iconUrl()) || artworkLoading(authorIconUrl())}
         />
       }
-      rail
       titleAction={
         <Show when={result()}>
           {(loaded) => (

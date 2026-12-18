@@ -3,6 +3,12 @@ import type { FastMode, ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import {
+  modelChainEntryFromRef,
+  modelChainEntryToRef,
+  readModelChainFallbacks,
+  type ModelChainEntry,
+} from "../../lib/agents/model-chain.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -17,30 +23,92 @@ import {
 import type { DefaultModelSelection, DefaultsDraft, ModelBehaviorConfig } from "./data.ts";
 
 export type ModelDefaultsSaveField = "thinking" | "fastMode" | "defaults";
+export type ModelRuntimePick = { id: string; base: string };
 
+/** Replaces the head of a plain fallback ref list, the utility chain's shape. */
 function replaceFirstFallback(fallbacks: string[], model: string | null): string[] {
   return model ? [model, ...fallbacks.slice(1).filter((fallback) => fallback !== model)] : [];
 }
 
+/** The draft's ordered chat fallback entries; a legacy ref list projects to entries. */
+function chatChainOf(defaults: DefaultModelSelection): ModelChainEntry[] {
+  return defaults.fallbackChain ?? readModelChainFallbacks({ fallbacks: defaults.fallbacks });
+}
+
+/** Keeps the ref projection and the ordered chain in lockstep for the one chat-model writer. */
+function chatChainPatch(entries: readonly ModelChainEntry[]): Partial<DefaultsDraft> {
+  return { fallbacks: entries.map(modelChainEntryToRef), fallbackChain: [...entries] };
+}
+
+/** The global chat model setting: the bare ref when nothing is authored beyond it, else the chain. */
+function defaultsModelSetting(params: DefaultsDraft): unknown {
+  const primaryThinking = params.primaryThinking?.trim();
+  const entries = (params.fallbackChain ?? readModelChainFallbacks({ fallbacks: params.fallbacks }))
+    .filter((entry) => entry.model.trim())
+    .map((entry) => {
+      const ref = modelChainEntryToRef(entry);
+      const thinking = entry.thinking.trim();
+      return thinking ? { model: ref, thinking } : ref;
+    });
+  if (entries.length === 0 && !primaryThinking) {
+    return params.primary;
+  }
+  return {
+    primary: params.primary,
+    ...(primaryThinking ? { primaryThinking } : {}),
+    fallbacks: entries,
+  };
+}
+
 export function modelDefaultsActions(
   getDefaults: () => DefaultModelSelection,
-  stageDefaults: (
-    patch: Partial<DefaultModelSelection & ModelBehaviorConfig>,
-    field?: ModelDefaultsSaveField,
-  ) => void,
+  stageDefaults: (patch: Partial<DefaultsDraft>, field?: ModelDefaultsSaveField) => void,
 ) {
+  function runtimePatch(model: string, pick?: ModelRuntimePick): Partial<DefaultsDraft> {
+    if (!pick) {
+      return {};
+    }
+    const runtimes = getDefaults().runtimes;
+    const prior = runtimes?.[model];
+    const previous = prior?.id ?? pick.base;
+    // The catalog omits its default from alternatives. Keep the old route selectable
+    // when the operator promotes its only configured alternative.
+    const choices = prior?.pickerRuntimes;
+    const pickerRuntimes =
+      previous !== pick.id && choices?.includes(pick.id) && !choices.includes(previous)
+        ? choices.map((id) => (id === pick.id ? previous : id))
+        : undefined;
+    const changed = { id: pick.id, ...(pickerRuntimes ? { pickerRuntimes } : {}) };
+    return {
+      runtimes: { ...runtimes, [model]: { ...prior, ...changed } },
+      runtimeEdit: { model, ...changed },
+    };
+  }
   return {
-    onPrimaryChange: (model: string) => {
+    onPrimaryChange: (model: string, runtime?: ModelRuntimePick) => {
       stageDefaults({
+        ...runtimePatch(model, runtime),
         primary: model,
-        fallbacks: getDefaults().fallbacks.filter((fallback) => fallback !== model),
+        // Promoting a model to primary drops it from the chain with its chain metadata.
+        ...chatChainPatch(
+          chatChainOf(getDefaults()).filter((entry) => modelChainEntryToRef(entry) !== model),
+        ),
       });
     },
-    onFallbackChange: (model: string | null) => {
+    onFallbackChange: (model: string | null, runtime?: ModelRuntimePick) => {
+      // The head picker replaces the chain's first entry; the tail keeps its own metadata.
+      const tail = chatChainOf(getDefaults())
+        .slice(1)
+        .filter((entry) => modelChainEntryToRef(entry) !== model);
       stageDefaults({
-        fallbacks: replaceFirstFallback(getDefaults().fallbacks, model),
+        ...(model ? runtimePatch(model, runtime) : {}),
+        ...chatChainPatch(model ? [modelChainEntryFromRef(model), ...tail] : []),
       });
     },
+    // The ordered chain editor is the single writer of the chat fallback list: each entry
+    // keeps its own auth profile and reasoning level, and the list has no cap.
+    onFallbackChainChange: (entries: readonly ModelChainEntry[]) =>
+      stageDefaults(chatChainPatch(entries)),
     onUtilityChange: (model: string | null) =>
       stageDefaults({ utilityModel: withModelSettingPrimary(getDefaults().utilityModel, model) }),
     onUtilityFallbackChange: (model: string | null) => {
@@ -54,6 +122,16 @@ export function modelDefaultsActions(
       });
     },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
+    // The picker edits only the primary; a saved fallback chain is kept exactly as written.
+    onSubagentChange: (model: string | null) => {
+      const current = getDefaults().subagentModel;
+      const fallbacks = typeof current === "object" ? current?.fallbacks : undefined;
+      stageDefaults({
+        subagentModel: fallbacks
+          ? { ...(model !== null ? { primary: model } : {}), fallbacks }
+          : model,
+      });
+    },
     onThinkingChange: (level: string) =>
       stageDefaults({ thinkingLevel: level, thinkingOverridden: true }, "thinking"),
     onThinkingReset: () =>
@@ -187,16 +265,25 @@ export function runModelProviderDefaultsMutation(
       raw: {
         agents: {
           defaults: {
-            ...(params.primary
+            ...(params.runtimeEdit
               ? {
-                  model:
-                    params.fallbacks.length > 0
-                      ? { primary: params.primary, fallbacks: [...params.fallbacks] }
-                      : params.primary,
+                  models: {
+                    [params.runtimeEdit.model]: {
+                      agentRuntime: { id: params.runtimeEdit.id },
+                      ...(params.runtimeEdit.pickerRuntimes
+                        ? { pickerRuntimes: params.runtimeEdit.pickerRuntimes }
+                        : {}),
+                    },
+                  },
                 }
               : {}),
+            ...(params.primary ? { model: defaultsModelSetting(params) } : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+            // Untouched and unset stays out of the patch, so no empty subagents object is written.
+            ...(params.subagentModel !== undefined
+              ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
+              : {}),
             thinkingDefault:
               params.thinkingOverridden && params.thinkingLevel ? params.thinkingLevel : null,
             fastModeDefault:
@@ -205,7 +292,12 @@ export function runModelProviderDefaultsMutation(
         },
       },
       note: t("modelProviders.notes.defaultModel"),
-      replacePaths: DEFAULT_MODELS_REPLACE_PATHS,
+      replacePaths: params.runtimeEdit?.pickerRuntimes
+        ? [
+            ...DEFAULT_MODELS_REPLACE_PATHS,
+            `agents.defaults.models.${params.runtimeEdit.model}.pickerRuntimes`,
+          ]
+        : DEFAULT_MODELS_REPLACE_PATHS,
     },
   );
 }

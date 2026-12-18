@@ -235,7 +235,9 @@ async function waitForWorktreeState(params: {
     }
     await sleep(50);
   }
-  throw new Error(`timed out waiting for managed worktree state ${params.id}`);
+  throw new Error(
+    `timed out waiting for managed worktree state ${params.id}; last=${JSON.stringify({ present: Boolean(record), removedAt: record?.removedAt, snapshotRef: record?.snapshotRef, runEndCleanup: record?.runEndCleanup })}`,
+  );
 }
 
 describe("managed worktrees Workboard-owner product proof", () => {
@@ -370,7 +372,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       expect(removed).toMatchObject({
         id: activeRecord?.id,
-        snapshotRef: `refs/openclaw/snapshots/${activeRecord?.id}`,
+        snapshotRef: `refs/openclaw/snapshots/clean-v1/${activeRecord?.id}`,
         removedAt: expect.any(Number),
         runEndCleanup: {
           outcome: "removed-lossless",

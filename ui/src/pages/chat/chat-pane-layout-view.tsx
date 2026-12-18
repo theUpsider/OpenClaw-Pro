@@ -1,11 +1,11 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createSignal, lazy, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import { ImageLightboxItemView } from "../../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { SessionBackgroundView } from "../../components/session-background-view.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
-import { useScrollState } from "../../components/solid/scroll-state.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -24,9 +24,11 @@ import type { SidebarRegionViewProps } from "./components/chat-sidebar-region-ty
 import { SubagentDesktopAvatar } from "./components/chat-subagent-avatar.tsx";
 import {
   ChatSubagentMobileHeader,
+  SubagentReaderTitle,
   type ChatSubagentMobileStop,
 } from "./components/chat-subagent-mobile-header.tsx";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
+import { formatSubagentModel, type SubagentFacts } from "./subagent-facts.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -34,12 +36,65 @@ const ChatBoardResetConfirmation = lazy(() => import("./chat-board-reset-confirm
   export: "ChatBoardResetConfirmation",
 });
 
+/**
+ * The detail header has room for the provider, so it shows `provider · model` as text.
+ * Ported from the fork's lit `renderSubagentFacts` into the Solid/JSX layout view because
+ * the header facts now travel through `renderHeaderDetails` (`subagentHeader.facts`).
+ */
+function PaneSubagentFacts(props: { facts: SubagentFacts }) {
+  const fact = (label: string, value: string | undefined) =>
+    t("chat.subagentsPanel.fact", { label, value: value ?? t("chat.subagentsPanel.unknown") });
+  const modelFact = () => fact(t("sessionsView.model"), formatSubagentModel(props.facts));
+  const thinkingFact = () => fact(t("sessionsView.thinking"), props.facts.thinking);
+  return (
+    <div
+      class="chat-subagents__facts chat-subagent-detail__facts"
+      role="group"
+      aria-label={t("chat.subagentsPanel.facts")}
+    >
+      {props.facts.agentId ? (
+        <span class="chip chat-subagents__fact">
+          <AgentRowChip agentId={props.facts.agentId} />
+        </span>
+      ) : (
+        <span class="chip chat-subagents__fact chat-subagents__fact--unknown">
+          {fact(t("chat.subagentsPanel.agent"), undefined)}
+        </span>
+      )}
+      <span
+        class={["chip chat-subagents__fact", !props.facts.model && "chat-subagents__fact--unknown"]}
+        data-fact="model"
+        title={modelFact()}
+      >
+        {formatSubagentModel(props.facts) ?? modelFact()}
+      </span>
+      <span
+        class={[
+          "chip chat-subagents__fact",
+          !props.facts.thinking && "chat-subagents__fact--unknown",
+        ]}
+        data-fact="thinking"
+        title={thinkingFact()}
+      >
+        {thinkingFact()}
+      </span>
+      {props.facts.badge && (
+        <span class="chip chat-subagents__fact" data-fact={props.facts.badge.kind}>
+          {t(props.facts.badge.labelKey)}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function PaneSubagentHeader(props: {
   sessionKey: string;
   title: string;
   onBack: () => void;
   stop: (Parameters<typeof PaneSubagentStop>[0] & { target: string }) | undefined;
   details: ChatDetailsViewProps | undefined;
+  /** Run facts (agent, model, thinking) shown under the detail header. */
+  facts?: SubagentFacts;
   /** Supplied by the chrome owner for desktop, including embedded child panes. */
   desktop?: { sessionKey: string };
   /** Explicit native presentation, including child panes without a mobile host. */
@@ -88,11 +143,11 @@ function PaneSubagentHeader(props: {
                   <ChatDetails {...props.details!} />
                 </Show>
               </div>
+              <Show when={props.facts}>{(facts) => <PaneSubagentFacts facts={facts()} />}</Show>
             </header>
           }
         >
           {(desktop) => {
-            const nameRef = useScrollState(true, false);
             return (
               <header
                 class="subagents-desktop__child-rail session-panel-rail"
@@ -109,9 +164,7 @@ function PaneSubagentHeader(props: {
                   </button>
                 </span>
                 <SubagentDesktopAvatar sessionKey={desktop().sessionKey} />
-                <strong ref={nameRef} class="subagents-desktop__child-name" title={props.title}>
-                  {props.title}
-                </strong>
+                <SubagentReaderTitle title={props.title} />
                 <Show when={props.stop}>
                   {(stop) => (
                     <span class="session-panel-rail__group">
@@ -130,6 +183,7 @@ function PaneSubagentHeader(props: {
                 <Show when={props.details !== undefined}>
                   <ChatDetails {...props.details!} />
                 </Show>
+                <Show when={props.facts}>{(facts) => <PaneSubagentFacts facts={facts()} />}</Show>
               </header>
             );
           }}
@@ -142,6 +196,7 @@ function PaneSubagentHeader(props: {
         backLabel={t("chat.subagentsPanel.back")}
         onBack={() => props.onBack()}
         stop={mobileStop()}
+        facts={<Show when={props.facts}>{(facts) => <PaneSubagentFacts facts={facts()} />}</Show>}
         actions={
           <Show when={props.details !== undefined}>
             <ChatDetails {...props.details!} />
@@ -188,7 +243,11 @@ export type PaneLayoutData = {
   };
 };
 
-function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions }) {
+function PaneContent(props: {
+  data: PaneLayoutData;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
   const presented = usePanePresentation(() => props.data.overlays.presentation);
   // A restored tool-only layout needs no conversation root until first revealed.
   // Once mounted, keep its composer and transcript DOM through later panel changes.
@@ -211,6 +270,7 @@ function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions
       <div class="chat-pane-primary-column">
         <ChatView
           props={props.data.primary.chat}
+          sessionChat={props.sessionChat}
           application={props.data.primary.application}
           questions={props.questions}
         />
@@ -249,6 +309,7 @@ function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions
 
 export function PaneLayout(props: {
   layout: PaneLayoutData | null;
+  sessionChat?: ChatProps;
   questions: ComposerQuestions;
 }): SolidJSX.Element {
   return (
@@ -259,10 +320,20 @@ export function PaneLayout(props: {
       {(layout) => (
         <Show
           when={layout().subagentHeader}
-          fallback={<PaneContent data={layout()} questions={props.questions} />}
+          fallback={
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
+          }
         >
           <section class="chat-subagent-detail">
-            <PaneContent data={layout()} questions={props.questions} />
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
           </section>
         </Show>
       )}

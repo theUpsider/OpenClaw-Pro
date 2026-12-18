@@ -235,7 +235,14 @@ function resolveDelegatedPolicy(
       ? {
           delegated: true,
           source: "completion-handoff",
-          sessionPolicy: targetExecutionPolicy ?? policyFromEnvelope(targetEnvelope),
+          sessionPolicy:
+            targetExecutionPolicy ??
+            policyFromEnvelope(targetEnvelope) ??
+            // A target without a usable envelope still keeps its stored inherited
+            // ceiling; the replayed completion snapshot never replaces it.
+            resolveInheritedToolPolicyForSession(config, params.sessionKey, {
+              store: subagentStore,
+            }),
           policy: completionDeny.length
             ? { ...completionPolicy, deny: completionDeny }
             : completionPolicy,
@@ -429,11 +436,10 @@ export function resolveRequesterToolPolicies(
     groupPolicy,
     senderPolicy,
     inheritedToolPolicySource:
-      inheritedEnvelope?.inheritedToolPolicySource === "sender" ||
-      toolPolicyRestrictsTools(groupPolicy) ||
-      toolPolicyRestrictsTools(senderPolicy)
+      inheritedEnvelope?.inheritedToolPolicySource ??
+      (toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
         ? "sender"
-        : undefined,
+        : undefined),
 
     subagentPolicy,
     inheritedToolPolicy,

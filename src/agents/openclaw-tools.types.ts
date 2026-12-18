@@ -1,3 +1,4 @@
+import type { ChatWorkContext } from "../../packages/gateway-protocol/src/chat-work-context.js";
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -18,6 +19,7 @@ import type { ExecPolicyOverrides, ExecSessionDefaults } from "./exec-defaults.j
 import type { InstalledSkill } from "./installed-skill-catalog.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
+import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
 import type { ToolFsPolicy } from "./tool-fs-policy.js";
 import type { CronToolOptions } from "./tools/cron-tool.types.js";
@@ -29,14 +31,23 @@ import type {
 
 /** Options shared by the coding-tool factory and its OpenClaw tool surface. */
 export type OpenClawSharedToolsOptions = {
+  spillOwner?: SpillOwner;
   /** Reads the sticky untrusted-content flag for the current user turn. */
   isTurnTainted?: () => boolean;
   /** Session-owned declaration used only for tool listing, never invocation authority. */
   listingClientCaps?: string[];
   /** Creator policy retained by the scheduled session owner. */
   scheduledToolPolicy?: import("./scheduled-tool-policy.js").ScheduledToolPolicyContext;
+  /**
+   * Host classification of this run for `goal_wait` eligibility. Absent means the
+   * caller supplied no trustworthy invocation facts; the tool refuses then
+   * instead of assuming an eligible conversation turn.
+   */
+  goalWaitInvocation?: import("./goal-wait-invocation.js").GoalWaitInvocation;
   /** Complete model-discoverable catalog, prepared by the current host. */
   installedSkills?: readonly InstalledSkill[];
+  /** Host-only opt-in hash facts for exact native instruction-read exposure receipts. */
+  trackSkillExposure?: boolean;
   skillsSnapshot?: SkillSnapshot;
   /**
    * Overrides the originating-channel sender for blocking questions. An actual
@@ -44,6 +55,8 @@ export type OpenClawSharedToolsOptions = {
    */
   questionPrompt?: QuestionPromptDelivery;
   toolBindings?: Readonly<Record<string, unknown>>;
+  /** Captured chat.send work context; quoted reference data, never authority. */
+  workContext?: ChatWorkContext;
   /** Trusted runtime-only authorization for one bounded cross-conversation recall pass. */
   conversationRecall?: ConversationRecallContext;
   /** Host-resolved memory partition shared by plugin tools for this turn. */
@@ -104,6 +117,8 @@ export type OpenClawSharedToolsOptions = {
   fixedToolListing?: boolean;
   /** Session-owned Gateway publication surface; the broker checks current identity and authority. */
   githubPublicationAvailable?: boolean;
+  /** Admitted session is in its default workspace. The move checks live authority separately. */
+  sessionProjectMoveEligible?: boolean;
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];
   /** Mutable model-context generation used to expire screenshot coordinate frames. */
   computerContextEpoch?: { value: number };
@@ -122,7 +137,14 @@ export type OpenClawSharedToolsOptions = {
   recordToolPrepStage?: (name: string) => void;
 };
 
+/** A missing catalog is a prepared result, distinct from a recorded empty catalog. */
+export type OpenClawToolsWithListing = OpenClawToolsOptions & {
+  listingClientCaps: string[] | undefined;
+};
+
 export type OpenClawToolsOptions = {
+  /** Host-owned admission policy, separate from model and tool-listing config. */
+  readDelegationConfig?: () => OpenClawConfig;
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;
   /** Internal inventory projection; the resulting GitHub tool cannot execute. */
@@ -184,6 +206,8 @@ export type OpenClawToolsOptions = {
   sandboxReadOnlyResourceMounts?: readonly { hostPath: string; containerPath: string }[];
   /** Prepared effective read authorization for exporting sandbox workspace media. */
   sandboxWorkspaceMediaReadAllowed?: boolean;
+  /** Admitted turn policy for media-reference host-root expansion. */
+  mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
   cronSandboxContext?: CronToolOptions["sandboxContext"];

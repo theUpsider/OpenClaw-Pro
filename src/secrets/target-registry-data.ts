@@ -187,6 +187,7 @@ const CORE_SECRET_TARGET_REGISTRY: SecretTargetRegistryEntry[] = [
     targetType: "skills.entries.apiKey",
     targetTypeAliases: ["skills.entries.*.apiKey"],
   }),
+  createOpenClawConfigSecretTargetEntry("talk.ohrInbox.token"),
   createOpenClawConfigSecretTargetEntry("talk.providers.*.apiKey", {
     providerIdPathSegmentIndex: 2,
   }),
@@ -259,9 +260,8 @@ export function buildSecretTargetRegistryFromPlugins(
         Boolean(record.channelCatalogMeta?.id) ||
         Boolean(record.packageChannel?.id)),
   );
-  // Installed/workspace plugins own secret targets exactly like bundled ones
-  // (#104320: the Exa split moved web providers out of bundled origin and their
-  // targets vanished from the gateway's known-target registry). Entries stay
+  // Installed/workspace plugins own secret targets exactly like bundled ones.
+  // Filtering by bundled origin would hide those providers' secret targets. Entries stay
   // manifest-scoped — web-provider contract + sensitive hint, or declared
   // secretInput paths — so a non-bundled origin cannot widen target paths
   // beyond its own declared contracts.

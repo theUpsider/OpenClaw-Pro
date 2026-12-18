@@ -12,6 +12,7 @@ import { getReplyOperationSessionReader } from "../../sessions/session-controlle
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
@@ -26,7 +27,7 @@ import { prepareReplyAgentPayloads } from "./agent-runner-result-payloads.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation } from "./goal-continuation.js";
+import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
@@ -122,7 +123,6 @@ export async function finalizeReplyAgentRun(
 
       if (autoCompactionCount > 0) {
         const previousSessionId = accounting.expectedSession.sessionId;
-        const count = accounting.compactionCount;
         const refreshedSessionEntry =
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
@@ -148,14 +148,8 @@ export async function finalizeReplyAgentRun(
           }
         }
 
-        if (verboseEnabled) {
-          const suffix = count !== undefined ? ` (count ${count})` : "";
-          prefixNotices.push(
-            setReplyPayloadMetadata(
-              { text: `🧹 Auto-compaction complete${suffix}.` },
-              { hostNotice: true },
-            ),
-          );
+        if (accounting.compactionNotice) {
+          prefixNotices.push(accounting.compactionNotice);
         }
       }
       const trailingPluginStatusPayload = await buildReplyDiagnosticsPayload({
@@ -223,6 +217,7 @@ export async function finalizeReplyAgentRun(
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
+                replyOperation: current.replyOperation,
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,
@@ -414,13 +409,10 @@ export async function finalizeReplyAgentRun(
       return { result: reply, accounting };
     },
   );
-  if (
-    context.sessionKey &&
-    context.storePath &&
-    context.execution.status === "ok" &&
-    completedAccounting.activeSessionEntry?.goal?.status === "active"
-  ) {
-    await enqueueGoalContinuation({
+  let goalNotice: string | undefined;
+  if (context.sessionKey && context.storePath && context.execution.status === "ok") {
+    await enqueueTurnSuccessor({
+      goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
       initialGoalId,
@@ -433,7 +425,20 @@ export async function finalizeReplyAgentRun(
       sourceRunId: context.runId,
       operation: context.replyOperation,
       runFollowup: context.runFollowupTurn,
+      onNotice: (text) => {
+        goalNotice = text;
+      },
     });
   }
-  return context.returnWithQueuedFollowupDrain(result);
+  // A stopped verification loop reports itself once, visibly (opt-in paths only).
+  if (!goalNotice) {
+    return context.returnWithQueuedFollowupDrain(result);
+  }
+  const notice: ReplyPayload = { text: goalNotice };
+  const withNotice = Array.isArray(result)
+    ? [...result, notice]
+    : result === undefined || result.text === SILENT_REPLY_TOKEN
+      ? notice
+      : [result, notice];
+  return context.returnWithQueuedFollowupDrain(withNotice);
 }

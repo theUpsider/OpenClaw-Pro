@@ -83,6 +83,8 @@ import {
 import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
+  resolveOllamaConfiguredNumCtx,
+  resolveOllamaProviderBaseUrlForRun,
 } from "./src/stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
@@ -583,13 +585,16 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       const { acquireLocalService } = api.runtime.llm;
       const configuredProviderId =
         findNormalizedProviderKey(config?.models?.providers, provider) ?? provider;
+      const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+        config,
+        providerId: configuredProviderId,
+        modelId: model.id,
+      });
       return createLazyConfiguredOllamaStreamFn({
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
-        providerBaseUrl:
-          readProviderBaseUrl(
-            resolveConfiguredOllamaProviderConfig({ config, providerId: configuredProviderId }),
-          ) ?? (provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined),
+        providerBaseUrl,
+        allowCloudProviderHint: providerBaseUrl !== undefined,
       });
     },
     buildReplayPolicy: ({ modelApi }) =>
@@ -816,14 +821,20 @@ export default definePluginEntry({
           methodId: "local",
         },
       },
-      onModelSelected: async ({ config, model, prompter }) => {
-        if (!model.startsWith("ollama/")) {
+      onModelSelected: async (ctx) => {
+        if (!ctx.model.startsWith("ollama/")) {
           return;
         }
         const { ensureOllamaModelPulled } = await loadOllamaSetup();
-        await ensureOllamaModelPulled({ config, model, prompter });
+        await ensureOllamaModelPulled(ctx);
       },
       ...providerHooks,
+      classifyFailoverReason: (error) =>
+        error.errorType === "local_daemon_connection_refused" &&
+        error.status === undefined &&
+        error.code === "ECONNREFUSED"
+          ? "route_unavailable"
+          : providerHooks.classifyFailoverReason(error),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,
@@ -837,6 +848,29 @@ export default definePluginEntry({
       resolveSyntheticAuth: ollamaProviderDiscovery.resolveSyntheticAuth,
       shouldDeferSyntheticProfileAuth: ({ resolvedApiKey }) =>
         resolvedApiKey?.trim() === OLLAMA_DEFAULT_API_KEY,
+      preferRuntimeResolvedModel: (ctx) => {
+        if (resolveCurrentPluginConfig(ctx.config).discovery?.enabled === false) {
+          return false;
+        }
+        const provider = resolveConfiguredOllamaProviderConfig({
+          config: ctx.config,
+          providerId: ctx.provider,
+        });
+        const model = provider?.models?.find((entry) => entry.id === ctx.modelId);
+        const baseUrl = readProviderBaseUrl(provider);
+        // A configured row can resolve before discovery. Consult the live model
+        // only for the same native route when no explicit context cap is set.
+        return Boolean(
+          model &&
+          !isHostedOllamaCloud(baseUrl) &&
+          !isOllamaCloudModel(model.id) &&
+          (model.api ?? provider?.api ?? "ollama") === "ollama" &&
+          (!model.baseUrl ||
+            resolveOllamaApiBase(model.baseUrl) === resolveOllamaApiBase(baseUrl)) &&
+          model.contextTokens === undefined &&
+          resolveOllamaConfiguredNumCtx(model) === undefined,
+        );
+      },
       prepareDynamicModel: async (ctx) => {
         const providerConfig = resolveConfiguredOllamaProviderConfig({
           config: ctx.config,
@@ -886,20 +920,38 @@ export default definePluginEntry({
           api: dynamicApi,
         };
         const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
-        if (discoveredModel) {
-          return toDynamicOllamaModel({
-            provider: ctx.provider,
-            providerConfig: dynamicProvider,
-            model: discoveredModel,
-          });
-        }
-        return await resolveRequestedDynamicOllamaModel({
-          provider: ctx.provider,
-          providerConfig: dynamicProvider,
-          modelId: ctx.modelId,
-          showApiKey: discoveryApiKey,
-          capContextTokens: true,
-        });
+        const configuredModel = providerConfig?.models?.find((model) => model.id === ctx.modelId);
+        const configuredWindow = configuredModel?.contextWindow;
+        const resolvedModel = discoveredModel
+          ? toDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              model: discoveredModel,
+            })
+          : await resolveRequestedDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              modelId: ctx.modelId,
+              showApiKey: discoveryApiKey,
+              capContextTokens: true,
+            });
+        // Apply the authored window to the discovered cap regardless of how discovery found the model.
+        const preparedModel =
+          resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
+            ? {
+                ...resolvedModel,
+                contextTokens: Math.min(resolvedModel.contextTokens, configuredWindow),
+              }
+            : resolvedModel;
+        // Dynamic metadata fills gaps; an explicit map on this native route still wins.
+        return preparedModel?.api === "ollama" &&
+          configuredModel?.thinkingLevelMap !== undefined &&
+          (configuredModel.api ?? dynamicApi) === "ollama" &&
+          (!configuredModel.baseUrl ||
+            resolveOllamaApiBase(configuredModel.baseUrl) ===
+              resolveOllamaApiBase(preparedModel.baseUrl))
+          ? { ...preparedModel, thinkingLevelMap: configuredModel.thinkingLevelMap }
+          : preparedModel;
       },
       buildUnknownModelHint: () =>
         "Ollama requires authentication to be registered as a provider. " +
@@ -908,4 +960,3 @@ export default definePluginEntry({
     });
   },
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

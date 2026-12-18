@@ -4,6 +4,7 @@ import type {
   WorkboardCard,
   WorkboardCardCursor,
   WorkboardChange,
+  WorkboardClassification,
   WorkboardListResult,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
@@ -11,6 +12,10 @@ import type {
 } from "@openclaw/workboard-contract";
 import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
 import { redactClaimToken } from "./card-redaction.js";
+import {
+  normalizeWorkboardClassifications,
+  seedWorkboardClassifications,
+} from "./classification-palette.js";
 import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
@@ -21,8 +26,10 @@ import type {
   WorkboardSubscriptionStore,
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
+import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
 import { normalizeBoardMetadata } from "./store-board-normalizers.js";
 import { compareCards } from "./store-card-helpers.js";
+import { MAX_WORKBOARD_CLASSIFICATIONS } from "./store-constants.js";
 import type { WorkboardBoardInput, WorkboardListOptions } from "./store-inputs.js";
 import { normalizeBoardId, normalizeBoardIdRequired } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
@@ -38,6 +45,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
   protected readonly attachmentStore: WorkboardKeyedStore<PersistedWorkboardAttachment>;
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
+  private readonly limitProvider: () => number;
 
   constructor(
     store: WorkboardCardStore,
@@ -50,9 +58,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
       readWriteToken?: () => string | undefined;
+      /** Reads the board's classification limit from live plugin config; defaults to 10. */
+      classificationLimit?: () => number;
     },
   ) {
     super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
+    this.limitProvider = stores.classificationLimit ?? (() => MAX_WORKBOARD_CLASSIFICATIONS);
     this.store = this.trackCardStore(store);
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;
@@ -65,6 +76,16 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
+  }
+
+  /** Effective palette slot limit; provider-backed so a config change needs no restart. */
+  protected get classificationsLimit(): number {
+    return this.limitProvider();
+  }
+
+  /** Fold the effective slot limit into a palette-gate params object. */
+  protected withSlotLimit<T extends object>(params: T): T & { maxClassifications: number } {
+    return { ...params, maxClassifications: this.classificationsLimit };
   }
 
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
@@ -160,9 +181,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         ...(archivedAt ? { archivedAt } : {}),
       });
     }
-    if (!boards.has("default")) {
-      boards.set("default", emptyBoardSummary("default"));
-    }
     const cardAggregates = await this.store.listBoardAggregates();
     for (const aggregate of cardAggregates) {
       const boardId = aggregate.boardId;
@@ -175,6 +193,10 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       summary.updatedAt = Math.max(summary.updatedAt ?? 0, aggregate.updatedAt);
       boards.set(boardId, summary);
     }
+    const limit = this.classificationsLimit;
+    for (const summary of boards.values()) {
+      summary.classificationsLimit = limit;
+    }
     return {
       boards: [...boards.values()].toSorted((a, b) =>
         a.id === "default" ? -1 : b.id === "default" ? 1 : a.id.localeCompare(b.id),
@@ -182,14 +204,97 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
   }
 
-  async upsertBoard(input: WorkboardBoardInput): Promise<WorkboardBoardMetadata> {
+  async upsertBoard(
+    input: WorkboardBoardInput,
+    checkNewReferences?: (keys: readonly string[]) => Promise<void>,
+  ): Promise<WorkboardBoardMetadata> {
     return await this.enqueueMutation(async () => {
       const id = normalizeBoardIdRequired(input.id);
       const existing = await this.boardStore.lookup(id);
       const board = normalizeBoardMetadata({ ...input, id }, existing?.board);
+      if (!existing && checkNewReferences) {
+        const keys = sessionReferenceKeys(board);
+        if (keys.length) {
+          await checkNewReferences(keys);
+        }
+      }
       await this.boardStore.register(id, { version: 1, board });
       return board.kind === "sessions" ? await this.getSessionsBoard(id) : board;
     });
+  }
+
+  /** The board's stored palette; empty while the board is unseeded. Reading never seeds. */
+  async readClassifications(boardId: unknown): Promise<WorkboardClassification[]> {
+    const id = normalizeBoardIdRequired(boardId);
+    return (await this.boardStore.lookup(id))?.board.classifications ?? [];
+  }
+
+  /** Seeds an unseeded board's palette from its cards; a seeded board is returned unchanged. */
+  seedClassifications(boardId: unknown): Promise<WorkboardClassification[]> {
+    return this.enqueueMutation(() =>
+      this.seedClassificationsDirect(normalizeBoardIdRequired(boardId)),
+    );
+  }
+
+  protected async seedClassificationsDirect(
+    boardId: string,
+    boardCards?: readonly WorkboardCard[],
+  ): Promise<WorkboardClassification[]> {
+    const existing = (await this.boardStore.lookup(boardId))?.board;
+    if (existing?.classifications) {
+      return existing.classifications;
+    }
+    if (existing?.kind === "sessions") {
+      // Card writes there fail at insert; leave the Sessions board record untouched.
+      return [];
+    }
+    const seeded = seedWorkboardClassifications(
+      boardCards ?? (await this.list({ boardId })),
+      this.classificationsLimit,
+    );
+    await this.writeClassificationsDirect(boardId, seeded);
+    return seeded;
+  }
+
+  /**
+   * Operator-facing palette write: replaces the board's whole classification list,
+   * the counterpart of the label editor. Card-driven writes still go through the
+   * per-card gate, so a palette edit never rewrites a card's labels; entries whose
+   * cards keep a stale name stand as plain chips, as after a `replaces` overwrite.
+   * A Sessions board has no palette to edit and is refused.
+   */
+  async setClassifications(
+    boardId: unknown,
+    classifications: unknown,
+  ): Promise<WorkboardClassification[]> {
+    return await this.enqueueMutation(async () => {
+      const id = normalizeBoardIdRequired(boardId);
+      const existing = (await this.boardStore.lookup(id))?.board;
+      if (existing?.kind === "sessions") {
+        throw new Error(`board "${id}" is a Sessions board and keeps no classification palette.`);
+      }
+      // A palette already larger than the limit stays editable: the ceiling never drops
+      // below the stored size, so renames/recolours/reorders/removals still save; growth
+      // is refused by the per-card gate, not here.
+      const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
+      const palette = normalizeWorkboardClassifications(classifications, ceiling);
+      await this.writeClassificationsDirect(id, palette);
+      return palette;
+    });
+  }
+
+  /** The palette's only writer; it shares the board record with metadata upserts. */
+  protected async writeClassificationsDirect(
+    boardId: string,
+    classifications: readonly WorkboardClassification[],
+  ): Promise<void> {
+    const existing = (await this.boardStore.lookup(boardId))?.board;
+    const ceiling = Math.max(this.classificationsLimit, existing?.classifications?.length ?? 0);
+    const board = {
+      ...normalizeBoardMetadata({ id: boardId }, existing),
+      classifications: normalizeWorkboardClassifications(classifications, ceiling),
+    };
+    await this.boardStore.register(boardId, { version: 1, board });
   }
 
   getSessionsBoard(boardId: string): Promise<WorkboardSessionsBoard> {
@@ -200,11 +305,17 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     boardId: string,
     patch: unknown,
     assertCurrent?: () => void,
+    referenceEdits?: SessionReferenceEdits,
   ): Promise<WorkboardSessionsBoard> {
     return this.enqueueMutation(
       () =>
         this.trackMutation(
-          () => this.sessionsBoardStore.update(normalizeBoardIdRequired(boardId), patch),
+          () =>
+            this.sessionsBoardStore.update(
+              normalizeBoardIdRequired(boardId),
+              patch,
+              referenceEdits,
+            ),
           () => true,
           true,
         ),
@@ -264,9 +375,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   async deleteBoard(id: unknown): Promise<{ deleted: boolean }> {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
-      if (boardId === "default") {
-        throw new Error("default board cannot be deleted.");
-      }
       if (await this.store.hasCards(boardId)) {
         throw new Error("board still has cards; archive it or move/delete the cards first.");
       }

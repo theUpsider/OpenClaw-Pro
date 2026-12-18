@@ -33,10 +33,7 @@ import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
 } from "./inbound-context.js";
-import {
-  resolveDiscordMessageStickers,
-  resolveDiscordReferencedReplyMessageId,
-} from "./message-forwarded.js";
+import { resolveDiscordReferencedReplyMessageId } from "./message-forwarded.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
@@ -46,9 +43,9 @@ import {
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { recoverDiscordChannelHistory } from "./message-handler.recent-history.js";
 import { removeDiscordReplayHistoryEntry } from "./message-handler.retry.js";
-import { formatDiscordMediaText, resolveReferencedReplyMediaList } from "./message-media.js";
+import { resolveReferencedReplyMediaList } from "./message-media.js";
 import type { DiscordMediaInfo } from "./message-media.js";
-import { resolveDiscordMessageText } from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
@@ -94,6 +91,8 @@ export async function buildDiscordMessageProcessContext(params: {
     isDirectMessage,
     isGroupDm,
     baseText,
+    commandSource,
+    commandBody,
     preflightAudioTranscript,
     threadChannel,
     threadParentId,
@@ -352,6 +351,12 @@ export async function buildDiscordMessageProcessContext(params: {
   if (!isHistoryCurrent()) {
     return null;
   }
+  const batchMessageIds =
+    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
+  const replyThreading = resolveBatchedReplyThreadingPolicy(
+    replyToMode,
+    batchMessageIds !== undefined,
+  );
   const replyPlan = await resolveDiscordAutoThreadReplyPlan({
     client,
     message,
@@ -364,7 +369,7 @@ export async function buildDiscordMessageProcessContext(params: {
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
     combinedBody,
-    replyToMode,
+    replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,
     cfg,
@@ -432,8 +437,6 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
 
-  const batchMessageIds =
-    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
   const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
     channelIngress,
     channel: "discord",
@@ -494,9 +497,10 @@ export async function buildDiscordMessageProcessContext(params: {
       // BodyForAgent wins over Body for the model's text, so the notice has to
       // ride the agent-facing source too.
       bodyForAgent: appendMediaUnavailableNotice(agentFacingBody),
-      commandBody: baseText,
+      commandBody,
       inboundHistory,
     },
+    channelContext: { chat: { commandSource, commandInvocationText: baseText } },
     sessionTranscript: {
       historyLimit: shouldIncludeChannelHistory ? historyLimit : 0,
       historyKind: isGuildMessage ? "recent" : "pending",
@@ -516,7 +520,7 @@ export async function buildDiscordMessageProcessContext(params: {
     },
     commandTurn: createCommandTurnContext(hasControlCommand ? "text" : "message", {
       authorized: commandAuthorized,
-      body: baseText,
+      body: commandBody,
     }),
     media: await toInboundMediaFactsWithMetadata(mediaList, {
       transcribed: (_media, index) => index === preflightAudioIndex,
@@ -560,10 +564,7 @@ export async function buildDiscordMessageProcessContext(params: {
       MessageSids: batchMessageIds,
       MessageSidFirst: batchMessageIds?.[0],
       MessageSidLast: batchMessageIds?.at(-1),
-      ReplyThreading: resolveBatchedReplyThreadingPolicy(
-        replyToMode,
-        batchMessageIds !== undefined,
-      ),
+      ReplyThreading: replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
@@ -578,11 +579,7 @@ export async function buildDiscordMessageProcessContext(params: {
   }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
-    const nativeMediaText = formatDiscordMediaText({
-      attachments: message.attachments,
-      stickers: resolveDiscordMessageStickers(message),
-    });
-    const historyText = [text, nativeMediaText].filter(Boolean).join("\n");
+    const historyText = formatDiscordMessageHistoryText(message, text);
     await channelHistory.recordWithMedia({
       historyKey: messageChannelId,
       limit: historyLimit,
@@ -597,7 +594,10 @@ export async function buildDiscordMessageProcessContext(params: {
           memberRoleIds,
         }),
       },
-      media: toHistoryMediaEntries(mediaList, { messageId: message.id }),
+      media: toHistoryMediaEntries(
+        mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+        { messageId: message.id },
+      ),
       messageId: message.id,
     });
   }

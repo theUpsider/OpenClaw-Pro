@@ -171,6 +171,7 @@ export function selectSessionActorMemoryConversations(
   for (const [conversationRef, address] of context.conversations.catalog) {
     if (
       (channel && address.identity.channel !== channel) ||
+      (query.nativeChannelId && address.identity.nativeChannelId !== query.nativeChannelId) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
           address.identity.deliveryTarget !== query.deliveryAddress.target ||
@@ -193,7 +194,8 @@ export function selectSessionActorMemoryConversations(
         const associationIsCurrent = Boolean(
           entry && window.hot.entry?.sessionId === entry.sessionId,
         );
-        if (query.deliveryAddress && !associationIsCurrent) {
+        // Matches the durable reader: only chat sessions (recorded chat type) answer for an address.
+        if (query.deliveryAddress && (!associationIsCurrent || !entry?.chatType)) {
           continue;
         }
         if (

@@ -124,8 +124,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     provider: string,
     model: string,
     sessionRuntimeOverride: string | undefined,
+    attemptAuthProfileId?: string,
   ) => {
-    const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
+    const candidateRun = resolveFallbackCandidateRun(
+      params.effectiveRun,
+      provider,
+      model,
+      attemptAuthProfileId,
+    );
     const activeEntry = params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry();
     const selectedAuthProfile = resolveRunAuthProfile(candidateRun, provider, {
       config: params.runtimeConfig,
@@ -146,6 +152,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
+      implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
         onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
@@ -161,7 +168,10 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           trigger: resolveReplyRunTrigger(turn),
         }),
       },
-      selection: buildRunEntrySelection(selection, turn.followupRun.run),
+      selection: {
+        ...buildRunEntrySelection(selection, turn.followupRun.run),
+        sessionEntry: turn.getActiveSessionEntry(),
+      },
       identity: {
         runId: params.runId,
         agentId: turn.followupRun.run.agentId,
@@ -248,7 +258,12 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const runtime = params.timing.measureSync("fallback_resolve_runtime", () =>
-          resolveCandidateRuntime(provider, model, runOptions.agentHarnessRuntimeOverride),
+          resolveCandidateRuntime(
+            provider,
+            model,
+            runOptions.agentHarnessRuntimeOverride,
+            runOptions.authProfileId,
+          ),
         );
         const candidateRun = runtime.candidateRun;
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
@@ -304,6 +319,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           sessionKey: turn.followupRun.run.runtimePolicySessionKey ?? turn.sessionKey,
           sessionEntry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
           agentRuntime: candidateAgentRuntime,
+          // A chain entry's reasoning level applies to this entry's attempt.
+          thinkingOverride: runOptions.thinking,
         });
         const candidateFastMode = resolveRunFastModeForFallbackCandidate({
           run: candidateRun,

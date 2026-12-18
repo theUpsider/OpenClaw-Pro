@@ -10,6 +10,7 @@ it("projects originating capabilities without copying execution or session owner
     gatewayUiCommandTarget: { connId: "requester-tab", profileId: "requester" },
     pinnedWidgetAuthoring: true,
     toolBindings: { browser: { kind: "tab", tabId: 7 } },
+    workContext: { page: "workboard", detail: { boardId: "ops", boardKind: "sessions" } },
     memberRoleIds: ["maintainer-role"],
     approvalReviewerDeviceId: "reviewer-device",
     taskSuggestionDeliveryMode: "gateway" as const,

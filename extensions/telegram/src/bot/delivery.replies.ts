@@ -19,8 +19,7 @@ import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import type { ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { appendReplyMediaFailures, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { danger, logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { LocalMediaAccessError, loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveTelegramInlineButtons, type TelegramInlineButtons } from "../button-types.js";
@@ -592,6 +591,7 @@ async function deliverReplyPlan(
     let reply = canonicalizeTelegramPresentationPayload(originalReply, {
       allowWebAppButtons: resolveTelegramTargetChatType(params.chatId) === "direct",
       richTables: richMessages,
+      htmlText: params.textMode === "html",
     });
     const mediaList = reply.mediaUrls?.length
       ? reply.mediaUrls
@@ -649,27 +649,39 @@ async function deliverReplyPlan(
       replyQuoteEntities: params.replyQuoteEntities,
     });
     if (hasMessageSendingHooks) {
-      const hookResult = await hookRunner?.runMessageSending(
-        {
-          to: params.chatId,
-          content: hookContent,
-          replyToId,
-          threadId: params.thread?.id,
-          metadata: {
-            channel: "telegram",
-            mediaUrls: mediaList,
+      let hookResult: Awaited<ReturnType<NonNullable<typeof hookRunner>["runMessageSending"]>>;
+      try {
+        hookResult = await hookRunner?.runMessageSending(
+          {
+            to: params.chatId,
+            content: hookContent,
+            replyToId,
             threadId: params.thread?.id,
+            metadata: {
+              channel: "telegram",
+              mediaUrls: mediaList,
+              threadId: params.thread?.id,
+            },
           },
-        },
-        {
-          channelId: "telegram",
-          accountId: params.accountId,
-          conversationId: params.chatId,
-          ...(params.sessionKeyForInternalHooks
-            ? { sessionKey: params.sessionKeyForInternalHooks }
-            : {}),
-        },
-      );
+          {
+            channelId: "telegram",
+            accountId: params.accountId,
+            conversationId: params.chatId,
+            ...(params.sessionKeyForInternalHooks
+              ? { sessionKey: params.sessionKeyForInternalHooks }
+              : {}),
+          },
+        );
+      } catch (error) {
+        // Intentionally broad: HookFailureClosedError is not part of the plugin SDK,
+        // so this catch cannot narrow to it. The runner swallows fail-open handler
+        // errors, so an escaping error is a fail-closed guard denial or a host
+        // failure; both fail closed for this reply while the rest of the batch sends.
+        params.runtime.error?.(
+          danger(`telegram reply suppressed by message_sending hook: ${formatErrorMessage(error)}`),
+        );
+        continue;
+      }
       if (hookResult?.cancel) {
         continue;
       }
@@ -813,4 +825,3 @@ async function deliverReplyPlan(
     ...(sender.parts.length ? { receipt: buildDeliveryReceipt() } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

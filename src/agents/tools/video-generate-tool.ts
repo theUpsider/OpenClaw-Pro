@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseVideoGenerationModelRef } from "../../media-generation/model-ref.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
@@ -20,7 +21,10 @@ import type {
   VideoGenerationResolution,
   VideoGenerationSourceAsset,
 } from "../../video-generation/types.js";
-import type { AgentGeneratedAttachment } from "../generated-attachments.js";
+import {
+  sanitizeGeneratedMediaDisplayText,
+  type AgentGeneratedAttachment,
+} from "../generated-attachments.js";
 import { buildMediaGenerationRequestKey } from "../media-generation-task-status-shared.js";
 import { getCustomProviderApiKey } from "../model-auth.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -325,6 +329,8 @@ export function createVideoGenerateTool(
       status: createVideoGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "video",
           cfg,
@@ -426,6 +432,7 @@ export function createVideoGenerateTool(
                 workspaceDir: options?.workspaceDir,
                 cwd: options?.cwd,
                 fsPolicy: options?.fsPolicy,
+                mediaHostReadAllowed: options?.mediaHostReadAllowed,
                 sandbox: sandboxConfig,
                 ssrfPolicy: remoteMediaSsrfPolicy,
                 signal,
@@ -495,7 +502,7 @@ export function createVideoGenerateTool(
                       providerOptions,
                       timeoutMs,
                     },
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   videoGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,
@@ -604,6 +611,13 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
+                  const ratio = result.normalization?.aspectRatio;
+                  const ratioMessage =
+                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
+                      ? sanitizeGeneratedMediaDisplayText(
+                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
+                        )
+                      : null;
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -611,7 +625,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message],
+                    messages: [duration.message, ratioMessage],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),

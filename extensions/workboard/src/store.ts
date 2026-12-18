@@ -9,13 +9,15 @@ import type {
   WorkboardMetadata,
   WorkboardStaleState,
   WorkboardStatus,
+  WorkboardWorkspace,
 } from "@openclaw/workboard-contract";
+import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isCurrentAttemptIdentity } from "./session-link.js";
 import { createWorkboardSqliteStores } from "./sqlite-store.js";
 import {
   buildWorkerContext,
-  assertCanMutateClaimedCard,
   cardBoardId,
   cardParentIds,
   cardRunId,
@@ -28,7 +30,11 @@ import {
   shouldSkipPersistedLifecycleStatusUpdate,
   shouldSyncWorkboardLifecycleStatus,
 } from "./store-card-helpers.js";
-import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
+import {
+  isWorkboardClaimReclaimable,
+  secondsToDurationMs,
+  workboardCardIsExternallyDispatched,
+} from "./store-constants.js";
 import type {
   WorkboardBulkInput,
   WorkboardDiagnosticsResult,
@@ -41,6 +47,7 @@ import { capText, normalizeBoardId, normalizeTimestamp } from "./store-normalize
 import { WorkboardNotificationStore } from "./store-notifications.js";
 import { readCards } from "./store-read.js";
 import { finishRun } from "./store-status-write.js";
+import type { WorkboardWorkspaceAccess } from "./workspace-access.js";
 
 export type { WorkboardDispatchResult } from "./store-inputs.js";
 export { WorkboardCardConflictError } from "./store-core.js";
@@ -157,6 +164,9 @@ function executionAssociationPatch(
 }
 
 // Capability layers share persistence handles and the runtime's mutation ordering.
+export const WORKBOARD_RESTART_TOMBSTONE_REASON =
+  "Session ended during a gateway restart and no replacement session was started.";
+
 export class WorkboardStore extends WorkboardNotificationStore {
   async prepareExecutionLaunch(
     id: string,
@@ -164,13 +174,43 @@ export class WorkboardStore extends WorkboardNotificationStore {
       requestedSessionKey: string;
       now: number;
       scope: WorkboardMutationScope;
+      workspace?: WorkboardWorkspace;
+      workspaceAccess?: WorkboardWorkspaceAccess;
       assertOwnerCurrent?: () => void;
     },
-  ): Promise<{ card: WorkboardCard; launch: WorkboardPreparedLaunch }> {
+  ): Promise<{
+    card: WorkboardCard;
+    launch: WorkboardPreparedLaunch;
+    workspaceMutation?: { before: WorkboardCard; after: WorkboardCard };
+  }> {
     return await this.enqueueMutation(async () => {
+      let workspaceBefore: WorkboardCard | undefined;
       const result = await this.updateLatestCard(id, (card) => {
-        assertCanMutateClaimedCard(card, input.scope);
+        const existing = card.metadata?.automation?.launch;
+        const claim = card.metadata?.claim;
+        // A reclaimed/replaced claim cannot authorize the suspended dispatcher's
+        // next launch, even when the new owner has the same ownerId.
+        if (workboardCardIsExternallyDispatched(card)) {
+          throw new Error("external dispatch mode cannot prepare a native launch.");
+        }
+        if (!claim || claim.token !== input.scope.token) {
+          throw new Error("card claim changed before native launch.");
+        }
+        // One identity per attempt: a repeated prepare under the same claim reuses the
+        // persisted launch, so its run idempotency key stays the one already sent.
+        if (
+          existing?.phase === "prepared" &&
+          claim &&
+          existing.preparedAt >= claim.claimedAt &&
+          existing.requestedSessionKey === input.requestedSessionKey &&
+          preparedLaunchMatchesCard(card, existing)
+        ) {
+          return undefined;
+        }
         const provisionalRunId = `workboard:${card.id}:${card.updatedAt}`;
+        // A start that reaches launch ends the run of failed preflight passes.
+        const startFailures = card.metadata?.automation?.dispatchStartFailures;
+        workspaceBefore = input.workspace ? card : undefined;
         const launch: WorkboardPreparedLaunch = {
           phase: "prepared",
           requestedSessionKey: input.requestedSessionKey,
@@ -178,6 +218,17 @@ export class WorkboardStore extends WorkboardNotificationStore {
           preparedAt: card.updatedAt,
         };
         return {
+          ...(input.workspace
+            ? { workspace: input.workspace, workspaceAccess: input.workspaceAccess }
+            : {}),
+          ...(startFailures
+            ? {
+                metadata: {
+                  ...card.metadata,
+                  automation: { ...card.metadata?.automation, dispatchStartFailures: undefined },
+                },
+              }
+            : {}),
           sessionKey: input.requestedSessionKey,
           runId: provisionalRunId,
           execution: {
@@ -197,7 +248,13 @@ export class WorkboardStore extends WorkboardNotificationStore {
       if (launch?.phase !== "prepared") {
         throw new Error("prepared Workboard launch was not persisted");
       }
-      return { card: result.card, launch };
+      return {
+        card: result.card,
+        launch,
+        ...(workspaceBefore
+          ? { workspaceMutation: { before: workspaceBefore, after: result.card } }
+          : {}),
+      };
     }, input.assertOwnerCurrent);
   }
 
@@ -308,7 +365,14 @@ export class WorkboardStore extends WorkboardNotificationStore {
               (input.association.acceptedAt !== undefined &&
                 input.association.acceptedAt >= launch.preparedAt)) &&
             cardSessionKey(card) === input.association.expectedSessionKey &&
-            cardRunId(card) === input.association.expectedRunId);
+            cardRunId(card) === input.association.expectedRunId &&
+            // Timestamps alone cannot fence a late update from a superseded attempt,
+            // and a finished card never returns to running from a session report.
+            isCurrentAttemptIdentity(card, input.association) &&
+            !(
+              input.executionStatus === "running" &&
+              (card.status === "review" || card.status === "done")
+            ));
         if (!associationIsCurrent) {
           return undefined;
         }
@@ -317,7 +381,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
           shouldSyncWorkboardLifecycleStatus(card, input.targetStatus)
         ) {
           patch.status = input.targetStatus;
-          metadata = { lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt };
+          metadata = {
+            lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
+            // A failed worker can no longer heartbeat or release its claim. Release it with
+            // the run, or the card and its owner's slot stay held until the claim expires.
+            ...(input.targetStatus === "blocked" ? { claim: null } : {}),
+          };
         }
         const acceptedLaunch = input.association
           ? acceptedLaunchForAssociation(card, input.association)
@@ -394,6 +463,98 @@ export class WorkboardStore extends WorkboardNotificationStore {
       });
       return result.updated;
     });
+  }
+
+  /**
+   * The linked session was tombstoned by a Gateway restart and nothing replaced it.
+   * Block the still-active card once, through the normal block path, with the reason
+   * and session key; recovery stays an operator action. A blocked card is a no-op.
+   */
+  async blockRestartTombstonedSession(
+    id: string,
+    input: { expectedSessionKey: string | undefined; sessionKey: string; now: number },
+  ): Promise<boolean> {
+    return await this.enqueueMutation(async () => {
+      const result = await this.updateLatestCard(id, (card) => {
+        if (
+          card.metadata?.archivedAt ||
+          cardSessionKey(card) !== input.expectedSessionKey ||
+          (card.status !== "running" && card.execution?.status !== "running")
+        ) {
+          return undefined;
+        }
+        const reason = `${WORKBOARD_RESTART_TOMBSTONE_REASON} Session: ${input.sessionKey}`;
+        const patch = this.buildBlockedCardPatch(card, reason, input.now);
+        return {
+          ...patch,
+          metadata: {
+            ...patch.metadata,
+            automation: {
+              ...patch.metadata.automation,
+              restartTombstone: { sessionKey: input.sessionKey, detectedAt: input.now },
+            },
+          },
+        };
+      });
+      return result.updated;
+    });
+  }
+
+  /**
+   * A scheduled dispatch pass could not start this card before claiming it. Count the
+   * consecutive failure on the card and, once the count reaches `maxStartFailures`,
+   * block it through the normal block path so later passes stop retrying it. A card
+   * that changed status, is archived, or is claimed meanwhile is left alone.
+   */
+  async recordDispatchStartFailure(
+    id: string,
+    input: {
+      error: string;
+      expectedStatus: WorkboardStatus;
+      maxStartFailures: number;
+      now: number;
+      assertOwnerCurrent?: () => void;
+    },
+  ): Promise<{ count: number; blocked: boolean } | undefined> {
+    return await this.enqueueMutation(async () => {
+      let outcome: { count: number; blocked: boolean } | undefined;
+      await this.updateLatestCard(id, (card) => {
+        if (
+          card.metadata?.archivedAt ||
+          card.status !== input.expectedStatus ||
+          isFutureDateTimestampMs(card.metadata?.claim?.expiresAt, { nowMs: input.now })
+        ) {
+          return undefined;
+        }
+        const previous = card.metadata?.automation?.dispatchStartFailures;
+        const dispatchStartFailures = {
+          count: (previous?.count ?? 0) + 1,
+          lastError: input.error,
+          firstFailedAt: previous?.firstFailedAt ?? input.now,
+          lastFailedAt: input.now,
+        };
+        const blocked = dispatchStartFailures.count >= Math.max(1, input.maxStartFailures);
+        outcome = { count: dispatchStartFailures.count, blocked };
+        if (!blocked) {
+          return {
+            metadata: {
+              ...card.metadata,
+              automation: { ...card.metadata?.automation, dispatchStartFailures },
+            },
+          };
+        }
+        const reason = `Dispatcher stopped after ${dispatchStartFailures.count} failed start attempts; last error: ${input.error}`;
+        const patch = this.buildBlockedCardPatch(card, reason, input.now);
+        return {
+          ...patch,
+          metadata: {
+            ...patch.metadata,
+            automation: { ...patch.metadata.automation, dispatchStartFailures },
+          },
+        };
+      });
+      return outcome;
+    }, input.assertOwnerCurrent);
   }
 
   async prepareStart(
@@ -527,6 +688,10 @@ export class WorkboardStore extends WorkboardNotificationStore {
       throw new Error("ids are required.");
     }
     const patch = asNonArrayRecord(input.patch);
+    if (patch.replaces !== undefined) {
+      // After the first card the new name is known, so replaces would fail midway.
+      throw new Error("Bulk updates cannot replace classifications; update one card first.");
+    }
     const cards: WorkboardCard[] = [];
     for (const id of ids) {
       const updated =
@@ -610,11 +775,13 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return (await this.readWithWorkerContext(id)).workerContext;
   }
 
-  async readWithWorkerContext(id: string): Promise<{
-    card: WorkboardCard;
-    workerContext: string;
-  }> {
-    const card = await this.requireCard(id);
+  async readWithWorkerContext(
+    id: string,
+    options?: { allowPrefix?: boolean },
+  ): Promise<{ card: WorkboardCard; workerContext: string }> {
+    const card = options?.allowPrefix
+      ? await this.requireCardByIdOrPrefix(id)
+      : await this.requireCard(id);
     const parentIds = cardParentIds(card);
     const relatedCards =
       parentIds.length > 0 || card.agentId
@@ -629,8 +796,17 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return { card, workerContext: buildWorkerContext(card, relatedCards) };
   }
 
-  static openSqlite(workerModuleUrl: URL, options?: { lazy?: boolean }) {
-    const stores = createWorkboardSqliteStores({ ...options, workerModuleUrl });
-    return new WorkboardStore(stores.cards, stores);
+  static openSqlite(
+    workerModuleUrl: URL,
+    options?: { lazy?: boolean; classificationLimit?: () => number },
+  ) {
+    const stores = createWorkboardSqliteStores({
+      lazy: options?.lazy,
+      workerModuleUrl,
+    });
+    return new WorkboardStore(stores.cards, {
+      ...stores,
+      ...(options?.classificationLimit ? { classificationLimit: options.classificationLimit } : {}),
+    });
   }
 }

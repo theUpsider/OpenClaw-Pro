@@ -18,6 +18,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { PaneSessionChangeOptions } from "../chat-pane-shared.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import { formatSubagentModel, type SubagentFacts } from "../subagent-facts.ts";
 import { SubagentsPanelData, type SubagentsPanelRow } from "../subagents-panel-data.ts";
 import {
   SessionPanelGroups,
@@ -25,11 +26,15 @@ import {
   useSessionPanel,
   type SessionPanelProps,
 } from "./chat-session-panel.tsx";
+import "../../../components/agent-row-chip.tsx";
 import { ChatSubagentsMobileList, type ChatSubagentMobileItem } from "./chat-subagents-mobile.tsx";
 import "./chat-session-panels.css";
 import "./chat-subagents-panel.css";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
-import { ChatSubagentsPanelDesktop } from "./chat-subagents-panel-desktop.tsx";
+import {
+  ChatSubagentsPanelDesktop,
+  pausedSubagentStatus,
+} from "./chat-subagents-panel-desktop.tsx";
 import { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -50,6 +55,48 @@ type Props = SessionPanelProps & {
 };
 export type ChatSubagentsPanel = SolidBridgeElement<Props>;
 let panelSequence = 0;
+
+function SubagentFactChips(props: { facts: SubagentFacts }) {
+  const fact = (label: string, value: string | undefined) =>
+    t("chat.subagentsPanel.fact", { label, value: value ?? t("chat.subagentsPanel.unknown") });
+  const modelFact = () => fact(t("sessionsView.model"), formatSubagentModel(props.facts));
+  const thinkingFact = () => fact(t("sessionsView.thinking"), props.facts.thinking);
+  return (
+    <div class="chat-subagents__facts" role="group" aria-label={t("chat.subagentsPanel.facts")}>
+      {props.facts.agentId ? (
+        <span class="chip chat-subagents__fact">
+          <openclaw-agent-row-chip prop:agentId={props.facts.agentId} />
+        </span>
+      ) : (
+        <span class="chip chat-subagents__fact chat-subagents__fact--unknown">
+          {fact(t("chat.subagentsPanel.agent"), undefined)}
+        </span>
+      )}
+      <span
+        class={["chip chat-subagents__fact", !props.facts.model && "chat-subagents__fact--unknown"]}
+        data-fact="model"
+        title={modelFact()}
+      >
+        {formatSubagentModel(props.facts) ?? modelFact()}
+      </span>
+      <span
+        class={[
+          "chip chat-subagents__fact",
+          !props.facts.thinking && "chat-subagents__fact--unknown",
+        ]}
+        data-fact="thinking"
+        title={thinkingFact()}
+      >
+        {thinkingFact()}
+      </span>
+      {props.facts.badge && (
+        <span class="chip chat-subagents__fact" data-fact={props.facts.badge.kind}>
+          {t(props.facts.badge.labelKey)}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export const ChatSubagentsPanel = defineSolidBridge<Props>(
   "openclaw-chat-subagents-panel",
@@ -267,7 +314,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           : status === "running"
             ? t("common.running")
             : status === "waiting"
-              ? t("chat.waitingOnSubagents")
+              ? (pausedSubagentStatus(row.session) ?? t("chat.waitingOnSubagents"))
               : status === "failed"
                 ? t("common.failed")
                 : status === "stopped"
@@ -276,6 +323,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       return {
         key: row.session.key,
         title,
+        modelLabel: row.modelLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
@@ -482,6 +531,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                                 </button>
                               )}
                             </div>
+                            <SubagentFactChips facts={row().facts} />
                             <div class="chat-subagents__metadata">
                               <span class="chat-subagents__work">
                                 {row().callCount !== undefined && (
@@ -538,7 +588,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               prop:sessionKey={selected()!.key}
               prop:agentId={selected()!.agentId}
               prop:inputRegion={props.inputRegion}
-              prop:mergedChrome={props.mobile === true}
+              prop:viewport={{ mergedChrome: props.mobile === true }}
               prop:compact={true}
               prop:active={false}
               prop:presented={props.presented}

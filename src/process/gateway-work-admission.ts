@@ -130,6 +130,42 @@ function notifyGatewayRootWorkRelease(
       admissionLog.warn(`root work release observer failed: ${String(error)}`);
     });
   }
+  notifyListeners(
+    [...GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners],
+    undefined,
+    (error) => {
+      admissionLog.warn(`root work release listener failed: ${String(error)}`);
+    },
+  );
+}
+
+/**
+ * Resolves when no root work outside the caller remains active. Subscriptions never count
+ * (`isActiveRootWork`), so a process that hosts no Gateway cannot wait on listeners or loops.
+ * `onWaiting` reports the count before the first wait; an aborted signal stops waiting.
+ */
+export async function waitForGatewayRootWorkIdle(params: {
+  signal?: AbortSignal;
+  onWaiting?: (count: number) => void;
+}): Promise<void> {
+  let count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  if (count === 0 || params.signal?.aborted) {
+    return;
+  }
+  params.onWaiting?.(count);
+  while (count > 0 && !params.signal?.aborted) {
+    const released = createDeferredCore();
+    const unregister = registerListener(
+      GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners,
+      released.resolve,
+    );
+    try {
+      await racePromiseWithAbortSignal(released.promise, params.signal).catch(() => undefined);
+    } finally {
+      unregister();
+    }
+    count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  }
 }
 
 /** Observes the exact root's final release without extending its lifetime. */
@@ -241,9 +277,18 @@ export function isGatewaySubordinateWorkAdmissionClosed(): boolean {
   }
   const current = currentRootWork.getStore();
   if (current) {
-    // Reset/release retires inherited ALS descendants. They must explicitly
-    // re-enter admission instead of spawning untracked subordinate work.
-    return current.released;
+    if (current.retiredByReset) {
+      // Reset retires inherited ALS descendants. They must explicitly re-enter
+      // admission instead of spawning untracked subordinate work.
+      return true;
+    }
+    if (!current.released) {
+      return false;
+    }
+    // A settled lease is not a fence: long-lived handlers keep async work chained
+    // off an already-released lease (channel ingress, keyed run queues, inbound
+    // debouncers). Descendants re-enter through normal admission, so only the
+    // suspend phase below still refuses.
   }
   return GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting";
 }
@@ -489,11 +534,25 @@ async function runWithGatewayNewRootWorkAdmission<T>(
   }
 }
 
-/** Re-admits preserved work whose inherited root was retired before it could run. */
-export const runWithGatewayRootWorkReadmission = <T>(run: () => Promise<T>): Promise<T> =>
-  currentRootWork.getStore()?.retiredByReset
-    ? runWithGatewayIndependentRootWorkAdmission(run, "runtime:readmission")
-    : run();
+/** Re-admits preserved work whose inherited root was retired or settled before it could run. */
+export const runWithGatewayRootWorkReadmission = <T>(run: () => Promise<T>): Promise<T> => {
+  const current = currentRootWork.getStore();
+  if (!current || !current.released) {
+    return run();
+  }
+  if (current.retiredByReset) {
+    return runWithGatewayIndependentRootWorkAdmission(run, "runtime:readmission");
+  }
+  if (isGatewayWorkAdmissionClosed()) {
+    // A fence that closed after enqueue keeps the accepted task on its original
+    // path: reservation would only park or refuse it, and the fence itself keeps
+    // refusing subordinate entry.
+    return run();
+  }
+  // A settled lease is not a fence, but descendants must not run untracked.
+  // Re-enter through normal admission so the span owns a fresh tracked root.
+  return runWithGatewayIndependentRootWorkAdmission(run, "runtime:readmission");
+};
 
 /**
  * Detaches required follow-up from the current admitted transaction.

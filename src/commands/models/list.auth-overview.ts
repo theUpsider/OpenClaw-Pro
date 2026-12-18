@@ -3,9 +3,14 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { formatRemainingShort } from "../../agents/auth-health.js";
+import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
+import {
+  formatAutoRefreshExpiry,
+  formatRemainingShort,
+  type AuthHealthSummary,
+} from "../../agents/auth-health.js";
 import { formatAuthProfileOAuthLabel } from "../../agents/auth-profiles/display.js";
-import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
+import { resolveAuthStorePathForDisplayAsync } from "../../agents/auth-profiles/paths.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { listProfilesForProvider } from "../../agents/auth-profiles/profiles.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
@@ -37,13 +42,46 @@ export function formatProviderAuthProfileCounts(
   return `${profiles.count} (${profiles.oauth} oauth, ${profiles.token} token, ${profiles.apiKey} api-key)`;
 }
 
+export async function formatAuthProfileStatus(
+  profile: AuthHealthSummary["profiles"][number],
+  store: AuthProfileStore,
+  cfg: OpenClawConfig,
+  rich: boolean,
+): Promise<string> {
+  if (profile.reasonCode === "refresh_failed") {
+    return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
+  }
+  const refreshExpiry = await formatAutoRefreshExpiry(profile, store, cfg);
+  if (refreshExpiry) {
+    return colorize(rich, theme.warn, refreshExpiry);
+  }
+  if (profile.status === "static") {
+    return colorize(rich, theme.muted, "static");
+  }
+  const tone = {
+    ok: theme.success,
+    expiring: theme.warn,
+    missing: theme.warn,
+    expired: theme.error,
+  };
+  const status = colorize(
+    rich,
+    tone[profile.status],
+    profile.status === "missing" ? "unknown" : profile.status,
+  );
+  const expiry = profile.expiresAt
+    ? `expires in ${formatRemainingShort(profile.remainingMs)}`
+    : "expires unknown";
+  return `${status} ${expiry}`;
+}
+
 function formatMarkerOrSecret(value: string): string {
   return isNonSecretApiKeyMarker(value, { includeEnvVarName: false })
     ? `marker(${value.trim()})`
     : maskApiKey(value);
 }
 
-export function resolveProviderAuthOverview(params: {
+export async function resolveProviderAuthOverview(params: {
   provider: string;
   cfg: OpenClawConfig;
   store: AuthProfileStore;
@@ -54,7 +92,7 @@ export function resolveProviderAuthOverview(params: {
   aliasMap?: Readonly<Record<string, string>>;
   envCandidateMap?: Readonly<Record<string, readonly string[]>>;
   authEvidenceMap?: Readonly<Record<string, readonly ProviderAuthEvidence[]>>;
-}): ProviderAuthOverview {
+}): Promise<ProviderAuthOverview> {
   const { provider, cfg, store } = params;
   const now = Date.now();
   const profiles = listProfilesForProvider(store, provider);
@@ -128,7 +166,7 @@ export function resolveProviderAuthOverview(params: {
   const usableCustomKey = resolveUsableCustomProviderApiKey({ cfg, provider });
   const providerApiKeyRef = resolveProviderConfigSecretInput(cfg, provider).ref;
 
-  const effective: ProviderAuthOverview["effective"] = (() => {
+  const effective: ProviderAuthOverview["effective"] = await (async () => {
     if (providerApiKeyRef) {
       if (
         providerApiKeyRef.source !== "env" &&
@@ -152,27 +190,24 @@ export function resolveProviderAuthOverview(params: {
       return { kind: "models.json", detail: formatMarkerOrSecret(providerEntryKey.apiKey) };
     }
     if (profiles.length > 0) {
-      return {
-        kind: "profiles",
-        detail: shortenHomePath(
-          resolveAuthStorePathForDisplay(
-            (() => {
-              const agentDir = params.agentDir;
-              if (!agentDir || profiles.length === 0) {
-                return agentDir;
-              }
-              const localStore = loadPersistedAuthProfileStore(agentDir);
-              if (profiles.some((profileId) => Boolean(localStore?.profiles[profileId]))) {
-                return agentDir;
-              }
-              const mainStore = loadPersistedAuthProfileStore(undefined);
-              return profiles.every((profileId) => Boolean(mainStore?.profiles[profileId]))
-                ? undefined
-                : agentDir;
-            })(),
-          ),
-        ),
-      };
+      const selectedAgentDir = (() => {
+        const agentDir = params.agentDir;
+        if (!agentDir || profiles.length === 0) {
+          return agentDir;
+        }
+        const localStore = loadPersistedAuthProfileStore(agentDir);
+        if (profiles.some((profileId) => Boolean(localStore?.profiles[profileId]))) {
+          return agentDir;
+        }
+        const mainStore = loadPersistedAuthProfileStore(undefined);
+        return profiles.every((profileId) => Boolean(mainStore?.profiles[profileId]))
+          ? undefined
+          : agentDir;
+      })();
+      const profilesDetail = shortenHomePath(
+        await resolveAuthStorePathForDisplayAsync(selectedAgentDir),
+      );
+      return { kind: "profiles", detail: profilesDetail };
     }
     if (env) {
       return {

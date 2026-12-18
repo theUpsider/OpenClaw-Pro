@@ -9,6 +9,7 @@ import {
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createDarkDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { openAgentFallbackChain, requestRaw } from "./model-providers.test-support.ts";
 import { inspection } from "./plugins-settings-admin.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -104,11 +105,14 @@ suite.define(() => {
       const response = await page.goto(`${suite.server.baseUrl}settings/agents/main/overview`);
       expect(response?.status()).toBe(200);
 
-      const fallbackInput = page.locator("openclaw-multi-select.agent-fallbacks input");
-      await fallbackInput.waitFor();
+      await openAgentFallbackChain(page.locator("openclaw-agents-page"));
+      const chain = page.locator(".model-chain:not(.model-chain--primary)");
+      await chain.waitFor();
       await gateway.deferNext("config.set");
+      await chain.locator(".model-chain__add").click();
+      const fallbackInput = chain.locator(".model-chain__row--pending input.model-picker__custom");
       await fallbackInput.fill("anthropic/claude-sonnet-4-6");
-      await fallbackInput.press("Enter");
+      await fallbackInput.blur();
       await page.evaluate(() => {
         history.pushState(null, "", "/settings/plugins");
         window.dispatchEvent(new PopStateEvent("popstate"));
@@ -134,6 +138,12 @@ suite.define(() => {
 
       const pendingDraft = await gateway.waitForRequest("config.set");
       expect(pendingDraft.params).toMatchObject({ baseHash: "config-hash-1" });
+      expect(requestRaw(pendingDraft).agents).toEqual({
+        defaults: { model: { primary: "openai/gpt-5" } },
+        entries: {
+          main: { model: { primary: "openai/gpt-5", fallbacks: ["anthropic/claude-sonnet-4-6"] } },
+        },
+      });
       await gateway.resolveDeferred("config.set");
 
       const enableRequest = await gateway.waitForRequest("plugins.setEnabled");

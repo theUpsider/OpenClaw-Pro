@@ -667,7 +667,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("honors a per-call model override when no imageModel is configured", async () => {
+  it("uses a per-call model override and its exact auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
@@ -678,8 +678,17 @@ describe("image tool implicit imageModel config", () => {
         capabilities: ["image"],
         describeImage,
       });
+      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
       const cfg: OpenClawConfig = {
         agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        tools: {
+          media: {
+            models: [
+              { provider: "opencode-go", profile: "opencode-go:chat" },
+              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+            ],
+          },
+        },
       };
       const tool = createRequiredImageTool({
         config: cfg,
@@ -692,9 +701,11 @@ describe("image tool implicit imageModel config", () => {
         model: "opencode-go/mimo-v2.5",
       });
 
-      const request = firstImageRequest(describeImage);
-      expect(request.provider).toBe("opencode-go");
-      expect(request.model).toBe("mimo-v2.5");
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "opencode-go",
+        model: "mimo-v2.5",
+        ...profiles,
+      });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
     });
   });
@@ -801,7 +812,7 @@ describe("image tool implicit imageModel config", () => {
           agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
           tools: {
             media: {
-              image: { timeoutSeconds: 180 },
+              image: { baseUrl: "https://vision.example", timeoutSeconds: 180 },
               ...(modelTimeout === undefined
                 ? {}
                 : {
@@ -810,6 +821,7 @@ describe("image tool implicit imageModel config", () => {
                         provider: "ollama",
                         model,
                         timeoutSeconds: modelTimeout,
+                        baseUrl: "https://model.example",
                         capabilities: ["image"],
                       },
                     ],
@@ -819,17 +831,29 @@ describe("image tool implicit imageModel config", () => {
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage).timeoutMs).toBe(expected);
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs: expected,
+          requestEndpoint: {
+            baseUrl:
+              modelTimeout === undefined ? "https://vision.example" : "https://model.example",
+          },
+        });
       });
     });
   });
 
   it.each([
-    { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },
-    { provider: "kimchi", model: "vision-1", prefixed: true, checkTool: false },
+    { provider: "acme", modelId: "vision-1", expectedRequest: "acme/vision-1", checkTool: true },
+    // The proxy expects its literal model ID, including the self-prefix.
+    {
+      provider: "kimchi",
+      modelId: "kimchi/vision-1",
+      expectedRequest: "kimchi/kimchi/vision-1",
+      checkTool: false,
+    },
   ])(
-    "pairs configured image model $provider/$model",
-    async ({ provider, model, prefixed, checkTool }) => {
+    "pairs configured image model $provider/$modelId",
+    async ({ provider, modelId, expectedRequest, checkTool }) => {
       await withTempAgentDir(async (agentDir) => {
         await writeAuthProfiles(
           agentDir,
@@ -844,8 +868,8 @@ describe("image tool implicit imageModel config", () => {
               [provider]: {
                 baseUrl: "https://example.com",
                 models: [
-                  makeModelDefinition(prefixed ? `${provider}/text-1` : "text-1", ["text"]),
-                  makeModelDefinition(prefixed ? `${provider}/${model}` : model, ["text", "image"]),
+                  makeModelDefinition("text-1", ["text"]),
+                  makeModelDefinition(modelId, ["text", "image"]),
                 ],
               },
             },
@@ -858,7 +882,7 @@ describe("image tool implicit imageModel config", () => {
             [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
           }),
         });
-        expect(requests).toEqual([`${provider}/${model}`]);
+        expect(requests).toEqual([expectedRequest]);
         if (checkTool) {
           // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
@@ -1111,6 +1135,41 @@ describe("image tool implicit imageModel config", () => {
           if (workspaceOnly === undefined) {
             const withWorkspace = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
             await expectImageToolExecOk(withWorkspace, imagePath);
+            expect(fetch).toHaveBeenCalledTimes(1);
+          }
+        });
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "reads agent workspace files beside a session workspace only when unconfined (workspaceOnly: %s)",
+    async (workspaceOnly) => {
+      await withTempWorkspacePng(async ({ workspaceDir: sessionWorkspaceDir }) => {
+        const fetch = stubMinimaxOkFetch();
+        const agentWorkspaceDir = path.join(path.dirname(sessionWorkspaceDir), "workspace-ops");
+        const reportImagePath = path.join(agentWorkspaceDir, "reports", "screenshot.png");
+        await fs.mkdir(path.dirname(reportImagePath), { recursive: true });
+        await fs.writeFile(reportImagePath, Buffer.from(ONE_PIXEL_PNG_B64, "base64"));
+        await withTempAgentDir(async (agentDir) => {
+          const base = createMinimaxImageConfig();
+          const tool = createRequiredImageTool({
+            config: {
+              ...base,
+              agents: { ...base.agents, entries: { ops: { workspace: agentWorkspaceDir } } },
+            },
+            agentId: "ops",
+            agentDir,
+            workspaceDir: sessionWorkspaceDir,
+            fsPolicy: { workspaceOnly },
+          });
+          if (workspaceOnly) {
+            await expect(
+              tool.execute("confined", { prompt: "Describe.", path: reportImagePath }),
+            ).rejects.toThrow(/not under an allowed directory/i);
+            expect(fetch).not.toHaveBeenCalled();
+          } else {
+            await expectImageToolExecOk(tool, reportImagePath);
             expect(fetch).toHaveBeenCalledTimes(1);
           }
         });
@@ -1774,5 +1833,3 @@ describe("image compression policy", () => {
     });
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

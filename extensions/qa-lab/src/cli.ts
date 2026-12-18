@@ -65,6 +65,7 @@ type QaSuiteCliOptions = QaScenarioRunCliOptions & {
   preflight?: QaSuiteCommandOptions["preflight"];
   runtimePair?: QaSuiteCommandOptions["runtimePair"];
   runtimePairLane?: QaSuiteCommandOptions["runtimePairLane"];
+  tokenEfficiency?: boolean;
 };
 
 const loadQaLabCliRuntime = createLazyRuntimeModule(() => import("./cli.runtime.js"));
@@ -278,7 +279,7 @@ export function registerQaLabCli(program: Command) {
     .option("--fast", "Enable provider fast mode where supported")
     .option(
       "--thinking <level>",
-      "Suite thinking default: off|minimal|low|medium|high|xhigh|adaptive|max",
+      "Suite thinking default: off|minimal|low|medium|high|xhigh|adaptive|max|ultra",
     )
     .option("--image <alias>", "Multipass image alias")
     .option("--cpus <count>", "Multipass vCPU count", (value: string) =>
@@ -287,6 +288,10 @@ export function registerQaLabCli(program: Command) {
     .option("--memory <size>", "Multipass memory size")
     .option("--disk <size>", "Multipass disk size")
     .option("--runtime-pair <pair>", "Run each scenario under both runtimes, e.g. openclaw,codex")
+    .option(
+      "--token-efficiency",
+      "Collect paired token usage with each runtime selected by model config",
+    )
     .option(
       "--runtime-pair-lane <lane>",
       "Add scenarios in a runtimePairLane (core, extended, soak; repeatable or comma-separated)",
@@ -323,6 +328,7 @@ export function registerQaLabCli(program: Command) {
           preflight: opts.preflight,
           runtimePair: opts.runtimePair,
           runtimePairLane: opts.runtimePairLane,
+          tokenEfficiency: opts.tokenEfficiency,
         });
       }),
     );
@@ -436,7 +442,7 @@ export function registerQaLabCli(program: Command) {
     .option("--fast", "Enable provider fast mode for all candidate runs")
     .option(
       "--thinking <level>",
-      "Candidate thinking default: off|minimal|low|medium|high|xhigh|adaptive|max",
+      "Candidate thinking default: off|minimal|low|medium|high|xhigh|adaptive|max|ultra",
     )
     .option(
       "--model-thinking <ref=level>",

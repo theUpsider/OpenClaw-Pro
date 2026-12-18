@@ -17,6 +17,16 @@ In built-in chat runs and supported local or cloud-worker Codex sessions, OpenCl
 pursuing an active goal after a normal turn finishes, even when the model ends with a final reply instead of calling
 another tool. A goal is not a reminder, cron job, or standing order.
 
+A scheduled automation in the same conversation can work on an active goal, but completing that
+automation does not start a separate Goal turn. Recurring jobs keep their schedule, and one-shot
+jobs can explicitly [rearm themselves](/automation/cron-jobs/payloads). To continue in chat instead,
+send a message or resume the Goal.
+
+Background command completions from an automation also do not start a separate Goal turn when
+handled without a Gateway restart. After a restart, stored completions still wake the conversation,
+but because their records do not distinguish scheduled runs from chat, they can start a separate
+Goal turn.
+
 Local Codex sessions also support explicit Resume of an existing goal. Resume
 retains the goal identity, objective, and conversation history. If current work is
 still active, wait for it to settle before retrying Resume.
@@ -76,8 +86,10 @@ Status: active
 Objective: get CI green for PR 87469 and push the fix
 Tokens used: 12k
 Token budget: 12k/50k
+Settled automatic turns: 3
 
 Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
+If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.
 ```
 
 | Command                                             | Effect                                                                   |
@@ -88,12 +100,17 @@ Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
 | `/goal <objective>`                                 | Also creates a new goal (any text that is not a recognized action word). |
 | `/goal edit <objective>`                            | Reword the current objective; status and token accounting stay put.      |
 | `/goal pause [note]`                                | Pause an active goal.                                                    |
-| `/goal resume [note]`                               | Resume a paused, blocked, limited, or completed goal.                    |
+| `/goal resume [note]`                               | Resume a paused, blocked, limited, completed, or stalled active goal.    |
 | `/goal complete [note]`                             | Mark the goal achieved.                                                  |
 | `/goal done [note]`                                 | Alias for `complete`.                                                    |
 | `/goal block [note]`                                | Mark the goal blocked.                                                   |
 | `/goal blocked [note]`                              | Alias for `block`.                                                       |
 | `/goal clear`                                       | Remove the goal from the session.                                        |
+
+The count increases when an automatic turn settles. An unchanged count can mean
+a worker is running or a turn is queued. The last status note can survive
+a resume. If progress stops, check pending turns, worker results, and any
+actions already taken before resuming the same goal.
 
 Only one goal can exist on a session at a time. Starting a new goal after the
 current goal is complete replaces it with a fresh active goal, a new identity,
@@ -130,7 +147,9 @@ clear that goal explicitly; completion allows the next goal to start.
 
 ## Statuses
 
-- `active`: the session is pursuing the goal.
+- `active`: the session is pursuing the goal. If progress stops, check queued inputs
+  and worker results. Once the session is idle, send `/goal resume` once to
+  continue the same goal.
 - `paused`: the operator paused or stopped the goal, or its run ended with an error or
   timeout. `/goal resume` makes it active again. A failed run preserves the
   objective and records the error as a status note; sending an ordinary message
@@ -200,21 +219,29 @@ can replace a completed goal; it must not be used to invent more work after
 achievement.
 
 `update_goal` should mark a goal `complete` only when the objective is
-verified against the full objective with no required work remaining. It should
-mark a goal `blocked` only after the same blocking condition recurs for at least
-three consecutive goal turns, not for ordinary difficulty or missing polish.
-Resuming a blocked goal starts a fresh count of three consecutive turns. Earlier
-blocked turns do not count toward it.
-A nearly exhausted budget does not justify marking unfinished work complete.
-Updating goal status does not send a chat reply. The agent must still provide
-the user's requested final response.
+verified against the full objective with no required work remaining. A nearly
+exhausted budget does not justify marking unfinished work complete.
+
+The agent keeps working while it can make meaningful progress within the
+session's authorization. If a confirmed authorization limit prevents a required
+action and no meaningful authorized work remains, it marks the goal `blocked`
+on that turn. A failed capability check alone leaves authorization for the
+required action unknown. A pending approval follows its normal flow.
+
+For other blockers, the same condition must recur for at least three consecutive
+goal turns, with no meaningful progress possible without user input or an
+external change. Resuming starts a fresh count for these blockers. Keep working
+through ordinary difficulty.
+
+After updating the goal, the agent provides the requested visible final response.
+If the goal is blocked, it explains what would unblock it.
 
 ## Goal context on every turn
 
 Every user/chat turn with an active goal includes this user-role context line:
 
 ```text
-Active goal: <objective> — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.
+Active goal: <objective> — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.
 ```
 
 OpenClaw keeps the line compact by truncating long objectives. Paused,
@@ -235,10 +262,14 @@ and do not appear as new human messages. Queued user input and existing
 child/tool continuations take precedence; the nudge does not run alongside them.
 Children collected within the turn do not block continuation merely because they
 were spawned.
-When a built-in chat Goal yields to children, their settled requester turn
-receives the current Goal context. A normal final returns pursuit to the same
-follow-up queue only after the child completion batch is committed; it does not
-make independent command runs autonomous.
+When a chat Goal yields to children, the selected harness or CLI receives the
+current Goal context on their return. After the child completion batch commits,
+a successful parent turn can continue pursuit through the same queue.
+If a detached Codex result arrives just as the next Goal turn would be queued,
+the child result takes priority. After a normal parent reply and confirmed
+delivery, the delayed turn can proceed under the original caller's permissions.
+This also applies when the parent handles a child's failure. Cancellation and
+independent command runs cannot start automatic pursuit.
 The goal and session are checked again at admission, so a stale queued nudge
 cannot pursue a cleared, replaced, completed, blocked, paused, or limited goal.
 
@@ -252,13 +283,154 @@ goal remains an explicit operator action, not something the continuation does.
 Each settled automatic Goal turn increments `continuationTurns` once, including
 the turn that completes the Goal. Human Start and Resume turns do not increment it.
 
-Automatic nudges apply to built-in chat/auto-reply execution and supported local
-and cloud-worker Codex sessions, not other external runtimes, heartbeat turns, or independent
-scheduled work. They
-use the existing queue and run lifecycle rather than a periodic background
-scanner. A saved active goal alone does not start a new process or create a
+Automatic nudges apply to built-in chat/auto-reply execution, including OpenClaw
+cloud-worker turns, and supported local and cloud-worker Codex sessions. They use
+the existing queue and run lifecycle rather than a periodic background scanner.
+Other external runtimes, heartbeat turns, and independent scheduled work do not
+start automatic Goal turns. A saved active goal alone does not start a new process or create a
 schedule after shutdown; normal session recovery or another admitted turn
 provides the next execution opportunity.
+
+## Completion verification (opt-in)
+
+A goal can require an independent, adversarial verifier before it is allowed to
+complete. The feature is **off by default**; with the opt-in absent, goal
+behavior is unchanged.
+
+Two switches must both be on:
+
+- `agents.defaults.experimental.goalCompletionVerification: true` arms the gate
+  for the agent fleet.
+- The goal itself carries `verifyCompletion: true`, captured when the goal is
+  created (`create_goal` with `verify_completion: true`). A goal created without
+  the flag is never opted in by a later global switch.
+
+With both on, a goal stays `active` until an independent verifier passes its
+objective. Completion is checked at two points:
+
+- **Turn end**: when a turn's final text claims the objective is complete, a
+  cheap typed decision call first asks whether a completion claim is present at
+  all. Only then does one fresh, tool-free model call run the adversarial check.
+  It receives the objective verbatim, the claim, and the executor's own evidence
+  account — labelled as a claim, never as an independent observation. No
+  transcript dump and no secrets are sent.
+- **`update_goal`**: `complete` is refused unless a passing verdict exists for
+  the goal's current state, and the refusal returns the missing points instead.
+  `blocked` is unchanged.
+
+Outcomes are `pass`, `fail`, `unknown`, and `unverified` (malformed output,
+timeout, provider error, or a verifier that would be the executing model). Only
+`pass` opens completion; errors and timeouts fail open for the session (the turn
+ends normally) but never authorize completion. A failed or unknown verdict
+keeps the goal open and the automatic continuation carries the verbatim
+objective plus the missing points.
+
+The verifier model is configurable with
+`agents.defaults.experimental.goalVerificationModel` and falls back to the
+owner agent's primary model. It is never the executing model.
+
+### Loop protection
+
+`continuationTurns` is the automatic-turn budget
+(`goalVerificationMaxContinuationTurns`, default 12), and a separate counter
+bounds verifier attempts (`goalVerificationMaxAttempts`, default 6), including
+errors. A short cooldown (`goalVerificationCooldownMs`, default 15000) keeps the
+same unchanged state from being re-verified in a tight loop.
+
+When either budget is spent, OpenClaw stops queueing automatic goal turns,
+records a "needs attention" marker on the goal, and surfaces the unresolved
+criteria and the latest verdict or error **once** as a visible message. The goal
+stays `active` and incomplete — exhaustion never reports `complete` and never
+silently becomes `blocked`. Resuming is an explicit operator action: `/goal
+resume` clears the marker and starts a fresh automation window.
+
+See the [Goal completion verification spec](/specs/goal-completion-verification)
+for the trigger gates and the full truth table.
+
+## Explicit waits (`goal_wait`, experimental)
+
+An active goal can wait on purpose for an external condition instead of polling it.
+`agents.defaults.experimental.goalWait` (default `false`) arms the feature; with the
+switch off the tool is absent from the run's agent-facing surface and a stored wait
+is inert - with one measured exception on this base: a timer armed while the switch was on
+resolves the switch at arm time, so it can still deliver once after the switch is turned off.
+(The static Gateway inventory `tools.catalog` is built from static core
+tool sections, so it still lists the `goal_wait` label and profile with the switch
+off; the switch governs whether an agent's tool surface advertises it.)
+
+The model calls `goal_wait` with exactly one deadline (`until`, ISO-8601 with a UTC
+offset, or `seconds`, a positive integer up to 86400) plus a required `reason`
+(1..200 characters, single line), an optional `expect` (the awaited condition) and an
+optional `max_wait` duration such as `4h`. The accepted deadline is clamped to the
+configured ceiling (`goalWaitDefaultMs`, 4h by default) and to the 24h hard cap; the
+tool reports the wait it actually stored.
+
+- Exactly one wait exists per goal. While a wait is stored, a second `goal_wait` is
+  refused (`code: "goal-wait-already-armed"`) with the standing wait named back (its
+  deadline and reason), and nothing changes: no wait, no counter, no marker, no wait
+  budget. Clear it first - a user turn, `update_goal`, an operator
+  `/goal pause|complete|block` or `/goal resume` - and wait again after that.
+- The goal stays `active`; automatic goal turns are suppressed until the deadline,
+  and a wait is never recorded as a failure or a stall.
+- At the deadline exactly one wake resumes the goal with the objective, the
+  reason and the expectation; the wait is cleared in the same write, so a
+  restart cannot wake the same wait twice. After a restart the persisted waits are
+  reconciled at gateway startup (one scan per session store) and again on every
+  turn that reaches the continuation gate.
+- A user turn admitted after the wait was armed, `update_goal complete|blocked`, an
+  operator pause or `/goal resume` cancels the wait (the turn that armed the wait and
+  the wake turn itself do not). `/goal resume` also resets the wait budget.
+- Waits are budgeted: at most 3 waits and 12 hours total per goal and automation
+  window, and a wait whose reason repeats the previous one is refused. A refusal
+  fails loudly and marks the goal `wait-budget`; no wait is stored.
+- While a wait is pending, `/goal` shows `Waiting until <time> — <reason>` with the
+  counts. Setting and clearing the wait each record a `goal_changed` session-state
+  event (`goal waiting until <ISO>` / `goal wait cleared`); the objective is never
+  part of the wait's text.
+
+```text
+goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "deploy green")
+```
+
+### Who can wait
+
+A wait belongs to an _eligible invocation_ on the session that owns the goal. At
+call time, before it writes any state, the tool requires both facts to agree:
+
+- the host classification of this run is a top-level conversation turn - resolved
+  from the scheduler's ingress admission, the run trigger, spawn provenance, the
+  operator start grant and the run registry's scheduled-origin flag, and
+  deliberately fail-closed (a run the host cannot classify is refused); and
+- the session key plus the stored entry say the session is neither a cron run nor a
+  subagent-envelope session.
+
+| Run that calls `goal_wait`                                                                                                                         | Result                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Top-level conversation turn with its own active goal                                                                                               | Allowed.                                                                                                                                             |
+| A scheduler admission, a scheduled-origin successor, a cron envelope (a cron run **or** an in-session automation under its conversation's own key) | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent. The key shape alone cannot decide this. |
+| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding)                                    | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                                                            |
+| A run the host cannot classify (an adapter without trustworthy invocation facts)                                                                   | Refused, same no-op.                                                                                                                                 |
+
+The refusal is deliberately actionable, because the work is still real:
+
+```text
+goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+```
+
+Reachability needs three facts to agree: the opt-in switch (unchanged from the base),
+`goal_wait` in the `agents` core-tool catalog facts (it carries the shared `coding`
+profile, exactly like `update_goal`), and admission in the sandbox default allowlist.
+With the switch off the tool is absent from the run's agent-facing surface; the static
+`tools.catalog` inventory still lists the id.
+
+### Boundary on this base (measured, not fixed here)
+
+Waking is the base's mechanism and this change does not touch it. Four independent review rounds
+measured that overlapping reads/writes around the process timer can delay or lose a wake: the
+stored wait survives, but nothing resumes the goal until the next reconciliation (an admitted
+turn or a restart). "Exactly one wake" therefore holds on the ordinary path only. Delivering
+`goal_wait` to more sessions exposes that weakness - fix the wake path before relying on waits in
+production. Evidence: `reports/2026-12-13-goal-wait-sol-review{,2,3,4,5}.md`.
 
 ## Control UI
 
@@ -294,10 +466,12 @@ Starting a Goal saves the Goal and its user turn together with the operation
 receipt before acknowledging Send. A failed admission leaves the draft intact and
 does not create a Goal. A failed older chat send stays separate from a newly opened
 Goal draft instead of filling its empty objective. Start and Resume require an idle
-built-in local session with recoverable history, or an idle existing Codex session
-running locally or on a cloud worker with remote execution. Codex input must pass
-native admission before the runtime commits the Goal and its operation receipt.
-Cloud-worker sessions also require worker setup to admit that input. Other external
+built-in OpenClaw session with recoverable history running locally or on a cloud
+worker in `worker-turn` mode, or an idle existing Codex session running locally or
+on a cloud worker with remote execution. Runtime-admitted input must pass the
+selected runtime's admission before the Gateway commits the Goal, input turn, and
+operation receipt together. Cloud-worker setup and the current placement claim
+must admit that input; a setup failure leaves the Goal unchanged. Other external
 runtimes remain unsupported. Goals are not queued or steered into another run.
 The UI reports unsupported or busy sessions rather than creating an inactive Goal.
 
@@ -337,6 +511,10 @@ The pill carries inline controls:
   Goal when more work is warranted. Resume also starts a continuation
   through normal chat admission. Its internal input stays in model history
   without appearing as a human chat message. The assistant reply remains visible.
+  For a blocked goal, **Resume** opens a confirmation with the last goal note
+  if one is available. Choose **Keep blocked** to leave it there, or choose
+  **Retry goal** to start a new agent turn. You can tell the agent what changed
+  before retrying.
 - **Trash** clears the current Goal.
 - **Chevron** expands the pill to show the full objective, the latest status
   note, token usage, and elapsed time.

@@ -112,6 +112,7 @@ export const AgentEntryBaseSchema = z.strictObject({
     .optional(),
   bootstrapMaxChars: z.number().int().positive().optional(),
   bootstrapTotalMaxChars: z.number().int().positive().optional(),
+  sharedUserDir: z.string().trim().min(1).optional(),
   experimental: z
     .strictObject({
       localModelLean: z.boolean().optional(),
@@ -125,7 +126,14 @@ export const AgentEntryBaseSchema = z.strictObject({
       delegateToolsTo: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),
+      /** Per-model subagent thinking default keyed by model id (or `"*"`); beats `thinking`. */
+      thinkingByModel: z.record(z.string(), z.string()).optional(),
       requireAgentId: z.boolean().optional(),
+      messageTool: z
+        .strictObject({
+          enabled: z.boolean().optional(),
+        })
+        .optional(),
     })
     .optional(),
   embeddedAgent: z

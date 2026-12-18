@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ModelsAuthLogoutParams,
   ModelsAuthOrderSetParams,
-} from "../../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+} from "../../../../packages/gateway-protocol/src/schema/models-auth.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusProfile, WizardNextResult } from "../../api/types.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -466,21 +466,27 @@ function accountRecoveryHarness(
 
 async function openAccountRecovery(page: ModelProvidersPageTestElement) {
   await waitForProviders(page);
-  const recover = page.querySelector<HTMLButtonElement>("[data-models-recover-account]");
-  expect(recover?.disabled).toBe(false);
-  recover!.click();
+  const recover = await waitForSolid(() => {
+    const button = page.querySelector<HTMLButtonElement>("[data-models-recover-account]");
+    expect(button?.disabled).toBe(false);
+    return button!;
+  });
+  recover.click();
   await page.updateComplete;
 }
 
 async function useReplacementAccount(page: ModelProvidersPageTestElement) {
   await openAccountRecovery(page);
-  const account = page.querySelector(
-    'openclaw-modal-dialog [data-profile-id="example:replacement"]',
-  )!;
-  expectContent(account, ["replacement@example.invalid"]);
-  const use = account.querySelector<HTMLButtonElement>("[data-models-use-account]");
-  expect(use?.disabled).toBe(false);
-  use!.click();
+  const use = await waitForSolid(() => {
+    const account = page.querySelector(
+      'openclaw-modal-dialog [data-profile-id="example:replacement"]',
+    );
+    const button = account?.querySelector<HTMLButtonElement>("[data-models-use-account]");
+    expect(button?.disabled).toBe(false);
+    expectContent(account!, ["replacement@example.invalid"]);
+    return button!;
+  });
+  use.click();
   await waitForText(page, "openclaw-modal-dialog", "Checking your model setup");
 }
 

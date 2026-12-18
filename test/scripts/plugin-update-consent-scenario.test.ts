@@ -12,9 +12,17 @@ const adapters = vi.hoisted(() => ({
   readIndex: vi.fn(),
   future: vi.fn(),
 }));
-vi.mock("node:child_process", () => ({ spawn: adapters.spawn, execFileSync: adapters.pack }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  spawn: adapters.spawn,
+  execFileSync: adapters.pack,
+}));
 vi.mock("../../scripts/e2e/lib/plugin-update/process-observer.mjs", () => ({
   observePostCoreCommand: adapters.observe,
+}));
+vi.mock("../../scripts/e2e/lib/plugin-update/activation.mjs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../scripts/e2e/lib/plugin-update/activation.mjs")>()),
+  settlePluginUpdate: vi.fn(),
 }));
 vi.mock("../../scripts/e2e/lib/plugin-index-sqlite.mjs", () => ({
   readPluginInstallIndex: adapters.readIndex,
@@ -23,6 +31,7 @@ vi.mock("../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs", () => ({
   packFutureUpdateFixture: adapters.future,
 }));
 
+import { settlePluginUpdate } from "../../scripts/e2e/lib/plugin-update/activation.mjs";
 import { runConsentScenario } from "../../scripts/e2e/lib/plugin-update/consent-scenario.mjs";
 
 type Observation = { code: number; children: Array<{ argv: string[]; postCore: boolean }> };
@@ -51,13 +60,14 @@ let available: number;
 let installed: number;
 let record: Record<string, unknown>;
 let timeoutExit: number | undefined;
+let releaseAware: boolean;
 let mutateDenial: ((result: Denial, repair: boolean, child: FixtureChild) => void) | undefined;
 const packages = new Map<number, { code: string; integrity: string }>();
 const coreVersions = new Map<string, string>();
 const tagUpdates: string[][] = [];
 const writeJson = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value));
 const readJson = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
-const hostPackagePath = () => path.resolve(path.dirname(entry), "..", "package.json");
+const hostPackagePath = () => path.join(path.dirname(entry), "package.json");
 const toolsFor = (version: number) =>
   Array.from({ length: version }, (_, i) => `consent_tool_${i + 1}`);
 function writeOutput(descriptor: unknown, output: string) {
@@ -160,11 +170,30 @@ function cliReply(args: string[], child: FixtureChild): string {
   }
   if (!repair) {
     tagUpdates.push(args);
+    if (releaseAware && readJson(hostPackagePath()).version !== coreVersion) {
+      return JSON.stringify({
+        runId: coreVersion,
+        status: "running",
+        phase: "activating",
+        target: { version: coreVersion },
+      });
+    }
     writeJson(hostPackagePath(), { version: coreVersion });
     child.observation.children.push({ argv: ["node", "update", "post-core"], postCore: true });
   }
   if (args.includes("--accept-capabilities")) {
     install(available);
+    if (releaseAware && !repair) {
+      return JSON.stringify({
+        runId: "explicit-consent",
+        status: "skipped",
+        reason: "already-current",
+        target: { version: coreVersion },
+        before: { version: coreVersion },
+        phase: "finished",
+        steps: [{ step: "plugins", status: "completed" }],
+      });
+    }
     return JSON.stringify({ status: "ok", after: { version: coreVersion } });
   }
   const result = makeDenial(coreVersion, repair);
@@ -179,14 +208,16 @@ beforeEach(() => {
   tagUpdates.length = 0;
   mutateDenial = undefined;
   timeoutExit = undefined;
+  releaseAware = false;
   vi.stubEnv("OPENCLAW_E2E_COMMAND_TIMEOUT", "");
+  vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", undefined);
   available = 1;
   installed = 0;
   enabled = true;
   record = {};
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "consent-scenario-contract-"));
   roots.push(root);
-  entry = path.join(root, "host", "dist", "entry.js");
+  entry = path.join(root, "host", "openclaw.mjs");
   fs.mkdirSync(path.dirname(entry), { recursive: true });
   writeJson(hostPackagePath(), { version: "2026.9.5" });
   coreTarball = path.join(root, "core.tgz");
@@ -204,6 +235,16 @@ beforeEach(() => {
     installRecords: { [pluginId]: structuredClone(record) },
   }));
   adapters.observe.mockImplementation(async (child: FixtureChild) => child.observation);
+  vi.mocked(settlePluginUpdate).mockImplementation(async (_entry, run, version) => {
+    writeJson(hostPackagePath(), { version });
+    return {
+      receipt: run,
+      pluginStep:
+        run.phase === "finished"
+          ? run.steps[0]
+          : { status: "failed", detail: 'Plugin "' + pluginId + '" requires capability consent.' },
+    };
+  });
   adapters.future.mockImplementation((_source: string, output: string, index: number) => {
     const targetVersion = `2026.9.${6 + index}`;
     coreVersions.set(output, targetVersion);
@@ -288,6 +329,15 @@ it.each(["extended-stable", "frozen"])(
     if (host === "extended-stable") {
       expect(tagUpdates.map((args) => args.includes("--channel"))).toEqual([true, false]);
       expect(tagUpdates[0]?.slice(1, 3)).toEqual(["--channel", "stable"]);
+      const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
+      expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
+        tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
+      );
+      const repairSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("repair"));
+      expect(repairSpawns.length).toBeGreaterThan(0);
+      for (const call of repairSpawns) {
+        expect(call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC).toBeUndefined();
+      }
     } else if (host === "frozen") {
       expect(adapters.future).not.toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"core-update-consent"'));
@@ -310,6 +360,18 @@ it("reports a core update timeout (exit 124) with retained diagnostics", async (
   expect(runs.at(-1)).toMatchObject({ label: "update-denied", code: 124 });
   const updateSpawn = adapters.spawn.mock.calls.find(([, args]) => args.includes("--tag"));
   expect(updateSpawn?.[2].env.OPENCLAW_E2E_COMMAND_TIMEOUT).toBe("900s");
+});
+
+it("requires a fresh explicit consent run after release-aware boot", async () => {
+  releaseAware = true;
+  await expect(runScenario()).resolves.toBeUndefined();
+  expect(installed).toBe(3);
+  expect(tagUpdates).toHaveLength(3);
+  expect(tagUpdates[2]).toEqual(tagUpdates[1]);
+  const updateSpawns = adapters.spawn.mock.calls.filter(([, args]) => args.includes("--tag"));
+  expect(updateSpawns.map((call) => call[2].env.OPENCLAW_UPDATE_PACKAGE_SPEC)).toEqual(
+    tagUpdates.map((args) => args[args.indexOf("--tag") + 1]),
+  );
 });
 
 it.each(["another plugin", "update widening", "repair widening", "restart"])(

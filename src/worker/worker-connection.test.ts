@@ -26,6 +26,7 @@ import type {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { PRESENCE_QUERY_TIMEOUT_MS } from "../agents/tools/presence-tool-contract.js";
+import { toolSurfaceWithPathScopePolicy } from "./worker-admission-rejection.test-support.js";
 import {
   WorkerAdmissionDeadlineExceededError,
   WorkerAdmissionError,
@@ -94,6 +95,7 @@ function sendWorkerHello(
   socket: WebSocket,
   id: string,
   admission: WorkerConnectParams["admission"],
+  overrides: Record<string, unknown> = {},
 ) {
   reply(socket, id, {
     type: "worker-hello-ok",
@@ -104,14 +106,13 @@ function sendWorkerHello(
     protocolFeatures: [...admission.handshake.protocolFeatures],
     credentialExpiresAtMs: Date.now() + 60_000,
     policy: { heartbeatIntervalMs: 60_000, maxPayload: 25 * 1024 * 1024 },
+    ...overrides,
   });
 }
 
-async function listen(autoClose = true) {
+async function listen() {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-  if (autoClose) {
-    servers.push(server);
-  }
+  servers.push(server);
   return { server, endpoint: await listeningEndpoint(server) };
 }
 
@@ -127,7 +128,7 @@ async function listeningEndpoint(server: WebSocketServer | net.Server, secure = 
   };
 }
 
-function acceptHello(server: WebSocketServer) {
+function acceptHello(server: WebSocketServer, overrides: Record<string, unknown> = {}) {
   const admitted = createDeferred<WebSocket>();
   server.once("connection", (peer) => {
     peer.once("message", (data) => {
@@ -136,7 +137,27 @@ function acceptHello(server: WebSocketServer) {
         if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
           throw new Error("expected the worker admission request");
         }
-        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission);
+        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission, overrides);
+        admitted.resolve(peer);
+      } catch (error) {
+        admitted.reject(error);
+      }
+    });
+  });
+  return admitted.promise;
+}
+
+/** Answer the admission request with a hello that carries a foreign response id. */
+function acceptHelloWithForeignId(server: WebSocketServer) {
+  const admitted = createDeferred<WebSocket>();
+  server.once("connection", (peer) => {
+    peer.once("message", (data) => {
+      try {
+        const frame: unknown = JSON.parse(rawDataToString(data));
+        if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
+          throw new Error("expected the worker admission request");
+        }
+        sendWorkerHello(peer, `${frame.id}-foreign`, FRAME_CONNECT_PARAMS.admission);
         admitted.resolve(peer);
       } catch (error) {
         admitted.reject(error);
@@ -158,6 +179,58 @@ function closeListener(server: WebSocketServer | net.Server) {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }
+
+function interruptReadyPeer(
+  connection: ReturnType<typeof createWorkerConnection>,
+  peer: WebSocket,
+) {
+  const changed = createDeferred<WorkerConnectionState>();
+  const unsubscribe = connection.onStateChange((state) => {
+    if (state.kind !== "ready") {
+      unsubscribe();
+      changed.resolve(state);
+    }
+  });
+  peer.terminate();
+  return changed.promise;
+}
+
+it("bounds unacknowledged observations while normal RPCs continue on the same socket", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  const connection = makeConnection({ endpoint, requestTimeoutMs: 100 });
+  const [peer] = await Promise.all([admitted, connection.start()]);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const frames: string[] = [];
+  peer.on("message", (data) => {
+    const frame = JSON.parse(rawDataToString(data)) as { id: string; method: string };
+    if (frame.method === "worker.model.observe") {
+      frames.push(frame.id);
+    } else if (frame.method === "worker.heartbeat") {
+      reply(peer, frame.id, { receivedAtMs: 1, status: "ok", ownerEpoch: 1 });
+    }
+  });
+  const observation = {
+    modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+    runEpoch: 1,
+    occurredAtMs: 1,
+    stage: "started" as const,
+  };
+  for (let i = 0; i < 20; i++) {
+    connection.rpc.sendModelObservation(observation);
+  }
+  const heartbeat = () => connection.rpc.request("heartbeat", { sentAtMs: 1, status: "busy" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(8);
+  expect(warning).toHaveBeenCalledOnce();
+  // A malformed observation ACK returns its slot and never closes the turn socket.
+  reply(peer, frames[0]!, { recorded: false });
+  await heartbeat();
+  connection.rpc.sendModelObservation({ ...observation, stage: "succeeded" });
+  await expect(heartbeat()).resolves.toMatchObject({ ok: true });
+  expect(frames).toHaveLength(9);
+  expect(connection.state.kind).toBe("ready");
+});
 
 it("keeps a presence read pending through both cold geolocation download windows", async () => {
   const { server, endpoint } = await listen();
@@ -229,6 +302,56 @@ it("settles admitted heartbeat work before stop releases cleanup", async () => {
     expect(stopped).toBe(true);
   } finally {
     release.resolve();
+  }
+});
+
+it("preserves the typed computer screenshot response allowance above 64 KiB", async () => {
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("test gateway did not allocate a TCP port");
+  }
+  const admitted = createDeferred<WebSocket>();
+  server.once("connection", (peer) => {
+    peer.once("message", (data) => {
+      const frame: unknown = JSON.parse(rawDataToString(data));
+      if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
+        admitted.reject(new Error("expected worker admission"));
+        return;
+      }
+      sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission);
+      admitted.resolve(peer);
+    });
+  });
+  const connection = createWorkerConnection({
+    endpoint: {
+      kind: "websocket",
+      url: `ws://127.0.0.1:${address.port}${WORKER_PUBLIC_INGRESS_PATH}`,
+    },
+    connectParams: FRAME_CONNECT_PARAMS,
+  });
+  try {
+    const [peer] = await Promise.all([admitted.promise, connection.start()]);
+    const received = once(peer, "message");
+    const pending = connection.requestComputer({ command: "screen.snapshot", paramsJson: "{}" });
+    const [data] = await received;
+    const request: unknown = JSON.parse(rawDataToString(data));
+    if (!request || typeof request !== "object" || !("id" in request)) {
+      throw new Error("expected computer request");
+    }
+    const resultJson = JSON.stringify({ screenshot: "x".repeat(128 * 1024) });
+    peer.send(JSON.stringify({ type: "res", id: request.id, ok: true, payload: { resultJson } }));
+    await expect(pending).resolves.toMatchObject({ ok: true, payload: { resultJson } });
+    expect(peer.readyState).toBe(WebSocket.OPEN);
+  } finally {
+    await connection.stop();
+    for (const peer of server.clients) {
+      peer.terminate();
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
   }
 });
 function createFrameDispatcher() {
@@ -511,106 +634,100 @@ describe("worker connection endpoint failures", () => {
   });
 });
 
-it("staggers twenty workers recovering from transient Gateway transport loss", async () => {
-  const { server, endpoint } = await listen(false);
-
-  let available = true;
-  let transportInterrupted = false;
-  const unavailableWorkers = new Set<string>();
-  const recoveredWorkers = new Set<string>();
-  server.on("connection", (socket) => {
-    socket.on("message", (data) => {
-      const frame = JSON.parse(rawDataToString(data)) as {
-        id: string;
-        params: { admission: WorkerConnectParams["admission"] };
-      };
-      const admission = frame.params.admission;
-      if (!available) {
-        unavailableWorkers.add(admission.environmentId);
-        socket.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: {
-              code: "INVALID_REQUEST",
-              message: "gateway temporarily unavailable",
-              details: { reason: "gateway-unavailable" },
-              retryable: true,
-            },
-          }),
-        );
-        return;
-      }
-      if (transportInterrupted) {
-        recoveredWorkers.add(admission.environmentId);
-      }
-      sendWorkerHello(socket, frame.id, admission);
+it("backs off repeatedly admitted but disconnected sockets within one retry budget", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const { server, endpoint } = await listen();
+  const peers: WebSocket[] = [];
+  server.on("connection", (peer) => {
+    peers.push(peer);
+    peer.once("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data)) as { id: string };
+      sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission);
     });
   });
+  const connection = makeConnection({
+    endpoint,
+    admissionDeadlineMs: 650,
+    reconnectBackoff: { initialMs: 100, maxMs: 400, factor: 2, jitter: 0 },
+  });
+  await connection.start();
 
-  const workers = Array.from({ length: 20 }, (_, index) =>
-    makeConnection({
-      endpoint,
-      connectParams: {
-        ...FRAME_CONNECT_PARAMS,
-        admission: {
-          ...FRAME_CONNECT_PARAMS.admission,
-          environmentId: `reconnect-worker-${index}`,
-        },
-      },
-      admissionDeadlineMs: 10_000,
-    }),
-  );
-
-  let randomDraw = 0;
-  const random = vi.spyOn(Math, "random").mockImplementation(() => ((randomDraw++ % 20) + 1) / 21);
-  const retryDelays: number[] = [];
-  const originalSetTimeout = globalThis.setTimeout;
-  const timeout = vi
-    .spyOn(globalThis, "setTimeout")
-    .mockImplementation((callback, delay, ...args) => {
-      if (typeof delay === "number" && delay >= 250 && delay <= 275) {
-        retryDelays.push(delay);
-      }
-      return originalSetTimeout(callback, delay, ...args);
+  for (const [attempt, delayMs] of [
+    [1, 100],
+    [2, 200],
+  ] as const) {
+    expect(await interruptReadyPeer(connection, peers.at(-1)!)).toMatchObject({
+      kind: "reconnecting",
+      attempt,
     });
+    expect(peers).toHaveLength(attempt);
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+    expect(peers).toHaveLength(attempt);
+    const ready = connection.waitForReady();
+    await vi.advanceTimersByTimeAsync(1);
+    await ready;
+    expect(peers).toHaveLength(attempt + 1);
+  }
 
+  expect(await interruptReadyPeer(connection, peers.at(-1)!)).toMatchObject({
+    kind: "reconnecting",
+    attempt: 3,
+  });
+  // The next backoff cannot outlive the remaining admission budget.
+  await vi.advanceTimersByTimeAsync(350);
+  await expect(connection.waitForExit()).resolves.toMatchObject({
+    kind: "failed",
+    error: expect.any(WorkerAdmissionDeadlineExceededError),
+  });
+  expect(peers).toHaveLength(3);
+});
+
+it("clears an unstable reconnect streak after a successful heartbeat", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const { server, endpoint } = await listen();
+  const heartbeatAccepted = createDeferred();
+  const releaseHeartbeat = createDeferred();
+  const connection = makeConnection({
+    endpoint,
+    // The original budget expires before the readmitted socket's heartbeat.
+    admissionDeadlineMs: 60_050,
+    reconnectBackoff: { initialMs: 100, maxMs: 400, factor: 2, jitter: 0 },
+    onHeartbeat: async () => {
+      heartbeatAccepted.resolve();
+      await releaseHeartbeat.promise;
+    },
+  });
   try {
-    await Promise.all(workers.map((worker) => worker.start()));
-    const readyAgain = workers.map(
-      (worker) =>
-        new Promise<void>((resolve) => {
-          const unsubscribe = worker.onReady(() => {
-            unsubscribe();
-            resolve();
-          });
-        }),
-    );
-
-    available = false;
-    transportInterrupted = true;
-    for (const socket of server.clients) {
-      socket.close(1012, "gateway-unavailable");
-    }
-    await vi.waitFor(() => expect(unavailableWorkers.size).toBe(20), {
-      timeout: 3_000,
-      interval: 5,
+    const admitted = acceptHello(server);
+    const [first] = await Promise.all([admitted, connection.start()]);
+    expect(await interruptReadyPeer(connection, first)).toMatchObject({
+      kind: "reconnecting",
+      attempt: 1,
     });
-    available = true;
-    await Promise.all(readyAgain);
 
-    expect(recoveredWorkers.size).toBe(20);
-    expect(retryDelays).toHaveLength(20);
-    expect(new Set(retryDelays).size).toBeGreaterThanOrEqual(10);
-    expect(Math.max(...retryDelays)).toBeLessThanOrEqual(30_000);
+    const readmitted = acceptHello(server);
+    const ready = connection.waitForReady();
+    await vi.advanceTimersByTimeAsync(100);
+    const [peer] = await Promise.all([readmitted, ready]);
+    const heartbeat = once(peer, "message");
+    await vi.advanceTimersByTimeAsync(60_000);
+    const [data] = await heartbeat;
+    const frame = JSON.parse(rawDataToString(data));
+    reply(peer, frame.id, {
+      receivedAtMs: Date.now(),
+      status: "ok",
+      ownerEpoch: FRAME_CONNECT_PARAMS.admission.ownerEpoch,
+    });
+    await heartbeatAccepted.promise;
+    expect(await interruptReadyPeer(connection, peer)).toMatchObject({
+      kind: "reconnecting",
+      attempt: 1,
+    });
   } finally {
-    random.mockRestore();
-    timeout.mockRestore();
-    await Promise.all(workers.map((worker) => worker.stop()));
-    await closeListener(server);
+    releaseHeartbeat.resolve();
   }
 });
+
 it("isolates listener failures and binds terminal errors during nested transitions", async () => {
   const connection = makeConnection({
     connectParams: {
@@ -698,6 +815,198 @@ describe("WorkerConnection inference callback isolation", () => {
       expect(observed).toEqual([1, 2]);
     },
   );
+});
+
+it("admits a Gateway that announces an unknown optional hello field", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { futureHelloField: "v2" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response carried unknown hello fields: futureHelloField",
+  );
+});
+
+it("still rejects a hello whose known field has the wrong type", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { ownerEpoch: "1" });
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  await expect(connection.waitForExit()).resolves.toMatchObject({ kind: "failed" });
+  await admitted;
+});
+
+it("admits a Gateway that announces an unknown field inside the hello policy", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, {
+    policy: { heartbeatIntervalMs: 60_000, maxPayload: 25 * 1024 * 1024, futurePolicyKey: true },
+  });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response carried unknown hello fields: policy.futurePolicyKey",
+  );
+});
+
+/** Admission rejection records this worker wrote, recovered from the stderr stream it owns. */
+function rejectionRecords(calls: readonly unknown[][]): Record<string, unknown>[] {
+  const records: Record<string, unknown>[] = [];
+  for (const [chunk] of calls) {
+    if (typeof chunk !== "string") {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(chunk);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        (parsed as { record?: unknown }).record === "worker-admission-rejection"
+      ) {
+        records.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // A diagnostic line that is not a record; the worker writes other text to stderr too.
+    }
+  }
+  return records;
+}
+
+it("admits a matching hello without recording a rejection", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  await Promise.all([admitted, connection.start()]);
+  expect(connection.state.kind).toBe("ready");
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([]);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+it("records the deviating field of a rejected hello as a machine-readable line", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { ownerEpoch: "1" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([
+    expect.objectContaining({
+      record: "worker-admission-rejection",
+      version: 1,
+      reason: "field-mismatch",
+      field: "payload.ownerEpoch",
+      expectation: "type integer",
+      actual: '"1"',
+    }),
+  ]);
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: /payload/ownerEpoch"),
+  );
+  await admitted;
+});
+
+/** A stderr sink that fails for the rejection record line only, the way a closed sink would. */
+function failForRejectionRecords(chunk: unknown): boolean {
+  if (typeof chunk === "string" && chunk.includes('"record":"worker-admission-rejection"')) {
+    throw new Error("stderr is gone");
+  }
+  return true;
+}
+
+/** Answer the admission request and report how the worker closes the socket afterwards. */
+function acceptHelloAndRecordClose(
+  server: WebSocketServer,
+  overrides: Record<string, unknown> = {},
+) {
+  const closed = createDeferred<{ code: number | undefined; reason: string }>();
+  server.once("connection", (peer) => {
+    peer.once("close", (code: number | undefined, reason: Buffer) => {
+      closed.resolve({ code, reason: rawDataToString(reason) });
+    });
+    peer.once("message", (data) => {
+      try {
+        const frame: unknown = JSON.parse(rawDataToString(data));
+        if (!Value.Check(WorkerConnectRequestFrameSchema, frame)) {
+          throw new Error("expected the worker admission request");
+        }
+        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission, overrides);
+      } catch (error) {
+        closed.reject(error);
+      }
+    });
+  });
+  return closed.promise;
+}
+
+it("rejects a hello even when the rejection record cannot be written", async () => {
+  const { server, endpoint } = await listen();
+  const closed = acceptHelloAndRecordClose(server, { ownerEpoch: "1" });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  // The record is a diagnostic sink only: a failing write must not change the rejection.
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(failForRejectionRecords);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(stderr).toHaveBeenCalledWith(
+    expect.stringContaining('"record":"worker-admission-rejection"'),
+  );
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: /payload/ownerEpoch"),
+  );
+  // The rejection still closes the invalid frame, exactly as it does without a diagnostic.
+  expect(await closed).toEqual({ code: 1008, reason: "invalid-frame" });
+});
+
+it("records the lagging key of a schema-valid hello the compiled predicate rejects", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHello(server, { toolSurface: toolSurfaceWithPathScopePolicy() });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([
+    expect.objectContaining({
+      record: "worker-admission-rejection",
+      reason: "predicate-schema-drift",
+      field: "payload.toolSurface.policy.pathScopePolicy",
+      comparison: {
+        schemaAccepted: true,
+        predicateAccepted: false,
+        laggingKey: "payload.toolSurface.policy.pathScopePolicy",
+      },
+    }),
+  ]);
+  // The human warning is unchanged: the drift was never diagnosable from it, only from the record.
+  expect(warning).toHaveBeenCalledWith(
+    "worker admission response rejected without a diagnosable field",
+  );
+  await admitted;
+});
+
+it("names the expected and the answered response id on an id mismatch", async () => {
+  const { server, endpoint } = await listen();
+  const admitted = acceptHelloWithForeignId(server);
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  const connection = makeConnection({ endpoint });
+  const error = await connection.start().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(WorkerAdmissionError);
+  expect(error).toMatchObject({ reason: "invalid-handshake" });
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining("worker admission response rejected: id expected "),
+  );
+  await admitted;
 });
 
 registerWorkerGatewayToolTransportTests(FRAME_CONNECT_PARAMS);

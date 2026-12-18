@@ -4,9 +4,15 @@ import {
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES as MAX_BYTES,
   WORKER_INFERENCE_MAX_CONTEXT_MESSAGES as MAX_MESSAGES,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_CONTEXT_MAX_RESIDUAL_BYTES,
+  WORKER_PROTOCOL_MAX_NON_IMAGE_PAYLOAD_BYTES,
+  WORKER_MESSAGE_MAX_TEXT_BYTES,
+} from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { prepareParticipationTestRun } from "../../agents/participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { createZeroUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import { testWorkerDescriptor } from "../../node-host/node-worker-supervisor.test-support.js";
@@ -17,12 +23,34 @@ import {
 } from "../../worker/launch-descriptor.js";
 import { parseNodeWorkerLaunchInput } from "../../worker/node-supervisor-protocol.js";
 import { createWorkerImageHistory } from "../../worker/replay-images.test-support.js";
+import { WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES } from "../../worker/worker-connection-endpoint.js";
 import { parseWorkerProcessRequest } from "../../worker/worker-process-protocol.js";
 import { measureNodeWorkerLaunchBytes } from "./node-launch-adapter.js";
 import {
+  assertSupportedTurn,
   fitLaunchDescriptorWithRuntimeIdentity,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
+
+it("refuses participating input at direct worker execution preflight", () => {
+  expect(() =>
+    assertSupportedTurn({
+      runId: "participant-worker",
+      timeoutMs: 60_000,
+      sessionId: "session",
+      sessionFile: "/tmp/session.jsonl",
+      workspaceDir: "/tmp/workspace",
+      prompt: "hello",
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: "agent:main:session",
+      }),
+    }),
+  ).toThrow(
+    "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.",
+  );
+});
 
 const runtimeIdentityToken = vi.hoisted(() => ({
   value: "fixture-runtime-identity-token",
@@ -228,13 +256,126 @@ describe("windowInitialMessages", () => {
 });
 
 describe("fitLaunchDescriptor", () => {
+  it.each(["residual", "non-image"] as const)(
+    "reserves the managed wrapper and maximal typed endpoint for the %s budget",
+    async (budget) => {
+      const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
+      const projected = windowInitialMessages([
+        assistantMessage(1, true),
+        ...(budget === "non-image"
+          ? Array.from({ length: 8 }, (_, index) =>
+              userMessage(
+                "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES - (index === 0 ? 19 : 0)),
+                index + 2,
+              ),
+            )
+          : []),
+        toolResultMessage({ payload: "" }, 11),
+      ]);
+      if (projected.kind !== "complete") {
+        throw new Error("expected context");
+      }
+      const messages = projected.messages;
+      const owner = messages[0];
+      const result = messages.at(-1);
+      if (owner?.role !== "assistant" || !owner.providerReplay || result?.role !== "toolResult") {
+        throw new Error("expected replay and tool result");
+      }
+      const prefix = "wss://worker.invalid/";
+      const suffix = "/__openclaw__/worker";
+      const endpoint = {
+        kind: "websocket" as const,
+        url: prefix + "\0".repeat(4096 - prefix.length - suffix.length) + suffix,
+        tlsFingerprint: "a".repeat(64),
+        cloudflareAccess: {
+          clientId: "i" + "\0".repeat(4095),
+          clientSecret: "s" + "\0".repeat(4095),
+        },
+      };
+      const endpointBytes = Buffer.byteLength(JSON.stringify(endpoint));
+      const build = (token: string, history: typeof messages) =>
+        buildDescriptor(history, token, operationalRunInstance);
+      const frame = () => ({
+        type: "turn",
+        turnId: "turn",
+        descriptor: {
+          ...build(runtimeIdentityToken.value, messages),
+          connectionEndpoint: endpoint,
+        },
+        idleRetention: true,
+        canonicalWorkspace: true,
+      });
+      const initialBytes = Buffer.byteLength(JSON.stringify(frame()));
+      if (budget === "residual") {
+        const dataBytes =
+          "visible".length + "result".length + "prompt".length + PROVIDER_REPLAY.data.length;
+        result.details = {
+          payload: "x".repeat(
+            WORKER_CONTEXT_MAX_RESIDUAL_BYTES - initialBytes + endpointBytes + dataBytes,
+          ),
+        };
+      } else {
+        owner.providerReplay.data += "x".repeat(
+          WORKER_PROTOCOL_MAX_NON_IMAGE_PAYLOAD_BYTES -
+            initialBytes -
+            (WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES - endpointBytes),
+        );
+      }
+      const fit = () =>
+        fitLaunchDescriptorWithRuntimeIdentity({
+          build,
+          measure: measureLaunch,
+          messages,
+          runtimeIdentity: {
+            agentId: "main",
+            sessionKey: "worker:session",
+            operationalRunInstance,
+          },
+        });
+      const fitted = await fit();
+      expect(fitted.kind).toBe("launch");
+      if (fitted.kind !== "launch") {
+        throw new Error("expected fitted plan");
+      }
+      const admitted = { ...frame(), descriptor: { ...fitted.plan, connectionEndpoint: endpoint } };
+      expect(parseWorkerLaunchDescriptor(admitted.descriptor)).toEqual(admitted.descriptor);
+      expect(parseWorkerProcessRequest(admitted)).toEqual(admitted);
+      if (budget === "residual") {
+        result.details = { payload: "x".repeat(WORKER_CONTEXT_MAX_RESIDUAL_BYTES) };
+      } else {
+        owner.providerReplay.data += "x".repeat(
+          WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES - endpointBytes + 1,
+        );
+      }
+      expect(() => parseWorkerProcessRequest(frame())).toThrow();
+      await expect(fit()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+    },
+  );
+
   it.each([0, 1])("fits the complete transport bound at cap %+i byte(s)", async (delta) => {
-    const messages = replayPayload();
-    const targetBytes = MAX_BYTES + delta;
-    const emptyBytes = measureLaunch(measuredDescriptor(messages));
-    toolResultAt(messages, 1).details = { payload: "x".repeat(targetBytes - emptyBytes) };
-    expect(measureLaunch(measuredDescriptor(messages))).toBe(targetBytes);
-    const fitted = await fit(messages, true);
+    const projected = windowInitialMessages([
+      assistantMessage(1, true),
+      toolResultMessage({ payload: "" }, 2),
+    ]);
+    if (projected.kind !== "complete" || projected.messages[1]?.role !== "toolResult") {
+      throw new Error("expected replay context");
+    }
+    const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
+    const build = (token: string, messages: typeof projected.messages) =>
+      parseWorkerLaunchPlan(buildDescriptor(messages, token, operationalRunInstance));
+    const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+    projected.messages[1].content.push(image);
+    const targetBytes = WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES + delta;
+    const emptyBytes = measureLaunch(build(runtimeIdentityToken.value, projected.messages));
+    image.data += "x".repeat(targetBytes - emptyBytes);
+    const candidate = build(runtimeIdentityToken.value, projected.messages);
+    expect(measureLaunch(candidate)).toBe(targetBytes);
+    const fitted = await fitLaunchDescriptorWithRuntimeIdentity({
+      build,
+      measure: measureLaunch,
+      messages: projected.messages,
+      runtimeIdentity: { agentId: "main", sessionKey: "worker:session", operationalRunInstance },
+    });
     expect(fitted.kind).toBe(delta > 0 ? "provider-replay-unavailable" : "launch");
     expect(runtimeIdentityToken.mint).toHaveBeenCalledTimes(delta > 0 ? 0 : 1);
     if (fitted.kind === "launch") {
@@ -250,30 +391,69 @@ describe("fitLaunchDescriptor", () => {
     }
   });
 
-  it("fits the actual near-ceiling launch transport with nested escaping", async () => {
-    const messages = replayPayload();
-    const emptyBytes = Buffer.byteLength(JSON.stringify(buildDescriptor(messages)));
-    const payloadBytes = MAX_BYTES - 4_608 - emptyBytes;
-    const escaped = '"\\\0\n'.repeat(500_000);
-    toolResultAt(messages, 1).details = {
-      payload: escaped + "x".repeat(payloadBytes - (JSON.stringify(escaped).length - 2)),
-    };
-    const candidate = measuredDescriptor(messages);
-    parseNodeWorkerLaunchInput(JSON.stringify(launchInput(candidate)));
-    const suffix = "/__openclaw__/worker";
-    const prefix = "wss://worker.invalid/";
-    const descriptor = parseWorkerLaunchDescriptor({
-      ...candidate,
-      connectionEndpoint: {
-        kind: "websocket",
-        url: prefix + "x".repeat(4_096 - prefix.length - suffix.length) + suffix,
-        tlsFingerprint: "a".repeat(64),
-        cloudflareAccess: { clientId: "i".repeat(4_096), clientSecret: "s".repeat(4_096) },
-      },
-    });
-    const frame = { type: "turn", turnId: candidate.assignment.turnId, descriptor };
-    const line = JSON.stringify(frame);
-    parseWorkerProcessRequest(JSON.parse(line));
+  it.each(["nested escaping", "maximal endpoint"])(
+    "fits the actual near-ceiling launch transport: %s",
+    async (scenario) => {
+      const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
+      const projected = windowInitialMessages([
+        assistantMessage(1, true),
+        toolResultMessage({ payload: "" }, 2),
+      ]);
+      if (projected.kind !== "complete") {
+        throw new Error("expected complete projection");
+      }
+      const messages = projected.messages;
+      const result = messages[1];
+      if (result?.role !== "toolResult") {
+        throw new Error("expected tool result");
+      }
+      const build = (identityToken: string, initialMessages: typeof messages) =>
+        buildDescriptor(initialMessages, identityToken, operationalRunInstance);
+      const image = { type: "image" as const, mimeType: "image/png", data: "" };
+      result.content.push(image);
+      const owner = messages[0];
+      if (owner?.role !== "assistant" || !owner.providerReplay) {
+        throw new Error("expected replay owner");
+      }
+      owner.providerReplay.data =
+        scenario === "nested escaping" ? '"\\\0\n'.repeat(500_000) : "opaque";
+      const emptyBytes = Buffer.byteLength(
+        JSON.stringify(build(runtimeIdentityToken.value, messages)),
+      );
+      image.data = "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - 4_608 - emptyBytes);
+      const candidate = parseWorkerLaunchPlan(build(runtimeIdentityToken.value, messages));
+      const input = {
+        environmentSession: 1,
+        launchId: candidate.assignment.turnId,
+        gatewayNamespace: "fixture-gateway",
+        expectedBundleHash: candidate.admission.handshake.bundleHash,
+        placementGeneration: 1,
+        descriptor: candidate,
+      };
+      const paramsJSON = JSON.stringify(input);
+      parseNodeWorkerLaunchInput(paramsJSON);
+      const suffix = "/__openclaw__/worker";
+      const prefix = "wss://worker.invalid/";
+      const descriptor = {
+        ...candidate,
+        connectionEndpoint: {
+          kind: "websocket" as const,
+          url: prefix + "x".repeat(4_096 - prefix.length - suffix.length) + suffix,
+          tlsFingerprint: "a".repeat(64),
+          cloudflareAccess: { clientId: "i".repeat(4_096), clientSecret: "s".repeat(4_096) },
+        },
+      };
+      expect(() => parseWorkerLaunchDescriptor(descriptor)).toThrow(
+        "invalid worker launch descriptor",
+      );
+      const line = JSON.stringify({
+        type: "turn",
+        turnId: candidate.assignment.turnId,
+        descriptor,
+      });
+      expect(() => parseWorkerProcessRequest(JSON.parse(line))).toThrow(
+        "invalid worker launch descriptor",
+      );
 
     await expect(fit(messages)).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
     expect(runtimeIdentityToken.mint).not.toHaveBeenCalled();
@@ -282,14 +462,18 @@ describe("fitLaunchDescriptor", () => {
   it("retains history when pruning one processed image fits the exact node transport bound", async () => {
     const messages = createWorkerImageHistory().slice(0, 5);
     const latest = toolResultAt(messages, 4);
-    latest.details = { payload: '"'.repeat(100_000) };
+    const latestImage = latest.content.find((part) => part.type === "image");
+    if (!latestImage) {
+      throw new Error("expected latest image");
+    }
+    latestImage.data += "x".repeat(100_000);
     const expected = structuredClone(messages);
     toolResultAt(expected, 2).content[1] = {
       type: "text",
       text: "[image data removed - already processed by model]",
     };
     const padding = MAX_BYTES - measureLaunch(measuredDescriptor(expected));
-    latest.details = { payload: '"'.repeat(100_000) + "x".repeat(padding) };
+    latestImage.data += "x".repeat(padding);
     expected[4] = structuredClone(latest);
     expect(measureLaunch(measuredDescriptor(expected))).toBe(MAX_BYTES);
     const original = structuredClone(messages);
@@ -300,13 +484,22 @@ describe("fitLaunchDescriptor", () => {
   });
 
   it("drops complete old turns while retaining the replay anchor", async () => {
-    const large = "x".repeat(13 * 1024 * 1024);
+    const imageMessage = (timestamp: number) => ({
+      role: "toolResult" as const,
+      toolCallId: "call",
+      toolName: "read",
+      timestamp,
+      isError: false,
+      content: [
+        { type: "image" as const, data: "x".repeat(13 * 1024 * 1024), mimeType: "image/png" },
+      ],
+    });
     const messages = completeWindow([
       userMessage("old turn", 1),
-      toolResultMessage({ payload: large }, 2),
+      imageMessage(2),
       assistantMessage(3),
       userMessage("new turn", 4),
-      toolResultMessage({ payload: large }, 5),
+      imageMessage(5),
       assistantMessage(6),
     ]);
     const plan = await launched(messages);

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { WAMessage } from "baileys";
+import { generateWAMessageContent, type WAMessage } from "baileys";
 import {
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
@@ -26,6 +26,7 @@ import {
 const DM_JID = "1555@s.whatsapp.net";
 const GROUP_JID = "120363000000000000@g.us";
 const LID_JID = "277038292303944@lid";
+const PARTICIPANT_JID = "1999@s.whatsapp.net";
 const MEDIA = Buffer.from("media");
 
 const recordChannelActivity = vi.hoisted(() => vi.fn());
@@ -135,6 +136,23 @@ describe("createWebSendApi", () => {
   const source = "@+5511976136970";
   const line = `visible ${source}\n${code}\nagain ${source}`;
   const expectedLine = `visible ${target}\n${code}\nagain ${target}`;
+  const embedded = ["é", "霞", "𐐀"].map((word) => `${word}_${source}_${word}`).join(" ");
+  it.each([
+    [`*@+15551234567* and *${source}*`, `_@+15551234567_ and _${target}_`, [PN, LID_JID]],
+    [`*ping ${source}* and *${source} again*`, `_ping ${target}_ and _${target} again_`, [LID_JID]],
+    [`id_${source}_suffix`, `id_${source}_suffix`, []],
+    [embedded, embedded, []],
+  ] as const)("encodes recipients for rendered group text %s", async (markdown, visible, jids) => {
+    await withMentions([...phone, ...mapped]).sendMessage(GROUP_JID, markdownToWhatsApp(markdown));
+    const call = sendMessage.mock.calls[0];
+    if (!call) {
+      throw new Error("missing group send");
+    }
+    expect(call[0]).toBe(GROUP_JID);
+    const message = await generateWAMessageContent(call[1], { upload: vi.fn() });
+    expect(message.extendedTextMessage?.text ?? message.conversation).toBe(visible);
+    expect(message.extendedTextMessage?.contextInfo?.mentionedJid ?? []).toEqual(jids);
+  });
   type Participants = readonly WhatsAppOutboundMentionParticipant[];
   type MentionCase = [Participants, string, string, string[], ("image" | "document")?, string?];
   it.each<MentionCase>([
@@ -221,6 +239,10 @@ describe("createWebSendApi", () => {
       "voice-1",
       "voice-text-1",
     ]);
+    expect(res.receipt?.parts).toMatchObject([
+      { platformMessageId: "voice-1", kind: "media", index: 0 },
+      { platformMessageId: "voice-text-1", kind: "text", index: 1 },
+    ]);
     expectOutboundActivityOnce();
   });
 
@@ -272,10 +294,28 @@ describe("createWebSendApi", () => {
       remoteJid: DM_JID,
       id: "msg-2",
       fromMe: false,
-      participant: "1999@s.whatsapp.net",
+      participant: PARTICIPANT_JID,
     };
     expectSend({ react: { text: "👍", key } });
     expectAccepted(res, "reaction", "msg-1");
+  });
+
+  it("edits and deletes with an own-message key", async () => {
+    await api.editMessage("+1555", "msg-2", "fixed", true);
+    expect(sendMessage).toHaveBeenNthCalledWith(1, DM_JID, {
+      text: "fixed",
+      edit: { remoteJid: DM_JID, id: "msg-2", fromMe: true, participant: undefined },
+    });
+
+    await api.deleteMessage("+1555", "msg-2", true, "+1999");
+    expect(sendMessage).toHaveBeenNthCalledWith(2, DM_JID, {
+      delete: {
+        remoteJid: DM_JID,
+        id: "msg-2",
+        fromMe: true,
+        participant: PARTICIPANT_JID,
+      },
+    });
   });
 
   it("rejects an unaccepted Baileys voice send without recording outbound activity", async () => {
@@ -306,7 +346,7 @@ describe("createWebSendApi", () => {
       expect.objectContaining({ remoteJid: expectedJid, id: "quoted-1", fromMe }),
     );
   });
-  // #67378: Missing LID resolution sends messages into a sender-only ghost chat.
+  // Missing LID resolution sends messages into a sender-only ghost chat.
   describe("createWebSendApi LID resolution (issue #67378)", () => {
     const { sendPresenceUpdate } = sock;
     let authDir: string;

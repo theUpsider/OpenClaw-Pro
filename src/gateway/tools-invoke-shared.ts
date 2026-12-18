@@ -16,12 +16,14 @@ import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
 } from "../agents/tools/automations-tool-name.js";
 import { ToolInputError, type AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
@@ -32,6 +34,7 @@ import { withSessionActorStorage } from "../config/sessions/session-actor-storag
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessageForCaller } from "../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
@@ -45,7 +48,6 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
-import { ADMIN_SCOPE } from "./method-scopes.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   authorizeGatewaySessionCreation,
@@ -284,7 +286,6 @@ async function invokeGatewayToolWithSignal(
   }
 
   const knownCoreTool = isKnownCoreToolId(toolName);
-  const gatewayRequestedTools = knownCoreTool ? [] : [toolName];
 
   const action = normalizeOptionalString(params.input.action);
   const argsRaw = params.input.args;
@@ -326,7 +327,7 @@ async function invokeGatewayToolWithSignal(
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.operatorRoleActor,
     openclawIdPrincipal: params.openclawIdPrincipal ?? sourceClient?.internal?.openclawIdPrincipal,
-    scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [...(params.operatorScopes ?? [])],
+    scopes: [...(params.operatorScopes ?? [])],
   });
   const sessionEntry = params.preparedSession
     ? params.preparedSession.entry
@@ -497,6 +498,8 @@ async function invokeGatewayToolWithSignal(
     sessionEntry,
     sessionWorkspace,
   );
+  const sessionModel = resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId);
+  const authProfileId = sessionEntry?.authProfileOverride;
   const { resolved, mcpUnavailable } = await resolveToolsWithInvocationMcp({
     toolName,
     knownCoreTool,
@@ -508,10 +511,7 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
-        webSearchModelSelection: {
-          ...resolveSessionModelRef(params.cfg, sessionEntry, selectedAgentId),
-          authProfileId: sessionEntry?.authProfileOverride,
-        },
+        webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         messageProvider: params.messageChannel,
         accountId: params.accountId,
         agentTo: params.agentTo,
@@ -526,7 +526,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent,
         assertInputCommitAllowed,
         disablePluginTools,
-        gatewayRequestedTools,
         ...overrides,
       }),
     mcp: {
@@ -573,6 +572,14 @@ async function invokeGatewayToolWithSignal(
         ? { ...args, action }
         : args;
     assertInvocationCurrent();
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      return failure(
+        403,
+        "tool_call_blocked",
+        readToolExecutionRefusal(result)?.reason ?? formatErrorMessage(result),
+      );
+    }
     const hookResult = await runBeforeToolCallHook({
       toolName,
       params: toolArgs,
@@ -607,13 +614,29 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent();
         assertCapturedInputCommitAllowed();
         createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
-        // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
-        return await runWithSessionMcpToolCallAuthority(
-          getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
-          () => tool.execute?.(toolCallId, hookResult.params, params.signal),
+        // Bind the request's Gateway as an admitted agent run does, so the tool's own
+        // Gateway calls dispatch in process under this caller's scopes.
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const context = scope?.context;
+        return await withGatewayToolCallerIdentity(
+          {
+            agentId: agentId ?? selectedAgentId,
+            sessionKey,
+            gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
+          },
+          () =>
+            // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
+            runWithSessionMcpToolCallAuthority(
+              getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
+              () => tool.execute?.(toolCallId, hookResult.params, params.signal),
+            ),
         );
       },
     );
+    const refusal = readToolExecutionRefusal(result);
+    if (refusal) {
+      return failure(403, "tool_call_blocked", refusal.reason);
+    }
     const executedAction = asOptionalRecord(hookResult.params)?.action;
     const delivery =
       toolName === "message" &&
@@ -650,7 +673,12 @@ async function invokeGatewayToolWithSignal(
     if (!params.signal?.aborted) {
       logWarn(`tools-invoke: tool execution failed: ${String(err)}`);
     }
-    return failure(500, "tool_error", "tool execution failed");
+    // Keep the operator-facing failure generic, but let an owner that opted a diagnostic into the
+    // caller-visible channel (`attachCallerErrorDiagnostic`) explain its own halt: a workflow
+    // rejection whose reason never reaches the caller is indistinguishable from an unexpected
+    // crash. A diagnostic on the display-only channel, or none at all, keeps the previous message
+    // byte for byte, so no internal detail leaks into the response.
+    return failure(500, "tool_error", formatErrorMessageForCaller(err, "tool execution failed"));
   }
 }
 

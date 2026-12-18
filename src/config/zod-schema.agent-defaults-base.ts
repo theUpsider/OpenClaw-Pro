@@ -85,6 +85,24 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       decisionAssistance: z.boolean().optional(),
       usageRankedToolIndex: z.boolean().optional(),
       localModelLean: z.boolean().optional(),
+      /** Global opt-in for the adversarial goal-completion verifier (default: false). */
+      goalCompletionVerification: z.boolean().optional(),
+      /** Verifier model ref; defaults to the owning agent's primary model. */
+      goalVerificationModel: z.string().trim().max(512).optional(),
+      /** Minimum delay between two verifier runs for one goal. */
+      goalVerificationCooldownMs: z.number().int().nonnegative().optional(),
+      /** Automatic goal-continuation turns allowed before automation stops. */
+      goalVerificationMaxContinuationTurns: z.number().int().positive().optional(),
+      /** Verifier attempts allowed per goal, including errors and timeouts. */
+      goalVerificationMaxAttempts: z.number().int().positive().optional(),
+      /** Global opt-in for explicit durable goal waits (default: false). */
+      goalWait: z.boolean().optional(),
+      /** Default ceiling for a goal wait that does not pass max_wait, in milliseconds. */
+      goalWaitDefaultMs: z.number().int().positive().optional(),
+      /** Goal waits allowed per goal and automation window. */
+      goalWaitMaxCount: z.number().int().positive().optional(),
+      /** Total waited milliseconds allowed per goal and automation window. */
+      goalWaitMaxTotalMs: z.number().int().positive().optional(),
     })
     .optional(),
   userTimezone: z.string().optional(),
@@ -133,6 +151,11 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .optional(),
     })
     .optional(),
+  /**
+   * Keep an idle interactive session's prompt cache warm with read-only prewarm requests sent
+   * shortly before the provider's known cache lifetime ends. Default: true.
+   */
+  promptCacheKeepWarm: z.boolean().optional(),
   compaction: z
     .strictObject({
       /** Enable embedded proactive auto-compaction. Default: true. */
@@ -265,9 +288,20 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       archiveAfterMinutes: z.number().int().min(0).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),
+      /**
+       * Per-model subagent thinking default keyed by model id (or `"*"` for any model).
+       * An exact `provider/model` ref, then a bare model id, then `"*"` match in order;
+       * a matched entry beats the generic `thinking` default.
+       */
+      thinkingByModel: z.record(z.string(), z.string()).optional(),
       runTimeoutSeconds: z.number().int().min(0).optional(),
       announceTimeoutMs: z.number().int().positive().optional(),
       requireAgentId: z.boolean().optional(),
+      messageTool: z
+        .strictObject({
+          enabled: z.boolean().optional(),
+        })
+        .optional(),
     })
     .optional(),
 });

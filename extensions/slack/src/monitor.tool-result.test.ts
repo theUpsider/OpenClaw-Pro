@@ -175,19 +175,29 @@ describe("Slack monitor dispatch", () => {
     expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
   });
 
-  it("treats replies to bot threads as implicit mentions", async () => {
-    configure({ channels: { C1: { requireMention: true } } });
-    replyMock.mockResolvedValue({ text: "hi" });
-    await run({
-      text: "following up",
-      ts: "124",
-      thread_ts: "123",
-      parent_user_id: "bot-user",
-      channel_type: "channel",
-    });
-    expect(replyMock).toHaveBeenCalledTimes(1);
-    expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
-  });
+  it.each([
+    ["ordinary", { parent_user_id: "bot-user" }],
+    ["broadcast", { subtype: "thread_broadcast", root: { user: "bot-user", ts: "123" } }],
+    ["bot-ID-only broadcast", { subtype: "thread_broadcast", root: { bot_id: "bot-id" } }],
+  ] as const)(
+    "treats an unmentioned %s reply to the bot as an implicit mention",
+    async (_, parent) => {
+      configure({
+        groupPolicy: "allowlist",
+        channels: { C1: { requireMention: true } },
+        implicitMentions: { replyToBot: true, threadParticipation: false },
+      });
+      await run(
+        { ...parent, text: "following up", ts: "124", thread_ts: "123", channel_type: "channel" },
+        true,
+      );
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(replyMock.mock.calls[0]?.[0]).toMatchObject({
+        WasMentioned: true,
+        ImplicitMentionKinds: ["reply_to_bot"],
+      });
+    },
+  );
 
   it("keeps always-on message-tool-only turns private", async () => {
     configure(
@@ -293,16 +303,17 @@ describe("Slack monitor dispatch", () => {
     await expectAck();
   });
 
-  it("restores the ack reaction when dispatch fails before delivery", async () => {
+  it("keeps the error reaction when dispatch fails before delivery", async () => {
     replyMock.mockRejectedValue(new Error("boom"));
     configureReactions();
     await expect(runMention()).rejects.toThrow("boom");
     expect(sendMock).not.toHaveBeenCalled();
+    const reactionNames = (mock: typeof reactionAddMock) =>
+      mock.mock.calls.map(([args]) => (args as { name: string }).name);
     await vi.waitFor(
       () => {
-        const names = reactionAddMock.mock.calls.map(([args]) => (args as { name: string }).name);
-        expect(names.slice(0, 2)).toEqual(["eyes", "x"]);
-        expect(names.at(-1)).toBe("eyes");
+        expect(reactionNames(reactionAddMock)).toEqual(["eyes", "x"]);
+        expect(reactionNames(slackTestState.reactionRemoveMock)).toEqual(["eyes"]);
       },
       { timeout: 5_000 },
     );

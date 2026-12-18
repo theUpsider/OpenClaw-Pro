@@ -79,6 +79,7 @@ function sidecarFixture() {
         chatMetadataLifecycle: { attachContext: vi.fn(async () => {}) } as never,
         gatewayRequestContext: {} as never,
         flushPendingSessionsChangedEvents: vi.fn(),
+        drainTalkPersistence: async () => {},
         minimalTestGateway: false,
         logWarning: vi.fn(),
         publishSidecars: owner.publish,

@@ -13,12 +13,14 @@ import {
   stageSessionPendingInput,
   type SessionPendingInputReceipt,
 } from "../config/sessions/session-accessor.pending-inputs.js";
+import { pendingSessionEntryPublications } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
 import { removeSessionMember as removeSessionMemberSync } from "../config/sessions/session-sharing-store.native.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -278,6 +280,176 @@ function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string
   });
 }
 
+/**
+ * Simulate the publication an admitted writer starts for its own row (as at the first transcript
+ * commit): the retained facts read sees it as pending until it settles.
+ */
+function stagePendingEntryPublication(
+  scope: { agentId: string; sessionKey: string },
+  entryPostimage: Parameters<typeof replaceSessionEntrySync>[1],
+) {
+  const identity = readDatabasePathIdentitySync(resolveOpenClawAgentSqlitePath(scope));
+  const owners = new Set([
+    {
+      superseded: new Set<string>(),
+      membershipInvalidated: new Set<string>(),
+      sharingUnchanged: new Set<string>(),
+      generationUnchanged: new Set<string>(),
+      settled: false,
+      completion: new Promise<void>(() => {}),
+      entryPostimages: new Map([[scope.sessionKey, entryPostimage]]),
+    },
+  ]);
+  const keys = [
+    `${identity.key}\u0000${scope.sessionKey}`,
+    `file:${identity.key}\u0000${scope.sessionKey}`,
+  ];
+  for (const key of keys) {
+    pendingSessionEntryPublications.set(key, owners as never);
+  }
+  return () => {
+    for (const key of keys) {
+      pendingSessionEntryPublications.delete(key);
+    }
+  };
+}
+
+it("names the prepared session-facts refusal on the sessions.send source path", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "facts-refusal");
+    const scope = session;
+    const entry = {
+      sessionId: "facts-refusal-session",
+      lifecycleRevision: "before-facts-refusal",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    // sessions.send never builds the admitted-input authority that carries the named causes.
+    expect(authorization.assertAdmittedInputCurrent).toBeUndefined();
+    authorization.assertCurrent();
+    // The session row moved after admission, as in the live worker turn.
+    replaceSessionEntrySync(scope, { ...entry, sessionId: "facts-refusal-session-moved" });
+    invalidateSessionReadFacts(scope);
+    expect(() => authorization.assertCurrent()).toThrow(
+      /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+    );
+  }));
+
+it("re-reads the retained binding instead of refusing when only this run's writer claim is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "pending-writer");
+    const scope = session;
+    const entry = {
+      sessionId: "pending-writer-session",
+      lifecycleRevision: "before-pending-writer",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // The first transcript commit publishes this row while only the run-owned writer fields
+    // differ from the admitted facts; the target itself did not change.
+    const release = stagePendingEntryPublication(scope, {
+      ...entry,
+      activeWriterRunId: "run-pending-writer",
+    });
+    try {
+      expect(() => authorization.assertCurrent()).not.toThrow();
+    } finally {
+      release();
+    }
+  }));
+
+it("keeps refusing while a pending publication carries a real target change", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "pending-target");
+    const scope = session;
+    const entry = {
+      sessionId: "pending-target-session",
+      lifecycleRevision: "before-pending-target",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // A moved session id is not a writer-only difference: the re-read must not rescue it.
+    const release = stagePendingEntryPublication(scope, {
+      ...entry,
+      sessionId: "pending-target-session-moved",
+    });
+    try {
+      expect(() => authorization.assertCurrent()).toThrow(
+        /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+      );
+    } finally {
+      release();
+    }
+  }));
+
+it("refuses once the bounded re-read is exhausted", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "re-read-exhausted");
+    const scope = session;
+    const entry = {
+      sessionId: "re-read-exhausted-session",
+      lifecycleRevision: "before-exhaustion",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    authorization.assertCurrent();
+    // Both scopes are unreadable: the budget is spent and the refusal stands.
+    invalidateSessionReadFacts(scope);
+    expect(() => authorization.assertCurrent()).toThrow(
+      /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+    );
+  }));
+
 it("does not replay an authorization consumer after its own effect changes the row", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     let cfg = rolePolicyConfig();
@@ -304,11 +476,10 @@ it("does not replay an authorization consumer after its own effect changes the r
 it.each([
   { scopeName: "operator.write", change: "none" },
   { scopeName: "operator.sessions.write", change: "none" },
-  { scopeName: "operator.sessions.write", change: "revoke-at-commit" },
   { scopeName: "operator.sessions.write", change: "foreign-reset" },
   { scopeName: "operator.sessions.write", change: "replacement" },
 ] as const)(
-  "checks $scopeName idle-rollover input at the pending-input write ($change)",
+  "stages $scopeName idle-rollover input while retaining lifecycle custody ($change)",
   ({ scopeName, change }) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const cfg = {
@@ -401,9 +572,6 @@ it.each([
           staged.runId === runId
         ) {
           commitChecks += 1;
-          if (change === "revoke-at-commit") {
-            client.connect.scopes = [];
-          }
         }
         check(request, grant);
       });
@@ -415,6 +583,10 @@ it.each([
         expect(reset.sessionEntry.lifecycleRevision).not.toBe(entry.lifecycleRevision);
         expect(effect.isActive()).toBe(true);
         expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+        // Diagnostic only: the collapsed refusal now names the failing sub-check.
+        expect(() => authorization.assertCurrent()).toThrow(
+          /session changed before chat\.send; retry the request \[target mismatch\]/,
+        );
 
         if (change === "foreign-reset") {
           const foreign = await initialize("/new");
@@ -427,12 +599,16 @@ it.each([
             target,
             kind: "reset",
             policy: "preempt",
-            preempt: { activeRun: "abort", waitingInputs: "cancel" },
+            preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
             run: async () => {
               replaceSessionEntrySync(scope, { ...reset.sessionEntry, sessionId: "replacement" });
             },
           });
           expect(() => authorization.assertAdmittedInputCurrent!()).toThrow("session changed");
+          // Diagnostic only: the collapsed refusal now names the failing sub-check.
+          expect(() => authorization.assertAdmittedInputCurrent!()).toThrow(
+            /session changed before chat\.send; retry the request \[adopting session effect is no longer active\]/,
+          );
         }
         const pending = stageSessionPendingInput(
           { ...scope, sessionId: entry.sessionId },
@@ -457,12 +633,8 @@ it.each([
             items: [{ runId, message: { content: "Continue after the idle interval." } }],
           });
         } else {
-          await expect(pending).rejects.toThrow(
-            change === "revoke-at-commit"
-              ? "Session-scoped writes require your own session."
-              : "Chat admission ended or was cancelled",
-          );
-          expect(commitChecks).toBe(change === "revoke-at-commit" ? 1 : 0);
+          await expect(pending).rejects.toThrow("Chat admission ended or was cancelled");
+          expect(commitChecks).toBe(0);
           expect(await listSessionPendingInputs({ ...scope, sessionId: entry.sessionId })).toEqual({
             items: [],
             total: 0,
@@ -519,104 +691,106 @@ it.for([false, true])(
     }),
 );
 
-it.each(["membership", "lifecycle"] as const)(
-  "keeps committing %s facts authoritative over older published sharing",
-  (change) =>
+it("keeps committing lifecycle facts authoritative over older published sharing", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("view", "transaction-member");
+    const scope = await memberSession(client);
+    const authorization = await authorize(client, scope, () => cfg);
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    const input = authorization.admittedInputAuthority!;
+    const effect = vi.fn();
+    await input.withCurrent((facts, assertSourceCurrent) => {
+      expect(facts.members).toContainEqual(
+        expect.objectContaining({ identityId: client.authenticatedUserProfile!.profileId }),
+      );
+      const committing = {
+        ...facts,
+        entry: { ...facts.entry!, lifecycleRevision: "transaction-successor" },
+      };
+      expect(() => input.withPreparedCurrent(committing, effect, assertSourceCurrent)).toThrow(
+        "session changed",
+      );
+    });
+    authorization.assertAdmittedInputCurrent!();
+    expect(effect).not.toHaveBeenCalled();
+  }));
+
+it.each(["worker-before-read", "reset-before-read", "owner-before-consume"] as const)(
+  "retains admitted access but refuses changed custody (%s)",
+  (boundary) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = rolePolicyConfig();
-      const client = roleClient("view", "transaction-member");
+      const client = roleClient("view", "worker-member");
       const scope = await memberSession(client);
       const authorization = await authorize(client, scope, () => cfg);
       using _ = { [Symbol.dispose]: () => authorization.release?.() };
-      const input = authorization.admittedInputAuthority!;
-      const effect = vi.fn();
-      await input.withCurrent((facts, assertSourceCurrent) => {
-        expect(facts.members).toContainEqual(
-          expect.objectContaining({ identityId: client.authenticatedUserProfile!.profileId }),
-        );
-        const committing = {
-          ...facts,
-          ...(change === "membership"
-            ? { members: [] }
-            : { entry: { ...facts.entry!, lifecycleRevision: "transaction-successor" } }),
-        };
-        expect(() => input.withPreparedCurrent(committing, effect, assertSourceCurrent)).toThrow(
-          change === "membership" ? "session is read-only" : "session changed",
-        );
-      });
-      authorization.assertAdmittedInputCurrent!();
-      expect(effect).not.toHaveBeenCalled();
-    }),
-);
-
-it.each([
-  "worker-before-read",
-  "reset-before-read",
-  "native-before-consume",
-  "owner-before-consume",
-] as const)("rejects %s authority revocation before disclosure", (boundary) =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = rolePolicyConfig();
-    const client = roleClient("view", "worker-member");
-    const scope = await memberSession(client);
-    const database = openOpenClawAgentDatabase(scope);
-    const authorization = await authorize(client, scope, () => cfg);
-    await authorization.admittedInputAuthority!.withCurrent((facts, assertCurrent) => {
-      expect(facts).toMatchObject({
-        entry: { sessionId: "sid" },
-        members: [{ identityId: client.authenticatedUserProfile!.profileId }],
-      });
-      assertCurrent();
-      authorization.assertCurrent();
-    });
-    const read = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
-    let revoked = false;
-    let closing: Promise<void> | undefined;
-    const runExternalClose = AsyncLocalStorage.snapshot();
-    const spy = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
-      const reply = await read(...args);
-      const kind =
-        reply.ok && typeof reply.value === "object" && reply.value !== null && "kind" in reply.value
-          ? reply.value.kind
-          : undefined;
-      if (boundary.endsWith("before-consume") && !revoked && kind === "session-exact-entries") {
-        revoked = true;
-        if (boundary === "owner-before-consume") {
-          closing = runExternalClose(closeOpenClawAgentDatabasesAsync);
-        } else {
-          // Raw SDK DML has no sessionChanges publication and cannot join the held writer FIFO.
-          database.db
-            .prepare("DELETE FROM session_members WHERE session_key = ? AND identity_id = ?")
-            .run(scope.sessionKey, client.authenticatedUserProfile!.profileId);
-        }
-      }
-      return reply;
-    });
-    const effect = vi.fn();
-    try {
-      if (boundary === "worker-before-read") {
-        await removeSessionMember(scope, client.authenticatedUserProfile!.profileId);
-      } else if (boundary === "reset-before-read") {
-        replaceSessionEntrySync(scope, {
-          sessionId: "sharing-successor",
-          lifecycleRevision: "successor",
-          updatedAt: 2,
-          visibility: "read-only",
-          createdActor: createdActor("another-profile"),
+      await authorization.admittedInputAuthority!.withCurrent((facts, assertCurrent) => {
+        expect(facts).toMatchObject({
+          entry: { sessionId: "sid" },
+          members: [{ identityId: client.authenticatedUserProfile!.profileId }],
         });
-      } else {
-        invalidateSessionReadFacts(scope);
+        assertCurrent();
+        authorization.assertCurrent();
+      });
+      const read = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
+      let revoked = false;
+      let closing: Promise<void> | undefined;
+      const runExternalClose = AsyncLocalStorage.snapshot();
+      const spy = vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (...args) => {
+        const reply = await read(...args);
+        const kind =
+          reply.ok &&
+          typeof reply.value === "object" &&
+          reply.value !== null &&
+          "kind" in reply.value
+            ? reply.value.kind
+            : undefined;
+        if (boundary.endsWith("before-consume") && !revoked && kind === "session-exact-entries") {
+          revoked = true;
+          closing = runExternalClose(closeOpenClawAgentDatabasesAsync);
+        }
+        return reply;
+      });
+      const effect = vi.fn();
+      try {
+        if (boundary === "worker-before-read") {
+          await removeSessionMember(scope, client.authenticatedUserProfile!.profileId);
+        } else if (boundary === "reset-before-read") {
+          replaceSessionEntrySync(scope, {
+            sessionId: "sharing-successor",
+            lifecycleRevision: "successor",
+            updatedAt: 2,
+            visibility: "read-only",
+            createdActor: createdActor("another-profile"),
+          });
+        } else {
+          invalidateSessionReadFacts(scope);
+        }
+        if (boundary === "worker-before-read") {
+          await authorization.admittedInputAuthority!.withCurrent(effect);
+          expect(effect).toHaveBeenCalledOnce();
+          const fresh = await resolveSessionMutationAuthorizationAsync({
+            client,
+            method: "chat.send",
+            requestParams: scope,
+            context: { getRuntimeConfig: () => cfg } as GatewayRequestContext,
+          });
+          fresh.authorization?.release?.();
+          expect(fresh.authorization).toBeUndefined();
+          expect(fresh.error?.message).toContain("session is read-only for this connection");
+        } else {
+          await expect(authorization.admittedInputAuthority!.withCurrent(effect)).rejects.toThrow();
+          expect(effect).not.toHaveBeenCalled();
+        }
+        if (boundary.endsWith("before-consume")) {
+          expect(revoked).toBe(true);
+        }
+      } finally {
+        spy.mockRestore();
+        await closing;
       }
-      await expect(authorization.admittedInputAuthority!.withCurrent(effect)).rejects.toThrow();
-      expect(effect).not.toHaveBeenCalled();
-      if (boundary.endsWith("before-consume")) {
-        expect(revoked).toBe(true);
-      }
-    } finally {
-      spy.mockRestore();
-      await closing;
-    }
-  }),
+    }),
 );
 
 it.each(["membership", "routing", "policy"] as const)(

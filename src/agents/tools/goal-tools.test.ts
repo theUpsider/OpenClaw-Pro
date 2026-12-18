@@ -2,6 +2,8 @@ import path from "node:path";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { disposeGoalWaitTimers, peekGoalWaitTimer } from "../../auto-reply/reply/goal-wait.js";
+import { clearSessionGoalWait } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -11,7 +13,12 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
+import {
+  createCreateGoalTool,
+  createGetGoalTool,
+  createGoalWaitTool,
+  createUpdateGoalTool,
+} from "./goal-tools.js";
 
 let clock: ReturnType<typeof sqliteSchedulerClock>;
 beforeAll(() => {
@@ -50,6 +57,7 @@ async function createStoreConfig(runSessionKey = "global", entry: Partial<Sessio
   );
   return {
     options: { agentSessionKey: "global", runSessionKey, sessionAgentId: "research", config },
+    storePath,
     readGoal: (agentId?: string) =>
       loadSessionEntry({
         storePath: agentId ? resolveSessionStorePathCore(template, { agentId }) : storePath,
@@ -75,6 +83,29 @@ function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>>) {
 }
 
 describe("goal tools", () => {
+  it("offers the verification opt-in only while the global switch is on", () => {
+    // F10: with the gate globally disabled the tool surface must stay as it was
+    // instead of advertising a parameter that could never take effect. With the
+    // gate on, the parameter is offered and the schema is reused per variant.
+    const off = createCreateGoalTool({ agentSessionKey: "agent:one:main", config: {} });
+    const offAgain = createCreateGoalTool({ agentSessionKey: "agent:two:main", config: {} });
+    expect(Object.keys(off.parameters.properties ?? {})).toEqual(["objective", "token_budget"]);
+    expect(offAgain.parameters).toBe(off.parameters);
+    const on = createCreateGoalTool({
+      agentSessionKey: "agent:one:main",
+      config: {
+        agents: { defaults: { experimental: { goalCompletionVerification: true } } },
+      } as OpenClawConfig,
+    });
+    expect(Object.keys(on.parameters.properties ?? {})).toEqual([
+      "objective",
+      "token_budget",
+      "verify_completion",
+    ]);
+    // The disabled variant is still the one a disabled config resolves to.
+    expect(on.parameters).not.toBe(off.parameters);
+  });
+
   it("keeps get_goal read-only when accounting changes are projected", async () => {
     const { options, readGoal } = await createStoreConfig("global", {
       totalTokens: 125,
@@ -201,6 +232,121 @@ describe("goal tools", () => {
       goal: { id: "goal-1", objective: "ship", status: "complete" },
       nextAction: expect.stringContaining("provide the requested visible final response"),
     });
+  });
+
+  it("stores an explicit wait for an active goal and reports the stored budget", async () => {
+    const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
+    const tool = createGoalWaitTool({
+      ...options,
+      // The host classification of an ordinary conversation turn.
+      goalWaitInvocation: "conversation",
+      config: {
+        ...options.config,
+        agents: { defaults: { experimental: { goalWait: true } } },
+      } as OpenClawConfig,
+    });
+    const result = await tool.execute("call-wait", {
+      seconds: 900,
+      reason: "waiting for CI",
+      expect: "CI green",
+    });
+    expect(result.details).toMatchObject({
+      status: "waiting",
+      reason: "waiting for CI",
+      waitCount: 1,
+    });
+    // The stored span is measured by the store's own clock tick, never an exact
+    // echo of the request, so assert the requested order of magnitude instead.
+    expect((result.details as { totalWaitMs: number }).totalWaitMs).toBeGreaterThan(899_000);
+    expect(readGoal()?.wait?.reason).toBe("waiting for CI");
+    expect(readGoal()?.waitCount).toBe(1);
+    disposeGoalWaitTimers();
+  });
+
+  it("refuses a second wait while one is stored and changes nothing", async () => {
+    const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
+    const tool = createGoalWaitTool({
+      ...options,
+      goalWaitInvocation: "conversation",
+      config: {
+        ...options.config,
+        agents: { defaults: { experimental: { goalWait: true } } },
+      } as OpenClawConfig,
+    });
+    const armed = await tool.execute("call-wait-1", { seconds: 900, reason: "waiting for CI" });
+    expect(armed.details).toMatchObject({ status: "waiting" });
+    const stored = readGoal()?.wait;
+    expect(peekGoalWaitTimer("global")).toBe(stored?.untilMs);
+    const refused = await tool.execute("call-wait-2", {
+      seconds: 60,
+      reason: "waiting for the deploy",
+    });
+    expect(refused.details).toMatchObject({
+      status: "error",
+      code: "goal-wait-already-armed",
+      existingWait: { reason: "waiting for CI" },
+    });
+    // Exactly one wait exists per goal: the refusal touches neither the wait, nor the
+    // counters, nor the armed timer, and spends no wait budget.
+    expect(readGoal()?.wait?.setAtMs).toBe(stored?.setAtMs);
+    expect(readGoal()?.wait?.reason).toBe("waiting for CI");
+    expect(readGoal()?.wait?.untilMs).toBe(stored?.untilMs);
+    expect(readGoal()?.waitCount).toBe(1);
+    expect(readGoal()?.attention).toBeUndefined();
+    expect(peekGoalWaitTimer("global")).toBe(stored?.untilMs);
+    disposeGoalWaitTimers();
+  });
+
+  it("fails loudly without storing a wait when the switch is off or the goal is missing", async () => {
+    const enabled = {
+      agents: { defaults: { experimental: { goalWait: true } } },
+    } as OpenClawConfig;
+    const withGoal = await createStoreConfig("global", { goal: makeGoal({}) });
+    const disabled = await createGoalWaitTool({ ...withGoal.options }).execute("call-off", {
+      seconds: 60,
+      reason: "waiting for CI",
+    });
+    expect(disabled.details).toMatchObject({ status: "error" });
+    expect((disabled.details as { error: string }).error).toContain("goal_wait is disabled");
+    expect(withGoal.readGoal()?.wait).toBeUndefined();
+    const withoutGoal = await createStoreConfig("global");
+    const missing = await createGoalWaitTool({
+      ...withoutGoal.options,
+      goalWaitInvocation: "conversation",
+      config: { ...withoutGoal.options.config, ...enabled },
+    }).execute("call-missing", { seconds: 60, reason: "waiting for CI" });
+    expect(missing.details).toMatchObject({ status: "error", error: "goal not found" });
+  });
+
+  it("refuses the wait once the count budget is spent and marks the goal", async () => {
+    const { options, storePath } = await createStoreConfig("global", { goal: makeGoal({}) });
+    const tool = createGoalWaitTool({
+      ...options,
+      goalWaitInvocation: "conversation",
+      config: {
+        ...options.config,
+        agents: { defaults: { experimental: { goalWait: true } } },
+      } as OpenClawConfig,
+    });
+    for (const [index, reason] of ["CI", "deploy", "review"].entries()) {
+      const armed = await tool.execute(`call-${index}`, { seconds: 60, reason });
+      expect(armed.details).toMatchObject({ status: "waiting" });
+      // Exactly one wait exists per goal, so each arm is cleared before the next - the
+      // sequence a real goal produces anyway (its own wake, a user turn, a resume).
+      await clearSessionGoalWait({
+        sessionKey: "global",
+        storePath,
+        agentId: "research",
+        goalId: "goal-1",
+      });
+    }
+    const refused = await tool.execute("call-fourth", { seconds: 60, reason: "fourth" });
+    expect(refused.details).toMatchObject({
+      status: "error",
+      code: "count-budget",
+      attention: "wait-budget",
+    });
+    disposeGoalWaitTimers();
   });
 
   it("keeps missing-session failures on the generic error path", async () => {

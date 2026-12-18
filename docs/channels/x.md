@@ -179,6 +179,11 @@ Runtime queue acknowledgments and steering refusal notices are posted without a
 model success tag. These notices report the actual admission decision; they do
 not declare that the agent's work succeeded.
 
+Replies delivered after a queued mention or helper completion use the same
+success-tag requirement. They are withheld if the author's access tier has
+changed. Withheld replies on these delivery paths are logged with
+`delivery=routed`; they do not send a failure-route notice.
+
 Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With
 `failureRoute`, OpenClaw sends a notice through the target channel's normal
@@ -391,6 +396,10 @@ context. It does not reuse a maintainer's conversation history, permission mode,
 root directory, or selected skills. Maintainers keep their existing sessions,
 tools, and work-session replies. Guest replies may cite documentation URLs, but
 OpenClaw never appends a work-session link to a guest reply.
+
+Guest thread context keeps the triggering mention. Supplemental posts must have
+explicitly public author metadata and must not be withheld. This excludes
+supplemental posts from protected accounts the bot follows.
 
 ### Repository containment
 

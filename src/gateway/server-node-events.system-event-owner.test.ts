@@ -31,6 +31,69 @@ const { handleNodeEvent } = await import("./server-node-events.js");
 
 afterEach(resetSystemEventsForTest);
 
+async function setupGlobalSessions(stateDir: string) {
+  const config = {
+    agents: {
+      ownership: "explicit" as const,
+      defaults: { systemAgent: { agentId: "research" } },
+      entries: { main: {}, research: {} },
+    },
+    session: {
+      scope: "global" as const,
+      store: path.join(stateDir, "agents", "{agentId}", "sessions", "sessions.json"),
+    },
+  };
+  setRuntimeConfigSnapshot(config, config);
+  for (const agentId of ["main", "research"]) {
+    await replaceSessionEntry(
+      { agentId, sessionKey: "global" },
+      { sessionId: `${agentId}-session`, updatedAt: 1 },
+    );
+  }
+}
+
+function createNodeEventContext(
+  authorizeNodeSystemRunEvent: NodeEventContext["authorizeNodeSystemRunEvent"] = () => false,
+): NodeEventContext {
+  return {
+    deps: {},
+    broadcast: () => {},
+    nodeSendToSession: () => {},
+    nodeSubscribe: () => {},
+    nodeUnsubscribe: () => {},
+    broadcastVoiceWakeChanged: () => {},
+    addChatRun: () => {},
+    removeChatRun: () => undefined,
+    chatAbortControllers: new Map(),
+    dedupe: new Map(),
+    agentRunSeq: new Map(),
+    getHealthCache: () => null,
+    refreshHealthSnapshot: async () => {
+      throw new Error("Unexpected health refresh");
+    },
+    loadGatewayModelCatalog: async () => [],
+    authorizeNodeSystemRunEvent,
+    logGateway: { warn: vi.fn() },
+  };
+}
+
+async function postNotification(ctx: NodeEventContext, key: string, title: string) {
+  await handleNodeEvent(
+    ctx,
+    "node-notify",
+    {
+      event: "notifications.changed",
+      payloadJSON: JSON.stringify({
+        sessionKey: "agent:research:main",
+        change: "posted",
+        key,
+        title,
+      }),
+    },
+    { connId: "notify-connection" },
+  );
+}
+
 it.each([
   { name: "explicit notification", event: "notifications.changed", explicit: true },
   { name: "system-agent notification", event: "notifications.changed", explicit: false },
@@ -44,43 +107,8 @@ it.each([
     enqueueSessionEvent.mockClear();
     resetSystemEventsForTest();
     await withOpenClawTestState({ label: "node-owner", layout: "state-only" }, async (state) => {
-      const config = {
-        agents: {
-          ownership: "explicit" as const,
-          defaults: { systemAgent: { agentId: "research" } },
-          entries: { main: {}, research: {} },
-        },
-        session: {
-          scope: "global" as const,
-          store: path.join(state.stateDir, "agents", "{agentId}", "sessions", "sessions.json"),
-        },
-      };
-      setRuntimeConfigSnapshot(config, config);
-      for (const agentId of ["main", "research"]) {
-        await replaceSessionEntry(
-          { agentId, sessionKey: "global" },
-          { sessionId: `${agentId}-session`, updatedAt: 1 },
-        );
-      }
-      const ctx: NodeEventContext = {
-        deps: {},
-        broadcast: () => {},
-        nodeSendToSession: () => {},
-        nodeSubscribe: () => {},
-        nodeUnsubscribe: () => {},
-        broadcastVoiceWakeChanged: () => {},
-        addChatRun: () => {},
-        removeChatRun: () => undefined,
-        dedupe: new Map(),
-        agentRunSeq: new Map(),
-        getHealthCache: () => null,
-        refreshHealthSnapshot: async () => {
-          throw new Error("Unexpected health refresh");
-        },
-        loadGatewayModelCatalog: async () => [],
-        authorizeNodeSystemRunEvent: () => !denied,
-        logGateway: { warn: vi.fn() },
-      };
+      await setupGlobalSessions(state.stateDir);
+      const ctx = createNodeEventContext(() => !denied);
       const runId = `node-owner-${name}`;
       if (rejected) {
         enqueueSystemEventEntry("Unrelated pending occurrence", {
@@ -121,17 +149,21 @@ it.each([
           : undefined,
       );
       const text = event === "exec.finished" ? "owned exec result" : "Owned notification";
-      expect(peekSystemEvents("agent:research:global")).toEqual(
+      // A targetless notification is owned by the same system agent, but now at
+      // the node's own session rather than the ambient main session.
+      const ownedSessionKey = explicit ? "global" : "agent:research:node-node-owner";
+      const ownedQueueKey = explicit ? "agent:research:global" : ownedSessionKey;
+      expect(peekSystemEvents(ownedQueueKey)).toEqual(
         rejected ? ["Unrelated pending occurrence"] : denied ? [] : [expect.stringContaining(text)],
       );
       const handoff = {
         source: event === "exec.finished" ? "node" : "device",
         agentId: "research",
-        sessionKey: "global",
+        sessionKey: ownedSessionKey,
         expectedTarget: expect.objectContaining({
           agentId: "research",
-          sessionKey: "global",
-          sessionId: "research-session",
+          sessionKey: ownedSessionKey,
+          ...(explicit ? { sessionId: "research-session" } : {}),
         }),
       };
       if (denied) {
@@ -145,3 +177,46 @@ it.each([
     });
   },
 );
+
+it("keeps one queue slot per notification key and keeps the latest update", async () => {
+  await withOpenClawTestState(
+    { label: "node-event-notification-replace", layout: "state-only" },
+    async (state) => {
+      await setupGlobalSessions(state.stateDir);
+      const ctx = createNodeEventContext();
+
+      await postNotification(ctx, "battery", "Battery 80%");
+      await postNotification(ctx, "other", "Other app");
+      await postNotification(ctx, "battery", "Battery 79%");
+      await postNotification(ctx, "battery", "Battery 78%");
+
+      expect(peekSystemEvents("agent:research:global")).toEqual([
+        expect.stringContaining("Other app"),
+        expect.stringContaining("Battery 78%"),
+      ]);
+    },
+  );
+});
+
+it("still refuses a new notification key once the queue is full", async () => {
+  await withOpenClawTestState(
+    { label: "node-event-notification-cap", layout: "state-only" },
+    async (state) => {
+      await setupGlobalSessions(state.stateDir);
+      const ctx = createNodeEventContext();
+
+      for (let index = 0; index < 21; index += 1) {
+        await postNotification(ctx, `key-${index}`, `Notification ${index}`);
+      }
+      const queued = peekSystemEvents("agent:research:global");
+      expect(queued).toHaveLength(20);
+      expect(queued.some((text) => text.includes("key=key-20"))).toBe(false);
+
+      // An update to an already queued key still replaces its slot at capacity.
+      await postNotification(ctx, "key-0", "Notification 0 updated");
+      const afterUpdate = peekSystemEvents("agent:research:global");
+      expect(afterUpdate).toHaveLength(20);
+      expect(afterUpdate.at(-1)).toContain("Notification 0 updated");
+    },
+  );
+});

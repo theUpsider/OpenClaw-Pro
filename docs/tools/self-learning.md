@@ -44,9 +44,10 @@ later activity in the same session restarts that wait on a best-effort basis.
 Reviews run one at a time.
 The foreground reply never waits for a review, and activity in other sessions
 does not stop one. A review that fails or is interrupted is not replayed; a later
-eligible turn can queue fresh evidence. Resetting the
-conversation or changing its permissions cancels the review. Before changing a
-skill, the review also verifies that its original transcript anchor is still valid.
+eligible turn can queue fresh evidence. Before changing a skill, the review checks
+the history through its finished turn. It can save a lesson after a later reply
+gains an image. Resetting the conversation, changing its permissions, or rewriting
+the history it reviewed cancels the review.
 
 These turns do not count:
 
@@ -119,8 +120,11 @@ chip per changed skill, each opening that skill in the Skill Workshop, and an
 
 Channel messages are off by default. Set
 `plugins.entries.skill-workshop.config.autonomous.channelNotices: true` to post the notice to the
-conversation that triggered the review instead. That session's Control UI
-chat then shows the channel message as plain text, not the **Learned** row:
+conversation that triggered the review instead, when that conversation is a
+direct chat and the reviewed turn came from the owner. That session's Control
+UI chat then shows the channel message as plain text, not the **Learned** row.
+Groups, channels, Slack, other senders, and chats whose type cannot be
+established keep the **Learned** row, because the notice names your skills:
 
 ```text
 💾 Learned: updated `deploy-staging` (tightened the rollback step). Say "undo" to revert this skill change.

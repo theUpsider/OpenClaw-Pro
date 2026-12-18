@@ -90,6 +90,25 @@ it("preserves literal requested model namespaces while deduplicating fallback ro
     candidate("custom", "model", "configured-fallback"),
   ]);
 });
+it("keeps same-model fallbacks for distinct saved accounts", () => {
+  const ref = "anthropic/claude-sonnet-4-6";
+  const cfg = createModelFallbackConfig(ref, [
+    ref,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:backup`,
+    `${ref}@anthropic:second`,
+  ]);
+
+  expect(
+    resolveModelCandidateChain({
+      cfg,
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      manifestPlugins: [],
+    }).map(({ configuredFallbackProfileId }) => configuredFallbackProfileId),
+  ).toEqual([undefined, "anthropic:backup", "anthropic:second"]);
+});
+
 describe("resolveImageFallbackCandidates", () => {
   it.each([
     { kind: "override", api: undefined },
@@ -449,6 +468,40 @@ describe("fallback candidates across provider generations", () => {
     expect(candidates).toEqual([
       candidate(provider, "other"),
       candidate(provider, "latest", "configured-primary"),
+    ]);
+  });
+});
+
+describe("fallback candidates with explicit auth profiles", () => {
+  const refs = (cfg: OpenClawConfig) =>
+    chain(cfg, "anthropic", "claude-opus-5-5", { manifestPlugins: [] }).map(
+      ({ provider, model, profile }) => ({ provider, model, profile }),
+    );
+
+  it("keeps one model on different auth profiles as separate candidates", () => {
+    const cfg = createModelFallbackConfig("anthropic/claude-opus-5-5", [
+      "anthropic/claude-opus-5-5@anthropic:personal",
+      "anthropic/claude-opus-5-5@anthropic:work",
+      "openai/gpt-6.2-sol",
+    ]);
+
+    expect(refs(cfg)).toEqual([
+      { provider: "anthropic", model: "claude-opus-5-5", profile: undefined },
+      { provider: "anthropic", model: "claude-opus-5-5", profile: "anthropic:personal" },
+      { provider: "anthropic", model: "claude-opus-5-5", profile: "anthropic:work" },
+      { provider: "openai", model: "gpt-6.2-sol", profile: undefined },
+    ]);
+  });
+
+  it("still deduplicates a profile-less repeat of the requested model", () => {
+    const cfg = createModelFallbackConfig("anthropic/claude-opus-5-5", [
+      "anthropic/claude-opus-5-5",
+      "openai/gpt-6.2-sol",
+    ]);
+
+    expect(refs(cfg)).toEqual([
+      { provider: "anthropic", model: "claude-opus-5-5", profile: undefined },
+      { provider: "openai", model: "gpt-6.2-sol", profile: undefined },
     ]);
   });
 });

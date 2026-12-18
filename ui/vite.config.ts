@@ -42,7 +42,9 @@ import { controlUiPluginDistributionsPlugin } from "./config/control-ui-plugin-d
 import { controlUiSocialCardPlugin } from "./config/control-ui-social-card.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 import { extractControlUiStartupAssetPaths } from "./config/control-ui-startup-assets.ts";
+import { inlineControlUiStatusSidebar } from "./config/control-ui-status-sidebar.ts";
 import { controlUiUpdateCachePlugins } from "./config/control-ui-update-cache.ts";
+import { DEFAULT_THEME_TYPEFACE } from "./src/app/default-typeface.ts";
 import { normalizeControlUiBuildInfo } from "./src/build-info-normalizers.ts";
 import type { ControlUiBuildInfo } from "./src/build-info.ts";
 
@@ -466,6 +468,10 @@ export async function refreshControlUiBuildOutput(
     htmlPath,
     controlUiBuildIdentityHtml(fs.readFileSync(htmlPath, "utf8"), buildInfo, cacheId),
   );
+  // Precache only the default theme's faces. Other fonts and theme styles are
+  // chosen by preferences and cached by the worker on first online use.
+  const offlineTypefaceStylesheet = `fonts/${DEFAULT_THEME_TYPEFACE}.css`;
+  const offlinePublicAssets: string[] = [];
   if (publicDir) {
     for (const asset of publicAssets) {
       const fontStylesheet = asset.startsWith("fonts/") && asset.endsWith(".css");
@@ -475,11 +481,15 @@ export async function refreshControlUiBuildOutput(
       const filePath = path.join(buildOutDir, asset);
       const assetSource = fs.readFileSync(path.join(publicDir, asset), "utf8");
       if (fontStylesheet) {
+        const faces = /url\("([^"/?#]+\.woff2)"\)/gu;
+        if (asset === offlineTypefaceStylesheet) {
+          offlinePublicAssets.push(
+            asset,
+            ...Array.from(assetSource.matchAll(faces), ([, face]) => `fonts/${face}`),
+          );
+        }
         // Relative CSS URLs do not inherit their parent stylesheet's query.
-        const versioned = assetSource.replace(
-          /url\("([^"/?#]+\.woff2)"\)/gu,
-          `url("$1?v=${publicAssetVersion}")`,
-        );
+        const versioned = assetSource.replace(faces, `url("$1?v=${publicAssetVersion}")`);
         fs.writeFileSync(filePath, versioned);
       } else {
         const manifest = JSON.parse(assetSource) as { icons: Array<{ src: string }> };
@@ -508,16 +518,9 @@ export async function refreshControlUiBuildOutput(
     routes: routes.APP_ROUTE_PATHS,
     routePrefixes: routes.APP_ROUTE_OFFLINE_PREFIXES,
     html: fs.readFileSync(path.join(buildOutDir, "index.html"), "utf8"),
-    // Public fonts and theme styles are selected at runtime by preferences.
-    // Keep this bounded build inventory, not all lazy pages, locales, or plugins.
-    assets: [
-      ...new Set([
-        ...selectedBootAssets,
-        ...publicAssets.filter(
-          (asset) => /\.(?:css|woff2)$/u.test(asset) && isControlUiVersionedPublicAsset(asset),
-        ),
-      ]),
-    ]
+    // Keep this bounded build inventory, not all lazy pages, locales, plugins,
+    // fonts, or themes.
+    assets: [...new Set([...selectedBootAssets, ...offlinePublicAssets])]
       .toSorted()
       .map((file) => ({
         path: file.startsWith("assets/")
@@ -700,6 +703,9 @@ function compactControlUiDocument(html: string): string {
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
       node.value = " ";
     }
+    if ("content" in node) {
+      compactIndentation(node.content);
+    }
     if ("childNodes" in node) {
       node.childNodes.forEach(compactIndentation);
     }
@@ -858,7 +864,7 @@ export default function controlUiViteConfig(
     return loaded;
   };
   const resolveModulePreloadDependencies: ResolveModulePreloadDependenciesFn = (
-    filename,
+    _filename,
     deps,
     context,
   ) => {
@@ -873,20 +879,20 @@ export default function controlUiViteConfig(
     // Keep optional artwork behind its existing wait so it cannot compete
     // with foreground data on a slow connection.
     const waitsForStyles =
-      parallelStyleTargets.has(filename) &&
-      (styledChunks.has(filename) ||
-        [...collectStaticImports(filename)].some((dep) => styledChunks.has(dep)));
+      parallelStyleTargets.has(_filename) &&
+      (styledChunks.has(_filename) ||
+        [...collectStaticImports(_filename)].some((dep) => styledChunks.has(dep)));
     // Warm the deep menu alongside its root import, without evaluating it or
     // making every route download it. Selection then needs no serial fetch.
     const candidates = new Set(deps);
-    if (filename === composerMenuChunk && composerSubviewChunk) {
+    if (_filename === composerMenuChunk && composerSubviewChunk) {
       candidates.add(composerSubviewChunk);
       for (const dependency of collectStaticImports(composerSubviewChunk)) {
         candidates.add(dependency);
       }
     }
-    const dependencies = [...candidates].filter((dep) => !loaded.has(dep) && dep !== filename);
-    return waitsForStyles && !loaded.has(filename) ? [filename, ...dependencies] : dependencies;
+    const dependencies = [...candidates].filter((dep) => !loaded.has(dep) && dep !== _filename);
+    return waitsForStyles && !loaded.has(_filename) ? [_filename, ...dependencies] : dependencies;
   };
   return {
     base,
@@ -1013,6 +1019,10 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      {
+        name: "control-ui-status-sidebar",
+        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+      },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
       ...controlUiUpdateCachePlugins(),
       {

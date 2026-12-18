@@ -1,4 +1,6 @@
 import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { isHttpsUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
@@ -160,6 +162,14 @@ export const PluginEntrySchema = z.strictObject({
       timeoutMs: z.number().int().positive().max(600_000).optional(),
       /** Per typed-hook timeout overrides in milliseconds. */
       timeouts: z.record(z.string(), z.number().int().positive().max(600_000)).optional(),
+      /**
+       * Default failure policy for this plugin's typed hooks when a handler throws
+       * or times out. Use "fail-closed" to make a guard deny the operation instead
+       * of silently letting it through.
+       */
+      failurePolicy: z.enum(["fail-open", "fail-closed"]).optional(),
+      /** Per typed-hook failure-policy overrides keyed by typed hook name. */
+      failurePolicies: z.record(z.string(), z.enum(["fail-open", "fail-closed"])).optional(),
     })
     .optional(),
   subagent: z
@@ -256,17 +266,40 @@ const TalkRealtimeSchema = z
   })
   .superRefine((realtime, ctx) => validateTalkProviderSelection(realtime, ctx, "talk.realtime"));
 
+// The inbox receives a bearer token and answer text: plain HTTP may only stay on this host.
+function isOhrInboxUrlAllowed(value: string): boolean {
+  if (isHttpsUrl(value)) {
+    return true;
+  }
+  const url = URL.parse(value);
+  const host = url?.hostname.replace(/^\[(.*)\]$/u, "$1");
+  return url?.protocol === "http:" && (host === "localhost" || isLoopbackIpAddress(host));
+}
+
 export const TalkSchema = z
   .strictObject({
     agentId: z.string().trim().min(1).optional(),
     provider: z.string().optional(),
     providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
     realtime: TalkRealtimeSchema.optional(),
+    transcription: z.strictObject({ provider: z.string().trim().min(1).optional() }).optional(),
     consultThinkingLevel: z.enum(ALL_THINKING_LEVELS).optional(),
     consultFastMode: z.boolean().optional(),
     speechLocale: z.string().optional(),
     interruptOnSpeech: z.boolean().optional(),
     silenceTimeoutMs: z.number().int().positive().optional(),
+    ohrInbox: z
+      .strictObject({
+        url: z
+          .string()
+          .url()
+          .refine(
+            isOhrInboxUrlAllowed,
+            "Expected an https:// URL, or http:// to localhost or a loopback address",
+          ),
+        token: SecretInputSchema.optional().register(sensitive),
+      })
+      .optional(),
   })
   .superRefine((talk, ctx) => validateTalkProviderSelection(talk, ctx, "talk"));
 

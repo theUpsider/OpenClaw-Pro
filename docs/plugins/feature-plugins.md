@@ -215,9 +215,9 @@ The `run-failure-feedback` replacement occupies only the feedback action beside
 an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
 repeatCount }`; `runId` identifies the displayed failed run, not the currently
 running reply. The host preserves the original error details, copying, and
-recovery controls. No replacement, a disabled plugin, or a failed mount keeps
-the built-in **Report a bug** link available; `context.mountDefault(container)`
-can also delegate to that link.
+recovery controls. The built-in failure row has no feedback action, so no
+replacement, a disabled plugin, or a failed mount shows nothing there, and
+`context.mountDefault(container)` mounts nothing.
 
 Plugins can render their own feedback actions and status receipts in this slot
 without appending a transcript message or starting a model turn. Rendering the
@@ -247,6 +247,11 @@ Omitted or unknown names fall back to `plug`; URLs, raw SVG, and emoji are not
 accepted as registry names. A plugin's [manifest-provided SVG](/plugins/manifest/surfaces#controlui-reference)
 takes precedence over this per-panel choice. If that artwork cannot render, the
 host uses the registered icon, or `plug` when no known icon was selected.
+
+A navigation item's `icon` takes a built-in icon name or an emoji. For a plugin's
+own artwork, omit `icon` and declare a
+[manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
+replaces the `plug` fallback for every entry without a built-in name or emoji.
 
 Set a navigation item's `parent` to another navigation ID in the same plugin to
 show it nested while the parent or a child destination is active; children only
@@ -321,7 +326,10 @@ host.ui.registerAction({
 
 A composer action with a host icon-registry `icon` renders as a compact button in
 the composer toolbar, after the attachment menu, with `label` as its accessible
-name and tooltip. Composer actions without an icon keep the text button above
+name and tooltip. On mobile, open **+** and choose the plugin by name to see
+its icon actions. The menu shows the [plugin icon](/plugins/manifest/surfaces#plugin-icon)
+beside its name, or a plug if the artwork is unavailable. Composer actions
+without an icon keep the text button above
 the composer, as do icon actions beside a replacement composer. A composer
 action's `resolve` receives the pane's current `draft`, so an action that needs
 text can return `{ disabled: !draft.trim() }`; the host re-resolves as the user
@@ -473,10 +481,30 @@ when the roster changes, and actions check the current row again when invoked.
 Actions can inspect `session.hasActiveRun`; an absent value means activity is
 not yet known.
 `host.components`
-mounts host-owned dialogs, agent pickers, searchable select pickers, and session
-dashboards from plain props and DOM content. Each component returns `update` and `dispose` methods;
+mounts host-owned dialogs, agent pickers, searchable select pickers, session
+dashboards, a dictation microphone, the composer's model and send controls, and
+Markdown from plain props and DOM content. Each component returns `update` and `dispose` methods;
 the host retains permission checks, focus handling, and dashboard provider
-ownership. Use `mountSelectPicker` for a list of `{ value, label, description? }`
+ownership. `mountDictationControl` runs the composer's dictation, including its
+device picker and unavailable reasons, and calls `onStart` when capture begins
+and `onTranscript` once with the final trimmed text. `enabled: false` renders it
+disabled with `disabledReason`. `mountComposerSessionControls` renders the
+composer's model picker and thinking selector for `sessionKey` (with an optional
+`agentId`); the host loads the catalog, checks access, and applies a choice to
+that session as the composer does, and reports a rejected change to `onError`.
+A `null` `sessionKey`, for a conversation the plugin creates on send, shows the
+agent's defaults disabled with `disabledReason`. `mountComposerSendAction`
+renders the composer's send button for a `draft` and `sessionKey`, including
+its Send, Steer, and Queue labels, tooltips, and refusals (`disabledReason`,
+`sending`, an empty draft); `describedBy` adds plugin text to its description.
+The host waits for pending model and thinking changes, then calls
+`onSend(followUpMode)`: `undefined` when the conversation is idle, otherwise
+the `chat.send` `queueMode` to pass. `mountMarkdown` renders sanitized Markdown for
+plugin-owned text from a `markdown` source string, using the host's chat renderer
+and sanitizer, and mounts a ```mermaid fence as a diagram (with the host's
+renderer fallback on failure). `inline: true` renders one line as phrasing
+content without a block wrapper, for labels inside a control such as a button or
+radio. Use `mountSelectPicker` for a list of `{ value, label, description? }`
 options, a selected `value`, an `accessibleLabel`, and an `onSelect` callback.
 With `searchable: true`, lists longer than eight options show a search field.
 The picker matches option labels, values, and descriptions.
@@ -729,12 +757,50 @@ Declare the placement alongside the built entry:
     "entry": "dist/control-ui/<content-hash>/index.js",
     "activation": "settings-only",
     "settingsViews": [
-      { "section": "memory", "panel": "overview" },
-      { "section": "memory", "panel": "memories" }
+      {
+        "section": "memory",
+        "panel": "overview",
+        "settings": {
+          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
+          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
+        }
+      },
+      { "section": "memory", "panel": "memories", "settings": {} }
     ]
   }
 }
 ```
+
+#### Setting IDs
+
+Each Settings view lists, in `settings`, every setting it draws: the setting ID and the
+row's English title. A view that draws no setting may omit `settings`. A link to
+`/settings/<page>#<setting-id>` then opens the page, scrolls to the row, and marks it, as it
+does for core settings. Memory views live on `/settings/memory` and
+`/settings/memory/memories`; a channel detail opens from
+`/settings/channels?channel=<channel-id>`, for example
+`/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone`.
+
+A setting ID continues a namespace the plugin owns:
+
+- `channels.<channel-id>.` for a channel listed in the manifest's `channels`
+- `plugins.entries.<plugin-id>.` for the plugin's own config
+- `plugin.<plugin-id>.` for a UI-only name, such as a status the plugin shows as a setting
+
+Use a config path when the row edits that config value and no other Settings row draws it.
+A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
+`plugin.nostr.profile.about`. Labels are plain ASCII, at most 80 characters. An ID may
+belong to only one view. Manifest loading rejects any other ID with an error that names it.
+
+Rows drawn with the host components take the ID as a prop:
+`context.components.mountRow(container, { setting: "plugin.memory-core.dreamingSchedule", title })`.
+Rows that show a fact, a status, or an action instead pass `info: true`. `mountNavigation`
+takes the same two props. The host throws when a row names a setting ID the manifest does
+not declare for that view, so a plugin cannot draw another owner's setting. Rows drawn
+with the plugin's own markup carry the ID as the row element's `id` and the
+`data-settings-info` attribute for an information row. For bundled plugins,
+`pnpm check:control-ui-setting-ids` requires every row to do one of the two and every
+declared ID to be drawn exactly once.
 
 The browser module exports `pluginId` and a `settingsViews` array of
 `ControlUiSettingsView` from `openclaw/plugin-sdk/control-ui`. Each view declares
@@ -744,7 +810,7 @@ and `dispose()`. Memory views support the overview and Memories panel. A channel
 `ControlUiChannelSettingsView`. The channel must appear in the declaring manifest's `channels`.
 These placements do not register arbitrary Settings routes.
 
-The host supplies the selected Settings agent, engine availability, connection
+The host supplies the selected Settings agent, engine ID, availability, optional installed-engine display label, connection
 state, advertised Gateway methods, locale, shared Settings components, and bounded navigation. Authenticated
 operator RPC remains trusted native UI authority, bound to the mounted view's
 lifetime. A memory view stays mounted through a same-client reconnect: `connected` and

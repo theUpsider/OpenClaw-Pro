@@ -14,8 +14,12 @@ import {
   readSessionTranscriptMessageEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import * as windowReads from "../../../config/sessions/session-history.js";
+import * as transcriptReads from "../../../config/sessions/session-transcript-events.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
+import * as pluginStateStore from "../../../plugin-state/plugin-state-store.js";
+import { createCorePluginStateKeyedStore } from "../../../plugin-state/plugin-state-store.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
 import { requestRpcSourceCancellation } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
@@ -34,7 +38,12 @@ import {
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { expectObjectFields as expectRecordFields } from "../../../test-utils/mock-call-assertions.js";
 import { createChatRunState } from "../../server-chat-state.js";
+import * as exactRun from "../../server-methods/chat-abort-exact-run.js";
+import { handleChatAbortRequest } from "../../server-methods/chat-abort-handler.js";
 import { createRpcSourceForTest, claimRpcSourceForTest } from "../../test-helpers.rpc-source.js";
+import * as outbox from "../detached-result-outbox.js";
+import { talkClientHandlers } from "../handlers/client.js";
+import { createTalkHandlerCaller } from "../handlers/handler-invocation.test-support.js";
 import { cleanupTalkConnection, prepareTalkConnectionClose } from "../session-registry.js";
 import { prepareTalkSessionTarget } from "../session-target.js";
 import {
@@ -44,7 +53,12 @@ import {
   requestTalkVoiceChange,
   resolveTalkVoiceSession,
 } from "../voice-selection.js";
-import { bindTalkRealtimeRelayAgentConsult } from "./agent-consult.js";
+import {
+  bindTalkRealtimeRelayAgentConsult,
+  offerRelayDetachedAnswers,
+  releaseCancelledRelayDetachedAnswers,
+  whenRelayDetachedAnswersRecorded,
+} from "./agent-consult.js";
 import {
   createIdleRelayProvider,
   createRelayAgentConfig,
@@ -67,7 +81,13 @@ import {
 } from "./operations.js";
 import { createTalkRealtimeRelaySession as createRelayRaw } from "./session-create.js";
 import { usePersistentRelayTestState } from "./session-state.test-support.js";
-import { drainingRelaySessions, relaySessions, type RelayAgentRun } from "./state.js";
+import {
+  drainingRelaySessions,
+  relaySessions,
+  type RelayAgentRun,
+  type RelayDetachedAnswer,
+  type RelaySession,
+} from "./state.js";
 import { MAX_RELAY_TOOL_CALL_IDENTITIES } from "./tool-call-ledger.js";
 
 const activeRelaySessions = new Map<string, string>();
@@ -105,7 +125,9 @@ function stopRelay(params: Parameters<typeof stopRelayRaw>[0]): ReturnType<typeo
 
 async function createRelay(
   params: Omit<RelaySessionParams, "sessionTarget" | "controlSource" | RelayFixtureDefaults> &
-    Partial<Pick<RelaySessionParams, RelayFixtureDefaults>> & { sessionKey?: string },
+    Partial<Pick<RelaySessionParams, RelayFixtureDefaults | "controlSource">> & {
+      sessionKey?: string;
+    },
 ): Promise<ReturnType<typeof createRelayRaw>> {
   const {
     sessionKey,
@@ -129,7 +151,9 @@ async function createRelay(
     providerConfig,
     instructions,
     tools,
-    controlSource: capabilities?.handlesAgentConsult === true ? "delegation" : "transcript",
+    controlSource:
+      params.controlSource ??
+      (capabilities?.handlesAgentConsult === true ? "delegation" : "transcript"),
     capabilities,
     context: request.context,
     cfg,
@@ -413,7 +437,34 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
-  // Regression for #139278: forced consults must not disable interruption.
+  it("keeps transcripts as speech and refuses agent operations for a direct relay", async () => {
+    const captured = captureControlProvider(false, false);
+    const session = await createRelay({
+      context: createRelayContext(),
+      provider: captured.provider,
+      controlSource: "none",
+    });
+    const request = expectDefined(captured.request, "provider request");
+    expect(request.runAgentConsult).toBeUndefined();
+    expect(request.handleDelegationInput).toBeUndefined();
+    request.onTranscript?.("user", "cancel", true);
+    consultCall(request, "unexpected", "unexpected", "Check status");
+    expect(
+      relaySessions.get(session.relaySessionId)?.harness.talk.recentEvents.at(-1),
+    ).toMatchObject({ type: "transcript.done", payload: { text: "cancel" }, brain: "none" });
+    await expect(
+      ensureTalkRealtimeRelayVoiceSession({
+        ...relayTarget(session),
+        sessionKey: "agent:main:main",
+      }),
+    ).rejects.toThrow("agent-backed Talk session");
+    await expect(steerCancel(session)).rejects.toThrow("agent-backed Talk session");
+    expect(() => submitResult(session, "unexpected", {})).toThrow("agent-backed Talk session");
+    expect(captured.bridge.submitToolResult).not.toHaveBeenCalled();
+    expect(captured.bridge.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  // Forced consults must not disable interruption.
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },
@@ -504,7 +555,7 @@ describe("talk realtime gateway relay", () => {
       ...options,
     });
     await Promise.resolve();
-    return { session, captured, events, bridge, closed };
+    return { session, captured, events, closed };
   }
 
   async function createMockRelay(
@@ -919,6 +970,8 @@ describe("talk realtime gateway relay", () => {
       voiceSelection?: boolean;
       forceAgentConsult?: boolean;
       backend?: Parameters<typeof attachActiveEmbeddedRun>[1];
+      /** Binds the device's Ohr inbox, so the run is admitted with a delivery intent. */
+      inbox?: boolean;
     } = {},
   ) {
     const target = await prepareTalkSessionTarget({}, "main");
@@ -971,12 +1024,14 @@ describe("talk realtime gateway relay", () => {
       chatRunState,
       removeChatRun,
       agentRunSeq: new Map(),
-      getRuntimeConfig: () => ({}),
+      getRuntimeConfig: () =>
+        options.inbox ? { talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } } : {},
     } as never;
     const session = await createRelay({
       context,
       provider,
       sessionKey: "main",
+      ...(options.inbox ? { deviceId: "ohr-device-1" } : {}),
       forceAgentConsultOnFinalTranscript: options.forceAgentConsult,
       ...(options.voiceSelection
         ? {
@@ -1302,7 +1357,9 @@ describe("talk realtime gateway relay", () => {
     resetContinuity(request);
     resetContinuity(request);
 
-    expect(fixture.abortController.signal.aborted).toBe(true);
+    expect(fixture.abortController.signal.aborted).toBe(false);
+    expect(relay.activeAgentRuns.size).toBe(0);
+    expect(relay.activeAgentToolCalls.size).toBe(0);
     expect(handleBargeIn).not.toHaveBeenCalled();
     expect(bridge.close).not.toHaveBeenCalled();
     expect(submitToolResult).toHaveBeenCalledTimes(1);
@@ -1972,10 +2029,10 @@ describe("talk realtime gateway relay", () => {
 
   it.each([
     { source: "turn", reason: "barge-in" },
-    { source: "session", reason: "relay-closed" },
+    { source: "session", reason: undefined },
     { source: "abort", reason: "relay-closed" },
     { source: "detach", reason: undefined },
-    { source: "provider", reason: "relay-error" },
+    { source: "provider", reason: undefined },
     { source: "disconnect", reason: undefined },
   ] as const)("settles linked agent runs on $source termination", async ({ source, reason }) => {
     const close = vi.fn();
@@ -2617,18 +2674,12 @@ describe("talk realtime gateway relay", () => {
         ok: true,
         mode: "cancel",
         suppress: expectedSuppress,
-        providerResult: {
-          status: "cancelled",
-          message: "Cancelled the active OpenClaw run.",
-        },
+        providerResult: { status: "cancelled", message: "Cancelled the active OpenClaw run." },
       });
       expect(abortEmbeddedRun).toHaveBeenCalledTimes(1);
       expect(bridge.submitToolResult).toHaveBeenCalledWith(
         "call-1",
-        {
-          status: "cancelled",
-          message: "Cancelled the active OpenClaw run.",
-        },
+        { status: "cancelled", message: "Cancelled the active OpenClaw run." },
         expectedOptions,
       );
       expect(abortController.signal.aborted).toBe(true);
@@ -2640,6 +2691,1259 @@ describe("talk realtime gateway relay", () => {
 
       void submit({ error: "aborted" });
       expect(bridge.submitToolResult).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("returns from a voice cancel only after the aborted consult's inbox intent is released", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const deleted = createDeferred();
+    const released = vi
+      .spyOn(outbox, "releaseDetachedTalkResultIntent")
+      .mockReturnValue(deleted.promise);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      expect(recorded).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" }));
+      let steered = false;
+      const steering = steerCancel(session).then((result) => {
+        steered = true;
+        return result;
+      });
+      // The cancel aborted the run, found no final in its history, and deletes its intent.
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+      expect(read).toHaveBeenCalledOnce();
+      await nextEventLoopTurn();
+      expect(steered).toBe(false);
+      deleted.resolve();
+      await expect(steering).resolves.toMatchObject({ mode: "cancel", aborted: true });
+    } finally {
+      deleted.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      released.mockRestore();
+    }
+  });
+
+  it("fails a voice cancel whose Stop failed after the abort only once the intent is released", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const deleted = createDeferred();
+    const released = vi
+      .spyOn(outbox, "releaseDetachedTalkResultIntent")
+      .mockReturnValue(deleted.promise);
+    const stopExactClientRun = exactRun.stopExactClientRun;
+    // The run's abort commits, then a later Stop step fails, for example a subagent's.
+    const stop = vi.spyOn(exactRun, "stopExactClientRun").mockImplementation(async (...args) => ({
+      ...(await stopExactClientRun(...args)),
+      failure: { error: new Error("Synthetic stop failure") },
+    }));
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      let failed = false;
+      const steering = steerCancel(session).catch((error: unknown) => {
+        failed = true;
+        throw error;
+      });
+      void steering.catch(() => {});
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+      expect(read).toHaveBeenCalledOnce();
+      // The cancellation still owns the aborted run's intent, so the steer waits for its delete.
+      await nextEventLoopTurn();
+      expect(failed).toBe(false);
+      deleted.resolve();
+      await expect(steering).rejects.toThrow("Synthetic stop failure");
+    } finally {
+      deleted.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      released.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
+  it("reads a steer-cancelled consult's history at the abort, not after a delayed Stop failure", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    // The history as the read finds it when it starts.
+    let history: string[] = [];
+    const read = vi
+      .spyOn(outbox, "readDetachedTalkResultFinals")
+      .mockImplementation(async () => history);
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const stopFailed = createDeferred();
+    const stopExactClientRun = exactRun.stopExactClientRun;
+    // The run's abort commits and the run settles; a later Stop step fails only afterwards.
+    const stop = vi.spyOn(exactRun, "stopExactClientRun").mockImplementation(async (...args) => {
+      const stopped = await stopExactClientRun(...args);
+      await stopFailed.promise;
+      return { ...stopped, failure: { error: new Error("Synthetic stop failure") } };
+    });
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      // The aborted run still commits a final right after the abort, before it settles.
+      abortController.signal.addEventListener(
+        "abort",
+        () => queueMicrotask(() => (history = ["CANCELLED ROUND"])),
+        { once: true },
+      );
+      const steering = steerCancel(session);
+      void steering.catch(() => {});
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(history).toEqual(["CANCELLED ROUND"]);
+      expect(read).toHaveBeenCalledOnce();
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+      expect(relaySessions.get(session.relaySessionId)?.detachedAnswers?.has("run-1")).toBe(false);
+      stopFailed.resolve();
+      await expect(steering).rejects.toThrow("Synthetic stop failure");
+    } finally {
+      stopFailed.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
+  it("never pins a final a steer-cancelled consult commits while its history is still read", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const final = (text: string, committedAtMs: number) => ({
+      type: "message",
+      timestamp: new Date(committedAtMs).toISOString(),
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      },
+    });
+    const events = [final("The answer saved before the cancel", Date.now() - 1_000)];
+    const listed = createDeferred();
+    // The real history read, with its window listing held until the aborted run committed.
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockImplementation(async () => {
+        await listed.promise;
+        return [
+          { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+        ] as never;
+      });
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() => {
+            // Stamped after the abort's millisecond, as a commit that follows the abort is.
+            events.push(final("CANCELLED ROUND", Date.now() + 1));
+            listed.resolve();
+          }),
+        { once: true },
+      );
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(listing).toHaveBeenCalledOnce();
+      // The abort time is pinned first, then the answer the read found.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+        [expect.objectContaining({ runId: "run-1", text: "The answer saved before the cancel" })],
+      ]);
+      expect(released).not.toHaveBeenCalled();
+    } finally {
+      listed.resolve();
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("never stages or shows a final a cancelled consult prepares after its abort", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const final = (text: string) =>
+      ({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      }) as never;
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      registration.prepareTranscript(final("The answer before the cancel"), "What is the status?");
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(abortController.signal.aborted).toBe(true);
+      // The cancelled run still saves a final; Chat keeps only its hidden copy.
+      expect(
+        registration.prepareTranscript(final("CANCELLED ROUND"), "What is the status?"),
+      ).toMatchObject({ display: false });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      // The detaching close shows only the answer prepared before the cancel.
+      const shown = readSessionTranscriptMessageEvents({ agentId: "main", sessionId: "run-1" })
+        .map(({ event }) => (event as { message?: Record<string, unknown> }).message)
+        .filter((message) => message?.display !== false)
+        .map((message) => JSON.stringify(message?.content));
+      expect(shown).toEqual([
+        JSON.stringify([{ type: "text", text: "The answer before the cancel" }]),
+      ]);
+      expect(enqueued).toHaveBeenCalledOnce();
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The answer before the cancel" }),
+        expect.anything(),
+      );
+      expect(JSON.stringify(pinned.mock.calls)).not.toContain("CANCELLED ROUND");
+    } finally {
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
+  it("stages a consult answer whose transcript write was refused without showing it at the detaching close", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      // A before_message_write hook blocked the Chat write; the run still hands over the answer.
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      await vi.waitFor(() =>
+        expect(relay.detachedAnswers?.get("run-1")?.text).toBe("The blocked answer"),
+      );
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      // The inbox entry carries the answer, and the detaching close writes no copy of it.
+      expect(enqueued).toHaveBeenCalledOnce();
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The blocked answer" }),
+        expect.anything(),
+      );
+      expect(
+        JSON.stringify(readSessionTranscriptMessageEvents({ agentId: "main", sessionId: "run-1" })),
+      ).not.toContain("The blocked answer");
+    } finally {
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
+  it.each([
+    ["commits", true],
+    ["fails", false],
+  ])("completes a detaching close only once a staged answer's pin %s", async (_case, commits) => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const staging = createDeferred();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockReturnValue(staging.promise);
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      // A blocking hook refused the answer's write, so only its staged pin holds it durably.
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      expect(pinned).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", staged: ["The blocked answer"] }),
+      );
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      // The run keeps going after the detaching close.
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      const completion = expectDefined(relay.closing, "relay close").completion;
+      let settled = false;
+      void completion.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+      await nextEventLoopTurn();
+      // A crash after a finished close must still recover the staged answer.
+      expect(settled).toBe(false);
+      if (commits) {
+        staging.resolve();
+        await expect(completion).resolves.toBeUndefined();
+      } else {
+        staging.reject(new Error("Synthetic state write failure"));
+        await expect(completion).rejects.toThrow("Synthetic state write failure");
+      }
+      expect(enqueued).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      staging.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
+  it("fails a detaching close when the staged pin was rejected before the close began", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const staging = createDeferred();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockReturnValue(staging.promise);
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      // The pin rejects while the provider and voice close are still pending.
+      staging.reject(new Error("Synthetic early pin failure"));
+      await nextEventLoopTurn();
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      const completion = expectDefined(relay.closing, "relay close").completion;
+      await expect(completion).rejects.toThrow("Synthetic early pin failure");
+      expect(enqueued).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      staging.resolve();
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
+  it("fails a detaching close when a failed staged pin stays unrecorded at the offer", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    const pinFailure = new Error("Synthetic state write failure");
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockRejectedValue(pinFailure);
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("unrecorded");
+    try {
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expect(expectDefined(relay.closing, "relay close").completion).rejects.toThrow(
+        "Synthetic state write failure",
+      );
+      await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+      expect(enqueued).toHaveBeenCalledOnce();
+    } finally {
+      recorded.mockRestore();
+      read.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+    }
+  });
+
+  const closeOrder = ["shutdown", "provider close", "disconnect"] as const;
+  it.each(closeOrder)("recovers a hook-refused answer once (%s first)", async (first) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal("fetch", fetchMock);
+    const inbox = { talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } };
+    const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue([]);
+    // Every staged pin fails, and the read's pin is still pending when the Gateway stops.
+    const pinStarted = createDeferred<string>();
+    const pinning = createDeferred();
+    const pinned = vi
+      .spyOn(outbox, "pinDetachedTalkResultIntent")
+      .mockImplementation(async (result) => {
+        if (result.text === undefined) {
+          throw new Error("Synthetic state write failure");
+        }
+        pinStarted.resolve(result.text);
+        await pinning.promise;
+      });
+    // Storage fails the answer's write once, then writes again before the stop ends.
+    let failNextWrite = false;
+    const createStore = pluginStateStore.createCorePluginStateKeyedStore;
+    const writes = vi
+      .spyOn(pluginStateStore, "createCorePluginStateKeyedStore")
+      .mockImplementation(<T>(options: Parameters<typeof createStore>[0]) => {
+        const store = createStore<T>(options);
+        return {
+          ...store,
+          register: async (rowKey: string, value: T) => {
+            if (failNextWrite) {
+              failNextWrite = false;
+              throw new Error("Synthetic state write failure");
+            }
+            await store.register(rowKey, value);
+          },
+        } as typeof store;
+      });
+    const store = createStore<{ state: string; body?: string }>({
+      ownerId: "core:talk-ohr-inbox",
+      namespace: "detached-results",
+      retention: "retained",
+    });
+    const key = outbox.detachedTalkResultKey({
+      deviceId: "ohr-device-1",
+      sessionKey: "agent:main:main",
+      runId: "run-1",
+    });
+    // The Gateway's connected clients; a disconnected one is gone when shutdown begins.
+    const clients = [{ connId: "conn-1" }];
+    const talkClose = prepareTalkConnectionClose(clients, { warn: vi.fn() });
+    let running: { stop: () => Promise<void> } | undefined;
+    let restarted: { stop: () => Promise<void> } | undefined;
+    try {
+      // An earlier test's close can leave its offered answer under this run's key.
+      await store.delete(key);
+      setRuntimeConfigSnapshot({});
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: "agent:main:main" },
+        { sessionId: "run-1", updatedAt: Date.now() },
+      );
+      running = outbox.startDetachedTalkResultOutbox({
+        getConfig: () => inbox,
+        warn: vi.fn(),
+        drainTalkPersistence: () => talkClose.drain(),
+      });
+      const { captured, session } = await createRunRelay(
+        {},
+        { backend: embeddedBackend(), inbox: true, register: false },
+      );
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      const registration = await registerTalkRealtimeRelayAgentRun({
+        ...relayTarget(session),
+        callId: "call-1",
+        runId: "run-1",
+        sessionKey: "agent:main:main",
+        transcriptSessionId: "run-1",
+      });
+      // A blocking hook refused the answer's write, so no transcript holds it.
+      registration.prepareTranscript(
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "The blocked answer" }],
+          __openclaw: { runId: "run-1" },
+        } as never,
+        "The blocked answer",
+        { refused: true },
+      );
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      await expect(pinStarted.promise).resolves.toBe("The blocked answer");
+      if (first !== "shutdown") {
+        // The relay ends before shutdown, and its voice close finishes while the pin is pending.
+        if (first === "provider close") {
+          captured.request?.onClose?.("completed");
+        } else {
+          cleanupTalkConnection("conn-1", { warn: vi.fn() });
+          clients.length = 0;
+        }
+        await expectDefined(relay.voiceSessionClose, "voice close");
+        expect(drainingRelaySessions.has(relay)).toBe(false);
+        expect(relaySessions.has(session.relaySessionId)).toBe(false);
+      }
+      // Shutdown fences Talk before the lifetime sidecars, the outbox among them, stop.
+      talkClose.beginClose();
+      const stopping = running.stop();
+      running = undefined;
+      if (first !== "shutdown") {
+        // The connection drain no longer owns this relay. Let stop reach its final flush
+        // while the answer is still waiting for its pin.
+        await talkClose.drain();
+        await nextEventLoopTurn();
+      }
+      // The pin fails during the stop, and so does the answer's own write.
+      failNextWrite = true;
+      pinning.reject(new Error("Synthetic state write failure"));
+      await stopping;
+      await relay.closing?.completion?.catch(() => {});
+      const posts = () =>
+        fetchMock.mock.calls.flatMap(([, init]) => {
+          if (typeof init.body !== "string") {
+            throw new Error("Expected a JSON inbox request");
+          }
+          const body = JSON.parse(init.body) as { runId: string };
+          return body.runId === "run-1"
+            ? [{ method: init.method, key: new Headers(init.headers).get("idempotency-key"), body }]
+            : [];
+        });
+      expect(posts()).toHaveLength(0);
+      expect(failNextWrite).toBe(false);
+      writes.mockRestore();
+      const row = await store.lookup(key);
+
+      // The next start finds the stored answer and sends it once.
+      restarted = outbox.startDetachedTalkResultOutbox({ getConfig: () => inbox, warn: vi.fn() });
+      await vi.waitFor(async () =>
+        expect(await store.lookup(key)).toMatchObject({ state: "delivered" }),
+      );
+      // Check the pre-restart row too. Delivery from process memory alone would hide a lost write.
+      const answer = { key, runId: "run-1", text: "The blocked answer" };
+      expect(row).toMatchObject({ state: "pending" });
+      expect(JSON.parse(row?.body ?? "{}")).toMatchObject(answer);
+      expect(posts()).toEqual([{ method: "POST", key, body: expect.objectContaining(answer) }]);
+    } finally {
+      pinning.resolve();
+      writes.mockRestore();
+      await running?.stop();
+      await restarted?.stop();
+      await talkClose.drain().catch(() => {});
+      await drainGlobalSingletonLifecycleState("restart");
+      await store.delete(key);
+      vi.unstubAllGlobals();
+      read.mockRestore();
+      pinned.mockRestore();
+    }
+  });
+
+  it("recovers only the answers saved before a cancel after a restart, also when the cancellation could not pin them", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+    vi.stubGlobal("fetch", fetchMock);
+    const pinDetachedTalkResultIntent = outbox.pinDetachedTalkResultIntent;
+    // Only the pin of the answers the cancellation found fails, and storage commits the abort
+    // time only after the history read finished.
+    const historyRead = createDeferred();
+    let abortTimeStored = false;
+    let textPinnedAfterAbortTime: boolean | undefined;
+    const pinned = vi
+      .spyOn(outbox, "pinDetachedTalkResultIntent")
+      .mockImplementation(async (result) => {
+        if (result.text !== undefined) {
+          textPinnedAfterAbortTime = abortTimeStored;
+          throw new Error("Synthetic state write failure");
+        }
+        if (result.abortedAtMs !== undefined) {
+          await historyRead.promise;
+          await nextEventLoopTurn();
+          await pinDetachedTalkResultIntent(result);
+          abortTimeStored = true;
+          return;
+        }
+        await pinDetachedTalkResultIntent(result);
+      });
+    const final = (text: string, committedAtMs: number) => ({
+      type: "message",
+      timestamp: new Date(committedAtMs).toISOString(),
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text }],
+        __openclaw: { runId: "run-1" },
+      },
+    });
+    const events = [final("The answer saved before the cancel", Date.now() - 1_000)];
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => {
+        historyRead.resolve();
+        return events as never;
+      });
+    // An earlier test's close can leave its offered answer under this run's key.
+    const forgetStoredRow = () =>
+      createCorePluginStateKeyedStore({
+        ownerId: "core:talk-ohr-inbox",
+        namespace: "detached-results",
+        retention: "retained",
+      }).delete(
+        outbox.detachedTalkResultKey({
+          deviceId: "ohr-device-1",
+          sessionKey: "agent:main:main",
+          runId: "run-1",
+        }),
+      );
+    let restarted: { stop: () => Promise<void> } | undefined;
+    try {
+      await forgetStoredRow();
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      abortController.signal.addEventListener(
+        "abort",
+        // Stamped after the abort's millisecond, as a commit that follows the abort is.
+        () => queueMicrotask(() => events.push(final("CANCELLED ROUND", Date.now() + 1))),
+        { once: true },
+      );
+      await expect(steerCancel(session)).resolves.toMatchObject({ mode: "cancel", aborted: true });
+      expect(pinned).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: "The answer saved before the cancel" }),
+      );
+      // The read's own pin runs, and the cancellation returns, only once the abort time is stored.
+      expect(textPinnedAfterAbortTime).toBe(true);
+      expect(abortTimeStored).toBe(true);
+      // The Gateway restarts before the relay closes; the next start recovers the intent.
+      restarted = outbox.startDetachedTalkResultOutbox({
+        getConfig: () => ({ talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } }),
+        warn: vi.fn(),
+      });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      expect(
+        fetchMock.mock.calls.map(
+          ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+        ),
+      ).toEqual(["The answer saved before the cancel"]);
+    } finally {
+      await restarted?.stop();
+      await forgetStoredRow();
+      vi.unstubAllGlobals();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("decides a relay consult's inbox intent at the abort when the session-wide talk.client.steer cancels it", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const deleted = createDeferred();
+    const released = vi
+      .spyOn(outbox, "releaseDetachedTalkResultIntent")
+      .mockReturnValue(deleted.promise);
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const events: unknown[] = [];
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() =>
+            // The cancelled round still commits its final, stamped after the abort.
+            events.push({
+              type: "message",
+              timestamp: new Date(Date.now() + 1).toISOString(),
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "CANCELLED ROUND" }],
+                __openclaw: { runId: "run-1" },
+              },
+            }),
+          ),
+        { once: true },
+      );
+      const respond = vi.fn();
+      // Selects the relay's run by the session and the caller's connection, not by the relay.
+      const steering = createTalkHandlerCaller(talkClientHandlers)("talk.client.steer", {
+        params: { sessionKey: "main", text: "cancel that", mode: "cancel" },
+        respond,
+        context: relay.context,
+      });
+      await vi.waitFor(() =>
+        expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" })),
+      );
+      expect(abortController.signal.aborted).toBe(true);
+      expect(respond).not.toHaveBeenCalled();
+      deleted.resolve();
+      await steering;
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ mode: "cancel", aborted: true }),
+        undefined,
+      );
+      void stopRelay(relayTarget(session));
+      await expectDefined(relay.closing, "relay close").completion;
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+      expect(enqueued).not.toHaveBeenCalled();
+    } finally {
+      deleted.resolve();
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("never offers a final a relay consult commits after an ordinary chat.abort stopped it", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const events: unknown[] = [];
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() =>
+            // The stopped round still commits its final, stamped after the abort.
+            events.push({
+              type: "message",
+              timestamp: new Date(Date.now() + 1).toISOString(),
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "STOPPED ROUND" }],
+                __openclaw: { runId: "run-1" },
+              },
+            }),
+          ),
+        { once: true },
+      );
+      // Control UI stops the run by its exact runId, outside every Talk cancellation path.
+      const respond = vi.fn();
+      await handleChatAbortRequest({
+        params: { sessionKey: "main", runId: "run-1" },
+        respond,
+        context: {
+          ...relay.context,
+          dedupe: new Map(),
+          logGateway: { info: vi.fn(), warn: vi.fn() },
+        },
+        req: {},
+        client: { connId: "conn-1", connect: { scopes: ["operator.admin"] } },
+        isWebchatConnect: () => false,
+      } as never);
+      expect(abortController.signal.aborted).toBe(true);
+      // The run settles after its abort; its settled history now holds the stopped final.
+      await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+      await vi.waitFor(() => expect(relay.detachedAnswers?.has("run-1")).toBe(false));
+      expect(events).toHaveLength(1);
+      void stopRelay(relayTarget(session));
+      await expectDefined(relay.closing, "relay close").completion;
+      expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" }));
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+      expect(enqueued).not.toHaveBeenCalled();
+    } finally {
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("decides a detached relay consult's inbox intent when talk.client.steer cancels it after the detaching close finished", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const events: unknown[] = [];
+    const loading = vi
+      .spyOn(transcriptReads, "loadSessionTranscriptEvents")
+      .mockImplementation(async () => events as never);
+    try {
+      const { abortController, session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+      });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      abortController.signal.addEventListener(
+        "abort",
+        () =>
+          queueMicrotask(() =>
+            // The cancelled round still commits its final, stamped after the abort.
+            events.push({
+              type: "message",
+              timestamp: new Date(Date.now() + 1).toISOString(),
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "CANCELLED ROUND" }],
+                __openclaw: { runId: "run-1" },
+              },
+            }),
+          ),
+        { once: true },
+      );
+      void stopRelay({ ...relayTarget(session), disposition: "detach" });
+      await expectDefined(relay.closing, "relay close").completion;
+      await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+      expect(relaySessions.has(session.relaySessionId)).toBe(false);
+      // The detached run keeps going, so its intent stays tracked.
+      expect(abortController.signal.aborted).toBe(false);
+      expect(relay.detachedAnswers?.has("run-1")).toBe(true);
+      const respond = vi.fn();
+      await createTalkHandlerCaller(talkClientHandlers)("talk.client.steer", {
+        params: { sessionKey: "main", text: "cancel that", mode: "cancel" },
+        respond,
+        context: relay.context,
+      });
+      expect(abortController.signal.aborted).toBe(true);
+      // The cancellation read the run's history without a final, so a later final is never offered.
+      expect(released).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1" }));
+      expect(relay.detachedAnswers?.has("run-1")).toBe(false);
+      // The cancellation pins only its abort time, never an answer.
+      expect(pinned.mock.calls).toEqual([
+        [expect.objectContaining({ runId: "run-1", staged: [], abortedAtMs: expect.any(Number) })],
+      ]);
+      expect(pinned).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+      expect(enqueued).not.toHaveBeenCalled();
+    } finally {
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      enqueued.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it("stages a native consult's answers without hiding them, also one saved in its abort's millisecond", async () => {
+    const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+    const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+    const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+    const abortedAtMs = Date.now() + 60_000;
+    const final = (text: string) => ({
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+      __openclaw: { runId: "run-1" },
+    });
+    // The first answer's own append failed; the second committed in the abort's millisecond.
+    const listing = vi
+      .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+      .mockResolvedValue([
+        { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+      ] as never);
+    const loading = vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockResolvedValue([
+      {
+        type: "message",
+        timestamp: new Date(abortedAtMs).toISOString(),
+        message: final("The answer saved in the abort's millisecond"),
+      },
+    ] as never);
+    try {
+      const { session } = await createAbortableRelayRunFixture(undefined, {
+        backend: embeddedBackend(),
+        inbox: true,
+        register: false,
+      });
+      // A native delegation registers its run without a tool call or an admitted transcript.
+      const registration = await registerRun(session, undefined);
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+      for (const text of [
+        "The answer whose append failed",
+        "The answer saved in the abort's millisecond",
+      ]) {
+        const prepared = registration.prepareTranscript(final(text) as never, text);
+        // No detaching close appends a native answer, so Chat keeps the run's own copy.
+        expect(prepared).not.toHaveProperty("display");
+      }
+      const now = vi.spyOn(Date, "now").mockReturnValue(abortedAtMs);
+      const cancelled = releaseCancelledRelayDetachedAnswers(relay, ["run-1"]);
+      now.mockRestore();
+      await cancelled;
+      expect(released).not.toHaveBeenCalled();
+      expect(pinned).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: "run-1",
+          text: "The answer whose append failed\n\nThe answer saved in the abort's millisecond",
+        }),
+      );
+      registration.release();
+    } finally {
+      recorded.mockRestore();
+      released.mockRestore();
+      pinned.mockRestore();
+      listing.mockRestore();
+      loading.mockRestore();
+    }
+  });
+
+  it.each([
+    ["the run's own append of its answer failed", [], ["The answer"], "The answer"],
+    [
+      "a steered run saved only its first answer",
+      ["The first answer"],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+    ],
+    [
+      "a steered run's own appends of both answers failed",
+      [],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+    ],
+  ])(
+    "offers the answer a detaching close appends when %s",
+    async (_case, saved, prepared, expected) => {
+      const recorded = vi.spyOn(outbox, "recordDetachedTalkResultIntent").mockResolvedValue();
+      const read = vi.spyOn(outbox, "readDetachedTalkResultFinals").mockResolvedValue(saved);
+      const released = vi.spyOn(outbox, "releaseDetachedTalkResultIntent").mockResolvedValue();
+      const pinned = vi.spyOn(outbox, "pinDetachedTalkResultIntent").mockResolvedValue();
+      const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+      try {
+        setRuntimeConfigSnapshot({});
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: "agent:main:main" },
+          { sessionId: "run-1", updatedAt: Date.now() },
+        );
+        const { session } = await createAbortableRelayRunFixture(undefined, {
+          backend: embeddedBackend(),
+          inbox: true,
+          register: false,
+        });
+        const registration = await registerTalkRealtimeRelayAgentRun({
+          ...relayTarget(session),
+          callId: "call-1",
+          runId: "run-1",
+          sessionKey: "agent:main:main",
+          transcriptSessionId: "run-1",
+        });
+        // The live consult stages each final for a detaching close to append; the transcript
+        // holds only the saved ones.
+        for (const text of prepared) {
+          registration.prepareTranscript(
+            {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text }],
+              __openclaw: { runId: "run-1" },
+            } as never,
+            "What is the status?",
+          );
+        }
+        const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+        await expectDefined(relayRunSettlements.at(-1), "run settlement")();
+        await vi.waitFor(() => expect(relay.detachedAnswers?.get("run-1")?.text).toBe(expected));
+        expect(read).toHaveBeenCalledOnce();
+        expect(released).not.toHaveBeenCalled();
+        // Pinned at the run's ordinary settlement, before any offer: a restart before the close
+        // recovers the staged answers no transcript holds.
+        expect(pinned).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: "run-1", text: expected }),
+        );
+        expect(enqueued).not.toHaveBeenCalled();
+        void stopRelay(relayTarget(session));
+        await vi.waitFor(() =>
+          expect(enqueued).toHaveBeenCalledWith(
+            expect.objectContaining({ runId: "run-1", text: expected }),
+            expect.anything(),
+          ),
+        );
+        await expectDefined(relay.closing, "relay close").completion;
+        expect(enqueued).toHaveBeenCalledOnce();
+      } finally {
+        recorded.mockRestore();
+        read.mockRestore();
+        released.mockRestore();
+        pinned.mockRestore();
+        enqueued.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["a run's own append of its one answer failed", [], ["The answer"], "The answer", [], 1],
+    [
+      "a steered run's append of its first answer failed and its second saved",
+      ["The second answer"],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+      [],
+      2,
+    ],
+    [
+      "a steered run's appends and the pin of its first staged answer failed",
+      [],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+      [0],
+      2,
+    ],
+    [
+      "only a steered run's first answer was pinned and only its second saved",
+      ["The second answer"],
+      ["The first answer", "The second answer"],
+      "The first answer\n\nThe second answer",
+      [1],
+      1,
+    ],
+  ])(
+    "recovers the staged answers after a restart before the run settles when %s",
+    async (_case, saved, prepared, expected, failedPins, pinnedCount) => {
+      const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null));
+      vi.stubGlobal("fetch", fetchMock);
+      const pinDetachedTalkResultIntent = outbox.pinDetachedTalkResultIntent;
+      let stagedPins = 0;
+      const pinned = vi
+        .spyOn(outbox, "pinDetachedTalkResultIntent")
+        .mockImplementation(async (result) => {
+          if (result.staged && failedPins.includes(stagedPins++)) {
+            throw new Error("Synthetic state write failure");
+          }
+          await pinDetachedTalkResultIntent(result);
+        });
+      const listing = vi
+        .spyOn(windowReads, "listSessionTranscriptInstancesInWorker")
+        .mockResolvedValue([
+          { sessionKey: "agent:main:main", sessionId: "run-1", sourceMetadata: { createdAt: 1 } },
+        ] as never);
+      const loading = vi.spyOn(transcriptReads, "loadSessionTranscriptEvents").mockResolvedValue(
+        saved.map((text) => ({
+          type: "message",
+          timestamp: new Date().toISOString(),
+          message: {
+            role: "assistant",
+            stopReason: "stop",
+            content: [{ type: "text", text }],
+            __openclaw: { runId: "run-1" },
+          },
+        })) as never,
+      );
+      const store = createCorePluginStateKeyedStore<Record<string, unknown>>({
+        ownerId: "core:talk-ohr-inbox",
+        namespace: "detached-results",
+        retention: "retained",
+      });
+      const key = outbox.detachedTalkResultKey({
+        deviceId: "ohr-device-1",
+        sessionKey: "agent:main:main",
+        runId: "run-1",
+      });
+      let restarted: { stop: () => Promise<void> } | undefined;
+      try {
+        // An earlier test's close can leave its offered answer under this run's key.
+        await store.delete(key);
+        setRuntimeConfigSnapshot({});
+        await replaceSessionEntry(
+          { agentId: "main", sessionKey: "agent:main:main" },
+          { sessionId: "run-1", updatedAt: Date.now() },
+        );
+        const { session } = await createAbortableRelayRunFixture(undefined, {
+          backend: embeddedBackend(),
+          inbox: true,
+          register: false,
+        });
+        const registration = await registerTalkRealtimeRelayAgentRun({
+          ...relayTarget(session),
+          callId: "call-1",
+          runId: "run-1",
+          sessionKey: "agent:main:main",
+          transcriptSessionId: "run-1",
+        });
+        for (const text of prepared) {
+          registration.prepareTranscript(
+            {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text }],
+              __openclaw: { runId: "run-1" },
+            } as never,
+            "What is the status?",
+          );
+        }
+        // Each staged answer is pinned to the run's intent when staged, before any history read;
+        // a later one also pins an earlier answer whose own pin failed.
+        await vi.waitFor(async () =>
+          expect(await store.lookup(key)).toMatchObject({
+            state: "intent",
+            staged: prepared.slice(0, pinnedCount),
+          }),
+        );
+        await vi.waitFor(() => expect(stagedPins).toBe(prepared.length));
+        // The Gateway restarts before the run settles; the next start recovers the intent.
+        restarted = outbox.startDetachedTalkResultOutbox({
+          getConfig: () => ({ talk: { ohrInbox: { url: "https://inbox.example.test/ohr" } } }),
+          warn: vi.fn(),
+        });
+        await vi.waitFor(async () =>
+          expect(await store.lookup(key)).toMatchObject({ state: "delivered" }),
+        );
+        expect(
+          fetchMock.mock.calls.map(
+            ([, init]) => (JSON.parse(init.body as string) as { text: string }).text,
+          ),
+        ).toEqual([expected]);
+        if (failedPins.includes(prepared.length - 1)) {
+          // The last staged pin failed and no later pin superseded it: a close from here reports
+          // that failed pin instead of silently passing over the retained failure.
+          const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay");
+          void stopRelay({ ...relayTarget(session), disposition: "detach" });
+          await expect(expectDefined(relay.closing, "relay close").completion).rejects.toThrow(
+            "Synthetic state write failure",
+          );
+          await vi.waitFor(() => expect(drainingRelaySessions.has(relay)).toBe(false));
+        }
+      } finally {
+        await restarted?.stop();
+        await store.delete(key);
+        vi.unstubAllGlobals();
+        pinned.mockRestore();
+        listing.mockRestore();
+        loading.mockRestore();
+      }
     },
   );
 
@@ -2806,10 +4110,7 @@ describe("talk realtime gateway relay", () => {
     async (text, supportsToolCalls, handlesAgentConsult, reply) => {
       const captured = captureControlProvider(supportsToolCalls, handlesAgentConsult, true);
       const { provider, bridge } = captured;
-      const session = await createRelay({
-        context: { broadcastToConnIds: vi.fn() } as never,
-        provider,
-      });
+      const session = await createRelay({ context: createRelayContext(), provider });
       await registerRun(session, "call-1", "stale-run", "agent:main:main");
 
       const respond = vi.fn();
@@ -2847,6 +4148,17 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it("registers a run on a context without runtime config, which binds no inbox", async () => {
+    const { provider } = captureControlProvider(false, false, true);
+    const session = await createRelay({
+      context: createRelayContext({ getRuntimeConfig: undefined }),
+      provider,
+    });
+    await expect(registerRun(session, "call-1", "stale-run")).resolves.toMatchObject({
+      run: { runId: "stale-run" },
+    });
+  });
+
   it.each(["client-stop", "provider-close", "provider-error", "explicit-abort"] as const)(
     "applies pending voice replacement policy when the relay ends via %s",
     async (ending) => {
@@ -2872,11 +4184,9 @@ describe("talk realtime gateway relay", () => {
           captured.request?.onClose?.(ending === "provider-error" ? "error" : "completed");
         }
         expect(close).toHaveBeenCalledExactlyOnceWith({
-          disposition: ending === "explicit-abort" || ending === "client-stop" ? "abort" : "detach",
+          disposition: ending === "explicit-abort" ? "abort" : "detach",
         });
-        expect(abortController.signal.aborted).toBe(
-          ending === "explicit-abort" || ending === "client-stop",
-        );
+        expect(abortController.signal.aborted).toBe(ending === "explicit-abort");
         expect(relaySessions.has(session.relaySessionId)).toBe(false);
         expect(() =>
           resolveTalkVoiceSession({
@@ -2899,7 +4209,8 @@ describe("talk realtime gateway relay", () => {
   it.each([
     {
       name: "expires",
-      aborts: true,
+      aborts: false,
+      removes: true,
       close: (session: { relaySessionId: string }) => {
         const relay = relaySessions.get(session.relaySessionId);
         if (!relay) {
@@ -2912,6 +4223,7 @@ describe("talk realtime gateway relay", () => {
     {
       name: "fails connection ownership",
       aborts: false,
+      removes: false,
       close: (session: { relaySessionId: string }) => {
         void sendRelayAudio({
           ...relayTarget(session, "conn-other"),
@@ -2921,19 +4233,16 @@ describe("talk realtime gateway relay", () => {
     },
   ])(
     "settles relay control without crossing ownership when the relay $name",
-    async ({ close, aborts }) => {
+    async ({ close, aborts, removes }) => {
       const fixture = await createAbortableRelayRunFixture();
 
       expect(() => close(fixture.session)).toThrow("Unknown realtime relay session");
 
       expect(fixture.abortController.signal.aborted).toBe(aborts);
-      if (aborts) {
-        expectChatAbortPayload(fixture.broadcast, "relay-closed");
-        expectNodeAbortPayload(fixture.nodeSendToSession);
-      } else {
-        expect(fixture.broadcast).not.toHaveBeenCalled();
-        expect(fixture.nodeSendToSession).not.toHaveBeenCalled();
-        expect(relaySessions.has(fixture.session.relaySessionId)).toBe(true);
+      expect(fixture.broadcast).not.toHaveBeenCalled();
+      expect(fixture.nodeSendToSession).not.toHaveBeenCalled();
+      expect(relaySessions.has(fixture.session.relaySessionId)).toBe(!removes);
+      if (!removes) {
         expect(() => transmitAudio(fixture.session, "AQI=")).not.toThrow();
         expect(fixture.abortController.signal.aborted).toBe(false);
       }
@@ -3007,4 +4316,169 @@ describe("talk realtime gateway relay", () => {
     expect(terminalTypes).toEqual(["error", "close"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+describe("realtime relay close and detached answers", () => {
+  it("waits for every intent release of an abort before it reports a failed one", async () => {
+    const failure = new Error("Synthetic state delete failure");
+    const pending = [createDeferred(), createDeferred()];
+    const releases = [() => Promise.reject(failure), ...pending.map((gate) => () => gate.promise)];
+    const answers = new Map(
+      releases.map((release, index) => [
+        `run-${index}`,
+        { runId: `run-${index}`, read: async () => [], release, pin: async () => {} },
+      ]),
+    );
+    const session = { detachedAnswers: answers } as unknown as RelaySession;
+    let outcome: unknown;
+    void releaseCancelledRelayDetachedAnswers(session, [...answers.keys()]).then(
+      () => (outcome = "resolved"),
+      (error: unknown) => (outcome = error),
+    );
+    await nextEventLoopTurn();
+    // The first delete failed, but the close must not report before the others settle.
+    expect(outcome).toBeUndefined();
+    // A run stays tracked until its delete settled, so a close waits for it.
+    expect([...answers.keys()]).toEqual(["run-1", "run-2"]);
+    pending[0]?.resolve();
+    await nextEventLoopTurn();
+    expect(outcome).toBeUndefined();
+    pending[1]?.resolve();
+    await vi.waitFor(() =>
+      expect(outcome).toMatchObject({
+        message: "Realtime relay could not release an Ohr inbox delivery intent",
+        cause: failure,
+      }),
+    );
+  });
+
+  it("keeps the intent of a cancelled run whose history holds a final or cannot be read", async () => {
+    const warn = vi.fn();
+    const runs = {
+      saved: () => Promise.resolve(["The saved answer."]),
+      unreadable: () => Promise.reject(new Error("Synthetic transcript read failure")),
+      unanswered: () => Promise.resolve([]),
+    };
+    const releases = new Map<string, ReturnType<typeof vi.fn>>();
+    const pins = new Map<string, ReturnType<typeof vi.fn>>();
+    const answers = new Map(
+      Object.entries(runs).map(([runId, read]) => {
+        const release = vi.fn(async () => {});
+        const pin = vi.fn(async (_pinned: unknown) => {});
+        releases.set(runId, release);
+        pins.set(runId, pin);
+        return [runId, { runId, read, release, pin } as { runId: string; text?: string }];
+      }),
+    );
+    // The relay stays open: a saved final waits in its tracking for the close to offer it. The
+    // unreadable run's own append of its staged answer failed.
+    const session = {
+      detachedAnswers: answers,
+      unspokenAnswers: new Map([["unreadable", [{ text: "The staged answer.", append: vi.fn() }]]]),
+      context: { logGateway: { warn } },
+    } as unknown as RelaySession;
+    const before = Date.now();
+    await releaseCancelledRelayDetachedAnswers(session, Object.keys(runs));
+    expect(
+      [...releases].flatMap(([runId, release]) => (release.mock.calls.length ? [runId] : [])),
+    ).toEqual(["unanswered"]);
+    // Each intent first durably keeps the abort time and the staged answers, so a restart reads
+    // only up to the abort and offers the staged answer. The intent then keeps the answer read
+    // here, so a restart before the close never offers a final the aborted run commits later.
+    expect(
+      [...pins].flatMap(([runId, pin]) => pin.mock.calls.map(([pinned]) => [runId, pinned])),
+    ).toEqual([
+      ["saved", { staged: [], abortedAtMs: expect.any(Number) }],
+      ["saved", { text: "The saved answer." }],
+      ["unreadable", { staged: ["The staged answer."], abortedAtMs: expect.any(Number) }],
+      ["unanswered", { staged: [], abortedAtMs: expect.any(Number) }],
+    ]);
+    const unreadablePin = pins.get("unreadable")?.mock.calls[0]?.[0] as { abortedAtMs: number };
+    expect(unreadablePin.abortedAtMs).toBeGreaterThanOrEqual(before);
+    expect([...answers.keys()]).toEqual(["saved"]);
+    expect(answers.get("saved")?.text).toBe("The saved answer.");
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("could not read the answer for run unreadable"),
+    );
+  });
+
+  it("offers a cancelled run's staged answer at close when its history read and its pin both failed", async () => {
+    const enqueued = vi.spyOn(outbox, "enqueueDetachedTalkResult").mockResolvedValue("recorded");
+    const release = vi.fn(async () => {});
+    const pin = vi.fn(async (_pinned: unknown) => {
+      throw new Error("Synthetic state write failure");
+    });
+    const answer = {
+      runId: "run-1",
+      url: "https://inbox.example.test/ohr",
+      deviceId: "ohr-device-1",
+      read: () => Promise.reject(new Error("Synthetic transcript read failure")),
+      release,
+      pin,
+    } as RelayDetachedAnswer;
+    const answers = new Map([["run-1", answer]]);
+    // The run's own append of its answer failed, so only the staged copy holds it.
+    const session = {
+      detachedAnswers: answers,
+      unspokenAnswers: new Map([["run-1", [{ text: "The staged answer.", append: vi.fn() }]]]),
+      sessionTarget: { canonicalKey: "agent:main:main" },
+      context: { logGateway: { warn: vi.fn() }, getRuntimeConfig: () => ({}) },
+    } as unknown as RelaySession;
+    try {
+      await expect(releaseCancelledRelayDetachedAnswers(session, ["run-1"])).rejects.toThrow(
+        "Realtime relay could not release an Ohr inbox delivery intent",
+      );
+      expect(pin).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
+      // The intent stays unpinned, so a restart cannot find the staged answer: the relay keeps it
+      // for its close.
+      expect(answers.get("run-1")?.text).toBe("The staged answer.");
+      session.closing = {} as RelaySession["closing"];
+      offerRelayDetachedAnswers(session);
+      await answer.recording;
+      expect(enqueued).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run-1", text: "The staged answer." }),
+        expect.anything(),
+      );
+      expect(answers.size).toBe(0);
+    } finally {
+      enqueued.mockRestore();
+    }
+  });
+
+  it("completes close in the same turn as its last empty check, after every hand-off in flight", async () => {
+    const answers = new Map<string, { recording: Promise<void> }>();
+    const session = { detachedAnswers: answers } as unknown as RelaySession;
+    // A hand-off removes its answer once the outbox took it, as the relay does.
+    const handOff = (runId: string) => {
+      const gate = createDeferred();
+      answers.set(runId, {
+        recording: gate.promise.then(() => {
+          answers.delete(runId);
+        }),
+      });
+      return gate;
+    };
+    let completed = 0;
+    whenRelayDetachedAnswersRecorded(
+      { detachedAnswers: new Map() } as unknown as RelaySession,
+      () => {
+        completed += 1;
+      },
+    );
+    // No deferral: nothing can start between the empty check and completion.
+    expect(completed).toBe(1);
+
+    const first = handOff("run-1");
+    whenRelayDetachedAnswersRecorded(session, () => {
+      completed += 1;
+    });
+    // A final commits while the first hand-off is still in flight.
+    const late = handOff("run-2");
+    first.resolve();
+    await nextEventLoopTurn();
+    expect(completed).toBe(1);
+    late.resolve();
+    await nextEventLoopTurn();
+    expect(completed).toBe(2);
+  });
+});

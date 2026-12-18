@@ -26,6 +26,8 @@ that session. Global, agent, provider, allow/deny, owner, filesystem, sandbox, a
 execution restrictions still apply. A catalog entry does not mean a tool or plugin
 is configured, connected, or authorized in the current session.
 
+In **Agents → Tools**, tools blocked by global settings have no switch. When you grant an agent its first extra tool, its own list starts with the tools it already inherits. Later changes to global grants don't change that list. Turning a tool off doesn't stop the agent from inheriting grants.
+
 The agent's **Tools** settings include run-dependent tools such as
 `github_identity_status`, `github_publish`, and `transcripts`, so **Disable All**
 also adds explicit denies for them. Their catalog rows do not bypass the GitHub
@@ -85,7 +87,7 @@ whether the tool is available. Subagent and non-owner restrictions still apply.
 | `group:openclaw`   | All built-in tools above except `read`/`write`/`edit`/`apply_patch`/`exec`/`process`/`canvas` (excludes plugin tools)                                                                                                                                    |
 | `group:plugins`    | Tools owned by loaded plugins, including configured MCP servers exposed through `bundle-mcp`                                                                                                                                                             |
 
-`suggest_task` lets an agent propose confirmed follow-up work without starting it. The working directory must be absolute, but does not need to be a Git checkout. Local debugging and non-code tasks are supported. The Control UI shows the title and summary as an actionable chip; a Gateway-backed TUI shows an equivalent interactive prompt. **Start in a new session** opens a normal session in that directory and sends the full task prompt. The new session is instructed to ask the user before creating or switching to a worktree if isolation becomes necessary. There is no up-front worktree or execution-destination choice. `dismiss_task` withdraws a still-pending suggestion by the ephemeral `task_id` returned from `suggest_task`.
+`suggest_task` lets an agent propose confirmed follow-up work without starting it. The working directory must be absolute, but does not need to be a Git checkout. Local debugging and non-code tasks are supported. The Gateway-backed TUI shows the title and summary and lets you start or dismiss the task. **Start in a new session** opens a normal session in that directory and sends the full task prompt. The new session is instructed to ask the user before creating or switching to a worktree if isolation becomes necessary. There is no up-front worktree or execution-destination choice. `dismiss_task` withdraws a still-pending suggestion by the ephemeral `task_id` returned from `suggest_task`.
 
 The tools are offered only when the initiating operator surface can receive and action Gateway task-suggestion events. Channel sessions and local/embedded TUI sessions do not receive them; channel transports need a portable typed task action before they can safely expose this flow. Suggestions are process-local and disappear when the Gateway restarts. Both tools remain in the `coding` profile and `group:sessions`, so normal `tools.allow` and `tools.deny` policy configures them automatically when the surface supports them.
 
@@ -316,6 +318,115 @@ Use `auto` to put only one model's exec misses behind the [exec reviewer](/tools
 ```
 
 The reviewer uses `tools.exec.reviewer.model` when set, otherwise the agent's primary model. Native Codex app-server sessions keep their own Guardian mapping from `tools.exec.mode`.
+
+## `tools.pathScopes`
+
+Hide and refuse specific paths while a session runs a matching model or provider. Keys accept a
+provider id (`anthropic`) or `provider/model` (`openai/gpt-6-astra`); a model-level entry **unions**
+with its provider-level entry instead of replacing it, and `deny+conceal` wins where both cover the
+same path. The effective model of the run selects the rules, so switching a session's model changes
+the set. Nothing configured means nothing changes.
+
+```json5
+{
+  tools: {
+    pathScopes: {
+      allowExecWithEntries: false,
+      byModel: {
+        anthropic: { entries: [{ path: "~/secrets", mode: "deny+conceal" }] },
+        "openai/gpt-6-astra": { entries: [{ path: "/srv/data/private", mode: "deny" }] },
+      },
+    },
+  },
+}
+```
+
+| Mode                     | Behaviour                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `deny`                   | Every read or write through a filesystem tool is refused, and the path stays visible in listings. |
+| `deny+conceal` (default) | The refusal, plus the entry is removed from directory listings.                                   |
+
+Semantics:
+
+- An entry is **literal** — absolute or `~`-prefixed, no globs — and covers the path itself and its
+  whole subtree. A same-named sibling is not covered.
+- Both the entry and the requested path are canonicalized, so a symlinked spelling, a `..` path or a
+  `~` spelling resolves to the configured location.
+- A refused access reports the same missing-file error as an absent path. The error never names the
+  path, the rule or the config key, so a model cannot confirm that the location exists.
+- **`exec` and `process` leave the tool surface while entries are active** (default). Command text is
+  not path-checked, so an open shell could reach a concealed path through a glob, an encoded payload
+  or a script. `allowExecWithEntries: true` keeps the shell and is then a best-effort boundary, not a
+  guarantee.
+- A child run must carry the requesting run's rules. The spawn gate compares both sets and refuses a
+  child whose own provider does not cover every path the requester hides, so unrelated entries are
+  not mistaken for protection. An ACP child is admitted from any session by default; the strict
+  check - refuse an ACP child while rules are active unless its agent id is listed in
+  `acp.pathScopeEnforcingAgents` and `tools.pathScopes.byModel["acp-<id>"]` covers every path the
+  requester hides - is opt-in via `acp.enforcePathScopesOnSpawn` (see [ACP children under path
+  rules](#acp-children-under-path-rules)). The gate resolves the same effective config the run's own
+  model and rules come from, so it does not go unarmed merely because a call path hands the tool no
+  pinned copy.
+- `sessions_send` to another session is **not** gated this way: that session keeps its own rules, so
+  treat it as a known gap alongside search and the memory index.
+- A **worker-placed** run reads the model rules from the agent's configured model, because that call
+  path does not report the live model. A per-session model override (`/model`) is therefore not
+  visible to the spawn gate there: if the override selects a provider with rules while the agent's
+  default has none, a child started from that worker turn is not refused. The reverse order only
+  over-refuses, which is safe. Read the override from the session entry before relying on the gate in
+  a worker deployment.
+- Per-agent rules (`agents.entries.<id>.tools.pathScopes`) union with the global block.
+- Sandbox bind mounts are fixed when the container is created, so a model switch inside an existing
+  sandbox does not retroactively change the mounts; the tool-level rules still apply per call.
+- Content already read stays in the transcript and survives compaction. Rules apply from the next
+  tool call onward; already-loaded prompt context is not rewritten.
+- The rules cover the filesystem tools, including `view_image` and `pdf`. **Search and the memory /
+  skill index are not filtered yet**, and tool plugins or MCP filesystem servers carry their own
+  path handling; treat those as a known gap rather than as covered.
+
+### ACP children under path rules
+
+OpenClaw cannot enforce path rules inside an external ACP harness. The strict check is **opt-in**:
+with `acp.enforcePathScopesOnSpawn: true` a session with active rules is refused every ACP child
+unless the harness enforces the rules itself, so **by default (switch off) an ACP child is admitted
+from any session** and carries no path rules. Turn the switch on to close that gap.
+
+When the switch is on and a harness enforces the rules itself (for example a sandboxed launcher),
+the operator attests that by listing its ACP agent id in `acp.pathScopeEnforcingAgents`. The spawn
+is then admitted only if the global `tools.pathScopes.byModel["acp-<id>"]` entries cover every path
+the requester hides, at least as strongly (`deny+conceal` needs `deny+conceal`).
+
+- The target is resolved the way the ACP spawn resolves it: the requested `agentId`, else
+  `acp.defaultAgent`. A config agent with `runtime.type: "acp"` maps to the harness in
+  `runtime.acp.agent`; then **both** the requested id and that harness id must be listed and
+  covered.
+- Ids are normalized strictly. A list entry that is not a valid agent id is ignored; it never
+  stands for another agent.
+- Use **absolute paths** (or `~/...`) in `acp-<id>` rules. The harness has no defined working
+  directory for a relative path, so a relative entry refuses the spawn.
+- `acp-` provider keys are reserved for ACP harness rules: a native child whose model names an
+  `acp-...` provider is refused.
+- A missed path refuses the spawn with a count, never the path. The attestation is a promise about
+  the harness that OpenClaw does not verify: list only harnesses whose launcher actually applies
+  the `acp-<id>` rules.
+
+```json5
+{
+  acp: {
+    allowedAgents: ["sandboxed-harness"],
+    pathScopeEnforcingAgents: ["sandboxed-harness"],
+    enforcePathScopesOnSpawn: true,
+  },
+  tools: {
+    pathScopes: {
+      byModel: {
+        anthropic: { entries: [{ path: "/srv/private" }] },
+        "acp-sandboxed-harness": { entries: [{ path: "/srv/private" }] },
+      },
+    },
+  },
+}
+```
 
 ## `tools.toolsBySender`
 

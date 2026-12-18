@@ -24,14 +24,23 @@ import {
 } from "../index.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../worker-transcript-budget.js";
 import { accepts as checkSchema } from "./schema.test-support.js";
-import { WorkerGatewayToolResultSchema as GatewayToolResult } from "./worker-gateway-tool.js";
+import { WorkerExecApprovalParamsSchema } from "./worker-exec-approval-schemas.js";
+import {
+  WorkerGatewayToolResultSchema as GatewayToolResult,
+  WorkerGatewayToolInvokeParamsSchema,
+  WorkerGatewayToolCancelParamsSchema,
+  WorkerGatewayToolUpdateFrameSchema,
+} from "./worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_MAX_OUTPUT_TOKENS,
   validateWorkerInferenceEventFrame as validateInferenceEvent,
   validateWorkerInferenceStartParams as validateInferenceStart,
   validateWorkerInferenceTerminalFrame as validateInferenceTerminal,
 } from "./worker-inference.js";
-import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES } from "./worker-protocol-primitives.js";
+import {
+  WORKER_CONTEXT_MAX_RESIDUAL_BYTES,
+  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES,
+} from "./worker-protocol-primitives.js";
 
 const bundleHash = "a".repeat(64);
 const handshake: WorkerAdmissionHandshake = {
@@ -195,7 +204,9 @@ describe("worker protocol schemas", () => {
     ]) {
       check(validateConnect, request("connect", { ...connectParams, admission }), false);
     }
-    checkSchema(AdmissionResponse, response(workerHello));
+    const hello = (extra?: Record<string, unknown>) => response({ ...workerHello, ...extra });
+    checkSchema(AdmissionResponse, hello(), hello({ reportModelCalls: true }));
+    expect(Value.Check(AdmissionResponse, hello({ reportModelCalls: false }))).toBe(false);
   });
 
   it("validates heartbeat status frames", () => {
@@ -233,6 +244,23 @@ describe("worker protocol schemas", () => {
       ["response" + "x".repeat(477), "x".repeat(MAX_PAYLOAD_BYTES)],
       [true, true, true],
     );
+    // Fork: an opaque ID cannot borrow the text allowance; it counts against the context residual.
+    const withIds = (count: number) =>
+      validateInferenceStart({
+        ...inferenceStart,
+        context: {
+          messages: Array.from({ length: count }, () => ({
+            ...assistantMessage,
+            content: [{ type: "text" as const, text: "ok" }],
+            usage: structuredClone(assistantMessage.usage),
+            stopReason: "stop" as const,
+            responseId: "x".repeat(MAX_PAYLOAD_BYTES),
+          })),
+        },
+      });
+    const idsPerResidual = WORKER_CONTEXT_MAX_RESIDUAL_BYTES / MAX_PAYLOAD_BYTES;
+    expect(withIds(idsPerResidual / 2)).toBe(true);
+    expect(withIds(idsPerResidual)).toBe(false);
     checkAll(
       accepts,
       ["", " ", " response", "response ", "x".repeat(MAX_PAYLOAD_BYTES + 1)],
@@ -246,7 +274,8 @@ describe("worker protocol schemas", () => {
     check(validateInferenceStart, { ...inferenceStart, runId: "x".repeat(257) }, false);
     for (const [responseId, withinBudget] of [
       ["response" + "x".repeat(477), true],
-      ["x".repeat(MAX_PAYLOAD_BYTES), false],
+      ["x".repeat(MAX_PAYLOAD_BYTES), true],
+      ["x".repeat(MAX_PAYLOAD_BYTES + 1), false],
     ] as const) {
       const frame = request(
         "worker.transcript.commit",
@@ -254,6 +283,89 @@ describe("worker protocol schemas", () => {
       );
       expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(withinBudget);
     }
+  });
+
+  it("carries bounded provider tool-call IDs through every worker transport", () => {
+    const accepts = (id: string) => {
+      const call = { ...assistantMessage.content[0], id };
+      const message = { ...assistantMessage, content: [call] };
+      const result = { ...transcriptMessages[2], toolCallId: id };
+      return [
+        validateInferenceEvent(
+          inferenceFrame("event", {
+            event: { type: "toolcall_start", contentIndex: 0, id, toolName: "probe" },
+          }),
+        ),
+        validateInferenceTerminal(
+          inferenceFrame("terminal", { outcome: { type: "done", message } }),
+        ),
+        validateInferenceStart(inferenceMessages([message, result])),
+        validateCommit(transcriptCommit({ messages: [message, result] })),
+        Value.Check(WorkerGatewayToolInvokeParamsSchema, {
+          generation: "surface",
+          toolId: "probe",
+          toolCallId: id,
+          arguments: {},
+        }),
+        Value.Check(WorkerGatewayToolCancelParamsSchema, { generation: "surface", toolCallId: id }),
+        Value.Check(WorkerGatewayToolUpdateFrameSchema, {
+          type: "event",
+          event: "worker.gatewayTool.update",
+          payload: { generation: "surface", toolCallId: id, seq: 1, result: { content: [] } },
+        }),
+        validateLive(params(tool("start", { toolCallId: id, args: {} }))),
+        validateLive(
+          params(
+            event("exec_audit", {
+              phase: "attempt_started",
+              name: "exec",
+              toolCallId: id,
+              attemptId: "attempt",
+            }),
+          ),
+        ),
+        validateLive(
+          params({
+            ...approval("requested", "pending"),
+            payload: { ...approval("requested", "pending").payload, toolCallId: id },
+          }),
+        ),
+        Value.Check(WorkerExecApprovalParamsSchema, {
+          binding: {
+            command: "true",
+            execCommand: "true",
+            cwd: "/workspace",
+            environment: "a".repeat(64),
+            pty: false,
+          },
+          toolCallId: id,
+          operation: "wait",
+          id: "approval",
+        }),
+      ];
+    };
+    for (const length of [256, 257, 458]) {
+      expect(accepts(`call_${"x".repeat(length - 5)}`)).toEqual(Array(11).fill(true));
+    }
+    for (const id of ["", " call", "call ", "x".repeat(MAX_PAYLOAD_BYTES + 1)]) {
+      expect(accepts(id)).toEqual(Array(11).fill(false));
+    }
+  });
+
+  it("admits large assistant text, signed thinking, and tool arguments for transcript and replay", () => {
+    const text = "🦞".repeat(20_000);
+    const message = {
+      ...assistantMessage,
+      content: [
+        { type: "text", text },
+        { type: "thinking", thinking: text, thinkingSignature: "s".repeat(80_000) },
+        { ...assistantMessage.content[0], arguments: { document: text } },
+      ],
+    };
+    const frame = request("worker.transcript.commit", transcriptMessage(message));
+    expect(validateCommit(frame.params)).toBe(true);
+    expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(true);
+    expect(validateInferenceStart(inferenceMessages([message]))).toBe(true);
   });
 
   it("accepts opaque provider replay state on assistant transcript messages", () => {
@@ -300,6 +412,19 @@ describe("worker protocol schemas", () => {
       tool("start", { args: {} }),
       tool("update", { partialResult: { output: "x" } }),
       tool("result", { result: { output: "x" }, isError: false }),
+      event("exec_audit", {
+        phase: "attempt_started",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+      }),
+      event("exec_audit", {
+        phase: "attempt_completed",
+        name: "read",
+        toolCallId: "t1",
+        attemptId: "a1",
+        outcome: "succeeded",
+      }),
       approval("requested", "pending"),
       approval("resolved", "approved"),
       lifecycle("start", { startedAt: 1 }),
@@ -435,7 +560,7 @@ describe("worker protocol schemas", () => {
 describe("worker message wire boundaries", () => {
   it.each([
     [[true, true, true], { type: "image", data: "encoded", mimeType: "image/png" }],
-    [[false, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
+    [[true, true, false], { type: "text", text: "a".repeat(MAX_PAYLOAD_BYTES + 1) }],
   ] as const)("retains each transport's content limits (%j)", (accepts, content) => {
     const message = { role: "user", content: [content], timestamp: 1 };
     expect([

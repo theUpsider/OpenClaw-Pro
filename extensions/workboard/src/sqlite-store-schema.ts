@@ -32,6 +32,22 @@ const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   read: (value) => (value === true ? true : undefined),
 };
 
+function tableColumns(db: DatabaseSync, tableName: string): Set<string> {
+  return new Set(
+    db
+      .prepare(`PRAGMA table_info(${tableName})`)
+      .all()
+      .flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
+  );
+}
+
+function ensureColumn(db: DatabaseSync, tableName: string, columnName: string, definition: string) {
+  if (tableColumns(db, tableName).has(columnName)) {
+    return;
+  }
+  db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${definition}`);
+}
+
 function ensureWorkboardSchema(db: DatabaseSync): void {
   if (getSqliteDatabaseAdmission(db, schemaAdmission)) {
     return;
@@ -48,6 +64,11 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
       db.exec(`ALTER TABLE workboard_boards ADD COLUMN ${column} TEXT`);
     }
   }
+  ensureColumn(db, "workboard_boards", "classifications_json", "classifications_json TEXT");
+  ensureColumn(db, "workboard_card_events", "agent_id", "agent_id TEXT");
+  ensureColumn(db, "workboard_cards", "interaction_json", "interaction_json TEXT");
+  ensureColumn(db, "workboard_cards", "review_json", "review_json TEXT");
+  ensureColumn(db, "workboard_cards", "review_requests_json", "review_requests_json TEXT");
   const migrationId = `schema-${SCHEMA_VERSION}`;
   const current = db
     .prepare("SELECT 1 AS found FROM workboard_schema_migrations WHERE id = ?")

@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { TalkClientCreateResult } from "../../../../packages/gateway-protocol/src/schema/channels.js";
+import type {
+  TalkClientCreateResult,
+  TalkSessionCreateParams,
+} from "../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../../../plugins/types.js";
@@ -28,6 +31,7 @@ import { abortChatRunById } from "../../chat-abort.js";
 import type { GatewayRequestContext } from "../../server-methods/shared-types.js";
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
+import type { DetachedTalkResultPin } from "../detached-result-outbox.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
@@ -111,7 +115,7 @@ export class TalkRealtimeRelayOutputOwnership {
     private readonly activeTurnId: () => string | undefined,
     private readonly ensureTurn: () => string,
     private readonly fail: (message: string) => void,
-    private readonly continuousOutput: () => boolean,
+    private readonly outputStartsResponse: () => boolean,
   ) {}
 
   get discarding(): boolean {
@@ -160,11 +164,11 @@ export class TalkRealtimeRelayOutputOwnership {
     if (this.discarding) {
       return undefined;
     }
-    // Continuous transports never send response.created, so output that arrives
-    // before client input starts its own turn, as an ID-less response does.
+    // Some transports never send response.created (continuous streams, Google Live), so
+    // output that arrives without an open turn starts its own, as an ID-less response does.
     const activeTurnId =
       this.activeTurnId() ??
-      (claim && this.phase === "unowned" && this.continuousOutput()
+      (claim && this.phase === "unowned" && this.outputStartsResponse()
         ? this.ensureTurn()
         : undefined);
     if (activeTurnId && this.mode === "turn-bound" && claim && this.phase === "unowned") {
@@ -212,7 +216,7 @@ export class TalkRealtimeRelayOutputOwnership {
 
   bind(
     provider: RealtimeVoiceProviderPlugin,
-    runAgentConsult: RealtimeVoiceAgentConsultRunner,
+    runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -268,10 +272,38 @@ export type RelayAgentRun = {
 
 export type RelayAgentRunRegistration = {
   run: RelayAgentRun;
+  onSessionIdChanged?: (sessionId: string) => void;
   isCurrent: (phase?: "active" | "completion") => boolean;
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
+};
+
+/** One inbox-bound run's answer, waiting for a detaching close to offer it to the inbox. */
+export type RelayDetachedAnswer = {
+  runId: string;
+  url: string;
+  deviceId: string;
+  /** The run's answers, joined, once its history read found them. */
+  text?: string;
+  /**
+   * Reads the run's committed finals, in order, from its conversation's history; a cancelled
+   * run's read leaves out each final committed after its abort.
+   */
+  read: (abortedAtMs?: number) => Promise<string[]>;
+  /** The one history read and its release or hand-off; rejects when a pin or delete failed. */
+  reading?: Promise<void>;
+  /** The latest pin of the staged answers in flight; it clears itself before it settles. */
+  staging?: Promise<void>;
+  /** The hand-off to the outbox in flight; it never rejects. */
+  recording?: Promise<void>;
+  /** Releases the run's durable delivery intent once nothing is owed; rejects if it stays. */
+  release: () => Promise<void>;
+  /**
+   * Pins the answers its read found to the durable intent, or the staged answers and abort time
+   * when the read failed; rejects if it stays unpinned.
+   */
+  pin: (pinned: DetachedTalkResultPin) => Promise<void>;
 };
 
 export type RelaySession = {
@@ -292,8 +324,14 @@ export type RelaySession = {
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
-  /** Keep completed consult answers until the transport can no longer speak them. */
-  unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
+  /**
+   * Keep completed consult answers until the transport can no longer speak them, every answer of
+   * a run in order: a detaching close appends each, and the run's inbox entry includes them.
+   */
+  unspokenAnswers?: Map<
+    string,
+    Array<{ text?: string; append: (writer: ClientVoiceSessionWriter) => Promise<void> }>
+  >;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;
@@ -318,9 +356,18 @@ export type RelaySession = {
   runAuthority?: TalkClientRunAuthority;
   transcriptReadiness: ReturnType<typeof createClientVoiceTranscriptReadiness>;
   voiceSessionClose?: Promise<void>;
+  /** Device that accepted the session; late detached answers are addressed to it. */
+  deviceId?: string;
+  /** Inbox-bound runs whose answer has not been handed to the inbox yet. */
+  detachedAnswers?: Map<string, RelayDetachedAnswer>;
   closing?: {
     reason: "completed" | "error";
+    // Set when close begins: both offer committed answers to the inbox; abort also cancels the
+    // runs the relay still owns, and their answers are never offered.
+    disposition: "abort" | "detach";
     completion?: Promise<void>;
+    /** The intent releases of the runs this close aborted; completion waits for them. */
+    released?: Promise<void>;
     runTranscript?: (run: () => boolean) => boolean;
   };
   failSession: (message: string) => void;
@@ -334,9 +381,11 @@ export type CreateTalkRealtimeRelaySessionParams = {
   runAuthority?: TalkClientRunAuthority;
   provider: RealtimeVoiceProviderPlugin;
   providerConfig: RealtimeVoiceProviderConfig;
-  controlSource: "delegation" | "transcript";
+  controlSource: "delegation" | "transcript" | "none";
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
-  clientCapabilities?: readonly "voice-selection"[];
+  clientCapabilities?: TalkSessionCreateParams["capabilities"];
+  /** Device that accepted the session; late detached answers are addressed to it. */
+  deviceId?: string;
   voiceChangeId?: string;
   voiceSelectionVoices?: readonly string[];
   initialItems?: Array<{ role: "user" | "assistant"; text: string }>;
@@ -492,8 +541,13 @@ export function pruneInactiveRelayAgentRuns(session: RelaySession): number {
   return active;
 }
 
-/** Omitting the abort reason releases relay correlation while accepted work continues. */
-export function retireRelayAgentRuns(session: RelaySession, reason?: string): void {
+/**
+ * Omitting the abort reason releases relay correlation while accepted work continues. Returns the
+ * runs it aborted: only those the relay still owned with a live controller source that accepted
+ * the abort. A run whose finalization already froze cancellation keeps going.
+ */
+export function retireRelayAgentRuns(session: RelaySession, reason?: string): string[] {
+  const aborted: string[] = [];
   if (reason === undefined) {
     for (const run of session.activeAgentRuns.values()) {
       run.detached = true;
@@ -512,18 +566,22 @@ export function retireRelayAgentRuns(session: RelaySession, reason?: string): vo
         );
       const source =
         current && getRpcSourceForGateway(runId, session.context.resolveGatewayContext, target);
-      if (source) {
+      if (
+        source &&
         abortChatRunById(session.context, {
           runId,
-          sessionKey: run.sessionKey,
           expectedEntry: source,
           stopReason: reason,
-        });
+          diagnosticReason: "talk",
+        }).aborted
+      ) {
+        aborted.push(runId);
       }
     }
   }
   session.activeAgentRuns.clear();
   session.activeAgentToolCalls.clear();
+  return aborted;
 }
 
 /** Drops one provider generation without sending cancellation into its replacement. */
@@ -560,7 +618,8 @@ export function resetTalkRealtimeRelayContinuity(
   session.pendingWorkingToolResults.clear();
   session.forcedTerminalProviderResults.clear();
   session.harness.forcedConsults.clear();
-  retireRelayAgentRuns(session, reason);
+  // Reconnecting resets provider audio/tool state, not accepted agent work.
+  retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;
   session.harness.flushOutput(noFallbackRelayOutputFlush);
   session.harness.finishOutputAudio(reason);

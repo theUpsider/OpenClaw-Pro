@@ -10,9 +10,13 @@ import {
   WorkerTranscriptMessageSchema,
   type WorkerTranscriptMessage,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { validateWorkerInferenceStartParams } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { buildRuntimeContextCustomMessage } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  buildRuntimeContextCustomMessage,
+  buildSystemUpdateMessage,
+} from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -43,7 +47,10 @@ import {
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { createWorkerTranscriptRuntime } from "../../worker/embedded-agent-transcript.runtime.js";
+import {
+  createWorkerTranscriptRuntime,
+  toWorkerInferenceContext,
+} from "../../worker/embedded-agent-transcript.runtime.js";
 import { prepareAgentRunUserTurn } from "../agent-turn/agent-run-user-turn.js";
 import type { AgentTurnContext } from "../agent-turn/types.js";
 import {
@@ -337,6 +344,7 @@ describe("worker transcript commit application", () => {
         onUserTurnMediaPersisted,
         runId,
         client: null,
+        senderIsOwner: false,
         context: { logGateway: { warn: vi.fn() } } as unknown as AgentTurnContext,
       });
 
@@ -415,6 +423,43 @@ describe("worker transcript commit application", () => {
     );
     expect((await SessionManager.openAsync(sessionTarget)).getEntries()).toEqual([]);
     expect(updates).toEqual([]);
+  });
+
+  it("preserves large reasoning and replay through durable commit, reload and next inference", async () => {
+    const message = expectDefined(createTurnMessages().find((entry) => entry.role === "assistant"));
+    delete message.diagnostics; // Diagnostic projection normalization has separate coverage.
+    message.content = [
+      { type: "thinking", thinking: "é".repeat(60_000), thinkingSignature: "s\\".repeat(1000) },
+      { type: "text", text: 'answer"'.repeat(12_000), textSignature: "text-signature" },
+    ];
+    message.stopReason = "stop";
+    // Provider checkpoints are opaque printable tokens; Unicode/quotes belong
+    // in the visible content fixtures above, not in this provider token field.
+    message.providerReplay = { ...PROVIDER_REPLAY, data: "opaque-replay_token".repeat(24_000) };
+    message.providerReplay.replayIndex = 0;
+    const request = createRequest({ messages: [message] });
+    const first = await committer.commit({ ...ADMITTED_OWNER, request });
+    expect(first.ok).toBe(true);
+    expect(await committer.commit({ ...ADMITTED_OWNER, request })).toEqual(first);
+    const reopened = await SessionManager.openAsync(sessionTarget);
+    const loaded = reopened.buildSessionContext().messages;
+    expect(loaded).toMatchObject([message]);
+    const projected = toWorkerInferenceContext({ messages: loaded });
+    if (projected.kind !== "complete") {
+      throw new Error("expected complete context");
+    }
+    expect(projected.context.messages[0]).toMatchObject(message);
+    expect(
+      validateWorkerInferenceStartParams({
+        runEpoch: RUN_EPOCH,
+        sessionId: SESSION_ID,
+        runId: IDENTITY.runId,
+        turnId: "next",
+        modelRef: { provider: "openai", model: "gpt-5.5" },
+        options: {},
+        context: projected.context,
+      }),
+    ).toBe(true);
   });
 
   it("replays the same tuple without duplicates and rejects a changed payload", async () => {
@@ -873,15 +918,24 @@ describe("worker transcript commit application", () => {
     const updates: InternalSessionTranscriptUpdate[] = [];
     unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
     const text = "Sender: <operator>\nActive exec sessions: none";
-    const carrier = buildRuntimeContextCustomMessage(
-      text,
-      [{ kind: "conversation-data", text }],
-      true,
-    );
+    const fragments = [{ kind: "conversation-data" as const, text }];
+    const carrier = buildRuntimeContextCustomMessage(text, fragments);
     if (!Value.Check(WorkerTranscriptMessageSchema, carrier)) {
       throw new Error("Worker schema rejected the runtime-owned context message");
     }
-    const request = { runEpoch: 7, seq: 1, baseLeafId: null, messages: [message, carrier] };
+    expect(carrier.content).toBe(text);
+    expect(carrier.details).toMatchObject({ fragments, runtimeContextCarrier: true });
+    // A fallback written before quote labels had the append marker but no ranges.
+    const legacy = buildSystemUpdateMessage(
+      "Earlier runtime update",
+      "runtime-context",
+      true,
+      "append",
+    );
+    if (!Value.Check(WorkerTranscriptMessageSchema, legacy)) {
+      throw new Error("Worker schema rejected the older fallback update");
+    }
+    const request = { runEpoch: 7, seq: 1, baseLeafId: null, messages: [message, legacy, carrier] };
     expect(Value.Check(WorkerTranscriptCommitParamsSchema, request)).toBe(true);
     expect(
       Value.Check(WorkerTranscriptCommitParamsSchema, {
@@ -899,19 +953,22 @@ describe("worker transcript commit application", () => {
       },
     });
     runtime.onMessagePersisted(message);
+    runtime.onMessagePersisted(legacy);
     runtime.onMessagePersisted(carrier);
     await runtime.withSessionWriteSettlement(() => undefined);
     await expect(committer.commit(input)).resolves.toMatchObject({ ok: true });
 
     const reopened = await SessionManager.openAsync(sessionTarget);
-    expect(reopened.getEntries()).toHaveLength(2);
+    expect(reopened.getEntries()).toHaveLength(3);
     expect(reopened.buildSessionContext().messages[0]).toMatchObject(message);
-    expect(reopened.buildSessionContext().messages[1]).toEqual({
+    expect(reopened.buildSessionContext().messages[1]).toMatchObject(legacy);
+    expect(reopened.buildSessionContext().messages[2]).toEqual({
       ...carrier,
       display: false,
       idempotencyKey: expect.any(String),
     });
     expect(updates.map((update) => update.lifecycleRevision)).toEqual([
+      "worker-original-revision",
       "worker-original-revision",
       "worker-original-revision",
     ]);

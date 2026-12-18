@@ -2,14 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createSubscribedCodeModeHarness } from "../agents/code-mode.bridge.lifecycle.test-support.js";
+import { applyCodeModeCatalog } from "../agents/code-mode.js";
+import { resetCodeModeTestState } from "../agents/code-mode.test-support.js";
+import { SessionManager } from "../agents/sessions/session-manager.js";
+import { fakeTool } from "../agents/test-helpers/fake-tool.js";
+import { jsonResult } from "../agents/tools/tool-results.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
+import {
+  replaceSessionEntry,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import {
   resolveSqliteReadScope,
   toDatabaseOptions,
@@ -23,10 +34,12 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 // Trajectory runtime tests cover event recording and runtime file handling.
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createLargeTrajectoryUsage } from "./export.test-helpers.js";
 import { TRAJECTORY_RUNTIME_EVENT_MAX_BYTES } from "./paths.js";
+import { restoreTrajectorySnapshots } from "./runtime-snapshot.js";
 import * as runtimeStoreWriter from "./runtime-store-writer.js";
 import {
   loadSqliteTrajectoryRuntimeEvents,
@@ -101,7 +114,7 @@ function oversizedMessages() {
   }));
 }
 
-async function createMarkerRecorder() {
+async function createMarkerRecorder(maxRuntimeFileBytes?: number) {
   const storePath = path.join(
     tempDirs.make("openclaw-trajectory-runtime-"),
     "agents/main/sessions/sessions.json",
@@ -118,12 +131,96 @@ async function createMarkerRecorder() {
       sessionId: target.sessionId,
       sessionKey: target.sessionKey,
       sessionFile: formatSqliteSessionFileMarker(target),
+      maxRuntimeFileBytes,
     }),
   );
   return { recorder, storePath, sessionKey: target.sessionKey };
 }
 
 describe("trajectory runtime", () => {
+  it("keeps large native result bytes consistent through the guest, transcript, and capture", async () => {
+    await withStateDirEnv("code-mode-large-result-", async () => {
+      const sessionId = "large-result";
+      const sessionKey = "agent:main:large-result";
+      const scope = {
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        storePath: resolveDefaultSessionStorePath("main"),
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+      const sessionManager = await SessionManager.openAsync(scope);
+      const trajectoryRecorder = expectDefined(
+        await createTrajectoryRuntimeRecorder({ sessionId, sessionKey, sessionTarget: scope }),
+        "trajectory recorder",
+      );
+      const harness = createSubscribedCodeModeHarness({
+        name: sessionId,
+        executor: "node",
+        sessionManager,
+        trajectoryRecorder,
+      });
+      const sourceText = 'Synthetic "history"\\\n'.repeat(4_000);
+      const originalText = JSON.stringify(sourceText);
+      const media = "data:image/png;base64,AAECAw==";
+      const target = {
+        ...fakeTool("large_history", "Read synthetic history"),
+        async execute() {
+          const result = jsonResult<unknown>(sourceText);
+          result.details = { count: 4_000, preview: media };
+          return result;
+        },
+      };
+      try {
+        applyCodeModeCatalog({ ...harness, tools: [...harness.tools, target] });
+        const exec = expectDefined(harness.tools[0], "Code Mode exec");
+        const result = await exec.execute("code-call", {
+          code: "return (await large_history({})).count;",
+          awaitResults: true,
+        });
+        expect(result.content).toEqual([
+          {
+            type: "text",
+            text: JSON.stringify({
+              status: "completed",
+              telemetry: {
+                catalogSize: 1,
+                sources: { openclaw: 1, mcp: 0, client: 0 },
+                counterScope: harness.catalogRef.current?.counterScope,
+                searchCount: 0,
+                describeCount: 0,
+                callCount: 1,
+                visibleTools: ["exec", "wait"],
+              },
+              output: [],
+              value: 4_000,
+            }),
+          },
+        ]);
+        await trajectoryRecorder.flush();
+        const content = [{ type: "text", text: `${originalText.slice(0, 8_000)}\n…(truncated)…` }];
+        const activity = expectDefined(
+          (await harness.readNestedActivities())[0],
+          "nested history activity",
+        );
+        expect(JSON.stringify(activity.details.result)).toBe(
+          JSON.stringify({ content, details: { count: 4_000, preview: media } }),
+        );
+        const events = await loadSqliteTrajectoryRuntimeEvents(scope);
+        const capture = expectDefined(
+          events.find((event) => event.type === "tool.result"),
+          "trajectory result",
+        );
+        expect(JSON.stringify(capture.data?.result)).toBe(
+          JSON.stringify({ content, details: { count: 4_000, preview: "<redacted>" } }),
+        );
+      } finally {
+        harness.dispose();
+        await resetCodeModeTestState();
+      }
+    });
+  });
+
   it("records runtime payloads without credential masking by default", async () => {
     const recorder = await createCapturedRuntimeRecorder({
       sessionId: "session-1",
@@ -365,8 +462,10 @@ describe("trajectory runtime", () => {
     },
   );
 
-  it("stores bounded oversized runtime events in SQLite", async () => {
-    const { recorder: runtimeRecorder, storePath } = await createMarkerRecorder();
+  it("keeps oversized snapshots partial when their fragments exceed the capture window", async () => {
+    const { recorder: runtimeRecorder, storePath } = await createMarkerRecorder(
+      TRAJECTORY_RUNTIME_EVENT_MAX_BYTES,
+    );
     const usage = createLargeTrajectoryUsage();
     runtimeRecorder.recordEvent("model.completed", {
       usage,
@@ -426,6 +525,31 @@ describe("trajectory runtime", () => {
     expect(parsed.data).toEqual(data);
     expect(JSON.stringify(parsed.data)).toBe(JSON.stringify(data));
     expect(parsed.data.truncated).toBeUndefined();
+  });
+
+  // The attempt-side recorder tests mock createTrajectoryRuntimeRecorder, so they
+  // can only see the pre-limiter payload. This exercises the real limiter: a
+  // 100-name wire surface records as a plain 64-item array (the limiter's marker
+  // at index 64 is dropped by the following diagnostic projection), while the
+  // count and digest keep the full pre-truncation set.
+  it("caps a 100-name wire surface at the 64-item array limit while count and digest keep the full set", async () => {
+    const writes: string[] = [];
+    const recorder = await createCapturedRuntimeRecorder(writes);
+    const sorted = Array.from({ length: 100 }, (_value, index) => `tool_${index}`).toSorted();
+
+    expectTrajectoryRuntimeRecorder(recorder).recordEvent("session.started", {
+      wireToolNames: sorted,
+      wireToolNamesCount: sorted.length,
+      wireToolNamesHash: sha256Hex(JSON.stringify(sorted)),
+    });
+
+    expect(writes).toHaveLength(1);
+    const parsed = JSON.parse(expectDefined(writes[0], "writes[0] test invariant"));
+    expect(parsed.type).toBe("session.started");
+    expect(parsed.data.wireToolNames).toHaveLength(64);
+    expect(parsed.data.wireToolNames).toEqual(sorted.slice(0, 64));
+    expect(parsed.data.wireToolNamesCount).toBe(100);
+    expect(parsed.data.wireToolNamesHash).toBe(sha256Hex(JSON.stringify(sorted)));
   });
 
   it("omits replay state before inspecting its contents", async () => {
@@ -577,32 +701,37 @@ describe("trajectory runtime", () => {
       messagesSnapshot: oversizedMessages(),
     });
 
-    expectBoundedCapture();
-    const parsed = captured();
+    const parsed = expectDefined(
+      restoreTrajectorySnapshots(writes.map((line) => JSON.parse(line)))[0],
+      "completed event",
+    );
+    const data = expectDefined(parsed.data, "completion data");
     expect(parsed.type).toBe("model.completed");
-    expect(parsed.data).toMatchObject({
-      truncated: true,
-      reason: "trajectory-event-size-limit",
+    expect(data).toMatchObject({
       usage,
       promptCache,
       assistantTexts: ["done"],
       finalPromptText: "inspect",
     });
-    expect(parsed.data.finalPromptTextOriginalLength).toBeUndefined();
-    expect(parsed.data.messagesSnapshot).toBeUndefined();
-    expect(parsed.data.droppedFields).toEqual(["messagesSnapshot"]);
+    expect(data.finalPromptTextOriginalLength).toBeUndefined();
+    expect(data.messagesSnapshot).toEqual(oversizedMessages());
+    expect(data.truncated).toBeUndefined();
     const secondUsage = { input: 12, output: 3, total: 15 };
     recorder.recordEvent("model.completed", {
       usage: secondUsage,
       assistantTexts: ["final answer"],
     });
-    expect(writes).toHaveLength(2);
-    expect(captured().data.usage).toEqual(usage);
-    expect(captured(1).data).toMatchObject({
+    const logical = restoreTrajectorySnapshots(writes.map((line) => JSON.parse(line)));
+    expect(logical).toHaveLength(2);
+    expect(logical[0]?.data?.usage).toEqual(usage);
+    expect(logical[1]?.data).toMatchObject({
       usage: secondUsage,
       assistantTexts: ["final answer"],
     });
-    expect(captured(1).data.truncated).toBeUndefined();
+    expect(logical[1]?.data?.truncated).toBeUndefined();
+    expect(
+      writes.every((line) => Buffer.byteLength(line) <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES),
+    ).toBe(true);
   });
   it("preserves stopReason while dropping oversized preserved fields to keep runtime events bounded", async () => {
     const oversizedUsage = Object.fromEntries(

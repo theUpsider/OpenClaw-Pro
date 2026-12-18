@@ -5,9 +5,23 @@ import { isReservedSessionKey } from "./session-links.ts";
 import type { WorkboardSessionResolution } from "./session-resolution.ts";
 import type { WorkboardCard, WorkboardLifecycle } from "./types.ts";
 
+export function indexWorkboardSessions(sessions: readonly GatewaySessionRow[]) {
+  const index = new Map<string, GatewaySessionRow>();
+  if (sessions.length) {
+    const normalizeKey = workboardHost().sessions.normalizeKey;
+    for (const session of sessions) {
+      const key = normalizeKey(session.key);
+      if (!index.has(key)) {
+        index.set(key, session);
+      }
+    }
+  }
+  return index;
+}
+
 export function findWorkboardSession(
   card: WorkboardCard,
-  sessions: readonly GatewaySessionRow[],
+  sessions: ReadonlyMap<string, GatewaySessionRow>,
   resolution?: WorkboardSessionResolution,
 ): GatewaySessionRow | null {
   const sessionKey = workboardCardSessionKey(card);
@@ -19,14 +33,26 @@ export function findWorkboardSession(
     return resolution.status === "resolved" ? resolution.session : null;
   }
   // A filtered roster proves exact positive matches, never provisional uniqueness.
+  return sessions.get(key) ?? null;
+}
+
+/**
+ * A running row whose run is gone and whose last update is old is stale, not live.
+ * One owner for the boundary: the execution lifecycle and the interaction fallback
+ * both read it, so the two can never disagree about the same row.
+ */
+export function isWorkboardSessionStale(session: GatewaySessionRow, now = Date.now()): boolean {
   return (
-    sessions.find((session) => workboardHost().sessions.normalizeKey(session.key) === key) ?? null
+    session.status === "running" &&
+    session.hasActiveRun === false &&
+    typeof session.updatedAt === "number" &&
+    !(now - session.updatedAt < 30 * 60 * 1000)
   );
 }
 
 export function getWorkboardLifecycle(
   card: WorkboardCard,
-  sessions: readonly GatewaySessionRow[],
+  sessions: ReadonlyMap<string, GatewaySessionRow>,
   resolution?: WorkboardSessionResolution,
 ): WorkboardLifecycle {
   const session = findWorkboardSession(card, sessions, resolution);
@@ -48,12 +74,7 @@ export function getWorkboardLifecycle(
   if (session.status === "queued") {
     return { session, state: "queued" };
   }
-  if (
-    session.status === "running" &&
-    session.hasActiveRun === false &&
-    typeof session.updatedAt === "number" &&
-    !(Date.now() - session.updatedAt < 30 * 60 * 1000)
-  ) {
+  if (session.status === "running" && isWorkboardSessionStale(session)) {
     return { session, state: "stale" };
   }
   if (session.hasActiveRun === true || session.status === "running") {

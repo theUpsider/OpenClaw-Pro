@@ -5,7 +5,6 @@ import type {
   ReplyOperationRunState,
   ReplyPreRunRejectionCode,
 } from "../../sessions/session-controller.contracts.js";
-import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 export type {
   ReplyOperationRunState,
@@ -56,9 +55,6 @@ export function recordReplyOperationAgentTurn(
       },
 ): void {
   for (const state of states ?? []) {
-    state.agentTurn = resolveAgentTurnExecutionStatus(
-      outcome ?? (owner?.result?.kind === "aborted" ? owner.result : undefined),
-    );
     if (outcome?.kind === "settled") {
       state.messagingToolSentTargets = outcome.result.messagingToolSentTargets;
       state.backgroundWorkStarted = Boolean(
@@ -103,6 +99,15 @@ export function recordReplyFollowupAdmission(
   };
 }
 
+export function recordReplyPreparationFailure(
+  opts: { internalEventExecution?: SessionEventExecution } | undefined,
+  error: Error,
+  rejection?: ReplyPreRunRejectionCode,
+): void {
+  opts?.internalEventExecution?.onFailed?.(error);
+  recordReplyPreRunRejection(resolveReplyOperationRunState(opts), rejection);
+}
+
 export function recordReplyPreRunRejection(
   state: ReplyOperationRunState | undefined,
   rejection: ReplyPreRunRejectionCode | undefined,
@@ -110,4 +115,13 @@ export function recordReplyPreRunRejection(
   if (state && rejection) {
     state.preRunRejection ??= rejection;
   }
+}
+
+/** Records the reply-gate verdict for this turn and refreshes the dispatch delivery policy. */
+export function suppressVisibleReply(state: ReplyOperationRunState | undefined): void {
+  if (!state) {
+    return;
+  }
+  state.visibleReplySuppression = "reply-gate";
+  state.onVisibleReplySuppression?.();
 }

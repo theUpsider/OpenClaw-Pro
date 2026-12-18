@@ -7,29 +7,39 @@ import type { SlackEventScope } from "./event-scope.js";
 type SlackSessionAddress = {
   channelId: string;
   threadTs?: string;
-  eventScope?: SlackEventScope;
+  eventScope?: Pick<SlackEventScope, "teamId">;
 };
 
 type SlackSessionRunTarget = {
   route: ResolvedAgentRoute;
   isActive: () => boolean;
 };
+type RegisteredSlackSessionRun = SlackSessionRunTarget & { explicitlyAddressed: boolean };
 
 export async function captureSlackSessionTargetGuard(
   ctx: SlackMonitorContext,
-  route: ResolvedAgentRoute,
-  isActive?: () => boolean,
+  target: ReturnType<typeof getSlackSessionRuns>[number],
 ) {
-  return captureSessionEntryCurrentCheckAsync({
+  const { route } = target;
+  let stopped = false;
+  const guard = await captureSessionEntryCurrentCheckAsync({
     agentId: route.agentId,
     sessionKey: route.sessionKey,
     storePath: resolveStorePath(ctx.cfg.session?.store, { agentId: route.agentId }),
-    isActive,
+    isActive: () => target.isActive() || (stopped && target.isUnreplaced()),
   });
+  return {
+    ...guard,
+    isCurrent: Object.assign(guard.isCurrent, {
+      onTargetStopped: () => {
+        stopped = true;
+      },
+    }),
+  };
 }
 
 // Reloaded turn contexts inherit the same Bolt app; each new monitor owns a new app.
-const runs = new WeakMap<SlackMonitorContext["app"], Map<string, Set<SlackSessionRunTarget>>>();
+const runs = new WeakMap<SlackMonitorContext["app"], Map<string, Set<RegisteredSlackSessionRun>>>();
 
 function addressKey(address: SlackSessionAddress): string {
   return JSON.stringify([address.eventScope?.teamId ?? "", address.channelId, address.threadTs]);
@@ -40,16 +50,17 @@ export function registerSlackSessionRun(
   ctx: SlackMonitorContext,
   address: SlackSessionAddress,
   route: ResolvedAgentRoute,
+  explicitlyAddressed = false,
 ): () => void {
   if (!address.threadTs) {
     return () => {};
   }
-  const byAddress = runs.get(ctx.app) ?? new Map<string, Set<SlackSessionRunTarget>>();
+  const byAddress = runs.get(ctx.app) ?? new Map<string, Set<RegisteredSlackSessionRun>>();
   runs.set(ctx.app, byAddress);
   const key = addressKey(address);
-  const targets = byAddress.get(key) ?? new Set<SlackSessionRunTarget>();
+  const targets = byAddress.get(key) ?? new Set<RegisteredSlackSessionRun>();
   byAddress.set(key, targets);
-  const target = { route, isActive: () => targets.has(target) };
+  const target = { route, explicitlyAddressed, isActive: () => targets.has(target) };
   targets.add(target);
   return () => {
     targets.delete(target);
@@ -60,14 +71,26 @@ export function registerSlackSessionRun(
   };
 }
 
-export function getSlackSessionRuns(
-  ctx: SlackMonitorContext,
+export function hasAddressedSlackSessionRun(
+  ctx: Pick<SlackMonitorContext, "app">,
   address: SlackSessionAddress,
-): SlackSessionRunTarget[] {
-  const targets = [...(runs.get(ctx.app)?.get(addressKey(address)) ?? [])];
+): boolean {
+  for (const target of runs.get(ctx.app)?.get(addressKey(address)) ?? []) {
+    if (target.explicitlyAddressed) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getSlackSessionRuns(ctx: SlackMonitorContext, address: SlackSessionAddress) {
+  const key = addressKey(address);
+  const current = () => runs.get(ctx.app)?.get(key);
+  const targets = [...(current() ?? [])];
   return [...new Map(targets.map((target) => [target.route.sessionKey, target])).values()].map(
     (target) => ({
       route: target.route,
+      isUnreplaced: () => [...(current() ?? [])].every((candidate) => targets.includes(candidate)),
       isActive: () =>
         targets.some(
           (candidate) =>

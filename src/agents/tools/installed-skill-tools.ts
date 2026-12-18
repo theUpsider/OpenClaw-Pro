@@ -10,6 +10,7 @@ import {
   type InstalledSkill,
 } from "../installed-skill-catalog.js";
 import {
+  bindSkillInstructionRead,
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
   type SkillInstructionResult,
@@ -36,16 +37,6 @@ const SkillsReadSchema = Type.Object({
   relativePath: Type.Optional(Type.String({ minLength: 1 })),
 });
 
-// Covers the deferred dispatch envelope that wraps this text as a JSON string.
-const DISPATCH_ENVELOPE_RESERVE_CHARS = 512;
-
-function fitsModelOutput(text: string, budget: ToolResultBudget): boolean {
-  return toolResultFitsBudget(JSON.stringify(text), {
-    maxChars: budget.maxChars - DISPATCH_ENVELOPE_RESERVE_CHARS,
-    maxContextChars: budget.maxContextChars - DISPATCH_ENVELOPE_RESERVE_CHARS * 2,
-  });
-}
-
 /**
  * Fit SKILL.md text to the model output budget. An oversized document returns its
  * first lines and names the `read` call that continues it, instead of letting a
@@ -57,7 +48,7 @@ export function formatSkillInstructionsForModel(
   readCallable: boolean,
 ): { text: string; whole: boolean } {
   const text = formatSkillInstructions(instructions);
-  if (!budget || instructions.relativePath !== undefined || fitsModelOutput(text, budget)) {
+  if (!budget || instructions.relativePath !== undefined || toolResultFitsBudget(text, budget)) {
     return { text, whole: true };
   }
   const lines = instructions.content.split("\n");
@@ -74,7 +65,7 @@ export function formatSkillInstructionsForModel(
   let high = lines.length - 1;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (fitsModelOutput(render(middle), budget)) {
+    if (toolResultFitsBudget(render(middle), budget)) {
       low = middle;
     } else {
       high = middle - 1;
@@ -86,6 +77,8 @@ export function formatSkillInstructionsForModel(
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
   options?: { modelContextWindowTokens?: number },
+  /** Supplying a host run ID opts into content-free read facts, not exposure receipts. */
+  runId?: string,
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
@@ -140,7 +133,7 @@ export function createInstalledSkillTools(
         description:
           "Load complete SKILL.md instructions for an exact installed skill name; search is not required first. Optional relativePath reads a UTF-8 text companion (up to 256 KiB) inside a local skill directory. Restricted placements are instruction-only. Does not execute files or grant command permissions.",
         parameters: SkillsReadSchema,
-        execute: async (_id, args, signal) => {
+        execute: async (id, args, signal) => {
           const params = asToolParamsRecord(args);
           const name = readToolStringParam(params, "name", { required: true });
           const relativePath = readToolStringParam(params, "relativePath", {
@@ -153,6 +146,8 @@ export function createInstalledSkillTools(
             budget,
             readCallable,
           );
+          // Host-bound read facts stay content-free; the model text pages below.
+          bindSkillInstructionRead(instructions, text, runId, id);
           // Details keep the complete document for Code Mode values; only model text pages.
           const result = {
             content: [{ type: "text" as const, text }],

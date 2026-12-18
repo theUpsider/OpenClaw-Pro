@@ -154,6 +154,28 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
   if (params.action === "upload-file") {
     return await handleWhatsAppUploadFileAction(params);
   }
+  if (params.action === "edit" || params.action === "delete") {
+    const messageId = readStringOrNumberParam(params.params, "messageId", { required: true });
+    return await handleWhatsAppAction(
+      {
+        action: params.action,
+        chatJid:
+          readWhatsAppActionChatJid(params) ??
+          readStringParam(params.params, "to", { required: true }),
+        messageId,
+        // The message tool carries the new text in `message`.
+        ...(params.action === "edit"
+          ? {
+              content: readStringParam(params.params, "message", { allowEmpty: true, trim: false }),
+            }
+          : {}),
+        participant: readStringParam(params.params, "participant"),
+        accountId: params.accountId ?? undefined,
+        fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      },
+      params.cfg,
+    );
+  }
   if (params.action !== "react") {
     throw new Error(`Action ${params.action} is not supported for provider ${WHATSAPP_CHANNEL}.`);
   }
@@ -183,15 +205,15 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
     readStringParam(params.params, "messageId", { required: true });
   }
   const messageId = String(messageIdRaw);
-  const explicitMessageId = readStringOrNumberParam(params.params, "messageId");
+  // Only the current inbound message has a known sender; scopedContext excludes other chats.
+  const targetsCurrentMessage =
+    scopedContext?.currentMessageId != null && messageId === String(scopedContext.currentMessageId);
   const emoji = readStringParam(params.params, "emoji", { allowEmpty: true });
   const remove = typeof params.params.remove === "boolean" ? params.params.remove : undefined;
   const explicitParticipant = readStringParam(params.params, "participant");
   const inferredParticipant =
     explicitParticipant ||
-    explicitMessageId != null ||
-    !isWhatsAppSource ||
-    isCrossChat ||
+    !targetsCurrentMessage ||
     !isWhatsAppGroupJid(explicitTarget ?? params.toolContext?.currentChannelId ?? "")
       ? undefined
       : typeof params.requesterSenderId === "string" && params.requesterSenderId.trim().length > 0

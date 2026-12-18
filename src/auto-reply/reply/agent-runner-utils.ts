@@ -27,6 +27,7 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -41,6 +42,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import type { ThinkLevel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -189,16 +191,19 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
 export function resolveRunThinkingLevelForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    /** Reason configured for this attempt's chain entry; overrides the run's level. */
+    thinkingOverride?: ThinkLevel;
   },
 ) {
-  const { run, ...candidate } = params;
+  const { run, thinkingOverride, ...candidate } = params;
   return resolveCandidateThinkingLevel({
     ...candidate,
     // Reset and inherited choices already resolved defaults when this turn was admitted.
     level:
-      run.thinkLevelOverride === "default"
+      thinkingOverride ??
+      (run.thinkLevelOverride === "default"
         ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
+        : (run.thinkLevelOverride ?? run.thinkLevel)),
   });
 }
 
@@ -494,6 +499,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
+          scheduledLiveProviderAuth: followsSessionInferenceAccount(job) || undefined,
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }
@@ -504,6 +510,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     silentReplyPromptMode: params.run.silentReplyPromptMode,
     sourceReplyDeliveryMode: params.run.sourceReplyDeliveryMode,
     toolBindings: params.run.toolBindings,
+    workContext: params.run.workContext,
     skillLibraryAuthoring: params.run.skillLibraryAuthoring,
     provider: params.provider,
     model: params.model,

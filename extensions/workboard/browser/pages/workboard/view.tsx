@@ -7,9 +7,17 @@ import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
+  cardsWithPendingDrops,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
+import {
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
 } from "../../lib/workboard/derived.ts";
+import {
+  buildWorkboardLabelOptions,
+  sortWorkboardCards,
+} from "../../lib/workboard/index.ts";
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { dispatchWorkboard } from "../../lib/workboard/mutations.ts";
 import { workboardHasActiveWrites } from "../../lib/workboard/runtime.ts";
@@ -18,6 +26,10 @@ import {
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
+import {
+  needsOperatorAttention,
+  workboardInboxEntries,
+} from "../../lib/workboard/operator-attention.ts";
 import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { getVisibleDetailCard, CardDetailsPanel } from "./view-card-details.tsx";
@@ -46,6 +58,7 @@ import {
   matchesCardQuery,
   type WorkboardProps,
 } from "./view-helpers.tsx";
+import { InboxToggle, WorkboardInbox, workboardInboxHeadlineCount } from "./view-inbox.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { WorkboardSearch } from "./view-search.tsx";
@@ -83,6 +96,7 @@ function AgentControl(props: { workboard: WorkboardProps; options: WorkboardSele
 function WorkboardColumns(props: {
   workboard: WorkboardProps;
   statuses: WorkboardStatus[];
+  unfilteredCards: WorkboardCard[];
   byStatus: Map<WorkboardStatus, WorkboardCard[]>;
   cardRefs: ReturnType<typeof createElementRefs<HTMLElement>>;
   menuCardId?: string;
@@ -122,6 +136,7 @@ function WorkboardColumns(props: {
               workboard={props.workboard}
               status={status()}
               cards={props.byStatus.get(status()) ?? []}
+              unfilteredCards={props.unfilteredCards}
               cardRefs={props.cardRefs}
               menuCardId={props.menuCardId}
               options={{ surface: state().viewMode === "list" ? "list" : "page" }}
@@ -150,12 +165,13 @@ export function WorkboardView(
     );
     // A deleted board keeps its route filter instead of exposing every board.
     const activeBoardFilter = current.boardFilter;
-    const scopedCards = current.cards
-      .filter((card) => current.showArchived || !card.metadata?.archivedAt)
+    const unfilteredCards = cardsWithPendingDrops(current);
+    const scopedCards = unfilteredCards
+      .filter((card) => matchesWorkboardArchiveFilter(current, card))
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const cardsForFilters = (ignore?: "status" | "priority" | "attention" | "label") => {
       const sessions = props.sessions;
       const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
       return scopedCards.filter((card) => {
@@ -181,9 +197,15 @@ export function WorkboardView(
       });
     };
     const filtered = cardsForFilters();
+    // The lens intersects every other filter, so its count is what the inbox would show now.
+    const inbox = workboardInboxEntries(filtered);
     const visibleError = workboardErrorMessage(current, props.pageError);
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
-    const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
+    // Sorting is display-only; the store order still drives dispatch.
+    const byStatus = groupWorkboardCardsByStatus(
+      sortWorkboardCards(filtered, current.sort),
+      current.statuses,
+    );
     const visibleStatuses = current.statuses.filter(
       (status) =>
         (!current.statusFilter.size || current.statusFilter.has(status)) &&
@@ -209,6 +231,7 @@ export function WorkboardView(
             .length
         : undefined,
     }));
+    const labelOptions = buildWorkboardLabelOptions(cardsForFilters("label"), current.labelFilter);
     const agentFilterOptions: WorkboardSelectOption[] = agentOptions.map((option) => ({
       value: option.id,
       label: option.label,
@@ -216,6 +239,15 @@ export function WorkboardView(
       icon: option.id === "all" ? "users" : option.id === "default" ? "bot" : undefined,
     }));
     const activeFilters: ActiveFilter[] = [];
+    if (current.attentionInbox) {
+      activeFilters.push({
+        id: "inbox",
+        label: t("workboard.needsYou"),
+        clear: () => {
+          state().attentionInbox = false;
+        },
+      });
+    }
     if (current.query.trim()) {
       activeFilters.push({
         id: "query",
@@ -248,6 +280,13 @@ export function WorkboardView(
         clear: () => state().attentionFilter.clear(),
       });
     }
+    if (current.labelFilter.size) {
+      activeFilters.push({
+        id: "label",
+        label: multiFilterLabel(t("workboard.filterLabels"), current.labelFilter, labelOptions),
+        clear: () => state().labelFilter.clear(),
+      });
+    }
     if (current.donePeriod !== "all") {
       activeFilters.push({
         id: "done-period",
@@ -269,10 +308,27 @@ export function WorkboardView(
         },
       });
     }
+    // Sorting hides nothing, so it does not turn an empty board into a filtered one.
+    const narrowsCards = activeFilters.length > 0 || current.statusFilter.size > 0;
+    // The inbox has its own fixed order, so a column sort chip would misdescribe it.
+    if (current.sort !== "position" && !current.attentionInbox) {
+      activeFilters.push({
+        id: "sort",
+        label: t("workboard.filterChipValue", {
+          field: t("workboard.filterSort"),
+          value: t(
+            current.sort === "created" ? "workboard.sortCreatedHint" : "workboard.sortUpdatedHint",
+          ),
+        }),
+        clear: () => {
+          state().sort = "position";
+        },
+      });
+    }
     const activeFilterCount = activeFilters.length;
     const hasActiveFilters = activeFilterCount > 0 || current.statusFilter.size > 0;
     const activeFiltering =
-      hasActiveFilters ||
+      narrowsCards ||
       Boolean(props.scopeAgentId) ||
       (props.showAgentFilter !== false && current.agentFilter !== "all") ||
       activeBoardFilter !== WORKBOARD_ALL_BOARDS_FILTER;
@@ -311,7 +367,17 @@ export function WorkboardView(
       });
     }
     return {
+      attentionInbox: current.attentionInbox,
+      inbox,
+      // Only an empty inbox needs this: does any card in scope wait on the operator at all?
+      inboxHiddenByFilters:
+        current.attentionInbox &&
+        inbox.length === 0 &&
+        current.cards.some(
+          (card) => matchesWorkboardCardScope(props, card) && needsOperatorAttention(card),
+        ),
       boardOptions,
+      unfilteredCards,
       activeBoardFilter,
       filtered,
       cardsKnown,
@@ -322,6 +388,7 @@ export function WorkboardView(
       visibleStatuses,
       priorityOptions,
       attentionOptions,
+      labelOptions,
       agentFilterOptions,
       activeFilters,
       activeFilterCount,
@@ -347,20 +414,35 @@ export function WorkboardView(
         Boolean(getVisibleDetailCard(current)),
     };
   });
-  const clearFilters = () => {
+  const clearOtherFilters = () => {
     const current = state();
     current.query = "";
     current.searchOpen = false;
     current.statusFilter.clear();
     current.priorityFilter.clear();
     current.attentionFilter.clear();
+    current.labelFilter.clear();
+    current.sort = "position";
     current.donePeriod = "all";
     current.showArchived = false;
     props.onRequestUpdate?.();
   };
+  const clearFilters = () => {
+    state().attentionInbox = false;
+    clearOtherFilters();
+  };
   const filterPopover = workboardPopoverRef("end");
   return (
-    <WorkboardCardMenus workboard={props} cards={view().filtered}>
+    <WorkboardCardMenus
+      workboard={props}
+      cards={view().filtered}
+      archiveFocusTarget={(card) => {
+        const peers = view().byStatus.get(card.status) ?? [];
+        const index = peers.findIndex((peer) => peer.id === card.id);
+        const neighbor = peers[index + 1] ?? peers[index - 1];
+        return (neighbor && cardRefs.get(neighbor.id)) ?? filterTrigger;
+      }}
+    >
       {(menu, selectedMenuCardId) => (
         <section class="workboard">
           <div
@@ -423,7 +505,6 @@ export function WorkboardView(
                     aria-haspopup="dialog"
                     aria-expanded={state().draftOpen ? "true" : "false"}
                     aria-controls={workboardCardModalId}
-                    disabled={state().dispatching}
                     onClick={() => {
                       openCreateModal(state(), props);
                       props.onRequestUpdate?.();
@@ -471,6 +552,7 @@ export function WorkboardView(
                       onChange={props.onRequestUpdate}
                       revision={props.revision}
                     />
+                    <InboxToggle workboard={props} count={workboardInboxHeadlineCount(view().inbox)} />
                   </div>
                 </div>
               )}
@@ -557,6 +639,15 @@ export function WorkboardView(
                       wide
                       onChange={() => props.onRequestUpdate?.()}
                     />
+                    {view().labelOptions.length ? (
+                      <MultiFilter
+                        label={t("workboard.filterLabels")}
+                        values={state().labelFilter}
+                        options={view().labelOptions}
+                        wide
+                        onChange={() => props.onRequestUpdate?.()}
+                      />
+                    ) : null}
                     <div class="workboard-filter-fields">
                       <FilterSelect
                         value={state().donePeriod}
@@ -621,28 +712,62 @@ export function WorkboardView(
                 </button>
               </div>
             ) : null}
-            <Show when={view().cardsKnown}>
-              {(view().filtered.length === 0 && view().activeFiltering) ||
-              view().visibleStatuses.length === 0 ? (
+            {view().attentionInbox ? (
+              view().inbox.length ? (
+                <WorkboardInbox workboard={props} entries={view().inbox} />
+              ) : view().inboxHiddenByFilters ? (
                 <div class="workboard-empty-state" role="status">
-                  <strong>{t("workboard.emptyFilteredTitle")}</strong>
-                  <span>{t("workboard.emptyFilteredHint")}</span>
-                  {view().hasActiveFilters ? (
-                    <button class="btn" type="button" onClick={clearFilters}>
-                      {t("workboard.clearFilters")}
-                    </button>
-                  ) : null}
+                  <strong>{t("workboard.inboxNoMatchTitle")}</strong>
+                  <span>{t("workboard.inboxNoMatchHint")}</span>
+                  <button class="btn" type="button" onClick={clearOtherFilters}>
+                    {t("workboard.inboxClearOtherFilters")}
+                  </button>
                 </div>
               ) : (
-                <WorkboardColumns
-                  workboard={props}
-                  statuses={view().visibleStatuses}
-                  byStatus={view().byStatus}
-                  cardRefs={cardRefs}
-                  menuCardId={selectedMenuCardId()}
-                />
-              )}
-            </Show>
+                <div class="workboard-empty-state" role="status">
+                  <strong>{t("workboard.inboxEmptyTitle")}</strong>
+                  <span>{t("workboard.inboxEmptyHint")}</span>
+                  <button
+                    class="btn"
+                    type="button"
+                    onClick={() => {
+                      state().attentionInbox = false;
+                      props.onRequestUpdate?.();
+                    }}
+                  >
+                    {t("workboard.inboxShowAll")}
+                  </button>
+                </div>
+              )
+            ) : (
+              <Show when={view().cardsKnown}>
+                {state().boards.length === 0 && state().cards.length === 0 ? (
+                  <div class="workboard-empty-state" role="status">
+                    <strong>{t("workboard.emptyBoardsTitle")}</strong>
+                  </div>
+                ) : (view().filtered.length === 0 && view().activeFiltering) ||
+                  view().visibleStatuses.length === 0 ? (
+                  <div class="workboard-empty-state" role="status">
+                    <strong>{t("workboard.emptyFilteredTitle")}</strong>
+                    <span>{t("workboard.emptyFilteredHint")}</span>
+                    {view().hasActiveFilters ? (
+                      <button class="btn" type="button" onClick={clearFilters}>
+                        {t("workboard.clearFilters")}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <WorkboardColumns
+                    workboard={props}
+                    statuses={view().visibleStatuses}
+                    unfilteredCards={view().unfilteredCards}
+                    byStatus={view().byStatus}
+                    cardRefs={cardRefs}
+                    menuCardId={selectedMenuCardId()}
+                  />
+                )}
+              </Show>
+            )}
             {menu}
           </div>
           <WorkboardToast

@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { ChatWorkContext } from "../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
 import type { PromptMode, SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
@@ -23,6 +24,7 @@ import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-app
 import type { ExecElevatedDefaults } from "../bash-tools.exec-types.js";
 import type { BootstrapContextRunKind } from "../bootstrap-mode.js";
 import type { CliSessionBindingFacts } from "../cli-runner/session-binding.types.js";
+import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { RuntimeContextFragment } from "../internal-runtime-context.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { RequesterOrigin } from "../requester-origin.js";
@@ -47,6 +49,8 @@ export type AgentRunContext = {
   currentThreadTs?: string;
   currentInboundAudio?: boolean;
   senderId?: string | null;
+  /** Server-verified identity used only by personal MCP. */
+  mcpRequesterProfileId?: string;
   replyToMode?: "off" | "first" | "all" | "batched";
   hasRepliedRef?: { value: boolean };
 };
@@ -76,7 +80,13 @@ export type AgentCommandOpts = {
   sessionKey?: string;
   thinking?: string;
   thinkingOnce?: string;
+  /** Host-owned: treat the thinking request as a machine preference resolved per model, not a command. */
+  normalizeThinkingLevelOverride?: boolean;
+  /** With `thinkingOnce`: run an unsupported level at the closest supported one instead of failing. */
+  thinkingOnceClosest?: boolean;
   verbose?: string;
+  /** Verbose level for this run only; unlike `verbose`, never saved to the session. */
+  verboseOnce?: string;
   json?: boolean;
   timeout?: string;
   deliver?: boolean;
@@ -101,6 +111,8 @@ export type AgentCommandOpts = {
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Tool bindings admitted by the originating Gateway request. */
   toolBindings?: Readonly<Record<string, unknown>>;
+  /** Captured chat work context for plugin tools; quoted reference data, never authority. */
+  workContext?: ChatWorkContext;
   /** Follow-up task action sink admitted by the originating Gateway client. */
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   /** Device-scoped operator session allowed to review approvals initiated by this run. */
@@ -243,6 +255,9 @@ export type AgentCommandOpts = {
   onModelFallbackExhausted?: () => void;
   /** Called before delivery projection when the raw run contains an error payload. */
   onResultErrorPayload?: (message?: string) => void;
+  onAgentToolResult?: RunEmbeddedAgentParams["onAgentToolResult"];
+  /** Host-only opt-in collector; never accepted from public ingress. */
+  skillExposure?: import("../skill-exposure-receipt.js").SkillExposureReceiptCollector;
   /** Called when compaction rotates the active run onto a successor session. */
   onSessionIdChanged?: (sessionId: string) => void;
   /** Internal one-shot model probe mode: no tools, no workspace/chat prompt policy. */
@@ -262,6 +277,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,
+  workContext: undefined,
   taskSuggestionDeliveryMode: undefined,
   runtimeContextFragments: undefined,
   senderIsOwner: false,
@@ -283,8 +299,11 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   isTerminalOutcomeObserved: undefined,
   prepareAssistantTranscriptMessage: undefined,
   internalDeliverySuppressErrors: undefined,
+  onAgentToolResult: undefined,
+  skillExposure: undefined,
   operatorDirectRoot: undefined,
   cleanupMemoryOnRunEnd: undefined,
+  normalizeThinkingLevelOverride: undefined,
 } as const satisfies Partial<AgentCommandOpts>;
 
 type AgentCommandGatewayOnlyKey = Exclude<
@@ -297,7 +316,7 @@ export type AgentCommandIngressOpts = Omit<
   AgentCommandOpts,
   AgentCommandGatewayOnlyKey | "senderIsOwner" | "allowModelOverride"
 > & {
-  /** @deprecated Public ingress ignores owner claims; use the host-injected channel runtime. */
+  /** @deprecated Public and named-channel ingress ignore this claim; trusted channel-less plugins may use it. */
   senderIsOwner?: boolean;
   /** Ingress callsites must always pass explicit model-override authorization state. */
   allowModelOverride: boolean;

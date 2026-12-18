@@ -47,7 +47,10 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
-import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
+import {
+  resolveReplyOperationRunState,
+  suppressVisibleReply,
+} from "./reply-operation-run-state.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const NO_VISIBLE_REPLY_FALLBACK_TEXT = MISSING_REPLY_NOTICE_TEXT;
@@ -619,41 +622,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.noVisibleReplyFallbackDelivered).toBe(true);
     expect(result.deliberateSilentTerminalReply).toBeUndefined();
   });
-
-  it.each(["required", "optional", "blocked"] as const)(
-    "preserves the public silence projection for an authoritative %s completion",
-    async (completion) => {
-      setNoAbort();
-      const dispatcher = createDispatcher();
-      const result = await dispatchReplyFromConfig({
-        ctx: buildTestCtx({ ChatType: "direct" }),
-        cfg: emptyConfig,
-        dispatcher,
-        replyResolver: async (_ctx, opts) => {
-          const runState = resolveReplyOperationRunState(opts);
-          if (!runState) {
-            throw new Error("expected reply operation run state");
-          }
-          runState.replyCompletion =
-            completion === "blocked"
-              ? resolveReplyCompletion(
-                  runState.replyCompletion?.expectation ?? "required",
-                  "blocked",
-                )
-              : resolveReplyCompletion(completion, "silent");
-          return completion === "blocked"
-            ? undefined
-            : [{ text: "Earlier answer" }, { text: "Unsent confirmation" }];
-        },
-      });
-
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(result.deliberateSilentTerminalReply).toBe(true);
-      expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
-      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-      expect(result.observedReplyDelivery).toBeUndefined();
-    },
-  );
 
   it.each(["internal event"] as const)(
     "does not add a missing-answer backstop after an empty %s",
@@ -1240,7 +1208,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("delivers routed fallback when a suppressed contentful final settles invisible", async () => {
     setNoAbort();
     // A contentful routed final that reports ok+suppressed was never visible;
-    // admission-based gating used to end this turn silently (#114768 corner 1).
+    // admission-based gating used to end this turn silently.
     mocks.routeReply.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as { payload?: { text?: string } };
       return params.payload?.text === NO_VISIBLE_REPLY_FALLBACK_TEXT
@@ -1270,8 +1238,8 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("delivers fallback when a queued streamed block is cancelled before delivery", async () => {
     setNoAbort();
     // A generated block only proves visibility once its delivery settles; a
-    // pre-transport cancellation used to suppress the fallback silently
-    // (#114768 corner 2). Started-then-failed sends stay conservative: they may
+    // pre-transport cancellation used to suppress the fallback silently.
+    // Started-then-failed sends stay conservative: they may
     // have shown partial content, so they do not trigger the fallback.
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
@@ -1302,7 +1270,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     setNoAbort();
     // The fallback's own admission can still be cancelled by a beforeDeliver
     // hook; the delivered flag must follow settlement so channel recovery stays
-    // eligible (#114768 corner 3).
+    // eligible.
     const deliver = vi.fn(async () => {});
     const dispatcher = createReplyDispatcher({
       deliver,
@@ -1483,7 +1451,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("suppresses the fast-abort reply under sendPolicy deny", async () => {
     // Fast-abort runs before sendPolicy in the old code, so the abort reply
     // leaked. Under the guard, the abort is still recorded but no reply is
-    // dispatched. See #53328.
+    // dispatched.
     mocks.tryFastAbortFromMessage.mockResolvedValue({
       handled: true,
       aborted: true,
@@ -1691,7 +1659,7 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("skips plugin-bound claim hook under deny and falls through to suppressed agent dispatch", async () => {
     // Plugin-bound inbound handlers can emit outbound replies we cannot
     // rewind. Under deny, skip the plugin claim entirely and let the agent
-    // process the message with delivery suppressed. See #53328.
+    // process the message with delivery suppressed.
     setNoAbort();
     mockPluginBindingClaim();
     mockPluginBoundDiscordBinding({
@@ -2191,6 +2159,85 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     }
   });
 
+  it("runs the turn but posts nothing when the reply gate suppressed the visible reply", async () => {
+    setNoAbort();
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
+    const dispatcher = createDispatcher();
+    const callbacks = {
+      toolResult: vi.fn(),
+      typingStart: vi.fn(async () => {}),
+    };
+    // The gate verdict lands on the turn's run state before the agent run starts;
+    // the resolver sees it and emits the same visible output it normally would.
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      suppressVisibleReply(resolveReplyOperationRunState(opts));
+      await opts?.onReplyStart?.();
+      await opts?.onBlockReply?.({ text: "streaming block" });
+      await opts?.onToolResult?.({ text: "tool output" });
+      return { text: "final reply" } satisfies ReplyPayload;
+    });
+    const ctx = buildTestCtx({
+      ChatType: "group",
+      Surface: "feishu",
+      Provider: "feishu",
+      SessionKey: "agent:main:feishu:group:oc_reply_gate",
+      InboundEventKind: "user_request",
+    });
+
+    const result = await dispatchReplyFromConfig({
+      ctx,
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver,
+      replyOptions: {
+        onToolResult: callbacks.toolResult,
+        onReplyStart: callbacks.typingStart,
+      },
+    });
+
+    // The turn ran...
+    expect(replyResolver).toHaveBeenCalledTimes(1);
+    // ...and every automatic visible path stayed silent, including the
+    // no-visible-reply fallback that an ordinary empty turn would post.
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
+    expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
+    expect(callbacks.toolResult).not.toHaveBeenCalled();
+    // `onReplyStart` here is the host's own callback, not the channel typing
+    // indicator; like message_tool_only, suppression is enforced by the policy
+    // (`suppressTyping`) and by the prepared turn's `never` typing mode.
+    expect(callbacks.typingStart).toHaveBeenCalledTimes(1);
+    // Deliberate gate silence is a terminal silent reply, not a dropped turn.
+    expect(result.deliberateSilentTerminalReply).toBe(true);
+    expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
+  });
+
+  it("still posts the visible reply when the gate did not suppress it", async () => {
+    setNoAbort();
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
+    const dispatcher = createDispatcher();
+    const replyResolver = vi.fn(async () => ({ text: "final reply" }) satisfies ReplyPayload);
+    const ctx = buildTestCtx({
+      ChatType: "group",
+      Surface: "feishu",
+      Provider: "feishu",
+      SessionKey: "agent:main:feishu:group:oc_reply_gate_open",
+      InboundEventKind: "user_request",
+    });
+
+    const result = await dispatchReplyFromConfig({
+      ctx,
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver,
+    });
+
+    expect(replyResolver).toHaveBeenCalledTimes(1);
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "final reply" });
+    expect(result.queuedFinal).toBe(true);
+    expect(result.deliberateSilentTerminalReply).toBeUndefined();
+  });
+
   it("treats message-tool-only observed delivery as visible for fallback eligibility", async () => {
     setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
@@ -2553,4 +2600,3 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

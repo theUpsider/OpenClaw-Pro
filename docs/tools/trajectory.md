@@ -109,6 +109,17 @@ Events are written as JSON Lines with this schema marker:
 }
 ```
 
+### Tool-set telemetry on `session.started`
+
+`session.started` carries three groups of tool-set fields. They measure two different sets; do not read one as the other:
+
+- `toolCount` — the per-turn constructed surface (`effectiveTools.length`); in the 2026-11-09 measurement it matched the request's wire tool count in **59/59** same-turn joins.
+- `clientToolCount` — the number of client-supplied tool definitions on the attempt (`clientToolDefs.length`), a different quantity from `toolCount`.
+- `capabilityToolNames` / `capabilityToolNamesCount` / `capabilityToolNamesHash` — the **admission/allowlist basis**, a strictly larger set: everything the run may reach, including deferred and catalog tools. It does **not** track the wire tool set. In a 2026-11-09 measurement it matched the wire tool count in **0/17** same-turn joins (counts ran 4–147 where the wire ran 0–15; see `/workspace/main/state/workspace-b/reports/tool-flip-attribution-and-mirror-2026-11-09.md`).
+- `wireToolNames` / `wireToolNamesCount` / `wireToolNamesHash` — the constructed session surface at turn start (the pinned tool set the session sends), sorted ascending. They are recorded **before** dispatch, so the prompt-hook cap can still intersect the surface at dispatch time; this is not a byte-for-byte capture of the dispatched array.
+
+For all three name fields, the count and digest cover the full **pre-truncation** set: the runtime array limiter caps recorded arrays at 64 items and the limiter's marker is dropped by the following diagnostic projection, so a long list reads as a plain 64-item array. Compare `…Count` against the recorded array length to detect truncation; the digest is a sha256 of the JSON-framed sorted names.
+
 ## Bundle files
 
 | File                  | Contents                                                                                       |
@@ -200,7 +211,21 @@ The exporter also bounds input size:
 - session (transcript) sources: 50 MiB, whether read from the SQLite transcript store or a session file
 - runtime events per export: 200,000
 - total exported events: 250,000
-- individual runtime event lines are truncated above 256 KiB
+- persisted runtime records are capped at 256 KiB each; oversized events that cannot be split are truncated
+
+Large prepared conversation snapshots use bounded internal records when the
+whole group fits the existing capture window. Export reassembles complete,
+hash-matching groups before redaction. Missing or evicted records leave explicit
+partial markers. A single oversized message and existing field limits still
+truncate normally. A reconstructed export event can span several stored records;
+this does not recover data discarded by earlier captures.
+
+Older readers that can open the same database do not reconstruct these groups.
+Their exports include separate redacted snapshot fragments and a partial
+completion event. Their session tail output also counts and displays fragment
+rows. Use the current exporter for a complete snapshot. This format behavior
+does not guarantee database compatibility when rolling back across other schema
+changes.
 
 The general runtime string limit is 65,536 UTF-16 code units (JavaScript string
 length). Longer strings are replaced with an explicit truncation marker.

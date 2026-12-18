@@ -173,6 +173,7 @@ it("starts memory expiry with Gateway sidecars and preserves replacement deadlin
     chatMetadataLifecycle: { attachContext: vi.fn(async () => {}) } as never,
     minimalTestGateway: true,
     flushPendingSessionsChangedEvents: async () => {},
+    drainTalkPersistence: async () => {},
     logWarning,
     publishSidecars: stopOwner.publish,
   });

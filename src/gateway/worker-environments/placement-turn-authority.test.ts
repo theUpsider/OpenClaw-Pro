@@ -501,7 +501,7 @@ it("rolls back claim fencing and never revives a retained approval after same-ID
     );
     expect(validate({ ...identity })).toBe(false);
     expect(validate(delayedIdentity)).toBe(false);
-    await expect(capability.run(() => "stale")).rejects.toThrow("worker turn authority changed");
+    await expect(capability.run(() => "stale")).rejects.toThrow("worker turn ended");
     expect(validateAgentRunDelegatedAuthority(delegated)).toBe(true);
     const next = await nextOwner.capability.run((owner) =>
       createAgentRuntimeIdentity({
@@ -541,7 +541,7 @@ it("rejects a prepared reader reply after an identical claim was released and re
     await store.releaseTurn(claim);
     const replacement = await store.claimTurn(input);
     resume.resolve();
-    await expect(preparing).rejects.toThrow("turn claim authority changed");
+    await expect(preparing).rejects.toThrow("turn ended");
     const current = await store.prepareTurnClaimAuthority(replacement);
     expect(current.isCurrent()).toBe(true);
     current.release();
@@ -588,13 +588,11 @@ it.each(["preparing", "bound", "final source check"] as const)(
         const { capability, takeFinishingOutcome } = await binding;
         await store.releaseTurn(claim);
         assertSourceCurrent.mockClear();
-        expect(capability.receiptAuthority).toThrow("worker turn authority changed");
-        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow(
-          "worker turn authority changed",
-        );
+        expect(capability.receiptAuthority).toThrow("worker turn ended");
+        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow("worker turn ended");
       } else {
         await expect(binding).rejects.toThrow(
-          phase === "preparing" ? "worker turn authority changed" : "run closed during binding",
+          phase === "preparing" ? "worker turn ended" : "run closed during binding",
         );
       }
       expect(getWorkerTurnExecutionIdentityCapability(store, claim)).toBeUndefined();
@@ -604,6 +602,39 @@ it.each(["preparing", "bound", "final source check"] as const)(
     }
   },
 );
+
+it("names the retained delegated source failure in the worker turn refusal", async () => {
+  const active = await advanceToActive();
+  const claim = await store.claimTurn(workerClaimInput("delegated-source-failure", active));
+  const instance = createOperationalRunInstanceRef(claim.runId);
+  let fail = false;
+  const delegated = claimAgentRunDelegatedAuthority(instance, () => {
+    if (fail) {
+      throw Object.assign(
+        new Error(
+          "session changed before sessions.send; retry the request [lifecycle revision changed]",
+        ),
+        { name: "SessionMutationAuthorizationChangedError" },
+      );
+    }
+  });
+  try {
+    const { capability } = await bindWorkerTurnOwner(
+      store,
+      claim,
+      undefined,
+      instance,
+      sessionTarget,
+      () => {},
+    );
+    fail = true;
+    expect(() => capability.receiptAuthority()).toThrow(
+      /delegated source binding no longer current; source check failed: SessionMutationAuthorizationChangedError: session changed before sessions\.send/,
+    );
+  } finally {
+    releaseAgentRunDelegatedAuthority(delegated);
+  }
+});
 
 it("retains original requester, transcript, and prompt cache facts while claim authority is prepared", async () => {
   const active = await advanceToActive();
@@ -746,11 +777,7 @@ it.each(["binding replacement", "run admission"] as const)(
             preparedRunAdmission: admission,
           },
         }),
-      ).rejects.toThrow(
-        phase === "run admission"
-          ? "turn claim authority changed"
-          : "worker turn authority changed",
-      );
+      ).rejects.toThrow(phase === "run admission" ? "turn ended" : "worker turn ended");
       if (phase === "binding replacement") {
         const successor = getWorkerTurnExecutionIdentityCapability(store, claim);
         if (!successor) {
@@ -837,6 +864,36 @@ it("shares local and worker claim revocation across database aliases", async () 
   } finally {
     workerAuthority.release();
     localAuthority.release();
+  }
+});
+
+it("reads an owner-only local claim through the commit-path authority reader, not raw SQL", async () => {
+  // #178098: plain-local turn claims are retained by the Gateway placement owner and never
+  // written to SQLite. The worker transcript commit path resolves its claim through
+  // placement-store.prepareTurnClaimAuthority -> readProjection -> withLocalPlacementTurns,
+  // so it must still see the owner-only claim even though the raw row carries none.
+  const claim = await store.claimTurn({
+    sessionId: "session-owner-only",
+    agentId: "main",
+    sessionKey: "agent:main:owner-only",
+    claimId: "claim-owner-only",
+    runId: "run-owner-only",
+    owner: { kind: "local" },
+  });
+  const persisted = new DatabaseSync(database.path, { readOnly: true });
+  try {
+    const raw = persisted
+      .prepare("SELECT turn_claim_id FROM worker_session_placements WHERE session_id = ?")
+      .get(claim.sessionId) as { turn_claim_id: string | null } | undefined;
+    expect(raw?.turn_claim_id ?? null).toBeNull();
+  } finally {
+    persisted.close();
+  }
+  const authority = await store.prepareTurnClaimAuthority(claim);
+  try {
+    expect(authority.isCurrent()).toBe(true);
+  } finally {
+    authority.release();
   }
 });
 

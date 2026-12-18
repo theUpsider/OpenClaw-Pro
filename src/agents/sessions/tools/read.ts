@@ -1,4 +1,4 @@
-import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
+import { stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { Component, Keybinding, Text } from "@earendil-works/pi-tui";
@@ -13,7 +13,6 @@ import {
   resolveMediaReferenceLocalPath,
 } from "../../../media/media-reference.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
-import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -44,6 +43,7 @@ import {
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
+import { suggestLocalReadPaths } from "./read-suggestions.js";
 import {
   createReadTextCapture,
   decodeReadTextBuffer,
@@ -117,34 +117,6 @@ async function assertLocalReadableFile(filePath: string): Promise<void> {
   }
 }
 
-async function suggestLocalReadPaths(filePath: string): Promise<string[]> {
-  let entries: string[];
-  try {
-    entries = await fsReaddir(dirname(filePath));
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
-      return [];
-    }
-    throw error;
-  }
-  const filename = basename(filePath);
-  const requested = filename.toLowerCase();
-  let maxDistance = Math.max(1, Math.floor(requested.length * 0.4));
-  const matches: { entry: string; distance: number }[] = [];
-  for (const entry of entries) {
-    const distance = levenshteinDistance(requested, entry.toLowerCase(), maxDistance);
-    if (entry !== filename && distance !== null) {
-      matches.push({ entry, distance });
-      matches.sort(
-        (left, right) => left.distance - right.distance || left.entry.localeCompare(right.entry),
-      );
-      matches.length = Math.min(matches.length, 3);
-      maxDistance = matches[2]?.distance ?? maxDistance;
-    }
-  }
-  return matches.map(({ entry }) => entry);
-}
-
 interface CompactReadClassification {
   kind: "docs" | "resource" | "skill";
   label: string;
@@ -161,6 +133,13 @@ interface ReadOperations {
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
   /** Resolve a user-supplied path for this read backend. */
   resolvePath?: (filePath: string, cwd: string) => string | Promise<string>;
+  /**
+   * Refuse a resolved path before it is opened.
+   *
+   * Runs on the file this backend actually resolved, not on the raw argument, so a spelling that the
+   * variant search rewrites (typographic quotes, Unicode spaces) cannot slip past a caller's guard.
+   */
+  assertAdmissible?: (absolutePath: string) => void;
   /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
   decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
@@ -191,6 +170,13 @@ export interface ReadToolOptions {
   modelBudget?: ToolResultBudget;
   /** Prepared capability for embedded calls, which carry no extension model context. */
   modelHasVision?: boolean;
+  /**
+   * Refuse a resolved path before it is opened.
+   *
+   * Supplied by the caller that owns the admission rule; it runs on the file this tool resolved, so
+   * the variant search and the suggestion list cannot route around it.
+   */
+  assertAdmissible?: (absolutePath: string) => void;
 }
 
 type ReadRenderArgs = {
@@ -286,6 +272,19 @@ async function resolveReadToolInputPath(
   return await (ops.resolvePath?.(filePath, cwd) ?? resolveToCwd(filePath, cwd));
 }
 
+/** A suggestion is offered only when the caller's guard would allow that file. */
+function isAdmissibleSuggestion(ops: ReadOperations, candidatePath: string): boolean {
+  if (!ops.assertAdmissible) {
+    return true;
+  }
+  try {
+    ops.assertAdmissible(candidatePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveReadToolPathFromAbsolute(
   ops: ReadOperations,
   absolutePath: string,
@@ -293,6 +292,7 @@ async function resolveReadToolPathFromAbsolute(
 ): Promise<{ absolutePath: string; note?: string }> {
   try {
     await ops.access(absolutePath, signal);
+    ops.assertAdmissible?.(absolutePath);
     return { absolutePath };
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
@@ -319,15 +319,23 @@ async function resolveReadToolPathFromAbsolute(
     }
     const match = matches[0];
     if (match !== undefined) {
+      // The variant search rewrote the spelling; admit the file it actually resolved.
+      ops.assertAdmissible?.(match);
       return {
         absolutePath: match,
         note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(match)}.]`,
       };
     }
 
-    const suggestions =
-      ops === defaultReadOperations ? await suggestLocalReadPaths(absolutePath) : [];
-    const suggestion = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
+    // A suggestion list is only useful for the local backend; the admission rule filters it inside
+    // suggestLocalReadPaths. The check is on the local reader, not on object identity, because a
+    // caller may wrap the default operations to add a rule and the suggestions must survive that.
+    const suggestion =
+      ops.readFile === defaultReadOperations.readFile
+        ? await suggestLocalReadPaths(absolutePath, (candidate) =>
+            isAdmissibleSuggestion(ops, candidate),
+          )
+        : "";
     throw Object.assign(
       new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
       {
@@ -427,7 +435,14 @@ export function createReadToolDefinition(
   options?: ReadToolOptions,
 ): ToolDefinition<typeof readToolInputSchema, ReadToolDetails> {
   const autoResizeImages = options?.autoResizeImages ?? true;
-  const ops = options?.operations ?? defaultReadOperations;
+  // A supplied admission rule rides on the operations object, so the variant search and the
+  // suggestion list inside this tool consult the same single hook.
+  const ops: ReadOperations = options?.assertAdmissible
+    ? {
+        ...(options?.operations ?? defaultReadOperations),
+        assertAdmissible: options.assertAdmissible,
+      }
+    : (options?.operations ?? defaultReadOperations);
   const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
   const definition: ToolDefinition<typeof readToolInputSchema, ReadToolDetails> = {
     name: "read",

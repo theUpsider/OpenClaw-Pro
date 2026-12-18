@@ -29,7 +29,9 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   chatMetadataLifecycle: GatewayChatMetadataLifecycle;
   gatewayRequestContext: GatewayRequestContext;
   flushPendingSessionsChangedEvents: (context?: object) => Promise<void>;
+  drainTalkPersistence: () => Promise<void>;
   minimalTestGateway: boolean;
+  canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
   reconcileGitHubPublications?: () => Promise<void>;
   publishSidecars: GatewaySidecarStopOwner["publish"];
@@ -52,7 +54,16 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     params.publishSidecars(
       startSessionCostUsageProjectionLifetime({
         getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        canStartBackfill: params.canStartUsageBackfill,
         warn: params.logWarning,
+      }),
+    );
+    const { startDetachedTalkResultOutbox } = await import("./talk/detached-result-outbox.js");
+    params.publishSidecars(
+      startDetachedTalkResultOutbox({
+        getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        warn: params.logWarning,
+        drainTalkPersistence: params.drainTalkPersistence,
       }),
     );
   }

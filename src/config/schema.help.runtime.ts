@@ -117,7 +117,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.reviewer.model":
     "Optional provider/model override for the exec reviewer agent. Omit to reuse the configured primary model for the target agent.",
   "tools.exec.reviewer.thinking":
-    "Optional reasoning effort for OpenClaw model-backed approval reviews: minimal, low, medium, high, xhigh, or max. Omit to preserve provider defaults. Supported levels are normalized for the selected model. Does not configure native Codex Guardian.",
+    "Optional reasoning effort for OpenClaw model-backed approval reviews: minimal, low, medium, high, xhigh, max, or ultra. Omit to preserve provider defaults. Supported levels are normalized for the selected model: ultra is a harness ceiling above max, so the request carries ultra while the transport lowers it to the highest level that model advertises. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.fastMode":
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
@@ -234,7 +234,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.controlUi.experimental.customPlugins":
     "Allow enabled user-installed plugins to execute native JavaScript in the web app (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Bundled plugin views are unaffected. Native UI shares the signed-in operator's Gateway permissions; install only trusted plugins. Changes apply without a Gateway restart. After disabling, reload open web app pages to clear previously loaded plugin code.",
   "gateway.controlUi.experimental.templates":
-    "Enable ClawHub discovery and one-way Add through the web app and Gateway (default: false). Existing agents keep running while this is off.",
+    "Allow ClawHub discovery and one-way Add through the web app and Gateway (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Installation still requires its normal authority and consent. Existing agents keep running while this is off.",
   "gateway.controlUi.experimental.chatBubbles":
     "Enable experimental speech bubbles in the web app (default: false). Home defaults to bubbles while enabled; browser-local per-session choices take precedence. Changes apply without a Gateway restart.",
   "gateway.controlUi.environment":
@@ -345,7 +345,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.workerRuns.capacity":
     "Maximum concurrent worker sessions hosted by this node (default: the number of available CPU cores). Must be an integer from 1 through 1024.",
   "nodeHost.workerRuns.isolation":
-    'Select the worker-session process boundary: "none" runs directly on the node host (default); "container" requires a working Docker-compatible engine and never falls back to host execution.',
+    'Select the worker-session process boundary: "none" runs directly on the node host (default); "container" requires a working Docker-compatible engine; "filesystem" restricts Linux workers to their workspace, model HOME, and temporary directory using Landlock ABI 3+. Isolation setup failures never fall back to unrestricted execution.',
   "nodeHost.workerRuns.containerImage":
     'Optional Node 24.22.1+ or 26.12.1+ image for container-isolated workers (default: "node:24.22.1-slim"). Use a digest-pinned, private-registry, or preloaded image when needed; missing images are pulled on first use.',
   "nodeHost.browserProxy":
@@ -558,6 +558,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Trusted real target roots that skill symlinks may resolve into when they sit outside their configured source root. Keep this narrow, such as a sibling repo skills directory.",
   "skills.load.watch":
     "Enable filesystem-triggered skill discovery with a safety rescan every 30 minutes for missed events. Disabling this leaves explicit OpenClaw skill changes, relevant configuration changes, and Gateway startup refreshing skills immediately. Existing sessions use changed snapshots on their next agent turn.",
+  "skills.workshop.autonomous.mode":
+    'Controls background learning: "auto" lets agents save and update Workshop skills after substantial work, and archives learned skills unused for 30 days. Every change is recorded and undoable. "off" disables background learning. Default: "auto".',
+  "skills.workshop.autonomous.channelNotices":
+    'Post background review notices, with an Undo button, into direct chats whose reviewed turn came from the owner (default: false); Slack, group and channel conversations, other senders, and chats whose type cannot be established never get one. The Control UI shows a posted message as plain text; every other notice appears only as the Learned row in the Control UI chat. Saying "undo" works either way.',
   approvals:
     "Approval routing controls for forwarding exec and plugin approval requests to chat destinations outside the originating session. Keep these disabled unless operators need explicit out-of-band approval visibility.",
   "approvals.exec":
@@ -608,6 +612,16 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Reviewer overrides keyed by the selected native tool plugin ID. Tool keys encode the raw tool name.",
   "tools.fs.workspaceOnly":
     "Restrict filesystem tools (read/write/edit/apply_patch) to the workspace directory (default: false).",
+  "tools.pathScopes":
+    "Per-model path visibility. While a session runs a matching provider or provider/model, listed paths are refused by the filesystem tools, and in deny+conceal mode they are also removed from directory listings. Keys accept a provider id or provider/model; model-level rules union with provider-level rules. Absent config changes nothing. Search and memory indexes are not filtered yet.",
+  "tools.pathScopes.allowExecWithEntries":
+    "Keep exec and process callable while path rules are active (default: false). Command text is not path-checked, so an open shell can reach a concealed path; leave this false unless the operator accepts that best-effort boundary.",
+  "tools.pathScopes.byModel":
+    "Path rules keyed by provider id (for example anthropic) or provider/model (for example openai/gpt-6-astra). The effective model of the run selects the rules; provider/model unions with the provider key instead of replacing it.",
+  "tools.pathScopes.byModel.*.entries":
+    "Literal paths covered while a session runs this model. Each entry covers the path itself and its whole subtree, and equal-prefix siblings are not covered.",
+  "agents.entries.*.tools.pathScopes":
+    "Per-agent path visibility rules; they union with the global tools.pathScopes block, and deny+conceal wins when both cover the same path.",
   "tools.sessions.visibility":
     'Controls which sessions can be targeted by sessions_list/sessions_history/sessions_search/sessions_send/session_status. ("all" default = any session on the Gateway, including other agents and users; "agent" = any session in the current agent id; "self" = only current; "tree" = current session + spawned subagent sessions). Cross-agent access is on by default and scoped by tools.agentToAgent; use narrower visibility to restrict reads and ordinary sends. Explicit agents.entries.<id>.tools.agentToAgent.send destinations can permit sends without widening reads.',
   "tools.sessions.allowThreadTargets":
