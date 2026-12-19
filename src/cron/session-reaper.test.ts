@@ -612,6 +612,25 @@ describe("sweepCronRunSessions", () => {
     }
   });
 
+  it("prunes an expired continuation after the goal-wait retention grace", async () => {
+    const sessionKey = "agent:main:cron:job1:run:goal-wait-stale";
+    const template = activeGoalWait();
+    const waiting = {
+      ...continuation("goal-wait-stale"),
+      goal: activeGoalWait({
+        wait: { ...template.wait!, untilMs: now - 25 * 3_600_000 },
+      }),
+    };
+    setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { goalWait: true } } } });
+    try {
+      await writeEntry(sessionKey, waiting);
+      await expectSweep(now, 1);
+      expect(readSessionEntries(storePath)[sessionKey]).toBeUndefined();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
   it.each(["paused", "complete"] as const)(
     "prunes an expired continuation with a %s goal wait",
     async (status) => {

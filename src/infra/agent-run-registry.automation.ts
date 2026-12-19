@@ -30,6 +30,7 @@ type EndedCronRunContinuationRecord = Readonly<{
   sessionKey: string;
   assertCurrent: () => void;
   policy: EndedCronRunContinuationPolicy;
+  onAccepted?: () => void;
 }>;
 
 const endedCronRunContinuations = new WeakMap<
@@ -42,6 +43,7 @@ export function issueEndedCronRunContinuation(record: {
   sessionKey: string;
   assertCurrent: () => void;
   policy?: EndedCronRunContinuationPolicy;
+  onAccepted?: () => void;
 }): EndedCronRunContinuation {
   const continuation: EndedCronRunContinuation = Object.freeze({
     assertCurrent: record.assertCurrent,
@@ -50,8 +52,17 @@ export function issueEndedCronRunContinuation(record: {
     sessionKey: record.sessionKey,
     assertCurrent: record.assertCurrent,
     policy: record.policy ?? {},
+    ...(record.onAccepted ? { onAccepted: record.onAccepted } : {}),
   });
   return continuation;
+}
+
+/** Host owner records the first durable acceptance of the permitted occurrence. */
+export function markEndedCronRunContinuationAccepted(
+  continuation: EndedCronRunContinuation | undefined,
+): void {
+  const permitted = continuation && endedCronRunContinuations.get(continuation);
+  permitted?.onAccepted?.();
 }
 
 /** Host-only policy carried by a permit issued here for this exact session. */

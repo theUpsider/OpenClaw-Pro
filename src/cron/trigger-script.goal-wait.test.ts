@@ -16,7 +16,7 @@ const tempDirs = useSessionStoreTempDirs(
 afterAll(() => disposeGoalWaitTimers());
 afterEach(() => disposeGoalWaitTimers());
 
-it("binds goal_wait to the cron trigger session that owns the goal", async () => {
+it("refuses goal_wait in cron trigger scripts before any state change", async () => {
   const workspace = tempDirs.make();
   const template = path.join(tempDirs.make(), "{agentId}", "sessions.json");
   const sessionKey = resolveCronAgentSessionKey({
@@ -63,8 +63,8 @@ it("binds goal_wait to the cron trigger session that owns the goal", async () =>
   expect(result).toMatchObject({
     kind: "evaluated",
     fire: false,
-    state: { status: "waiting", reason: "waiting for CI" },
+    state: { status: "error", code: "goal-wait-unwakeable-run" },
   });
-  expect(loadSessionEntry({ storePath, sessionKey })?.goal?.wait?.reason).toBe("waiting for CI");
-  expect(cancelGoalWaitTimer(sessionKey)).toBe(true);
+  expect(loadSessionEntry({ storePath, sessionKey })?.goal?.wait).toBeUndefined();
+  expect(cancelGoalWaitTimer(sessionKey)).toBe(false);
 });

@@ -91,6 +91,19 @@ it("retains an exact continuation while its active goal waits, then removes it a
     expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
   }));
 
+it("removes an exact continuation after the goal-wait retention grace", () =>
+  withContinuation(async (context) => {
+    setRuntimeConfigSnapshot(goalWaitConfig);
+    const template = activeGoalWait();
+    const staleGoal = activeGoalWait({
+      wait: { ...template.wait!, untilMs: Date.now() - 25 * 60 * 60 * 1000 },
+    });
+    await upsertSessionEntryCore(exact, { goal: staleGoal });
+    await removeIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  }));
+
 it("keeps feature-off cleanup for a stored goal wait", () =>
   withContinuation(async (context) => {
     await upsertSessionEntryCore(exact, { goal: activeGoalWait() });

@@ -1,8 +1,11 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { getRuntimeConfigSnapshot } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   createSessionGoal,
   getSessionGoal,
@@ -13,6 +16,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import {
   CRON_RUN_ENDED_ERROR,
+  issueEndedCronRunContinuation,
   type EndedCronRunContinuation,
 } from "../../infra/agent-run-registry.automation.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
@@ -215,6 +219,14 @@ it("refuses an ordinary or spoofed session event on an ended cron run session", 
     expect(() =>
       enqueueSessionEventForHost(text, { ...options, endedCronRunContinuation: spoofed }),
     ).toThrow(CRON_RUN_ENDED_ERROR);
+    const foreign = issueEndedCronRunContinuation({
+      sessionKey: "agent:main:cron:other:run:other",
+      assertCurrent: () => {},
+      policy: { toolsAllow: ["*"] },
+    });
+    expect(() =>
+      enqueueSessionEventForHost(text, { ...options, endedCronRunContinuation: foreign }),
+    ).toThrow(CRON_RUN_ENDED_ERROR);
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     const stored = await getSessionGoal({ sessionKey, storePath, persist: false, now });
     expect(stored.goal?.wait?.setAtMs).toBe(wait.setAtMs);
@@ -320,5 +332,148 @@ it("fails closed when the stored continuation policy cannot be normalized", asyn
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     const stored = await getSessionGoal({ sessionKey, storePath, persist: false, now });
     expect(stored.goal?.wait?.setAtMs).toBe(wait.setAtMs);
+  });
+});
+
+it("re-admits an accepted cron goal-wait wake after a config publication", async ({
+  onTestFinished,
+}) => {
+  await runEventFixture("goal-wait-wake-cron-readmission", onTestFinished, async (state) => {
+    const sessionKey = "agent:main:cron:job:run:id";
+    const { agentId, storePath, sessionId, now } = await armDueWait("cron", sessionKey, state, {
+      continuation: unrestrictedCronContinuation,
+    });
+    const target = await captureSessionEventTargetForHost(agentId, sessionKey, {});
+    expect(target.sessionId).toBe(sessionId);
+    const blockerPermit = issueEndedCronRunContinuation({
+      sessionKey,
+      assertCurrent: () => {},
+      policy: { toolsAllow: ["*"] },
+    });
+    const blockerStarted = createDeferred();
+    const releaseBlocker = createDeferred();
+    const prompts: string[] = [];
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
+      prompts.push(params.prompt);
+      if (prompts.length === 1) {
+        await startEmbeddedTurn(params, "blocking turn");
+        blockerStarted.resolve();
+        await releaseBlocker.promise;
+      } else {
+        await startEmbeddedTurn(params, "goal wait wake");
+      }
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    });
+    const blocker = enqueueSessionEventForHost("First admitted work", {
+      agentId,
+      sessionKey,
+      source: "task",
+      expectedTarget: target,
+      deliver: false,
+      endedCronRunContinuation: blockerPermit,
+    });
+    try {
+      await expect(blocker.accepted).resolves.toEqual({ ok: true });
+      await blockerStarted.promise;
+
+      const outcome = await reconcileGoalWait({
+        sessionKey,
+        storePath,
+        agentId,
+        enabled: true,
+        now: now + 5_000,
+      });
+      expect(outcome).toBe("woke");
+      expect(
+        (await getSessionGoal({ sessionKey, storePath, persist: false })).goal?.wait,
+      ).toBeUndefined();
+
+      setRuntimeConfigSnapshot({
+        ...getRuntimeConfigSnapshot(),
+        tools: { deny: ["exec"] },
+      });
+      releaseBlocker.resolve();
+      await vi.waitFor(() => expect(prompts.length).toBe(2), { timeout: 5_000 });
+      expect(prompts[1]).toContain(GOAL_WAIT_WAKE_MARKER);
+      await vi.waitFor(() => expect(gatewayWork.getActiveGatewayRootWorkCount()).toBe(0), {
+        timeout: 5_000,
+      });
+    } finally {
+      releaseBlocker.resolve();
+      await Promise.allSettled([blocker.settled]);
+    }
+  });
+});
+
+async function runCronWakeWithContinuation(
+  label: string,
+  onTestFinished: Parameters<typeof runEventFixture>[1],
+  continuation: SessionEntry["cronRunContinuation"],
+) {
+  let turn: (typeof runEmbeddedAgentMock.mock.calls)[number][0] | undefined;
+  await runEventFixture(label, onTestFinished, async (state) => {
+    const sessionKey = "agent:main:cron:job:run:id";
+    const { agentId, storePath, now } = await armDueWait("cron", sessionKey, state, {
+      continuation,
+    });
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
+      await startEmbeddedTurn(params, "goal wait wake");
+      return { payloads: [{ text: "Goal continues" }], meta: { durationMs: 1 } };
+    });
+    const outcome = await reconcileGoalWait({
+      sessionKey,
+      storePath,
+      agentId,
+      enabled: true,
+      now: now + 5_000,
+    });
+    expect(outcome).toBe("woke");
+    await vi.waitFor(() => expect(runEmbeddedAgentMock).toHaveBeenCalledOnce());
+    turn = runEmbeddedAgentMock.mock.calls[0]?.[0];
+    await vi.waitFor(() => expect(gatewayWork.getActiveGatewayRootWorkCount()).toBe(0));
+  });
+  return turn;
+}
+
+it("does not restore a pinned exec grant when the wake cannot enforce the exec target", async ({
+  onTestFinished,
+}) => {
+  const target = { version: 1 as const, host: "gateway" as const };
+  const turn = await runCronWakeWithContinuation(
+    "goal-wait-wake-cron-exec-pin-unenforced",
+    onTestFinished,
+    {
+      lifecycleRevision: "rev-1",
+      phase: "ready",
+      toolsAllow: ["read"],
+      toolsAllowExecTarget: target,
+      toolsAllowExecTargetRequirement: { version: 1, target, grantIndex: 1 },
+    },
+  );
+  expect(turn?.toolsAllow).toEqual(["read"]);
+  expect(turn?.scheduledToolPolicy).toBeUndefined();
+});
+
+it("restores a pinned exec grant when the scheduled tool policy carries its exec target", async ({
+  onTestFinished,
+}) => {
+  const target = { version: 1 as const, host: "gateway" as const };
+  const turn = await runCronWakeWithContinuation(
+    "goal-wait-wake-cron-exec-pin-enforced",
+    onTestFinished,
+    {
+      lifecycleRevision: "rev-1",
+      phase: "ready",
+      toolsAllow: ["read"],
+      toolsAllowExecTarget: target,
+      toolsAllowExecTargetRequirement: { version: 1, target, grantIndex: 1 },
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    },
+  );
+  expect(turn?.toolsAllow).toEqual(["read", "exec"]);
+  expect(turn?.scheduledToolPolicy).toMatchObject({
+    version: 1,
+    mode: "trusted",
+    execTarget: { host: "gateway" },
   });
 });

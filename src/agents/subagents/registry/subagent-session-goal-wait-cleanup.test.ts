@@ -204,4 +204,56 @@ describe("subagent session cleanup and armed goal waits", () => {
       expect(callGateway).toHaveBeenCalledOnce();
     });
   });
+
+  it("deletes after the 24h retention grace past the wait deadline", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const configuredStore = state.statePath("agents/{agentId}/sessions/sessions.json");
+      const storePath = configuredStore.replace("{agentId}", "main");
+      setRuntimeConfigSnapshot({
+        session: { store: configuredStore },
+        agents: { defaults: { experimental: { goalWait: true } } },
+      });
+      const sessionKey = "agent:main:subagent:goal-wait-stale";
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey, storePath },
+        {
+          sessionId: "child-session",
+          lifecycleRevision: "child-lifecycle",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      );
+      const now = Date.now();
+      const armNow = now - 26 * 60 * 60 * 1000;
+      const goal = await createSessionGoal({
+        sessionKey,
+        storePath,
+        agentId: "main",
+        objective: "wait past the retention grace",
+      });
+      const armed = await setSessionGoalWait({
+        sessionKey,
+        storePath,
+        agentId: "main",
+        goalId: goal.id,
+        untilMs: armNow + 60 * 60 * 1000,
+        kind: "duration",
+        reason: "waiting for the deploy",
+        now: armNow,
+        ...BUDGET,
+      });
+      expect(armed.status).toBe("armed");
+      const callGateway = vi.fn(async () => ({}));
+      const outcome = await deleteSubagentSessionForCleanup({
+        callGateway,
+        isCurrent: () => true,
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        expectedSessionId: "child-session",
+        expectedLifecycleRevision: "child-lifecycle",
+      });
+      expect(outcome).toBe("deleted");
+      expect(callGateway).toHaveBeenCalledOnce();
+    });
+  });
 });

@@ -244,7 +244,7 @@ export async function sweepCronRunSessions(params: {
     const goalWaitConfig = descendants ? getRuntimeConfigSnapshot() : null;
     for (const { sessionKey, entry } of expiredEntries) {
       if (entry.cronRunContinuation) {
-        if (goalWaitConfig && hasRetainableGoalWait(entry, goalWaitConfig)) {
+        if (goalWaitConfig && hasRetainableGoalWait(entry, goalWaitConfig, now)) {
           continue;
         }
         // Build one unordered snapshot only when an expired continuation needs it.

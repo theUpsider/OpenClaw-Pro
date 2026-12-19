@@ -1,3 +1,5 @@
+import { getRuntimeConfig } from "../../../config/config.js";
+import { isGoalWaitEnabled } from "../../../config/sessions/goal-wait-config.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -247,7 +249,9 @@ export const startSubagentAnnounceCleanupFlow = (
     const delayMs = Math.max(1, (untilMs ?? Date.now()) - Date.now());
     scheduleResumeSubagentRun(context, entry, delayMs, cleanupGeneration, stateContext);
   };
-  const runChildSessionDelete = async (): Promise<boolean> => {
+  const runChildSessionDelete = async (options?: {
+    requireVerifiedSession?: boolean;
+  }): Promise<boolean> => {
     if (!(await prepareChildSessionEffects())) {
       return true;
     }
@@ -260,6 +264,11 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     const childAuthority = resolveSubagentChildAuthority(entry, currentSession ?? null);
     if (childAuthority.status !== "verified") {
+      // A delivered retry only resumes a deletion that was dispatched or deferred;
+      // an already deleted or replaced session keeps the base delivered effects.
+      if (options?.requireVerifiedSession) {
+        return true;
+      }
       // Without both lifecycle identities, key-only deletion could remove
       // a successor that reused this child session after cleanup yielded.
       await suppressChildSessionEffects();
@@ -303,9 +312,19 @@ export const startSubagentAnnounceCleanupFlow = (
     }
     return true;
   };
+  const retryDeliveredChildSessionDelete = async (): Promise<boolean> => {
+    if (
+      cleanup !== "delete" ||
+      !isGoalWaitEnabled(getRuntimeConfig()) ||
+      !Number.isFinite(entry.deleteCleanupDispatchedAt)
+    ) {
+      return true;
+    }
+    return runChildSessionDelete({ requireVerifiedSession: true });
+  };
   if (!checkDescendants && alreadyDelivered()) {
     runCleanup(async () => {
-      if (cleanup === "delete" && !(await runChildSessionDelete())) {
+      if (!(await retryDeliveredChildSessionDelete())) {
         await deferGoalWaitCleanup(deferredGoalWaitUntilMs);
         return;
       }
@@ -341,7 +360,7 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       if (checkDescendants && alreadyDelivered()) {
-        if (cleanup === "delete" && !(await runChildSessionDelete())) {
+        if (!(await retryDeliveredChildSessionDelete())) {
           await deferGoalWaitCleanup(deferredGoalWaitUntilMs);
           return;
         }

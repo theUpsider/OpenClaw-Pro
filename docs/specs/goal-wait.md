@@ -103,7 +103,7 @@ turn, a goal continuation, a session-event wake, a heartbeat or other in-session
 automation, a scheduled-origin successor, an isolated cron run, any spawned run
 (hidden, nested, incognito, visible or scheduled spawn, bound child), a memory
 flush, a compaction/overflow run, a manual internal run, and a run missing its
-trigger. The tool writes the wait, arms the timer and wakes only that bound
+trigger. Cron trigger scripts get no binding and are refused. The tool writes the wait, arms the timer and wakes only that bound
 session, independent of the run that armed it. If a trusted host binds a distinct
 goal owner, that owner is the target; the tool never infers a different goal via
 `spawnedBy` or tool session options, and every other session's goal stays
@@ -116,14 +116,26 @@ back to `main` or a caller-supplied session.
 
 - An isolated cron `:run:` continuation row and a subagent child session stay
   retained while their active goal holds a stored wait, pending or due, until
-  the wake clears it. Child cleanup also defers while the wake turn has active
-  or queued session work; retries are bounded (at least 30s from the check).
+  the wake clears it or the retention bound `wait.untilMs + 24h` passes. Child
+  cleanup also defers while the wake turn has active or queued session work;
+  retries are bounded (at least 30s from the check).
 - A goal-wait wake on an ended isolated cron run session runs under the exact
   continuation policy stored on that run row (`toolsAllow` with its pinned exec
   envelope, `scheduledToolPolicy` and exec target). The host issues this only
   through the private continuation permit bound to that session and the stored
-  wait; a missing marker or a policy that cannot be normalized fails closed with
-  no wake turn and the wait stays stored.
+  wait; after acceptance the permit checks the lifecycle generation, session id,
+  continuation marker and the same active goal id, not the cleared wait. A
+  missing marker or a policy that cannot be normalized fails closed with no
+  wake turn and the wait stays stored. The pinned exec grant is not restored
+  unless the scheduled-tool policy context can enforce its exec target.
+- Cron trigger scripts are not model runs and get no host session binding:
+  `goal_wait` is refused there before any state change.
+- Known gap: lifecycle events of a wake turn on a ready exact cron row are
+  dropped by `acceptsCronRunContinuationLifecycleEvent`
+  (`src/config/sessions/session-run-lifecycle-projection.ts`). Token usage and
+  goal accounting still apply through the separate usage patch, but the wake
+  turn's session status, timestamps and `lastRunError` are not recorded. No
+  production writer claims the `continuing` marker (`ownerRunId`) yet.
 
 ## Non-goals
 

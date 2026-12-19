@@ -17,7 +17,10 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/tr
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
-import { readEndedCronRunContinuationPolicy } from "../../infra/agent-run-registry.automation.js";
+import {
+  markEndedCronRunContinuationAccepted,
+  readEndedCronRunContinuationPolicy,
+} from "../../infra/agent-run-registry.automation.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -228,6 +231,7 @@ export function enqueueSessionEventForHost(
     }
     assertCurrent();
     accepted = true;
+    markEndedCronRunContinuationAccepted(options.endedCronRunContinuation);
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };

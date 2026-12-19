@@ -1,5 +1,8 @@
 import { getRuntimeConfig } from "../../../config/config.js";
-import { isGoalWaitEnabled } from "../../../config/sessions/goal-wait-config.js";
+import {
+  GOAL_WAIT_RETENTION_GRACE_MS,
+  isGoalWaitEnabled,
+} from "../../../config/sessions/goal-wait-config.js";
 import { getSessionGoal } from "../../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { hasSessionControllerQueuedWork } from "../../../sessions/session-controller.context.js";
@@ -51,7 +54,7 @@ export async function resolveSubagentSessionGoalWaitDeadline(params: {
     return undefined;
   }
   const wait = snapshot.goal.wait;
-  if (wait) {
+  if (wait && now < wait.untilMs + GOAL_WAIT_RETENTION_GRACE_MS) {
     return Math.max(wait.untilMs, now + SUBAGENT_GOAL_WAIT_RETRY_MS);
   }
   const identities = [params.childSessionKey, snapshot.sessionId];

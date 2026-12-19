@@ -827,13 +827,8 @@ function resolveGoalWaitCronContinuationPolicy(entry: SessionEntry) {
   if (recoveryError) {
     throw new Error("Goal wait continuation exec restriction is invalid");
   }
-  const toolsAllow = restoreCronPinnedExecGrant({
-    toolsAllow: continuation.toolsAllow,
-    requirement: continuation.toolsAllowExecTargetRequirement,
-    execTarget: continuation.toolsAllowExecTarget,
-  });
   const scheduledToolPolicy = resolveScheduledToolPolicyContext({
-    toolsAllow,
+    toolsAllow: continuation.toolsAllow,
     scheduledToolPolicy: continuation.scheduledToolPolicy,
     callerOrigin: continuation.scheduledToolCallerOrigin,
     execTarget: continuation.toolsAllowExecTarget,
@@ -841,6 +836,15 @@ function resolveGoalWaitCronContinuationPolicy(entry: SessionEntry) {
   if (continuation.scheduledToolPolicy !== undefined && !scheduledToolPolicy) {
     throw new Error("Goal wait continuation scheduled tool policy cannot be normalized");
   }
+  const toolsAllow = scheduledToolPolicy?.execTarget
+    ? restoreCronPinnedExecGrant({
+        toolsAllow: continuation.toolsAllow,
+        requirement: continuation.toolsAllowExecTargetRequirement,
+        execTarget: continuation.toolsAllowExecTarget,
+      })
+    : continuation.toolsAllow
+      ? [...continuation.toolsAllow]
+      : undefined;
   return { toolsAllow, scheduledToolPolicy };
 }
 
@@ -865,6 +869,7 @@ function issueGoalWaitCronContinuation(params: {
       ...(env ? { env } : {}),
     });
   const generation = getAgentEventLifecycleGeneration();
+  let accepted = false;
   const assertCurrent = () => {
     if (getAgentEventLifecycleGeneration() !== generation) {
       throw new Error("Goal wait continuation lost its lifecycle generation");
@@ -877,11 +882,12 @@ function issueGoalWaitCronContinuation(params: {
       throw new Error("Goal wait continuation requires a stored cron continuation marker");
     }
     const storedGoal = entry.goal;
+    if (storedGoal?.id !== goal.id || storedGoal.status !== "active") {
+      throw new Error("Goal wait continuation no longer matches the stored goal");
+    }
     if (
-      storedGoal?.id !== goal.id ||
-      storedGoal.status !== "active" ||
-      storedGoal.wait?.setAtMs !== wait.setAtMs ||
-      storedGoal.wait?.untilMs !== wait.untilMs
+      !accepted &&
+      (storedGoal.wait?.setAtMs !== wait.setAtMs || storedGoal.wait?.untilMs !== wait.untilMs)
     ) {
       throw new Error("Goal wait continuation no longer matches the stored wait");
     }
@@ -892,7 +898,14 @@ function issueGoalWaitCronContinuation(params: {
     throw new Error("Goal wait continuation target session changed");
   }
   const policy = resolveGoalWaitCronContinuationPolicy(initial);
-  return issueEndedCronRunContinuation({ sessionKey, assertCurrent, policy });
+  return issueEndedCronRunContinuation({
+    sessionKey,
+    assertCurrent,
+    policy,
+    onAccepted: () => {
+      accepted = true;
+    },
+  });
 }
 
 /**

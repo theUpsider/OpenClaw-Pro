@@ -27,7 +27,6 @@ import {
   applyEmbeddedAttemptToolsAllow,
   resolveEmbeddedAttemptToolConstructionPlan,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { resolveGoalWaitBinding } from "../agents/goal-wait-invocation.js";
 import { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
@@ -301,7 +300,6 @@ async function prepareTriggerRuntime(
           ? await createOpenClawCodingToolsInternalAsync({
               ...authority,
               agentId,
-              goalWaitBinding: resolveGoalWaitBinding({ sessionKey, agentId, config }),
               runId: admitted.operationalRunInstance.runId,
               operationalRunInstance: admitted.operationalRunInstance,
               messageActionTurnCapability,

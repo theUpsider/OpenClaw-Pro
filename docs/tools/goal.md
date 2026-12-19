@@ -412,7 +412,8 @@ other sessions' goals stay untouched.
 | A user turn, goal continuation, session-event wake, heartbeat or other in-session automation, or scheduled-origin successor on the goal-owning session | Allowed on the bound session.                                                                                       |
 | An isolated cron run (its own `cron:` session) or a scheduled spawn                                                                                    | Allowed on the bound session.                                                                                       |
 | Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, or child with an active binding)                                     | Allowed on the bound session; channel bindings do not change the target. A child never waits on its spawner's goal. |
-| A memory flush, compaction/overflow run, manual internal run or scheduler trigger without its admission                                                | Allowed on the bound session.                                                                                       |
+| A memory flush, compaction/overflow run or manual internal run                                                                                         | Allowed on the bound session.                                                                                       |
+| A cron trigger script (`:trigger` session; not a model run)                                                                                            | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent.        |
 | A public plugin SDK caller, an unadmitted external Gateway or loopback call, or a sessionless run                                                      | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent.        |
 
 Only an invocation without a trusted host session binding is refused, and it
@@ -430,11 +431,16 @@ With the switch off the tool is absent from the run's agent-facing surface; the 
 
 A stored wait keeps its session alive until the wake: an isolated cron `:run:`
 continuation row and a subagent child session are not cleaned up while the
-active goal holds a pending or due wait, and child cleanup waits for an active
-or queued wake turn before deleting. A wake on an ended isolated cron run
-session runs under the job policy stored on that run row (tool cap,
-scheduled-tool policy and exec target); a missing or unnormalizable marker
-keeps the wait stored and starts no turn.
+active goal holds a pending or due wait (bounded to the deadline plus 24h), and
+child cleanup waits for an active or queued wake turn before deleting. A wake
+on an ended isolated cron run session runs under the job policy stored on that
+run row (tool cap, scheduled-tool policy and exec target); a missing or
+unnormalizable marker keeps the wait stored and starts no turn. A pinned exec
+grant is restored only when the scheduled-tool policy context can enforce its
+exec target. Cron trigger scripts get no binding and are refused. The wake
+turn's lifecycle start/end projection is not recorded on a ready exact cron row
+(token and goal accounting use the separate usage patch); see
+`docs/specs/goal-wait.md`.
 
 ### Boundary on this base (measured, not fixed here)
 
