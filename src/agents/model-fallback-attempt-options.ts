@@ -23,11 +23,19 @@ export function candidateRunOptionPatch(facts: CandidateRunOptionFacts) {
   };
 }
 
-/** The local-only auth options a forced fallback retry runs its attempt with. */
-export function forceFallbackRetryOptionPatch(runOptions: { authProfileId?: string }) {
+/** The retry-specific options a forced fallback retry runs its attempt with. */
+export function forceFallbackRetryOptionPatch(runOptions: {
+  authProfileId?: string;
+  authProfileFailurePolicy?: "shared" | "local" | "local_transient";
+  cyberAccessProgram?: "daybreak_blue";
+  thinking?: AgentThinkingLevel;
+}) {
   return {
-    authProfileFailurePolicy: "local" as const,
-    cyberAccessProgram: "daybreak_blue" as const,
-    authProfileId: runOptions.authProfileId,
+    ...(runOptions.authProfileFailurePolicy
+      ? { authProfileFailurePolicy: runOptions.authProfileFailurePolicy }
+      : {}),
+    ...(runOptions.cyberAccessProgram ? { cyberAccessProgram: runOptions.cyberAccessProgram } : {}),
+    ...(runOptions.authProfileId ? { authProfileId: runOptions.authProfileId } : {}),
+    ...(runOptions.thinking ? { thinking: runOptions.thinking } : {}),
   };
 }

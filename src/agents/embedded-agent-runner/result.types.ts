@@ -218,7 +218,7 @@ export type EmbeddedAgentRunMeta = {
     fallbackUsed?: boolean;
     runner?: "embedded" | "cli";
     providerPolicyRetry?: {
-      category: "cyber";
+      category: "cyber" | "refusal";
       provider: string;
       model: string;
     };

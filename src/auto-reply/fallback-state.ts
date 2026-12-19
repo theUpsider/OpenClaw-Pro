@@ -107,6 +107,16 @@ export function buildProviderPolicyRetryNotice(params: {
   return `↪️ Retried on ${label}`;
 }
 
+/** Builds the visible notice shown after a successful provider-refusal fallback retry. */
+export function buildProviderRefusalFallbackNotice(params: {
+  provider: string;
+  model: string;
+  cfg?: OpenClawConfig;
+}): string {
+  const target = buildModelCatalogRef(params.provider, params.model);
+  return `↪️ Provider refusal fallback: ${target}`;
+}
+
 /** Builds the visible notice shown when runtime returns to the selected model. */
 export function buildFallbackClearedNotice(params: {
   selectedProvider: string;

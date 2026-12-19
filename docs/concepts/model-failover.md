@@ -574,14 +574,39 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
     - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
-    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
+    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5)). An explicit opt-in [`model.refusalFallback`](#configured-provider-refusal-fallback) adds one replay-safe cross-model retry after the final refusal
 
   </Tab>
 </Tabs>
 
 Successful context-overflow fallback records the answering model and the overflow reason in fallback diagnostics and emits a visible warning. If no candidate succeeds, the original overflow guidance is preserved.
 
-A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model. Except for a misalignment precaution, a queued or later user message still starts its own turn.
+A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model unless an explicit `model.refusalFallback` target is configured. Except for a misalignment precaution, a queued or later user message still starts its own turn.
+
+### Configured provider refusal fallback
+
+`agents.defaults.model.refusalFallback` or `agents.entries.<id>.model.refusalFallback` (for example for the `main` agent) opts one agent into a single cross-model retry after a final embedded provider refusal, such as an Anthropic `bio` false positive. A per-agent value overrides the defaults value.
+
+```json5
+{
+  agents: {
+    entries: {
+      main: {
+        model: {
+          primary: "anthropic/claude-opus-5-5",
+          refusalFallback: {
+            model: "katalyst/ds41@katalyst:work",
+            thinking: "max",
+            respectSessionPin: false,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+The target is either a `provider/model` string or an object with optional `thinking` and an `@provider:profile` suffix. `respectSessionPin` defaults to `true`: an explicit user session model selection keeps the turn on that model. Locked model selections (`modelSelectionLocked`) never switch models, even when `respectSessionPin` is `false`. The retry runs at most once, does not walk the normal fallback chain, is skipped for `misalignment` refusals, aborted turns, invalid replay, or committed delivery/work, and restores the original refusal when the retry fails without committing work. A successful retry is marked in the reply with `↪️ Provider refusal fallback: <provider/model>`, recorded in fallback attempts as `PROVIDER_REFUSAL_FALLBACK`, and logged under the `provider-refusal-fallback` subsystem with event `provider_refusal_fallback`.
 
 ### Misalignment precautions
 

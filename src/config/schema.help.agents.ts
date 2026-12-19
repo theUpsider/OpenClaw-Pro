@@ -86,6 +86,22 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.model.primary": "Primary model (provider/model).",
   "agents.defaults.model.fallbacks":
     "Ordered fallback models (provider/model). Used when the primary model fails.",
+  "agents.defaults.model.refusalFallback":
+    "Optional once-per-turn retry after a final embedded provider refusal (for example an Anthropic bio refusal). Misalignment refusals, locked model selections, and turns with committed work never retry.",
+  "agents.defaults.model.refusalFallback.model":
+    "Retry model (provider/model, optionally with @provider:profile) used once after a final provider refusal.",
+  "agents.defaults.model.refusalFallback.thinking":
+    "Reasoning level for the refusal retry; omitted inherits the run's level.",
+  "agents.defaults.model.refusalFallback.respectSessionPin":
+    "Honor an explicit user session model selection (default: true). Set false to retry after a refusal even when the session pins another model.",
+  "agents.entries.*.model.refusalFallback":
+    "Optional once-per-turn retry after a final embedded provider refusal for this agent. Unset inherits agents.defaults.model.refusalFallback.",
+  "agents.entries.*.model.refusalFallback.model":
+    "Retry model (provider/model, optionally with @provider:profile) used once after a final provider refusal.",
+  "agents.entries.*.model.refusalFallback.thinking":
+    "Reasoning level for the refusal retry; omitted inherits the run's level.",
+  "agents.entries.*.model.refusalFallback.respectSessionPin":
+    "Honor an explicit user session model selection (default: true). Set false to retry after a refusal even when the session pins another model.",
   "agents.defaults.embeddedAgent.cyberFailover":
     "Automatic same-model Daybreak escalation for replay-safe OpenAI cyber-policy refusals in the embedded runtime, subject to existing access and policy checks.",
   "agents.defaults.embeddedAgent.cyberFailover.mode":

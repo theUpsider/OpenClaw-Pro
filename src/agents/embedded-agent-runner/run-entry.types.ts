@@ -83,6 +83,8 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
     cyberAccessProgram?: CyberAccessProgram;
+    /** Explicit user session model selection (distinct from a harness selection lock). */
+    sessionModelPin?: boolean;
   } & ModelManifestNormalizationContext;
   identity: {
     runId: string;

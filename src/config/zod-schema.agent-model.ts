@@ -31,6 +31,22 @@ export const AgentModelEntrySchema = z.union([
   }),
 ]);
 
+/** Once-per-turn retry model after a final embedded provider refusal. */
+export const AgentModelRefusalFallbackSchema = z.union([
+  z.string(),
+  z.strictObject({
+    /** Provider/model ref, optionally with a trailing `@provider:profile` suffix. */
+    model: z.string(),
+    /** Reasoning level for the refusal retry; omitted inherits the run's level. */
+    thinking: AgentModelThinkingSchema.optional(),
+    /**
+     * Honor an explicit user session model selection (default: true). Set false
+     * to retry after a refusal even when the session pins another model.
+     */
+    respectSessionPin: z.boolean().optional(),
+  }),
+]);
+
 /** Schema for agent model config accepting a string or fallback object. */
 export const AgentModelSchema = z.union([
   z.string(),
@@ -41,6 +57,8 @@ export const AgentModelSchema = z.union([
     primaryThinking: AgentModelThinkingSchema.optional(),
     /** Per-agent model fallbacks in order; each is a ref string or `{ model, thinking? }`. */
     fallbacks: z.array(AgentModelEntrySchema).optional(),
+    /** Optional once-per-turn retry after a final provider refusal. */
+    refusalFallback: AgentModelRefusalFallbackSchema.optional(),
   }),
 ]);
 

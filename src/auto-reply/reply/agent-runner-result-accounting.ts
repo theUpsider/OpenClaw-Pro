@@ -251,6 +251,13 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     state: fallbackStateEntry,
     cfg,
   });
+  if (runResult.meta?.executionTrace?.providerPolicyRetry?.category === "refusal") {
+    // A configured refusal retry is turn-local; the next turn starts on the selected model.
+    fallbackTransition.fallbackActive = false;
+    fallbackTransition.fallbackTransitioned = false;
+    fallbackTransition.fallbackCleared = false;
+    fallbackTransition.stateChanged = false;
+  }
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
     const selectedRunSucceeded =

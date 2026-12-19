@@ -36,6 +36,7 @@ import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
   buildProviderPolicyRetryNotice,
+  buildProviderRefusalFallbackNotice,
 } from "../fallback-state.js";
 import {
   getReplyPayloadMetadata,
@@ -426,7 +427,7 @@ export async function prepareReplyAgentPayloads(state: {
     }) &&
     context.execution.status === "ok" &&
     runResult.meta?.aborted !== true &&
-    providerPolicyRetry?.category === "cyber"
+    (providerPolicyRetry?.category === "cyber" || providerPolicyRetry?.category === "refusal")
       ? providerPolicyRetry
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
@@ -449,11 +450,17 @@ export async function prepareReplyAgentPayloads(state: {
       !followupRun.run.senderIsOwner
     );
   let fallbackNoticeText: string | null = successfulProviderPolicyRetry
-    ? buildProviderPolicyRetryNotice({
-        provider: successfulProviderPolicyRetry.provider,
-        model: successfulProviderPolicyRetry.model,
-        cfg,
-      })
+    ? successfulProviderPolicyRetry.category === "refusal"
+      ? buildProviderRefusalFallbackNotice({
+          provider: successfulProviderPolicyRetry.provider,
+          model: successfulProviderPolicyRetry.model,
+          cfg,
+        })
+      : buildProviderPolicyRetryNotice({
+          provider: successfulProviderPolicyRetry.provider,
+          model: successfulProviderPolicyRetry.model,
+          cfg,
+        })
     : null;
   const fallbackModels = {
     selectedProvider,

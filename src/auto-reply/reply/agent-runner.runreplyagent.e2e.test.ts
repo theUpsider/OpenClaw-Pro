@@ -3603,7 +3603,7 @@ describe("runReplyAgent typing", () => {
 
   it.each(successfulPolicyRetryCases)(
     "delivers successful policy retry notices to $label",
-    async ({ chatType, retryProvider, retryModel, expectedNotice }) => {
+    async ({ chatType, retryCategory, retryProvider, retryModel, expectedNotice }) => {
       const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
         modelProvider: "openai",
         model: "gpt-5.6-sol",
@@ -3616,7 +3616,7 @@ describe("runReplyAgent typing", () => {
             winnerProvider: retryProvider,
             winnerModel: retryModel,
             providerPolicyRetry: {
-              category: "cyber",
+              category: retryCategory,
               provider: retryProvider,
               model: retryModel,
             },
@@ -3660,6 +3660,9 @@ describe("runReplyAgent typing", () => {
         ]);
         const notice = Array.isArray(result) ? result[0] : result;
         expect(getReplyPayloadMetadata(notice ?? {})?.modelFallbackNotice).toBeUndefined();
+        if (retryCategory === "refusal") {
+          expect(sessionStore.main?.fallbackNotice).toBeUndefined();
+        }
       } finally {
         fallbackSpy.mockRestore();
       }

@@ -81,7 +81,7 @@ export function mergeRunEntryExecutionTrace<T extends EmbeddedAgentRunResult>(pa
   requestedModel: string;
   fallbackAttempts: FallbackAttempt[];
   providerPolicyRetry?: {
-    category: "cyber";
+    category: "cyber" | "refusal";
     provider: string;
     model: string;
   };
