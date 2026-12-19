@@ -22,6 +22,7 @@ import {
   relayDefaults,
   relayPeer,
 } from "./service-child-relay-host.fixture.test-support.js";
+import { createServiceChildRelayAdapter as openServiceChildRelayAdapter } from "./service-child-relay-host.js";
 import {
   createRelayFixture,
   createServiceChildRelayAdapter,
@@ -293,6 +294,66 @@ it("checks input authority after readiness before writing private stdin", async 
     await outcome;
   }
 });
+
+it("settles aborted construction through the anchor's closing receipt", async () => {
+  const stub = mockWritableRelay("linux");
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    sent.push(JSON.parse(String(args[0])));
+    return accepted;
+  });
+  const abort = new AbortController();
+  const starting = openServiceChildRelayAdapter({ ...relayDefaults, abortSignal: abort.signal });
+  const { emit } = relayPeer(stub);
+  await nextTurn();
+  abort.abort();
+  const { adapter, ready } = await starting;
+  const rejected = ready.catch((error: unknown) => error);
+  await vi.waitFor(() =>
+    expect(sent).toContainEqual(expect.objectContaining({ type: "cancel", signal: "SIGKILL" })),
+  );
+  expect(stub.killMock).not.toHaveBeenCalled();
+  emit({ type: "closing", reason: "cancel" });
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  expect(await rejected).toBeInstanceOf(Error);
+  expect(String(await rejected)).not.toContain("identity lost");
+  await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+});
+
+it.each([false, true])(
+  "settles an aborted construction before start delivery without a command (custody=%s)",
+  async (retainNativeCustody) => {
+    const stub = mockWritableRelay("linux");
+    const abort = new AbortController();
+    const starting = openServiceChildRelayAdapter({
+      ...relayDefaults,
+      abortSignal: abort.signal,
+      beforeSpawn: () => abort.abort(),
+      ...(retainNativeCustody ? { retainNativeCustody: true as const } : {}),
+    });
+    const { adapter, ready } = await starting;
+    const rejected = ready.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(stub.killMock).toHaveBeenCalledWith("SIGKILL"));
+    stub.stdout.end();
+    stub.stderr.end();
+    stub.lineage.end();
+    stub.control.push(null);
+    stub.control.destroy();
+    stub.disconnectMock();
+    stub.emitExit(null, "SIGKILL");
+    expect(await rejected).toBeInstanceOf(Error);
+    const error = await rejected;
+    expect(String(error)).not.toContain("identity lost");
+    await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+  },
+);
 
 it("reports cleanup uncertainty when deferred start delivery fails after abort", async () => {
   const stub = mockWritableRelay();
