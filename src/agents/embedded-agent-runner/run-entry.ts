@@ -666,6 +666,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         config: refusalFallback,
         modelSelectionLocked: params.modelResolve?.modelSelectionLocked === true,
         sessionModelPin: params.selection.sessionModelPin === true,
+        hasCommittedSideEffect: hasCommittedSideEffect?.() === true,
       })
     ) {
       const refusal = refusalResult.meta.agentMeta?.providerRefusal;

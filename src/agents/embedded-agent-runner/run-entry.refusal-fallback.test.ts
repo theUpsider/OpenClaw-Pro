@@ -290,6 +290,33 @@ describe("runEmbeddedAgentEntry provider refusal fallback", () => {
     expect(runCandidate).toHaveBeenCalledTimes(1);
   });
 
+  it("does not retry when a side effect is already committed", async () => {
+    const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) =>
+      makeRefusalResult(provider, model),
+    );
+    await runEntry(runCandidate, {
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => true },
+    });
+
+    expect(runCandidate).toHaveBeenCalledTimes(1);
+    expect(logInfo).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a yielded or hook-blocked turn", async () => {
+    for (const meta of [
+      { yielded: true },
+      { error: { kind: "hook_block" as const, message: "blocked" } },
+    ]) {
+      const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model) => {
+        const result = makeRefusalResult(provider, model);
+        result.meta = { ...result.meta, ...meta };
+        return result;
+      });
+      await runEntry(runCandidate);
+      expect(runCandidate).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("inherits the defaults refusal fallback when the agent model omits it", async () => {
     const runCandidate = vi.fn<EntryParams["runCandidate"]>(async (provider, model, options) =>
       options.isFallbackRetry

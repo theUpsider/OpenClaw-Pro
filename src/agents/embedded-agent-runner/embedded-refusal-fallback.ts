@@ -53,6 +53,7 @@ export function shouldRetryEmbeddedProviderRefusal(params: {
   config: EmbeddedRefusalFallbackConfig;
   modelSelectionLocked?: boolean;
   sessionModelPin?: boolean;
+  hasCommittedSideEffect?: boolean;
 }): boolean {
   if (params.modelSelectionLocked === true) {
     return false;
@@ -67,6 +68,10 @@ export function shouldRetryEmbeddedProviderRefusal(params: {
   return (
     params.result.meta.aborted !== true &&
     params.result.meta.replayInvalid !== true &&
+    params.result.meta.yielded !== true &&
+    params.result.meta.intentionalTerminalCompletion !== "tool-batch" &&
+    params.result.meta.error?.kind !== "hook_block" &&
+    params.hasCommittedSideEffect !== true &&
     !hasCommittedOutboundDeliveryEvidence(params.result)
   );
 }
