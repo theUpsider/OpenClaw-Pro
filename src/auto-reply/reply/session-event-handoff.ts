@@ -17,6 +17,7 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/tr
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { readEndedCronRunContinuationPolicy } from "../../infra/agent-run-registry.automation.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -145,7 +146,17 @@ export function enqueueSessionEventForHost(
     ? resolveCronRunToolsAllow(options.scheduledAutomation.job)
     : undefined;
   const producerTools = options.expectedTarget?.toolsAllow;
-  const toolsAllow = intersectSessionEventToolsAllow(jobTools, producerTools);
+  const continuationPolicy = options.endedCronRunContinuation
+    ? readEndedCronRunContinuationPolicy(options.endedCronRunContinuation, sessionKey)
+    : undefined;
+  if (options.endedCronRunContinuation && !continuationPolicy) {
+    throw new Error("Session event continuation is not valid for this session");
+  }
+  const toolsAllow = intersectSessionEventToolsAllow(
+    jobTools,
+    producerTools,
+    continuationPolicy?.toolsAllow,
+  );
   const assertOwnerCurrent = () => {
     if (settlement === "finished") {
       throw new Error("Session event occurrence is settled");
@@ -548,6 +559,9 @@ export function enqueueSessionEventForHost(
             waitingProvider = provider;
           },
         ),
+        ...(continuationPolicy?.scheduledToolPolicy
+          ? { scheduledToolPolicy: continuationPolicy.scheduledToolPolicy }
+          : {}),
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,

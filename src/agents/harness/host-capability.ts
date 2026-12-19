@@ -194,9 +194,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       ? cloneSnapshot(attempt.config)
       : attempt.config;
   const goalWaitBinding = resolveGoalWaitBinding({
-    trigger: attempt.trigger,
-    spawnedBy: attempt.spawnedBy,
-    admissionSource: attempt.admittedRunContext.admissionSource,
     sessionKey: attempt.sessionKey,
     agentId: attempt.agentId,
     config,
