@@ -283,6 +283,12 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
+          sessionModelPin:
+            hasExplicitRunOverride ||
+            Boolean(
+              (storedProviderOverride || storedModelOverride) &&
+              storedModelOverrideSource !== "auto",
+            ),
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"

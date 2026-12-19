@@ -1,5 +1,6 @@
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { AgentThinkingLevel } from "../../config/types.agent-defaults.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   captureAgentRunLifecycleGeneration,
@@ -7,6 +8,7 @@ import {
   emitAgentEventForRunContext,
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
@@ -49,6 +51,13 @@ import {
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
+import {
+  didEmbeddedRefusalFallbackTargetCommitWork,
+  isEmbeddedRefusalFallbackTargetUsable,
+  PROVIDER_REFUSAL_FALLBACK_CODE,
+  resolveEmbeddedRefusalFallbackConfig,
+  shouldRetryEmbeddedProviderRefusal,
+} from "./embedded-refusal-fallback.js";
 import { persistModelFallbackTranscriptNotice } from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
@@ -72,6 +81,8 @@ import { createUsageAccumulator } from "./usage-accumulator.js";
 
 export type { EmbeddedAgentRunEntryTerminal } from "./run-entry-terminal.js";
 export type { RunEntryCandidateOptions } from "./run-entry.types.js";
+
+const refusalFallbackLog = createSubsystemLogger("provider-refusal-fallback");
 
 type RunEntryCandidate<T> = {
   result: T;
@@ -276,10 +287,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       runOptions: {
         captureCyberRefusal?: boolean;
         forceFallbackRetry?: boolean;
+        forceEmbeddedRuntime?: boolean;
         authProfileId?: string;
+        authProfileFailurePolicy?: "shared" | "local" | "local_transient";
+        cyberAccessProgram?: "daybreak_blue";
+        thinking?: AgentThinkingLevel;
       } = {},
     ) => {
-      const resolveCandidateRuntime = runOptions.forceFallbackRetry
+      const resolveCandidateRuntime = runOptions.forceEmbeddedRuntime
         ? () => "openclaw"
         : resolveRuntimeOverride;
       return runWithModelFallback<RunEntryCandidate<T>>({
@@ -523,6 +538,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     const originalErrorTranscript = assistantErrorTranscript.snapshot();
     let fallbackResult = originalFallbackResult;
     let policyEscalated = false;
+    let refusalFallbackSucceeded = false;
     const cyberFailover = resolveEmbeddedCyberFailoverConfig(params.selection.cfg);
     const target =
       capturedCyberRefusal && cyberFailover.mode === "auto" ? capturedCyberRefusal : null;
@@ -568,7 +584,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             userLockedAuthProfileId: authProfileId,
             fallbacksOverride: [],
           },
-          { forceFallbackRetry: true, authProfileId },
+          {
+            forceFallbackRetry: true,
+            forceEmbeddedRuntime: true,
+            authProfileFailurePolicy: "local",
+            cyberAccessProgram: "daybreak_blue",
+            authProfileId,
+          },
         );
         const usable =
           targetFallbackResult.outcome === "completed" &&
@@ -626,6 +648,122 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           ]);
         }
         restoreOriginalRefusal();
+      }
+    }
+    const refusalFallback = resolveEmbeddedRefusalFallbackConfig({
+      cfg: params.selection.cfg,
+      agentId: params.identity.agentId,
+    });
+    const refusalResult = fallbackResult.result.result;
+    const refusalTargetAllowed =
+      refusalFallback !== undefined &&
+      (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(refusalFallback));
+    if (
+      refusalFallback &&
+      refusalTargetAllowed &&
+      shouldRetryEmbeddedProviderRefusal({
+        result: refusalResult,
+        config: refusalFallback,
+        modelSelectionLocked: params.modelResolve?.modelSelectionLocked === true,
+        sessionModelPin: params.selection.sessionModelPin === true,
+        hasCommittedSideEffect: hasCommittedSideEffect?.() === true,
+      })
+    ) {
+      const refusal = refusalResult.meta.agentMeta?.providerRefusal;
+      const refusedProvider = refusalResult.meta.agentMeta?.provider ?? fallbackResult.provider;
+      const refusedModel = refusalResult.meta.agentMeta?.model ?? fallbackResult.model;
+      const logFallback = (
+        phase: "started" | "succeeded" | "failed" | "retained",
+        outcome?: string,
+      ) =>
+        refusalFallbackLog.info("provider_refusal_fallback", {
+          event: "provider_refusal_fallback",
+          phase,
+          ...(outcome ? { outcome } : {}),
+          runId: params.identity.runId,
+          sessionId: params.identity.sessionId,
+          agentId: params.identity.agentId,
+          fromProvider: refusedProvider,
+          fromModel: refusedModel,
+          toProvider: refusalFallback.provider,
+          toModel: refusalFallback.model,
+          ...(refusal?.category ? { category: refusal.category } : {}),
+        });
+      logFallback("started");
+      const fallbackBeforeRefusal = fallbackResult;
+      const transcriptBeforeRefusal = assistantErrorTranscript.snapshot();
+      const restoreBeforeRefusal = () => {
+        assistantErrorTranscript.restore(transcriptBeforeRefusal);
+        fallbackResult = {
+          ...fallbackBeforeRefusal,
+          result: { ...fallbackBeforeRefusal.result, turnAttempt: undefined },
+        };
+      };
+      try {
+        const targetFallbackResult = await runFallbackSearch(
+          {
+            ...params.selection,
+            provider: refusalFallback.provider,
+            model: refusalFallback.model,
+            requestedRouteResolution: "raw",
+            userLockedAuthProfileId: refusalFallback.profile,
+            fallbacksOverride: [],
+          },
+          {
+            forceFallbackRetry: true,
+            authProfileId: refusalFallback.profile,
+            thinking: refusalFallback.thinking,
+          },
+        );
+        const targetResult = targetFallbackResult.result.result;
+        const usable =
+          targetFallbackResult.outcome === "completed" &&
+          isEmbeddedRefusalFallbackTargetUsable(targetResult);
+        if (
+          usable ||
+          targetResult.meta.aborted === true ||
+          didEmbeddedRefusalFallbackTargetCommitWork(targetResult) ||
+          hasCommittedSideEffect?.() === true
+        ) {
+          refusalFallbackSucceeded = usable;
+          fallbackResult = {
+            ...targetFallbackResult,
+            attempts: [
+              ...fallbackBeforeRefusal.attempts,
+              {
+                provider: refusedProvider,
+                model: refusedModel,
+                error: "Provider refusal",
+                reason: "unknown",
+                code: PROVIDER_REFUSAL_FALLBACK_CODE,
+              },
+              ...targetFallbackResult.attempts,
+            ],
+          };
+          if (usable) {
+            logFallback("succeeded");
+          } else {
+            logFallback("retained", "retry_kept_cancelled_or_committed_work");
+          }
+        } else {
+          restoreBeforeRefusal();
+          logFallback("failed", "retry_failed_original_refusal_restored");
+        }
+      } catch (error) {
+        const resolution = resolveModelFallbackError(error, {
+          provider: refusalFallback.provider,
+          model: refusalFallback.model,
+          sessionId: params.identity.sessionId,
+          lane: params.identity.lane,
+        });
+        // Only an ordinary provider failure with no committed work can restore the
+        // original refusal. Terminal stops and coordination failures must propagate.
+        if (resolution.kind !== "failover" || hasCommittedSideEffect?.() === true) {
+          logFallback("failed", "retry_error_propagated");
+          throw error;
+        }
+        restoreBeforeRefusal();
+        logFallback("failed", "retry_failed_original_refusal_restored");
       }
     }
     const abortFields =
@@ -691,7 +829,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               model: fallbackResult.model,
             } as const,
           }
-        : {}),
+        : refusalFallbackSucceeded
+          ? {
+              providerPolicyRetry: {
+                category: "refusal",
+                provider: fallbackResult.provider,
+                model: fallbackResult.model,
+              } as const,
+            }
+          : {}),
     });
     const terminal = buildRunEntryTerminal({
       result,

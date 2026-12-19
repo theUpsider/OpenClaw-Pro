@@ -99,6 +99,7 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
+    sessionModelPin: run.hasSessionModelOverride === true && run.modelOverrideSource !== "auto",
     cyberAccessProgram: run.cyberAccessProgram,
     userLockedAuthProfileId:
       run.scheduledAutomation && !followsSessionInferenceAccount(run.scheduledAutomation.job)

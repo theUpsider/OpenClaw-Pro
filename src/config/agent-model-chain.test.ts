@@ -6,6 +6,7 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryThinkingValue,
   resolveAgentModelPrimaryValue,
+  resolveAgentModelRefusalFallbackValue,
   resolveSelectedModelFallbacksOverride,
 } from "./model-input.js";
 import { AgentModelSchema } from "./zod-schema.agent-model.js";
@@ -30,6 +31,34 @@ describe("AgentModelSchema model chain", () => {
       ],
     };
     expect(AgentModelSchema.parse(chain)).toEqual(chain);
+  });
+
+  it("accepts a refusal fallback target with profile, thinking, and pin option", () => {
+    expect(
+      AgentModelSchema.parse({
+        primary: "anthropic/claude-opus-5-5",
+        refusalFallback: {
+          model: "katalyst/ds41@katalyst:work",
+          thinking: "max",
+          respectSessionPin: false,
+        },
+      }),
+    ).toEqual({
+      primary: "anthropic/claude-opus-5-5",
+      refusalFallback: {
+        model: "katalyst/ds41@katalyst:work",
+        thinking: "max",
+        respectSessionPin: false,
+      },
+    });
+    expect(AgentModelSchema.parse({ refusalFallback: "katalyst/ds41" })).toEqual({
+      refusalFallback: "katalyst/ds41",
+    });
+    expect(() =>
+      AgentModelSchema.parse({
+        refusalFallback: { model: "katalyst/ds41", respectSessionPin: "no" },
+      }),
+    ).toThrow();
   });
 
   it("rejects an unknown reasoning level and unknown entry keys", () => {
@@ -112,6 +141,27 @@ describe("model chain resolvers", () => {
     const malformed = { fallbacks: ["openai/gpt-5.4", 42, { thinking: "high" }, null] };
     expect(resolveAgentModelFallbackValues(malformed)).toEqual(["openai/gpt-5.4"]);
   });
+
+  it("reads the refusal fallback target separately from the normal fallback chain", () => {
+    expect(
+      resolveAgentModelRefusalFallbackValue({
+        primary: "anthropic/claude-opus-5-5",
+        refusalFallback: {
+          model: "katalyst/ds41@katalyst:work",
+          thinking: "max",
+          respectSessionPin: false,
+        },
+      }),
+    ).toEqual({
+      model: "katalyst/ds41@katalyst:work",
+      thinking: "max",
+      respectSessionPin: false,
+    });
+    expect(resolveAgentModelRefusalFallbackValue({ refusalFallback: "katalyst/ds41" })).toEqual({
+      model: "katalyst/ds41",
+    });
+    expect(resolveAgentModelRefusalFallbackValue("anthropic/claude-opus-5-5")).toBeUndefined();
+  });
 });
 
 describe("normalizeAgentModelSelectionForConfig", () => {
@@ -141,5 +191,25 @@ describe("normalizeAgentModelSelectionForConfig", () => {
       fallbacks: unknown[];
     };
     expect(normalized.fallbacks[0]).toBe(entry);
+  });
+
+  it("normalizes the refusal fallback model ref while preserving its other fields", () => {
+    expect(
+      normalizeAgentModelSelectionForConfig({
+        primary: "anthropic/claude-opus-5-5",
+        refusalFallback: {
+          model: "google/gemini-3-pro-preview",
+          thinking: "high",
+          respectSessionPin: false,
+        },
+      }),
+    ).toEqual({
+      primary: "anthropic/claude-opus-5-5",
+      refusalFallback: {
+        model: "google/gemini-3.1-pro-preview",
+        thinking: "high",
+        respectSessionPin: false,
+      },
+    });
   });
 });

@@ -21,6 +21,16 @@ export type AgentModelChainEntry = {
   thinking?: AgentThinkingLevel;
 };
 
+/** Once-per-turn retry target after a final embedded provider refusal. */
+export type AgentModelRefusalFallbackEntry = {
+  /** Provider/model ref, optionally carrying an `@provider:profile` auth-profile suffix. */
+  model: string;
+  /** Reasoning level for the retry; omitted inherits the run's level. */
+  thinking?: AgentThinkingLevel;
+  /** Honor an explicit user session model pin (default: true). */
+  respectSessionPin?: boolean;
+};
+
 /** The reasoning levels a chain entry may carry; matches the config schema enum. */
 function isAgentThinkingLevel(value: string): value is AgentThinkingLevel {
   return (ALL_THINKING_LEVELS as readonly string[]).includes(value);
@@ -107,6 +117,31 @@ export function resolveAgentModelPrimaryThinkingValue(
     return undefined;
   }
   return readAgentThinkingLevel((model as { primaryThinking?: unknown }).primaryThinking);
+}
+
+/** Reads the optional refusal fallback target from an agent model config object. */
+export function resolveAgentModelRefusalFallbackValue(
+  model?: AgentModelInput,
+): AgentModelRefusalFallbackEntry | undefined {
+  if (!model || typeof model !== "object") {
+    return undefined;
+  }
+  const raw = (model as { refusalFallback?: unknown }).refusalFallback;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { model: trimmed } : undefined;
+  }
+  if (!isPlainRecord(raw) || typeof raw.model !== "string" || !raw.model.trim()) {
+    return undefined;
+  }
+  const thinking = readAgentThinkingLevel(raw.thinking);
+  return {
+    model: raw.model.trim(),
+    ...(thinking ? { thinking } : {}),
+    ...(typeof raw.respectSessionPin === "boolean"
+      ? { respectSessionPin: raw.respectSessionPin }
+      : {}),
+  };
 }
 
 /**
@@ -235,6 +270,17 @@ export function normalizeAgentModelSelectionForConfig(value: unknown): unknown {
     });
     if (fallbacks.some((fallback, index) => fallback !== originalFallbacks[index])) {
       assign("fallbacks", fallbacks);
+    }
+  }
+  if (typeof value.refusalFallback === "string") {
+    assign("refusalFallback", normalizeAgentModelRefForConfig(value.refusalFallback));
+  } else if (
+    isAgentModelChainEntryRecord(value.refusalFallback) &&
+    typeof value.refusalFallback.model === "string"
+  ) {
+    const model = normalizeAgentModelRefForConfig(value.refusalFallback.model);
+    if (model !== value.refusalFallback.model) {
+      assign("refusalFallback", { ...value.refusalFallback, model });
     }
   }
   return next;

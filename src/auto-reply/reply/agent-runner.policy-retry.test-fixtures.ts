@@ -2,6 +2,7 @@ export const successfulPolicyRetryCases = [
   {
     label: "direct chats",
     chatType: "direct",
+    retryCategory: "cyber",
     retryProvider: "openai",
     retryModel: "gpt-daybreak-blue-latest",
     expectedNotice: "↪️ Retried on Daybreak",
@@ -9,6 +10,7 @@ export const successfulPolicyRetryCases = [
   {
     label: "group chats",
     chatType: "group",
+    retryCategory: "cyber",
     retryProvider: "openai",
     retryModel: "gpt-daybreak-blue-latest",
     expectedNotice: "↪️ Retried on Daybreak",
@@ -16,6 +18,7 @@ export const successfulPolicyRetryCases = [
   {
     label: "channels",
     chatType: "channel",
+    retryCategory: "cyber",
     retryProvider: "openai",
     retryModel: "gpt-daybreak-blue-latest",
     expectedNotice: "↪️ Retried on Daybreak",
@@ -23,8 +26,17 @@ export const successfulPolicyRetryCases = [
   {
     label: "custom retry targets",
     chatType: "direct",
+    retryCategory: "cyber",
     retryProvider: "anthropic",
     retryModel: "claude-opus-4-7",
     expectedNotice: "↪️ Retried on anthropic/claude-opus-4-7",
+  },
+  {
+    label: "provider refusal fallbacks",
+    chatType: "direct",
+    retryCategory: "refusal",
+    retryProvider: "katalyst",
+    retryModel: "ds41",
+    expectedNotice: "↪️ Provider refusal fallback: katalyst/ds41",
   },
 ] as const;
