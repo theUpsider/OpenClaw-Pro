@@ -8,7 +8,7 @@ import { Tooltip } from "../../../components/solid/tooltip.tsx";
 import { registerModelFavoritesEnglish } from "../../../i18n/locales/en-model-favorites.ts";
 import { formatDurationHuman } from "../../../lib/format-duration.ts";
 import "../../../components/tooltip.ts";
-import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
+import { formatModelRuntimeLabel, modelAccessWarning } from "../../../lib/model-runtime-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ChatContextWindowControl } from "./chat-context-window-control.tsx";
@@ -118,7 +118,7 @@ function optionPresentation(options: ModelPresentationProps) {
   const runtimeLabel = runtime?.label ?? "";
   const routeDetail = runtime?.detail ?? "";
   const modelHelp = [
-    options.entry.accessWarning,
+    modelAccessWarning(options.entry, t),
     options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "",
   ]
     .filter(Boolean)
@@ -428,7 +428,7 @@ function ModelOptionButton(
               {defaultLabel()}
             </span>
           </Show>
-          <Show when={props.entry.accessWarning}>
+          <Show when={props.entry.fullAccessRuntime}>
             <Icon name="alertTriangle" class="chat-controls__model-access-warning" />
           </Show>
           <Show when={props.entry.supportsTools === false}>

@@ -1,7 +1,7 @@
 import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
-import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
+import { formatModelRuntimeLabel, modelAccessWarning } from "../../../lib/model-runtime-label.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
@@ -43,7 +43,7 @@ function ChatModelRuntimeControl(props: {
         (entry.value === props.model || (entry.isDefault && !props.model)) &&
         modelRuntimeId(entry) === runtime,
     );
-  const warning = (runtime: string | null) => option(runtime)?.accessWarning;
+  const warning = (runtime: string | null) => modelAccessWarning(option(runtime), t);
   const blocked = (runtime: string | null) => {
     const entry = option(runtime);
     return (

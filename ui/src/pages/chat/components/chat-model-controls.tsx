@@ -17,7 +17,6 @@ import {
   isSessionRuntimePinned,
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
-import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
@@ -202,17 +201,20 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
     const normalizedDefaultModel = defaultModel.trim().toLowerCase();
-    const accessWarning = (
-      provider: string,
+    const fullAccessRuntime = (
       entry?: Pick<ModelCatalogEntry, "requiresFullAccess" | "agentRuntime">,
-    ) =>
-      entry?.requiresFullAccess && entry.agentRuntime
-        ? translate("chat.modelControls.fullAccessWarning", {
-            runtime:
-              formatModelRuntimeLabel(provider, entry.agentRuntime.id)?.label ??
-              entry.agentRuntime.id,
-          })
-        : undefined;
+    ) => (entry?.requiresFullAccess ? entry.agentRuntime?.id : undefined);
+    const modelDetails = (
+      entry?: Pick<
+        ModelCatalogEntry,
+        "contextTokens" | "contextWindow" | "supportsTools" | "requiresFullAccess" | "agentRuntime"
+      >,
+    ) => ({
+      contextTokens: entry?.contextTokens,
+      contextWindow: entry?.contextWindow,
+      supportsTools: entry?.supportsTools,
+      fullAccessRuntime: fullAccessRuntime(entry),
+    });
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
       const isDefault =
@@ -237,10 +239,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         isDefault,
         value: option.value,
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
-        contextTokens: catalogEntry?.contextTokens,
-        contextWindow: catalogEntry?.contextWindow,
-        accessWarning: accessWarning(catalogEntry?.provider ?? "", catalogEntry),
-        supportsTools: catalogEntry?.supportsTools,
+        ...modelDetails(catalogEntry),
         recommended: catalogEntry?.recommended,
         disabled: option.disabled,
         unavailableReason: option.disabled ? option.unavailableReason : undefined,
@@ -280,10 +279,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           agentRuntime: choice.agentRuntime.id,
           runtimeOverride: choice.agentRuntime.id,
           agentRuntimeId: choice.agentRuntime.id,
-          contextTokens: choice.contextTokens,
-          contextWindow: choice.contextWindow,
-          accessWarning: accessWarning(pickerOption.provider, choice),
-          supportsTools: choice.supportsTools,
+          ...modelDetails(choice),
           disabled: choice.available === false,
           unavailableReason: choice.unavailableReason,
           unavailableUntil: choice.unavailableUntil,
@@ -311,7 +307,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         isDefault: true,
         value: defaultModel,
         label: formatPickerModelLabel(pickerDefaultLabel),
-        accessWarning: accessWarning(defaultCatalogEntry?.provider ?? "", defaultCatalogEntry),
+        fullAccessRuntime: fullAccessRuntime(defaultCatalogEntry),
         provider: catalog.provider(defaultModel, defaultProviderHint),
       });
     }
@@ -325,10 +321,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     ) {
       modelOptions.push({
         commitValue: currentOverride,
-        contextTokens: currentCatalogEntry?.contextTokens,
-        contextWindow: currentCatalogEntry?.contextWindow,
-        accessWarning: accessWarning(currentCatalogEntry?.provider ?? "", currentCatalogEntry),
-        supportsTools: currentCatalogEntry?.supportsTools,
+        ...modelDetails(currentCatalogEntry),
         disabled: currentCatalogEntry?.available === false,
         unavailableReason:
           currentCatalogEntry?.available === false

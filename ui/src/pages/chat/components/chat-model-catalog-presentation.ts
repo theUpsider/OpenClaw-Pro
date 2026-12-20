@@ -1,5 +1,8 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
+import {
+  normalizeChatModelAvailabilityKey,
+  normalizeChatModelProviderId,
+} from "../../../lib/chat/model-ref.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import type { ChatComposerSnapshot } from "../session-message-cache.ts";
 
@@ -17,20 +20,12 @@ export function normalizeChatModelProviderGroupId(provider: string): string {
 }
 
 export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
-  const qualified = new Map<string, ModelCatalogEntry[]>();
-  const ids = new Map<string, ModelCatalogEntry[]>();
-  // Keep source order and duplicate rows: display metadata prefers the first
-  // canonical entry, while a raw id is unambiguous only with exactly one row.
-  for (const entry of catalog) {
-    const id = entry.id.trim().toLowerCase();
-    const key = `${normalizeChatModelProviderId(entry.provider)}/${id}`;
-    const qualifiedRows = qualified.get(key) ?? [];
-    qualifiedRows.push(entry);
-    qualified.set(key, qualifiedRows);
-    const idRows = ids.get(id) ?? [];
-    idRows.push(entry);
-    ids.set(id, idRows);
-  }
+  const modelId = (entry: ModelCatalogEntry) => entry.id.trim().toLowerCase();
+  const qualified = Map.groupBy(
+    catalog,
+    (entry) => `${normalizeChatModelProviderId(entry.provider)}/${modelId(entry)}`,
+  );
+  const ids = Map.groupBy(catalog, modelId);
   return {
     provider(value: string, providerHint = ""): string {
       const modelRef = value.trim();
@@ -57,14 +52,7 @@ export function prepareChatModelCatalog(catalog: ModelCatalogEntry[]) {
       return "other";
     },
     entry(value: string): ModelCatalogEntry | undefined {
-      const trimmedValue = value.trim().toLowerCase();
-      const separator = trimmedValue.indexOf("/");
-      const normalizedValue =
-        separator > 0
-          ? `${normalizeChatModelProviderId(trimmedValue.slice(0, separator))}/${trimmedValue.slice(
-              separator + 1,
-            )}`
-          : trimmedValue;
+      const normalizedValue = normalizeChatModelAvailabilityKey(value);
       if (!normalizedValue) {
         return undefined;
       }

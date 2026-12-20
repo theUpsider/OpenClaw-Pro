@@ -912,9 +912,7 @@
 
 .chat-talk-input-picker__check svg,
 .chat-controls__inline-select-check svg,
-.chat-controls__model-search-wrap svg,
-.chat-controls__model-catalog-state-label svg,
-.chat-controls__model-catalog-action svg {
+.chat-controls__model-search-wrap svg {
   width: 14px;
   height: 14px;
 }
@@ -2422,8 +2420,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 8px 10px;
-  background: color-mix(in srgb, var(--card) 78%, transparent);
+  min-height: 36px;
+  padding: 0 10px;
+  background: none;
 }
 
 .chat-controls__locked-model-value {
@@ -2439,7 +2438,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__locked-model-badge {
   flex: 0 0 auto;
   padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border: 0;
   border-radius: var(--radius-full);
   color: var(--muted);
   font-size: 10px;
@@ -2449,7 +2448,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__model-context-badge {
-  border: 0;
   background: color-mix(in srgb, var(--text-strong) 13%, transparent);
 }
 
@@ -2512,10 +2510,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__provider-settings {
-  width: 22px;
-  height: 22px;
   margin-left: auto;
-  border-radius: 5px;
   color: var(--muted);
   cursor: var(--cursor-action);
 }
@@ -2566,7 +2561,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__model-options {
   display: block;
   min-width: 0;
-  padding: 0 7px 7px;
   overflow: hidden auto;
   overscroll-behavior: none;
 }
@@ -2600,10 +2594,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 /* Group/list hosts keep their accessible structure; one window owns row geometry. */
-.chat-controls__model-options[data-chat-model-window] {
-  display: block;
-}
-
 .chat-controls__model-virtual-content {
   flex: none;
   position: relative;
@@ -2778,10 +2768,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding-inline-start: 6px;
 }
 
-.chat-controls__model-menu .chat-controls__model-access-warning {
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
+.chat-controls__model-access-warning {
   margin-inline-start: 6px;
   color: var(--warn);
   vertical-align: middle;
@@ -2862,8 +2849,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__model-catalog-state-label svg,
-.chat-controls__model-catalog-action svg {
+.chat-controls__model-catalog-action svg,
+.chat-controls__model-menu .chat-controls__model-access-warning {
   flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
 }
 
 .chat-controls__model-catalog-action {
@@ -3627,12 +3617,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   margin-bottom: 0;
 }
 
-.chat-controls__model-menu .chat-controls__provider-settings {
-  width: 28px;
-  height: 28px;
-  border-radius: 10px;
-}
-
 .chat-controls__model-menu[data-chat-model-compact] {
   height: auto;
   flex: 0 1 auto;
@@ -3709,14 +3693,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   color: var(--warn);
 }
 
-.chat-controls__model-menu .chat-controls__locked-model {
-  min-height: 36px;
-  padding: 0 10px;
-  background: none;
-}
-
 .chat-controls__model-menu .chat-controls__locked-model-badge {
-  border: 0;
   background: color-mix(in srgb, var(--text) 6%, transparent);
   font-size: 11px;
   font-weight: 500;
@@ -3813,10 +3790,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     opacity: 0.38;
   }
 
-  .chat-controls__model-pane {
-    position: relative;
-  }
-
   .chat-controls__model-pane .chat-controls__model-options {
     flex: 1 1 auto;
     max-height: none;
@@ -3896,10 +3869,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     inset: 0;
     display: grid;
     place-content: center;
-  }
-
-  .chat-controls__model-search-empty[hidden] {
-    display: none;
   }
 
   @supports (animation-timeline: scroll()) {

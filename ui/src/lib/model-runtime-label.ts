@@ -45,6 +45,19 @@ export function formatModelRuntimeLabel(
   return runtimeId ? { label: formatAgentRuntimeLabel(runtimeId) } : undefined;
 }
 
+export function modelAccessWarning(
+  option: { provider: string; fullAccessRuntime?: string } | undefined,
+  translate: typeof t,
+) {
+  return option?.fullAccessRuntime
+    ? translate("chat.modelControls.fullAccessWarning", {
+        runtime:
+          formatModelRuntimeLabel(option.provider, option.fullAccessRuntime, translate)?.label ??
+          option.fullAccessRuntime,
+      })
+    : undefined;
+}
+
 /** A completion route as the Gateway reports it (system.info, models.list). */
 export type CompletionRoute = Static<typeof GatewayCompletionRouteSchema>;
 
