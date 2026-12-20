@@ -521,7 +521,13 @@ describe("sessions tools", () => {
       agent: { runId: "inline-result", status: "accepted" },
       "agent.wait": { status: "ok", terminalReply: { disposition: "visible", text: "initial" } },
     });
-    const tool = sessionSender(requesterKey, "whatsapp");
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "whatsapp",
+      requesterOrigin: { channel: "whatsapp", to: "group:req", accountId: "work" },
+      config: TEST_CONFIG,
+      callGateway: callGatewayMock,
+    });
     const waited = await tool.execute("inline-reply", {
       sessionKey: targetKey,
       message: "ping",
@@ -555,12 +561,16 @@ describe("sessions tools", () => {
     expect(params).toMatchObject({
       lane: expect.stringMatching(/^nested(?::|$)/),
       channel: "webchat",
+      sessionKey: targetKey,
+      deliver: false,
       inputProvenance: {
         kind: "inter_session",
         sourceSessionKey: requesterKey,
         sourceTool: "sessions_send",
       },
     });
+    expect(params.to).toBeUndefined();
+    expect(params.accountId).toBeUndefined();
     expect(params.inputProvenance?.sourceRole).toBeUndefined();
     expect(params.extraSystemPrompt).toBeUndefined();
   });
