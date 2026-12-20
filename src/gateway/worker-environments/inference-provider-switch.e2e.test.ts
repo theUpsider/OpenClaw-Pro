@@ -36,11 +36,13 @@ import { createWorkerGatewayToolRuntime } from "./worker-gateway-tool-runtime.js
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
 
 it(
-  "switches models on one worker placement, returns worker tool output and rejects a missing pin",
+  "switches providers and models on one worker placement, returns worker tool output and rejects a missing pin",
   { timeout: 60000 },
   async ({ signal }) => {
     await withOpenClawTestState({ label: "provider-switch" }, async (state) => {
-      const provider = "switch-proof";
+      const first = "switch-alpha";
+      const second = "switch-beta";
+      const providers = [first, second];
       const models = ["first", "second"];
       const effects: string[] = [];
       const workerDir = state.path("worker");
@@ -113,56 +115,62 @@ it(
             throw new Error("Missing loopback provider address");
           }
           const endpoint = `http://127.0.0.1:${address.port}`;
-          const pluginDir = state.path("provider");
-          fs.mkdirSync(pluginDir);
-          const plugin = createColdPluginFixture({
-            rootDir: pluginDir,
-            pluginId: provider,
-            providerId: provider,
-            manifest: {
-              providers: [provider],
-              channels: [],
-              channelConfigs: {},
-              providerAuthChoices: [],
-            },
+          const paths = providers.map((provider) => {
+            const pluginDir = state.path(provider);
+            fs.mkdirSync(pluginDir);
+            const plugin = createColdPluginFixture({
+              rootDir: pluginDir,
+              pluginId: provider,
+              providerId: provider,
+              manifest: {
+                providers: [provider],
+                channels: [],
+                channelConfigs: {},
+                providerAuthChoices: [],
+              },
+            });
+            fs.writeFileSync(
+              plugin.runtimeSource,
+              `module.exports = { id: "${provider}", register(api) { api.registerProvider({id:"${provider}", label:"Synthetic provider", auth:[]}); } };`,
+            );
+            return pluginDir;
           });
-          fs.writeFileSync(
-            plugin.runtimeSource,
-            `module.exports = { id: "switch-proof", register(api) { api.registerProvider({id:"switch-proof", label:"Synthetic provider", auth:[]}); } };`,
-          );
           const config: OpenClawConfig = {
             cloudWorkers: { requiredProfile: "development" },
             agents: {
               defaults: {
                 workspace: state.workspaceDir,
-                model: `${provider}/first`,
-                models: { [`${provider}/first`]: {}, [`${provider}/second`]: {} },
+                model: `${first}/first`,
+                models: { [`${first}/first`]: {}, [`${second}/second`]: {} },
               },
               entries: { main: {} },
             },
             models: {
               mode: "replace",
-              providers: {
-                [provider]: {
-                  api: "openai-completions",
-                  apiKey: "synthetic-only",
-                  baseUrl: `${endpoint}/v1`,
-                  models: models.map((id) =>
-                    makeConfiguredModel({
-                      id,
-                      name: "Boundary model",
-                      reasoning: false,
-                      contextWindow: 8192,
-                      maxTokens: 128,
-                    }),
-                  ),
-                },
-              },
+              providers: Object.fromEntries(
+                providers.map((provider) => [
+                  provider,
+                  {
+                    api: "openai-completions",
+                    apiKey: "synthetic-only",
+                    baseUrl: `${endpoint}/${provider}/v1`,
+                    models: models.map((id) =>
+                      makeConfiguredModel({
+                        id,
+                        name: "Boundary model",
+                        reasoning: false,
+                        contextWindow: 8192,
+                        maxTokens: 128,
+                      }),
+                    ),
+                  },
+                ]),
+              ),
             },
             plugins: {
-              allow: [provider],
-              load: { paths: [pluginDir] },
-              entries: { [provider]: { enabled: true } },
+              allow: providers,
+              load: { paths },
+              entries: { [first]: { enabled: true }, [second]: { enabled: true } },
               slots: { memory: "none" },
             },
           };
@@ -259,7 +267,10 @@ it(
                     }),
                   });
                   try {
-                    const modelRef = { provider, model: mode === "pinned" ? "second" : mode };
+                    const modelRef = {
+                      provider: mode === "first" ? first : second,
+                      model: mode === "pinned" ? "second" : mode,
+                    };
                     const prepare = () =>
                       prepareWorkerTurnModel({
                         target,
@@ -367,9 +378,9 @@ it(
                   }
                 }
                 expect(effects).toEqual([
-                  "/v1/chat/completions:first:user:read",
-                  "/v1/chat/completions:second:user:read",
-                  "/v1/chat/completions:second:tool:worker-only-marker",
+                  "/switch-alpha/v1/chat/completions:first:user:read",
+                  "/switch-beta/v1/chat/completions:second:user:read",
+                  "/switch-beta/v1/chat/completions:second:tool:worker-only-marker",
                 ]);
               } finally {
                 await manager.stop();
