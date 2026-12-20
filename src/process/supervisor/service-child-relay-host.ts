@@ -440,7 +440,7 @@ export async function createServiceChildRelayAdapter(
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
 
-  const commandNeverStarted = () => constructionAbortedBeforeStart && childExited;
+  const commandNeverStarted = () => constructionAbortedBeforeStart && !startIssued && childExited;
   const finishAuthorityClose = (missingReceiptError: () => string) => {
     if (state === "closed" || state === "identity-lost") {
       return;
@@ -512,22 +512,14 @@ export async function createServiceChildRelayAdapter(
       }
     }
     const noCommandProof = commandNeverStarted();
-    if ((!closingReceipt && !custody?.confirmed && !noCommandProof) || !anchorPid) {
+    if (noCommandProof) {
+      state = "closing";
+    } else if (!anchorPid || (!closingReceipt && !custody?.confirmed)) {
       loseIdentity(missingReceiptError());
       return;
-    }
-    if (
-      useLinuxSubreaper &&
-      closingReceipt !== "linux-subreaper" &&
-      !custody?.confirmed &&
-      !noCommandProof
-    ) {
+    } else if (useLinuxSubreaper && closingReceipt !== "linux-subreaper" && !custody?.confirmed) {
       loseIdentity("native owner closed without kernel descendant extinction");
       return;
-    }
-    if (noCommandProof) {
-      // The anchor exited before any command could exist; join the normal close path.
-      state = "closing";
     }
     // Both contracts join lineage EOF outside the owner. The group contract
     // additionally needs kernel group disappearance after its anchor exits.
@@ -559,7 +551,7 @@ export async function createServiceChildRelayAdapter(
         let extinct = useLinuxSubreaper || noCommandProof;
         try {
           // Native mode already supplied its kernel certificate; never probe its PGID.
-          extinct ||= isOwnedProcessGroupGone(anchorPid);
+          extinct ||= anchorPid !== undefined && isOwnedProcessGroupGone(anchorPid);
         } catch (cause) {
           loseIdentity("owned process group disappearance could not be confirmed", { cause });
           return;
@@ -599,10 +591,14 @@ export async function createServiceChildRelayAdapter(
     ) {
       grantServiceChildLaunch({
         params,
-        isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
+        isStarting: () => state === "starting" && !constructionAbortRequested && !requestedSignal,
         sendControlMessage,
         // Covers the `launch` write and the refusal path's `cancel` write alike.
-        onError: unlessTransportClose((error) => loseIdentity(String(error))),
+        onError: unlessTransportClose((error) => {
+          if (state === "starting" || state === "active") {
+            loseIdentity(String(error));
+          }
+        }),
         onRefused: (cause) => {
           // No command exists yet: fail startup and join the anchor's startup-error receipt.
           cleanupDeadline.begin();
@@ -862,7 +858,10 @@ export async function createServiceChildRelayAdapter(
       signal: normalized,
     }).then(sent, (error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
-      if ((state === "active" || starting) && !isTransportCloseError(error)) {
+      if (
+        (state === "active" || (state === "starting" && starting)) &&
+        !isTransportCloseError(error)
+      ) {
         recordAuthorityError(error, "service child cancellation failed");
       }
     });

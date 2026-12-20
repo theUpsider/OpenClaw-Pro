@@ -120,6 +120,9 @@ export function startServiceChildRelayInput(options: {
     using delivery = options.preparation.transferSecretInput();
     try {
       assertServiceChildSpawn(params, options.onConstructionAbort);
+      if (params.abortSignal?.aborted) {
+        throw new Error("service child construction aborted");
+      }
       options.onStartIssued?.();
       const startDelivery = sendServiceChildMessage(child, options.start);
       void startDelivery.then(
@@ -326,8 +329,11 @@ export function grantServiceChildLaunch(options: {
     }
     await sendControlMessage({ type: "launch" }, params.initiateSpawn);
   })().catch((error: unknown) => {
-    if (!(error instanceof ServiceChildLaunchNotInitiatedError) || !isStarting()) {
+    if (!(error instanceof ServiceChildLaunchNotInitiatedError)) {
       options.onError(error);
+      return;
+    }
+    if (!isStarting()) {
       return;
     }
     options.onRefused(error.cause);
