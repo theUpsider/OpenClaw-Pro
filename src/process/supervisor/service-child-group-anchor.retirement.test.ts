@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 import { expect, it } from "vitest";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
@@ -240,8 +240,12 @@ it.skipIf(process.platform === "win32")(
     child.once("error", exited.reject);
     const control = child.stdio[3];
     const lineage = child.stdio[4];
-    const stallTrigger = child.stdio[6];
-    if (!(control instanceof Duplex) || !(lineage instanceof Duplex) || !stallTrigger) {
+    const stallTrigger = child.stdio.at(6);
+    if (
+      !(control instanceof Duplex) ||
+      !(lineage instanceof Duplex) ||
+      !(stallTrigger instanceof Writable)
+    ) {
       child.kill("SIGKILL");
       throw new Error("Missing anchor fixture pipes");
     }
