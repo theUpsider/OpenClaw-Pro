@@ -185,6 +185,13 @@ export class DraftPlaceState {
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
         }),
+      () => {
+        if (this.deviceId || this.autoDevice) {
+          return "device";
+        }
+        const id = this.cloudProfileId;
+        return id ? this.gateway.cloudProfiles.find((profile) => profile.id === id) : undefined;
+      },
     );
   }
 

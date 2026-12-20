@@ -101,7 +101,8 @@ type ModelPresentationProps = Omit<ChatModelPickerOptionProps, "onSelect" | "ind
 function optionBlocksSelection(entry: ModelPresentationProps["entry"]) {
   return (
     entry.disabled &&
-    (entry.unavailableReason === "missing-auth" ||
+    (entry.placementMode !== undefined ||
+      entry.unavailableReason === "missing-auth" ||
       entry.unavailableReason === "auth-failed" ||
       entry.unavailableReason === "cooldown")
   );
@@ -124,7 +125,7 @@ function optionPresentation(options: ModelPresentationProps) {
   const resetsPin = options.entry.isDefault && options.sessionModelPinned;
   const blocked = optionBlocksSelection(options.entry);
   const coolingDown = blocked && options.entry.unavailableReason === "cooldown";
-  const needsAuth = blocked && !coolingDown;
+  const needsAuth = blocked && !coolingDown && !options.entry.placementMode;
   const cooldownUntil =
     coolingDown && !options.hideCooldown ? options.entry.unavailableUntil : undefined;
   const context =
@@ -140,7 +141,12 @@ function optionPresentation(options: ModelPresentationProps) {
     : needsAuth
       ? t("modelSetup.candidates.signInNeeded")
       : options.entry.unavailableReason === "unsupported-runtime"
-        ? t("chat.modelControls.runtimeUnavailable")
+        ? [
+            t("chat.modelControls.runtimeUnavailable"),
+            options.entry.placementMode === "unknown" ? undefined : options.entry.placementMode,
+          ]
+            .filter(Boolean)
+            .join(" ")
         : "";
   return {
     selected,
@@ -471,9 +477,18 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
     >
       <Tooltip
         class="chat-controls__model-tooltip"
-        content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
+        content={[
+          presentation().modelLabel,
+          props.entry.unavailableReason === "unsupported-runtime" &&
+            presentation().accessibleStatus,
+          presentation().detail,
+        ]
+          .filter(Boolean)
+          .join(". ")}
         delay={800}
-        describe={Boolean(presentation().detail)}
+        describe={Boolean(
+          props.entry.unavailableReason === "unsupported-runtime" || presentation().detail,
+        )}
       >
         <ModelOptionButton {...props} presentation={presentation()} />
       </Tooltip>

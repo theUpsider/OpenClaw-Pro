@@ -22,6 +22,7 @@ import {
   modelAuthStore,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
+import { matchesWorkerSubscription } from "./models-list-runtime-choices.js";
 
 function modelEntry(
   provider: string,
@@ -652,3 +653,23 @@ it.each([
     );
   },
 );
+
+it("only adds a worker alternative for the same available subscription", () => {
+  const account = {
+    availability: true,
+    selectedRoute: { authRequirement: "subscription" },
+    selectedProfileId: "fixture:plan",
+  } as const;
+  expect(matchesWorkerSubscription(account, account)).toBe(true);
+  for (const change of [
+    { availability: false },
+    { selectedRoute: { authRequirement: "api-key" } },
+    { selectedProfileId: "fixture:other" },
+    { selectedProfileId: undefined },
+    { runtimeAuth: { id: "codex", source: "native" as const } },
+  ]) {
+    const other = { ...account, ...change };
+    expect(matchesWorkerSubscription(account, other)).toBe(false);
+    expect(matchesWorkerSubscription(other, account)).toBe(false);
+  }
+});

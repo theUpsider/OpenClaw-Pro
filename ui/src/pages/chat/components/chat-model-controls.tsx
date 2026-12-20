@@ -98,6 +98,11 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         session?.contextTokens,
         session?.agentRuntime?.id,
         isSessionRuntimePinned(session?.agentRuntime),
+        session?.placement?.state === "active"
+          ? (session.agentRuntime?.cloudPlacementExecutionMode ?? "unknown")
+          : undefined,
+        session?.placement?.state === "active" && !session.placement.profileId,
+        session?.agentRuntime?.source === "env",
         defaults?.model,
         defaults?.modelProvider,
         defaults?.agentRuntime?.id,
@@ -135,6 +140,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       sessionContextTokens,
       sessionRuntimeId,
       sessionRuntimePinned,
+      placementMode,
+      devicePlacement,
+      runtimeForced,
       defaultsModel,
       defaultsProvider,
       defaultsRuntimeId,
@@ -325,6 +333,38 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ),
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
+    }
+    if (placementMode) {
+      // Only project admitted routes, never infer a provider or a new execution mode.
+      // Keep incompatible rows for search and explanations, including a pinned Default.
+      for (const option of modelOptions) {
+        const route = resolveModelRuntimeEntry(catalog.entry(option.value), option.agentRuntime);
+        const runtime = route?.agentRuntime;
+        if (
+          !runtime ||
+          runtime.workspaceEnvironment ||
+          (devicePlacement
+            ? runtime.devicePlacementSupported === false
+            : runtime.cloudPlacementSupported === false) ||
+          (option.runtimeOverride && route?.available !== true && !route?.unavailableReason) ||
+          runtime.cloudPlacementExecutionMode !== placementMode ||
+          (placementMode === "worker-turn" && runtime.id !== "openclaw") ||
+          ((sessionRuntimePinned || runtimeSelectionLocked || runtimeForced) &&
+            runtime.id !== sessionRuntimeId)
+        ) {
+          option.disabled = true;
+          option.unavailableReason = "unsupported-runtime";
+          option.unavailableUntil = undefined;
+          option.placementMode = placementMode;
+        } else if (
+          !runtimeSelectionLocked &&
+          !option.isDefault &&
+          (placementMode === "worker-turn" || sessionRuntimePinned)
+        ) {
+          // A model-only patch can otherwise clear the pin and re-enter the local harness.
+          option.runtimeOverride = runtime.id;
+        }
+      }
     }
     // A persisted pin can match a changed default; equality cannot establish inheritance.
     const selectedAgentRuntime =

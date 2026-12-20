@@ -2,7 +2,7 @@
 
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
-import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { createSessionsListResult, nativeRuntime } from "../../test-helpers/chat-model.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -367,6 +367,89 @@ it("carries provider presentation from the admitted catalog into trigger and pic
   );
   expect(container.querySelector('[data-chat-model-option="workstation/local"]')).not.toBeNull();
   expect(onModelSelect).not.toHaveBeenCalled();
+});
+
+describe("placed chat model selection", () => {
+  const worker = nativeRuntime();
+  const remote = nativeRuntime("codex", "remote-exec");
+  const target = withChoice(
+    { agentRuntime: worker },
+    { provider: "example", agentRuntime: remote },
+  );
+  const selector = '[data-chat-model-option="example/gpt-5.6-sol"]';
+
+  async function placedControls(
+    runtime: NonNullable<ModelCatalogEntry["agentRuntime"]>,
+    entry: ModelCatalogEntry,
+  ) {
+    const current = { ...model, agentRuntime: runtime, runtimeChoices: [] };
+    const result = sessionsFor(current);
+    result.sessions[0]!.agentRuntime = runtime;
+    result.sessions[0]!.placement = createActiveSessionPlacement();
+    const view = selectionControls(result, [current, entry]);
+    await view.draw();
+    view.row('[data-chat-model-provider-toggle="example"]').click();
+    flush();
+    return view;
+  }
+
+  it("patches the exact provider and admitted worker runtime together", async () => {
+    const view = await placedControls(worker, target);
+    await view.select(view.row(selector));
+    expectPatch(view.host, { model: "example/gpt-5.6-sol", agentRuntime: "openclaw" });
+  });
+
+  it.each([
+    {
+      name: "remote-exec to worker-turn",
+      runtime: remote,
+      entry: { ...target, agentRuntime: worker, runtimeChoices: [] },
+    },
+    {
+      name: "worker-turn to remote-exec",
+      runtime: worker,
+      entry: { ...target, runtimeChoices: [] },
+    },
+    {
+      name: "automatic-only alternative",
+      runtime: worker,
+      entry: {
+        ...target,
+        runtimeChoices: [{ agentRuntime: worker, available: true, manualSelectionAllowed: false }],
+      },
+    },
+    {
+      name: "unavailable alternative",
+      runtime: worker,
+      entry: { ...target, runtimeChoices: [{ agentRuntime: worker, available: false }] },
+    },
+    {
+      name: "unknown mode",
+      runtime: { id: "codex", source: "implicit" as const },
+      entry: target,
+    },
+    {
+      name: "device placement unsupported",
+      runtime: worker,
+      entry: {
+        ...target,
+        agentRuntime: { ...worker, devicePlacementSupported: false },
+        runtimeChoices: [],
+      },
+    },
+    {
+      name: "pinned harness",
+      runtime: { ...worker, id: "custom", source: "session" as const },
+      entry: target,
+    },
+  ])("keeps an incompatible route visible but inert: $name", async ({ runtime, entry }) => {
+    const view = await placedControls(runtime, entry);
+    const row = view.row(selector);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(row.getAttribute("aria-label")).toContain("unavailable");
+    await view.select(row);
+    expect(view.patches()).toEqual([]);
+  });
 });
 
 it("retains model controls when inference credentials belong to the worker", async () => {
