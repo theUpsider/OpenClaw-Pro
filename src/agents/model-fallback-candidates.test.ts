@@ -475,7 +475,11 @@ describe("fallback candidates across provider generations", () => {
 describe("fallback candidates with explicit auth profiles", () => {
   const refs = (cfg: OpenClawConfig) =>
     chain(cfg, "anthropic", "claude-opus-5-5", { manifestPlugins: [] }).map(
-      ({ provider, model, profile }) => ({ provider, model, profile }),
+      ({ provider, model, profile, configuredFallbackProfileId }) => ({
+        provider,
+        model,
+        profile: profile ?? configuredFallbackProfileId,
+      }),
     );
 
   it("keeps one model on different auth profiles as separate candidates", () => {
