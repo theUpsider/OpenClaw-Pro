@@ -17,7 +17,7 @@ import {
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
-import { resolveModelRuntimeEntry } from "../../lib/model-runtime-choice.ts";
+import { resolveModelRuntimeEntry, withWorkerRuntime } from "../../lib/model-runtime-choice.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import { prefetchChatModelAccounts } from "../chat/components/chat-model-account-control.ts";
@@ -204,7 +204,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private configuredDefaults = false;
 
   private get catalog(): ModelCatalogEntry[] {
-    return this.metadataState.catalog;
+    return this.placement()
+      ? this.metadataState.catalog.map(withWorkerRuntime)
+      : this.metadataState.catalog;
   }
 
   private get effectiveModel(): string {
@@ -462,7 +464,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return resolveDraftModelSelectionBlockedReason({
       model: this.effectiveModel,
       agentRuntime: this.agentRuntime,
-      metadata: this.metadataState,
+      metadata: { ...this.metadataState, catalog: this.catalog },
       agent,
       initialModelPending: this.initialModelPending,
       accountSelected: this.accounts.hasPin() || this.sharedProfiles.hasPin(),
@@ -488,6 +490,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       defaults: this.pendingContext?.sessions.state.result?.defaults,
       requested: this.cyberAccessProgram,
       ...this.metadataState,
+      catalog: this.catalog,
     });
   }
 
@@ -499,7 +502,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   accountSelectionReady(): boolean {
     return this.accounts.ready({
-      metadata: this.metadataState,
+      metadata: { ...this.metadataState, catalog: this.catalog },
       catalog: this.catalog,
       agentRuntime: this.agentRuntime,
       ownsMetadata: this.ownsMetadata(),
@@ -580,6 +583,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   resolveAgentRuntime(
     options: {
+      localCatalog?: boolean;
       agent?: GatewayAgentRow;
       context: ApplicationContext | undefined;
     } = { agent: this.pendingAgent, context: this.pendingContext },
@@ -589,7 +593,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       agentRuntime: this.agentRuntime,
       agent: options.agent,
       defaults: options.context?.sessions.state.result?.defaults,
-      catalog: this.metadataState.displayOnly ? [] : this.catalog,
+      catalog: this.metadataState.displayOnly
+        ? []
+        : options.localCatalog
+          ? this.metadataState.catalog
+          : this.catalog,
       modelSelectionPolicy: this.metadataState.modelSelectionPolicy,
       retired: this.metadataState.retired,
     });
@@ -697,7 +705,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   hostEnvironmentSource() {
     return {
-      metadata: this.metadataState,
+      metadata: { ...this.metadataState, catalog: this.catalog },
       catalog: this.catalog,
       currentModel: this.effectiveModel || this.pendingAgent?.model?.primary || "",
       runtime: this.resolveAgentRuntime(),
@@ -716,7 +724,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const { defaultTarget, ...modelControls } = resolveDraftModelControls({
       model: this.effectiveModel,
       selection: this,
-      metadata: this.metadataState,
+      metadata: { ...this.metadataState, catalog: this.catalog },
       agent: options.agent,
       defaults: sourceResult?.defaults,
     });
@@ -771,6 +779,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         if (placement && !value && !agentRuntime && defaultTarget?.entry) {
           const entry = defaultTarget.entry;
           const projected = this.placementEntry(entry, placement, mode);
+          if (projected.available === false || projected.manualSelectionAllowed === false) {
+            return;
+          }
           if (projected.agentRuntime?.id !== entry.agentRuntime?.id) {
             this.selectModel(buildQualifiedChatModelValue(entry.id, entry.provider));
             return;

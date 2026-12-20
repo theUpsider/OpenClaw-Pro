@@ -150,6 +150,7 @@ export const ModelChoiceSchema = closedObject({
   ...ModelRuntimeProperties,
   agentRuntime: Type.Optional(GatewayAgentRuntimeSchema),
   apiKeySupported: Type.Optional(Type.Boolean()),
+  workerRuntime: Type.Optional(ModelRuntimeChoiceSchema),
   runtimeChoices: Type.Optional(Type.Array(ModelRuntimeChoiceSchema, { maxItems: 8 })),
   /** Global defaults harnesses, evaluated using the requesting agent's credentials. */
   defaultModelRuntimes: Type.Optional(

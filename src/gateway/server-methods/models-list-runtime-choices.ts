@@ -285,15 +285,21 @@ export function prepareModelPickerRuntimeProjection(
         host.selectedRoute.runtimePolicy.compatibleIds.length > 1))
       ? host
       : undefined;
-  const readScoped =
-    requestedRuntimes?.length || workerSubscription
-      ? prepareModelPickerRuntimeChoices({
-          ...params,
-          requestedRuntimes: requestedRuntimes ?? ["openclaw"],
-          workerSubscription,
-          baseEvaluation: evaluateNative(entry, host),
-        })
-      : undefined;
+  const readScoped = requestedRuntimes?.length
+    ? prepareModelPickerRuntimeChoices({
+        ...params,
+        requestedRuntimes,
+        baseEvaluation: evaluateNative(entry, host),
+      })
+    : undefined;
+  const readWorker = workerSubscription
+    ? prepareModelPickerRuntimeChoices({
+        ...params,
+        requestedRuntimes: ["openclaw"],
+        workerSubscription,
+        baseEvaluation: evaluateNative(entry, host),
+      })
+    : undefined;
   const readDefaults =
     defaultRuntimes?.length || params.previewDefaultBase
       ? prepareDefaultModelPickerRuntimes({
@@ -311,10 +317,14 @@ export function prepareModelPickerRuntimeProjection(
       : undefined;
   return {
     host,
-    ...(readScoped || readDefaults
+    ...(readScoped || readWorker || readDefaults
       ? {
           project: (model: ModelChoice) => {
             const choices = readScoped?.();
+            const worker = readWorker?.()[0];
+            if (worker) {
+              model.workerRuntime = worker;
+            }
             if (choices?.length) {
               model.runtimeChoices = choices;
             }

@@ -1,5 +1,21 @@
 import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
 
+export function withWorkerRuntime(entry: ModelCatalogEntry): ModelCatalogEntry {
+  if (!entry.workerRuntime) {
+    return entry;
+  }
+  const { workerRuntime, ...base } = entry;
+  return {
+    ...base,
+    runtimeChoices: [
+      ...(base.runtimeChoices ?? []).filter(
+        (choice) => choice.agentRuntime.id !== workerRuntime.agentRuntime.id,
+      ),
+      workerRuntime,
+    ],
+  };
+}
+
 export function isSessionRuntimePinned(runtime: GatewaySessionRow["agentRuntime"]): boolean {
   return runtime?.source === "session-key" || runtime?.source === "session";
 }

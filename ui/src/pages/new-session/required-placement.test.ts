@@ -422,11 +422,14 @@ it.each(["device", "profile"] as const)(
         source: "implicit" as const,
         cloudPlacementExecutionMode: "remote-exec" as const,
       },
-      runtimeChoices: [{ agentRuntime: runtime, available: true }],
+      ...(destination === "device"
+        ? { workerRuntime: { agentRuntime: runtime, available: true } }
+        : { runtimeChoices: [{ agentRuntime: runtime, available: true }] }),
     };
     const blocked = {
       ...alternative,
       provider: "other",
+      workerRuntime: undefined,
       runtimeChoices: [
         { agentRuntime: runtime, available: false, unavailableReason: "missing-auth" as const },
       ],
@@ -469,6 +472,7 @@ it.each(["device", "profile"] as const)(
     find("model-option", "example/shared")!.click();
     expect(control).toMatchObject({ selected: "example/shared", agentRuntime: "openclaw" });
     expect(place).toMatchObject(target);
+    expect(control.resolveAgentRuntime()?.id).toBe("openclaw");
     control.selectModel("example/shared", "codex");
     expect(control.agentRuntime).toBe("codex");
     expect(place).toMatchObject(target);

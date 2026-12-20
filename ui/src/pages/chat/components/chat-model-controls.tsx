@@ -14,6 +14,7 @@ import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import {
   isSessionRuntimePinned,
+  withWorkerRuntime,
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -68,7 +69,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   effort: ChatEffortPickerParams;
   showEffort: boolean;
 }> {
-  const catalogEntries = createMemo(() => props.modelCatalog);
+  const placed = createMemo(() => props.selectedSession?.placement?.state === "active");
+  const catalogEntries = createMemo(() =>
+    placed() ? props.modelCatalog.map(withWorkerRuntime) : props.modelCatalog,
+  );
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
   // Spread props change with the whole frame; only model facts rebuild the choices.
@@ -342,6 +346,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         const runtime = route?.agentRuntime;
         if (
           !runtime ||
+          (option.isDefault && defaultsRuntimeId && defaultsRuntimeId !== runtime.id) ||
           runtime.workspaceEnvironment ||
           (devicePlacement
             ? runtime.devicePlacementSupported === false

@@ -393,6 +393,49 @@ describe("placed chat model selection", () => {
     return view;
   }
 
+  it("exposes a derived alternative only on a worker", async () => {
+    const entry = { ...target, runtimeChoices: undefined, workerRuntime: target.runtimeChoices[0] };
+    const local = await renderRuntimeModel(entry);
+    expect(local.querySelector('[data-chat-model-runtime="openclaw"]')).toBeNull();
+    const view = await placedControls(worker, entry);
+    await view.select(view.row(selector));
+    expectPatch(view.host, { model: "example/gpt-5.6-sol", agentRuntime: "openclaw" });
+  });
+
+  it("keeps configured local alternatives independent from worker admission", async () => {
+    const entry = {
+      ...target,
+      workerRuntime: {
+        agentRuntime: worker,
+        available: false,
+        unavailableReason: "unsupported-runtime" as const,
+      },
+    };
+    const local = await renderRuntimeModel(entry, "openclaw");
+    const localChoice = local.querySelector('[data-chat-model-runtime="openclaw"]');
+    expect(localChoice).not.toBeNull();
+    expect(localChoice?.getAttribute("aria-disabled")).not.toBe("true");
+    const view = await placedControls(worker, entry);
+    const row = view.row(selector);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await view.select(row);
+    expect(view.patches()).toEqual([]);
+  });
+
+  it("does not clear a worker pin into a conflicting default runtime", async () => {
+    const current = { ...model, agentRuntime: worker, runtimeChoices: [] };
+    const result = sessionsFor(current);
+    result.defaults.agentRuntime = remote;
+    result.sessions[0]!.agentRuntime = { ...worker, source: "session" };
+    result.sessions[0]!.placement = createActiveSessionPlacement();
+    const view = selectionControls(result, [current]);
+    await view.draw();
+    const row = view.row('[data-chat-model-default="true"]');
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    await view.select(row);
+    expect(view.patches()).toEqual([]);
+  });
+
   it("patches the exact provider and admitted worker runtime together", async () => {
     const view = await placedControls(worker, target);
     await view.select(view.row(selector));
