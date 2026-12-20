@@ -3,11 +3,20 @@ import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
-import { serviceContext } from "./lifecycle-sync-fixtures.test-support.js";
+import {
+  execution,
+  lifecycleSnapshot,
+  lifecycleSession,
+  serviceContext,
+} from "./lifecycle-sync-fixtures.test-support.js";
+import { createWorkboardLifecycleService, syncWorkboardSubagentEnded } from "./lifecycle-sync.js";
 import { createWorkboardMoveWakeService, type WorkboardMoveWakeSystem } from "./move-wake.js";
-import type { WorkboardStore } from "./store.js";
+import { WorkboardStore } from "./store.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
-import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
+import {
+  createWorkboardSqliteTestHarness,
+  createWorkboardSqliteTestStore,
+} from "./test/sqlite-store.js";
 import { createWorkboardTools } from "./tools.js";
 
 const LEAD = "agent:main:lead";
@@ -53,6 +62,117 @@ function wakeData(text: unknown) {
 }
 
 describe("Workboard move wake", () => {
+  it("wakes once for a successful worker sweep followed by duplicate end hooks", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const fake = fakeSystem();
+    const { service } = await startWake(store, fake.system);
+    const cards = await Promise.all(
+      [LEAD, WORKER, undefined].map((wakeSessionKey) =>
+        store.create({
+          title: "Automatic review",
+          status: "running",
+          sessionKey: WORKER,
+          runId: "run-1",
+          execution: execution(WORKER),
+          wakeSessionKey,
+        }),
+      ),
+    );
+    const endedAt = Date.now() + 1;
+    const lifecycle = createWorkboardLifecycleService({
+      store,
+      readSessions: async () => lifecycleSnapshot(lifecycleSession(WORKER, "done", endedAt)),
+    });
+    try {
+      using operation = vi.spyOn(store, "runOperation");
+      await lifecycle.start(serviceContext());
+      lifecycle.onGatewayStart();
+      await operation.mock.results[0]?.value;
+      for (const card of cards) {
+        expect((await store.get(card.id))?.status).toBe("review");
+      }
+      await syncWorkboardSubagentEnded({
+        store,
+        event: { targetSessionKey: WORKER, runId: "run-1", outcome: "ok", endedAt },
+      });
+      await vi.waitFor(() => expect(fake.enqueueSessionEvent).toHaveBeenCalledTimes(1));
+      const [text, options] = fake.enqueueSessionEvent.mock.calls[0]!;
+      expect(wakeData(text)).toMatchObject({ cardId: cards[0]!.id, from: "running", to: "review" });
+      expect(options).toMatchObject({ agentId: "main", sessionKey: LEAD });
+    } finally {
+      lifecycle.onGatewayStop();
+      service.stop();
+    }
+  });
+
+  it.each(["idle", "busy"])(
+    "routes prepared worker completion once to the %s service after replacement",
+    async (state) => {
+      const { store, stores } = createWorkboardSqliteTestHarness();
+      const prepared = new WorkboardStore(stores.cards, stores);
+      const unused = fakeSystem();
+      const previous = await startWake(new WorkboardStore(stores.cards, stores), unused.system);
+      const fake = fakeSystem();
+      const pending = Promise.withResolvers<{
+        status: string;
+        executionStarted: boolean;
+        delivered: boolean;
+        error: string;
+      }>();
+      if (state === "busy") {
+        fake.enqueueSessionEvent.mockImplementationOnce(() => ({
+          id: "busy",
+          cancel: () => false,
+          accepted: Promise.resolve({ ok: true as const }),
+          settled: pending.promise,
+        }));
+      }
+      const { service, logger } = await startWake(store, fake.system);
+      previous.service.stop();
+      const registration = createWorkboardMoveWakeService({
+        store: prepared,
+        system: unused.system,
+      });
+      try {
+        const lead = agentTools(store, { agentId: "main", sessionKey: LEAD });
+        const worker = agentTools(prepared, { agentId: "worker", sessionKey: WORKER });
+        const card = await lead("workboard_create", { title: "Ship", wakeOnMove: true });
+        const { token } = await store.claim(card.id, { ownerId: "worker" });
+        const input = { id: card.id, token, summary: "Ready" };
+        await worker("workboard_complete", input);
+        const saved = await store.get(card.id);
+        expect(saved?.status).toBe("review");
+        const event = saved?.events?.at(-1);
+        expect(event).toMatchObject({ fromStatus: "running", toStatus: "review" });
+        await vi.waitFor(() => expect(fake.enqueueSessionEvent).toHaveBeenCalledTimes(1));
+        expect(fake.enqueueSessionEvent.mock.calls[0]![1]).toMatchObject({
+          sessionKey: LEAD,
+          agentId: "main",
+          idempotencyKey: `workboard:card-move:${card.id}:${event!.id}`,
+        });
+        await expect(worker("workboard_complete", input)).rejects.toThrow();
+        if (state === "busy") {
+          pending.resolve({
+            status: "failed",
+            executionStarted: true,
+            delivered: false,
+            error: "provider unavailable",
+          });
+          await vi.waitFor(() =>
+            expect(logger.warn).toHaveBeenCalledWith(
+              expect.stringContaining("provider unavailable"),
+            ),
+          );
+        }
+        expect(unused.enqueueSessionEvent).not.toHaveBeenCalled();
+        expect(fake.enqueueSessionEvent).toHaveBeenCalledTimes(1);
+      } finally {
+        registration.stop();
+        service.stop();
+      }
+    },
+  );
+
   it("wakes the wake session when another agent moves the card, as structured data", async () => {
     const store = createWorkboardSqliteTestStore();
     const fake = fakeSystem();

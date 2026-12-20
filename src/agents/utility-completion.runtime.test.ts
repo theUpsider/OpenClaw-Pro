@@ -394,3 +394,25 @@ it("keeps utility fallbacks for model failures while the caller is current", asy
   await expect(run({ assertCurrent: () => undefined })).resolves.toEqual(answer);
   expect(complete).toHaveBeenCalledTimes(2);
 });
+
+it("deduplicates utility accounts against the prepared route, independently of chat", async () => {
+  const routes = config({
+    model: { primary: "local/small@second" },
+    utilityModel: {
+      primary: "local/small@first",
+      fallbacks: ["local/small@first", "local/small", "local/small@second", "other/last@third"],
+    },
+  });
+  complete.mockImplementation(async ({ authProfileId }) => {
+    if (authProfileId !== "third") {
+      throw new FailoverError("Unavailable", { reason: "rate_limit" });
+    }
+    return answer;
+  });
+  await expect(run({ config: routes, authProfileId: "first" })).resolves.toEqual(answer);
+  expect(complete.mock.calls.map(([call]) => call.authProfileId)).toEqual([
+    "first",
+    "second",
+    "third",
+  ]);
+});

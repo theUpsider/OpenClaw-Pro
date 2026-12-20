@@ -735,7 +735,7 @@ it("refuses a create whose requester owner conversation belongs to another agent
       schedule: { kind: "every", everyMs: 3_600_000 },
       payload: { kind: "agentTurn", message: "m" },
     },
-    { context, client: null },
+    { context },
   );
   expect(context.cron.add).not.toHaveBeenCalled();
   expectResponseError(respond, {
@@ -758,7 +758,7 @@ it("accepts a create whose requester owner matches the agent it runs as", async 
       schedule: { kind: "every", everyMs: 3_600_000 },
       payload: { kind: "agentTurn", message: "m" },
     },
-    { context, client: null },
+    { context },
   );
   expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ id: "cron-1" }), undefined);
 });

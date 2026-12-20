@@ -26,11 +26,11 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
-import { candidateRunOptionPatch } from "./model-fallback-attempt-options.js";
 import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "./model-auth-provider-config.js";
+import { candidateRunOptionPatch } from "./model-fallback-attempt-options.js";
 import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionAuthProfileSelection,
@@ -134,6 +134,7 @@ async function runWithModelFallbackInternal<T>(
     model: params.model,
     fallbacksOverride: params.fallbacksOverride,
     requestedRouteResolution: params.requestedRouteResolution,
+    inheritedProfileId: params.inheritedProfileId,
     manifestPlugins: params.manifestPlugins,
   });
   const operatorModelPolicy = operatorAuthority?.modelPolicy;

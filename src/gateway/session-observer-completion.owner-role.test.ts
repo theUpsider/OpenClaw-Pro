@@ -16,7 +16,7 @@ import {
   SessionObserverOwnerRefusal,
 } from "./session-observer-completion.js";
 import { observerState } from "./session-observer-state.test-support.js";
-import { modelMessage, preparedModel } from "./session-observer.test-utils.js";
+import { modelMessage, observerOwnerEmail, preparedModel } from "./session-observer.test-utils.js";
 
 let testState: OpenClawTestState;
 beforeEach(async () => {
@@ -37,7 +37,7 @@ it.each([
   "decides observation by the session owner's role (initial $initial, allow $allow)",
   async ({ initial, allow, attempts }) => {
     // The persisted digest reaches every viewer, so the owner's role applies.
-    const profile = await ensureCanonicalUserProfileForEmail("observer-owner@example.test");
+    const profile = await ensureCanonicalUserProfileForEmail(observerOwnerEmail);
     const cfg: OpenClawConfig = {
       agents: { defaults: { model: "test/main", utilityModel: "test/utility" } },
       gateway: {

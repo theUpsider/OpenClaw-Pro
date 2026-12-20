@@ -126,6 +126,7 @@ export async function runUtilityCompletion(
     provider: params.provider,
     model: params.model,
     requestedRouteResolution: "resolved",
+    inheritedProfileId: params.authProfileId,
     fallbacksOverride: fallbacks,
     abortSignal: params.abortSignal
       ? AbortSignal.any([params.abortSignal, cancel.signal])
@@ -277,6 +278,7 @@ export async function hasAvailableUtilityCompletionAuth(
       cfg: params.config,
       fallbacksOverride: setting.kind === "disabled" ? [] : setting.fallbacks,
       requestedRouteResolution: "resolved",
+      inheritedProfileId: params.authProfileId,
       manifestPlugins: snapshot.metadataSnapshot,
       allowPluginNormalization: false,
     });

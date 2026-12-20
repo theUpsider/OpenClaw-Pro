@@ -10,6 +10,8 @@ import * as observerModel from "./session-observer-model.js";
 import type { SessionObserverDeps } from "./session-observer-model.js";
 import { createSessionObserver } from "./session-observer.js";
 
+export const observerOwnerEmail = "observer-owner@example.test";
+
 const cfg = {
   gateway: { controlUi: { sessionObserver: true } },
   agents: { defaults: { utilityModel: "openai/gpt-test" } },
