@@ -22,6 +22,17 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type CatalogDecisions = ReturnType<typeof createModelCatalogDecisions>;
 
+export function projectModelRuntimeAccess(
+  registry: CatalogDecisions["pluginRegistry"],
+  runtimeId: string,
+): Pick<ModelRuntimeChoice, "requiresFullAccess"> {
+  const harness = registry?.agentHarnesses.find((entry) => entry.harness.id === runtimeId)?.harness;
+  return harness?.executionEnvironment === "host-only" &&
+    harness.conversationToolPolicySupport !== "exact"
+    ? { requiresFullAccess: true }
+    : {};
+}
+
 type PickerRuntimeProjectionInput = {
   cfg: OpenClawConfig;
   entry: ModelCatalogEntry;
@@ -124,6 +135,7 @@ function prepareModelPickerRuntimeChoices(
           return {
             agentRuntime: runtime,
             available: false,
+            ...(capabilities.requiresFullAccess ? { requiresFullAccess: true } : {}),
             ...(unavailableReason ? { unavailableReason } : {}),
             ...(evaluation.unavailableUntil === undefined
               ? {}
@@ -194,13 +206,25 @@ function prepareDefaultModelPickerRuntimes(
       return undefined;
     }
     return {
-      base: { agentRuntime: base, available },
+      base: {
+        agentRuntime: base,
+        available,
+        ...projectModelRuntimeAccess(decisions.pluginRegistry, base.id),
+      },
       alternatives:
-        alternatives?.().map(({ agentRuntime, available: ready, manualSelectionAllowed }) => ({
-          agentRuntime,
-          available: ready,
-          manualSelectionAllowed,
-        })) ?? [],
+        alternatives?.().map(
+          ({ agentRuntime, available: ready, manualSelectionAllowed, requiresFullAccess }) => {
+            const choice: ModelRuntimeChoice = {
+              agentRuntime,
+              available: ready,
+              manualSelectionAllowed,
+            };
+            if (requiresFullAccess) {
+              choice.requiresFullAccess = true;
+            }
+            return choice;
+          },
+        ) ?? [],
     };
   };
 }
