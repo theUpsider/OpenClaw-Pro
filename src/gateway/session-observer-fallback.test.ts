@@ -17,6 +17,7 @@ import {
 import {
   flushObserver,
   modelMessage,
+  observerOwnerEmail,
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
 
@@ -35,7 +36,7 @@ let state: OpenClawTestState;
 let profileId: string;
 beforeAll(async () => {
   state = await createOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true });
-  profileId = (await ensureCanonicalUserProfileForEmail("observer-owner@example.test")).id;
+  profileId = (await ensureCanonicalUserProfileForEmail(observerOwnerEmail)).id;
 });
 beforeEach(() => {
   isolated.mockReset();
