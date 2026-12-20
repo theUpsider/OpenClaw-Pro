@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
 import { getAgentRunContextOwnership } from "../infra/agent-run-registry.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -85,7 +84,10 @@ export function reportSessionObserverDegradation(
     sessionKey: state.sessionKey,
     runId: state.runId,
     consecutiveFailures: state.consecutiveFailures,
-    error: formatErrorMessage(error),
+    // Provider messages may contain credentials or request payloads.
+    model: selection ? selection.provider + "/" + selection.modelId : undefined,
+    reason: failure?.reason ?? "assessment_failed",
+    details,
   });
 }
 

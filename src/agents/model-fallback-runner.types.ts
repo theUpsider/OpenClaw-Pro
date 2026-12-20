@@ -29,6 +29,8 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   /** Optional explicit fallbacks list; when provided (even empty), replaces agents.defaults.model.fallbacks. */
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
+  /** Account the caller supplies to the requested and unpinned same-provider routes. */
+  inheritedProfileId?: string;
   run: ModelFallbackRunFn<T>;
   onError?: ModelFallbackErrorHandler;
   onFallbackStep?: ModelFallbackStepHandler;
