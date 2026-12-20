@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -22,6 +23,7 @@ import {
   relayDefaults,
   relayPeer,
 } from "./service-child-relay-host.fixture.test-support.js";
+import { createServiceChildRelayAdapter as openServiceChildRelayAdapter } from "./service-child-relay-host.js";
 import {
   createRelayFixture,
   createServiceChildRelayAdapter,
@@ -294,6 +296,75 @@ it("checks input authority after readiness before writing private stdin", async 
   }
 });
 
+it("settles aborted construction through the anchor's closing receipt", async () => {
+  const stub = mockWritableRelay("linux");
+  const sent: unknown[] = [];
+  const write = stub.control.write.bind(stub.control);
+  vi.spyOn(stub.control, "write").mockImplementation((...args) => {
+    const accepted = write(...args);
+    sent.push(JSON.parse(String(args[0])));
+    return accepted;
+  });
+  const abort = new AbortController();
+  const starting = openServiceChildRelayAdapter({ ...relayDefaults, abortSignal: abort.signal });
+  const { emit } = relayPeer(stub);
+  await nextTurn();
+  abort.abort();
+  const { adapter, ready } = await starting;
+  const rejected = ready.catch((error: unknown) => error);
+  await vi.waitFor(() =>
+    expect(sent).toContainEqual(expect.objectContaining({ type: "cancel", signal: "SIGKILL" })),
+  );
+  expect(stub.killMock).not.toHaveBeenCalled();
+  emit({ type: "closing", reason: "cancel" });
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  expect(await rejected).toBeInstanceOf(Error);
+  expect(String(await rejected)).not.toContain("identity lost");
+  await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+});
+
+it.each([
+  ["linux", false, 1],
+  ["linux", true, 1],
+  ["linux", true, 2],
+  ["darwin", false, 1],
+] as const)(
+  "settles without sending start on construction abort (%s, custody=%s, beforeSpawn #%i)",
+  async (platform, retainNativeCustody, abortOnCall) => {
+    const stub = mockWritableRelay(platform);
+    const abort = new AbortController();
+    let calls = 0;
+    const starting = openServiceChildRelayAdapter({
+      ...relayDefaults,
+      abortSignal: abort.signal,
+      beforeSpawn: () => {
+        if (++calls === abortOnCall) {
+          abort.abort();
+        }
+      },
+      ...(retainNativeCustody ? { retainNativeCustody: true as const } : {}),
+    });
+    const { adapter, ready } = await starting;
+    const rejected = ready.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(stub.killMock).toHaveBeenCalledWith("SIGKILL"));
+    expect(stub.sendMock).not.toHaveBeenCalled();
+    stub.stdout.end();
+    stub.stderr.end();
+    stub.lineage.end();
+    stub.control.push(null);
+    stub.control.destroy();
+    stub.disconnectMock();
+    stub.emitExit(null, "SIGKILL");
+    expect(await rejected).toEqual(new Error("service child construction aborted"));
+    await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+  },
+);
+
 it("reports cleanup uncertainty when deferred start delivery fails after abort", async () => {
   const stub = mockWritableRelay();
   const startCallbacks: Array<(error: Error | null) => void> = [];
@@ -509,6 +580,148 @@ it("keeps an observed Windows root result independent of failed extinction", asy
   expect(settled).not.toHaveBeenCalled();
   endOutput();
   await expect(root).resolves.toEqual({ code: 23, signal: null });
+});
+
+it.each([
+  ["beforeSpawn", false],
+  ["beforeSpawn", true],
+  ["preparation", false],
+] as const)(
+  "blocks a prepared launch after abort in %s (custody=%s)",
+  async (phase, retainNativeCustody) => {
+    const stub = mockWritableRelay("linux");
+    const writes = vi.spyOn(stub.control, "write");
+    const abort = new AbortController();
+    let checks = 0;
+    const { adapter, ready } = await openServiceChildRelayAdapter({
+      ...relayDefaults,
+      abortSignal: abort.signal,
+      ...(retainNativeCustody ? { retainNativeCustody: true as const } : {}),
+      prepareTargetSpawn: () => {
+        if (phase === "preparation") {
+          abort.abort();
+        }
+      },
+      beforeSpawn: () => {
+        if (++checks === 3) {
+          abort.abort();
+        }
+      },
+    });
+    const { start, emit } = relayPeer(stub);
+    await nextTurn();
+    emit({ type: "prepared" });
+    await nextTurn();
+    expect(checks).toBe(phase === "preparation" ? 2 : 3);
+    const cancel = expect.objectContaining({ type: "cancel", signal: "SIGKILL" });
+    const frames = writes.mock.calls.map(([chunk]) => JSON.parse(String(chunk)));
+    expect(frames).toEqual(retainNativeCustody ? [] : [cancel]);
+    if (retainNativeCustody) {
+      expect(stub.sendMock.mock.calls[1]?.[0]).toEqual(cancel);
+      stub.child.emit("message", { type: "custody-closed", generation: start.generation });
+    } else {
+      emit({ type: "closing", reason: "cancel" });
+    }
+    stub.stdout.end();
+    stub.stderr.end();
+    stub.lineage.end();
+    stub.control.destroy();
+    stub.disconnectMock();
+    stub.emitExit(0);
+    await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+    await expect(ready).rejects.toThrow("Command stopped during startup");
+  },
+);
+
+it.each([
+  ["refusal cancel", true],
+  ["refusal cancel", false],
+  ["launch", false],
+  ["preparation", true],
+] as const)("handles prepared relay %s failure (closing=%s)", async (phase, closing) => {
+  const stub = mockWritableRelay("linux");
+  const preparation = createDeferredCore();
+  const { adapter, ready } = await openServiceChildRelayAdapter({
+    ...relayDefaults,
+    prepareTargetSpawn: () => preparation.promise,
+  });
+  const { emit } = relayPeer(stub);
+  const write = vi.spyOn(stub.control, "write");
+  if (phase !== "preparation") {
+    write.mockImplementationOnce(() => true);
+  }
+  emit({ type: "prepared" });
+  await nextTurn();
+  if (phase === "refusal cancel") {
+    preparation.reject(new Error("synthetic refusal"));
+  } else if (phase === "launch") {
+    preparation.resolve();
+  }
+  await nextTurn();
+  if (closing) {
+    emit({ type: "startup-error", anchorPid: 1235, error: "anchor stopped" });
+    emit({ type: "closing", reason: "cancel" });
+    expect(JSON.parse(String(write.mock.calls.at(-1)![0]))).toMatchObject({ type: "closing-ack" });
+  } else if (phase === "launch") {
+    emit({ type: "ready", commandPid: 1234, anchorPid: 1235 });
+    await ready;
+  }
+  const failure = new Error("synthetic prepared failure");
+  if (phase === "preparation") {
+    preparation.reject(failure);
+  } else {
+    const [chunk, , failWrite] = write.mock.calls[0]!;
+    expect(JSON.parse(String(chunk))).toMatchObject({
+      type: phase === "launch" ? "launch" : "cancel",
+    });
+    assert(failWrite);
+    failWrite(failure);
+  }
+  await nextTurn();
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  if (!closing) {
+    await expect(adapter.waitForExtinction()).rejects.toThrow(
+      "cleanup identity lost: Error: synthetic prepared failure",
+    );
+    return;
+  }
+  await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+  await expect(ready).rejects.toThrow(
+    phase === "preparation" ? /^anchor stopped$/ : /^synthetic refusal$/,
+  );
+});
+
+it("keeps the closing receipt when a pre-ready cancel write fails late", async () => {
+  const stub = mockWritableRelay("linux");
+  const abort = new AbortController();
+  const { adapter, ready } = await openServiceChildRelayAdapter({
+    ...relayDefaults,
+    abortSignal: abort.signal,
+  });
+  const { emit } = relayPeer(stub);
+  await nextTurn();
+  const write = vi.spyOn(stub.control, "write").mockImplementationOnce(() => true);
+  abort.abort();
+  const [chunk, , failCancel] = write.mock.calls[0]!;
+  expect(JSON.parse(String(chunk))).toMatchObject({ type: "cancel", signal: "SIGKILL" });
+  assert(failCancel);
+  emit({ type: "closing", reason: "cancel" });
+  expect(JSON.parse(String(write.mock.calls[1]![0]))).toMatchObject({ type: "closing-ack" });
+  failCancel(new Error("synthetic late cancel failure"));
+  await nextTurn();
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.control.destroy();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  await expect(adapter.waitForExtinction()).resolves.toBeUndefined();
+  await expect(ready).rejects.toThrow("Command stopped during startup");
 });
 
 it.each([
@@ -1022,13 +1235,16 @@ it("retains custody if cancellation after launch cannot confirm extinction", asy
   const reservation = { spawned: vi.fn(), settled: vi.fn() };
   const run = withCommandProcessScope(
     async () => {
-      const { result } = await runRelayBackedChild({
+      const { result, stub } = await runRelayBackedChild({
         signal: controller.signal,
         hostBoundTree: "require-extinction",
       });
+      const controlClosed = once(stub.control, "close");
       controller.abort();
       await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS + 1);
-      await nextTurn();
+      await controlClosed;
+      const anchorExitObservationMs = 200;
+      await vi.advanceTimersByTimeAsync(anchorExitObservationMs);
       return await result;
     },
     undefined,
