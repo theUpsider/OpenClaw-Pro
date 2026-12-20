@@ -62,6 +62,7 @@ const ModelServiceTierObservationSchema = closedObject({
 });
 
 const ModelRuntimeProperties = {
+  requiresFullAccess: Type.Optional(Type.Boolean()),
   available: Type.Optional(Type.Boolean()),
   /** Scoped manual-choice permission; separate from runtime readiness and automatic selection. */
   manualSelectionAllowed: Type.Optional(Type.Boolean()),

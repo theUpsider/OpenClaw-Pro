@@ -75,7 +75,10 @@ import {
   retainModelChoiceAccountPin,
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
-import { prepareModelPickerRuntimeProjection } from "./models-list-runtime-choices.js";
+import {
+  prepareModelPickerRuntimeProjection,
+  projectModelRuntimeAccess,
+} from "./models-list-runtime-choices.js";
 
 type StatedRuntimeModelChoice = ModelChoice & {
   agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
@@ -489,6 +492,7 @@ export async function prepareModelsListResult({
               : {}),
             ...(configuredEntry?.tags.size ? { tags: [...configuredEntry.tags] } : {}),
             agentRuntime,
+            ...projectModelRuntimeAccess(preparedPluginRegistry, selectedRuntime.id),
             ...thinkingProfile,
             ...(fastModeState.source === "default"
               ? {}

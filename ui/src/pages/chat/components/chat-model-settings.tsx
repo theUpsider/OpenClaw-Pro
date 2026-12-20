@@ -43,6 +43,7 @@ function ChatModelRuntimeControl(props: {
         (entry.value === props.model || (entry.isDefault && !props.model)) &&
         modelRuntimeId(entry) === runtime,
     );
+  const warning = (runtime: string | null) => option(runtime)?.accessWarning;
   const blocked = (runtime: string | null) => {
     const entry = option(runtime);
     return (
@@ -110,11 +111,14 @@ function ChatModelRuntimeControl(props: {
         <For each={runtimes()}>
           {(runtime) => (
             <openclaw-tooltip
-              prop:content={
+              prop:content={[
                 blocked(runtime)
                   ? t("chat.modelControls.runtimeUnavailable")
-                  : (presentation(runtime)?.detail ?? "")
-              }
+                  : presentation(runtime)?.detail,
+                warning(runtime),
+              ]
+                .filter(Boolean)
+                .join(" ")}
             >
               <button
                 type="button"
@@ -123,6 +127,7 @@ function ChatModelRuntimeControl(props: {
                   { "chat-controls__runtime-option--active": props.selected === runtime },
                 ]}
                 data-chat-model-runtime={runtime ?? ""}
+                aria-description={warning(runtime)}
                 aria-pressed={props.selected === runtime ? "true" : "false"}
                 aria-disabled={props.disabled || blocked(runtime) ? "true" : "false"}
                 onClick={(event) => {
@@ -133,6 +138,9 @@ function ChatModelRuntimeControl(props: {
                 }}
               >
                 {presentation(runtime)?.label}
+                <Show when={warning(runtime)}>
+                  <Icon name="alertTriangle" class="chat-controls__model-access-warning" />
+                </Show>
               </button>
             </openclaw-tooltip>
           )}

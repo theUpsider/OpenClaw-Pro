@@ -83,6 +83,8 @@ const enModelControls = {
       contextActiveAndMax: "{active} active · {maximum} max",
       chatOnly: "No tools",
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
+      fullAccessWarning:
+        "{runtime} requires full access without the OpenClaw sandbox and can’t enforce this chat’s tool restrictions.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",
       refreshingProviderModels: "Refreshing models for {providers}…",
