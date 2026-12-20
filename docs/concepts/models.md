@@ -102,6 +102,32 @@ Related model-config surfaces:
 
 Full key reference, defaults, and JSON5 examples: [Configuration reference](/gateway/config-agents#agent-defaults).
 
+To try two subscriptions for the same model before changing providers, name
+each auth profile explicitly. Replace these example routes and profile IDs with
+your own configured accounts:
+
+```json5
+{
+  agents: {
+    defaults: {
+      utilityModel: {
+        primary: "provider-a/small@provider-a:personal",
+        fallbacks: ["provider-a/small@provider-a:business", "provider-b/fast@provider-b:team"],
+      },
+    },
+  },
+}
+```
+
+The session observer tries eligible routes in order on retryable errors. Within
+one pass, repeating the same model and effective profile does not add a try.
+An unpinned fallback on the initial provider inherits the initial profile;
+a different provider does not. Use `fallbacks: []` for the primary alone.
+The owner's model restrictions apply throughout. Each candidate has its own
+model timeout; cancellation stops the chain. Invalid assessment JSON can
+trigger one more pass. A failed pass through the providers does not change
+the chat model.
+
 If repeated utility-model failures stop session-observer assessments, the watching
 Control UI chat shows one warning for that run when a utility model or fallback
 is explicitly configured, naming the model and suggesting a

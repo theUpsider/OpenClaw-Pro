@@ -107,11 +107,13 @@ type ModelCandidateChainParams = ModelManifestNormalizationContext & {
   /** An explicit list, including empty, replaces the configured model fallbacks. */
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
+  /** Account the caller supplies to the requested and unpinned same-provider routes. */
+  inheritedProfileId?: string;
   /** Pure admission planning may use manifest policy without entering provider runtime hooks. */
   allowPluginNormalization?: boolean;
 };
 
-function createModelCandidateCollector() {
+function createModelCandidateCollector(inherited?: { provider: string; profileId: string }) {
   const seen = new Set<string>();
   const candidates: ModelFallbackCandidate[] = [];
 
@@ -131,7 +133,9 @@ function createModelCandidateCollector() {
     const key = JSON.stringify([
       candidate.provider,
       candidate.model,
-      candidate.profile?.trim() || configuredFallbackProfileId?.trim() || null,
+      candidate.profile?.trim() ||
+        configuredFallbackProfileId?.trim() ||
+        (inherited?.provider === candidate.provider ? inherited.profileId : null),
     ]);
     if (seen.has(key)) {
       return;
@@ -273,6 +277,7 @@ function resolveFallbackCandidateContext(params: ModelCandidateChainParams) {
     provider: params.provider,
     model: params.model,
     requestedRouteResolution: params.requestedRouteResolution,
+    inheritedProfileId: params.inheritedProfileId,
     allowPluginNormalization: params.allowPluginNormalization,
     fallbacksOverride: params.fallbacksOverride,
     agentsDefaultsModel: params.cfg?.agents?.defaults?.model,
@@ -365,7 +370,11 @@ function resolveFallbackCandidatesUncached(
     allowPluginNormalization: allowPluginModelAliases,
     manifestPlugins: params.manifestPlugins,
   });
-  const { candidates, addCandidate } = createModelCandidateCollector();
+  const { candidates, addCandidate } = createModelCandidateCollector(
+    params.inheritedProfileId?.trim()
+      ? { provider: normalizeProviderId(providerRaw), profileId: params.inheritedProfileId.trim() }
+      : undefined,
+  );
   const configuredPrimaryEntry =
     params.cfg && params.fallbacksOverride === undefined
       ? resolveConfiguredPrimaryEntry(params.cfg, params.agentId)
