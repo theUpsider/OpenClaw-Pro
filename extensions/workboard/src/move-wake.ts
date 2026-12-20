@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { WorkboardCard, WorkboardStatus } from "@openclaw/workboard-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 
 const MAX_PENDING_WAKES = 64;
@@ -76,13 +78,24 @@ export function createWorkboardMoveWakeService(params: {
   system: WorkboardMoveWakeSystem;
 }): OpenClawPluginService & { stop: () => void } {
   const { store, system } = params;
+  const scope = resolveStateDir();
+  const owners = resolveGlobalSingleton(
+    Symbol.for("openclaw.workboard.moveWakeOwners"),
+    () => new Map<string, (move: WorkboardCardMove) => void>(),
+    (map) => map.clear(),
+  );
+  const forward = (move: WorkboardCardMove) => owners.get(scope)?.(move);
+  store.onCardMoved = forward;
   let generation: { active: boolean } | undefined;
   let hook: ((move: WorkboardCardMove) => void) | undefined;
   const stop = () => {
     if (generation) {
       generation.active = false;
     }
-    if (hook && store.onCardMoved === hook) {
+    if (hook && owners.get(scope) === hook) {
+      owners.delete(scope);
+    }
+    if (store.onCardMoved === forward) {
       store.onCardMoved = undefined;
     }
     generation = undefined;
@@ -154,7 +167,8 @@ export function createWorkboardMoveWakeService(params: {
       };
       generation = current;
       hook = (move) => runInService(() => enqueue(move));
-      store.onCardMoved = hook;
+      owners.set(scope, hook);
+      store.onCardMoved = forward;
     },
     stop,
   };

@@ -12,6 +12,7 @@ import type {
   WorkboardWorkspace,
 } from "@openclaw/workboard-contract";
 import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
@@ -328,7 +329,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
     },
   ): Promise<boolean> {
     return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(id, (card) => {
+      const buildPatch = (card: WorkboardCard): WorkboardOwnedCardPatch | undefined => {
         if (card.metadata?.archivedAt) {
           return undefined;
         }
@@ -461,6 +462,14 @@ export class WorkboardStore extends WorkboardNotificationStore {
           patch.metadata = metadata;
         }
         return Object.keys(patch).length === 0 ? undefined : patch;
+      };
+      const sessionKey = input.association?.sessionKey;
+      const agentId = sessionKey && parseAgentSessionKey(sessionKey)?.agentId;
+      const result = await this.updateLatestCard(id, buildPatch, {
+        mover:
+          input.targetStatus === "review" && input.executionStatus === "review" && agentId
+            ? { kind: "agent", sessionKey, agentId }
+            : undefined,
       });
       return result.updated;
     });
