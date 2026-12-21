@@ -118,6 +118,7 @@ export type PreparedModelRuntimeBuildCandidate = Readonly<{
 }>;
 
 export type PreparedModelRuntimeBuildResult = Readonly<{
+  resumeFailedDiscovery: () => void;
   snapshot: PreparedModelRuntimeSnapshot;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
 }>;
@@ -194,7 +195,11 @@ async function buildSnapshotBatch(
       catalogAccess,
       candidate.requestedInput.config,
     );
-    const result = { snapshot, pluginGeneration };
+    const result = {
+      snapshot,
+      pluginGeneration,
+      resumeFailedDiscovery: catalogAccess.resumeFailedDiscovery,
+    };
     results.set(candidate.input, result);
     onPrepared?.(candidate.requestedInput, result);
   };

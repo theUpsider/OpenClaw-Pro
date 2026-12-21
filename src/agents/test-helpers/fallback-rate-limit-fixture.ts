@@ -163,6 +163,7 @@ export function createFallbackRateLimitFixture(
         isCurrent: () => true,
         withRefreshStatus: (value) => value,
         readFullModelCatalog: () => undefined,
+        resumeFailedDiscovery: () => {},
         refreshExpiredModelCatalog: () => {},
         recheckNativeLogin: () => {},
         readPublishedModels: () => undefined,

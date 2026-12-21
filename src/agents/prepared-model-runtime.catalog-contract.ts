@@ -78,6 +78,7 @@ export type PreparedModelCatalogCandidate = {
 };
 
 export type PreparedModelRuntimeCatalogAccess = Readonly<{
+  resumeFailedDiscovery: () => void;
   initialAuth: PreparedModelCatalogAuth;
   readUsage: (store: AuthProfileStore) => AuthProfileStore;
   accountCatalog?: PreparedAccountCatalogAccess;

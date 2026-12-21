@@ -716,6 +716,7 @@ export function createPersistentModelCatalogAccess(
     );
   return {
     accountCatalog,
+    resumeFailedDiscovery: retryFailedDiscovery,
     initialAuth: currentAuth,
     readUsage: readCurrentUsage,
     isCurrent: params.isCurrent,

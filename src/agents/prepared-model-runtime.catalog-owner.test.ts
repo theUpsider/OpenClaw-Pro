@@ -608,6 +608,66 @@ describe("legacy provider catalog retention", () => {
       return { owner, calls: worker.mock.calls.length };
     };
 
+    it("keeps a utility model replacement alive when retained discovery is overdue", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      mocks.configuredAgentIds = ["pro"];
+      const config = (primary: string): OpenClawConfig => ({
+        agents: { defaults: { utilityModel: { primary } }, entries: { pro: {} } },
+      });
+      const before = config("custom/before");
+      const options = { gatewayLifecycle: true, catalogMode: "static" } as const;
+      await refreshPreparedModelRuntimeSnapshots(before, options);
+      const input = fixture.agentInput("pro", before);
+      await using run = await acquireAgentRunPreparedModelRuntime(input);
+      worker.mockResolvedValue(unavailable);
+      const owner = getPreparedModelRuntimeSnapshot(input)!;
+      await owner.loadFullModelCatalog!({ refresh: true, wait: true });
+      const calls = worker.mock.calls.length;
+      worker.mockResolvedValue(ready);
+      const start = runtimeBuild.startSerializedSnapshotBuildBatch;
+      using builds = vi
+        .spyOn(runtimeBuild, "startSerializedSnapshotBuildBatch")
+        .mockImplementationOnce((...args) => {
+          const batch = start(...args);
+          return {
+            ...batch,
+            pending: batch.pending.then(async (results) => {
+              // A slower sibling can delay publication beyond the retained retry deadline.
+              await vi.advanceTimersByTimeAsync(30_001);
+              return results;
+            }),
+          };
+        });
+      const after = config("custom/after");
+      await refreshPreparedModelRuntimeSnapshots(after, options);
+      expect(builds).toHaveBeenCalledTimes(1);
+      expect(worker).toHaveBeenCalledTimes(calls);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(worker).toHaveBeenCalledTimes(calls + 1);
+      const current = getPreparedModelRuntimeSnapshot(fixture.agentInput("pro", after))!;
+      expect(current.readFullModelCatalog!()?.entries).toContainEqual(
+        expect.objectContaining({ id: "learned" }),
+      );
+      mocks.configuredAgentIdsError = new Error("failed replacement");
+      try {
+        await expect(
+          refreshPreparedModelRuntimeSnapshots(config("custom/broken"), options),
+        ).rejects.toThrow("failed replacement");
+      } finally {
+        mocks.configuredAgentIdsError = undefined;
+      }
+      await refreshPreparedModelRuntimeSnapshots(after, options);
+      const recovered = getPreparedModelRuntimeSnapshot(fixture.agentInput("pro", after))!;
+      expect(recovered.isCurrent()).toBe(true);
+      expect(recovered.readFullModelCatalog!()?.entries).toContainEqual(
+        expect.objectContaining({ id: "learned" }),
+      );
+      expect(run.snapshot.config).toBe(before);
+      await expect(
+        loadPublishedGatewayReplyDispatchRuntime({ agentId: "pro" }),
+      ).resolves.toMatchObject({ config: after });
+    });
+
     it("retries with backoff without a read or explicit refresh", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { owner, calls } = await publishFailedOwner();

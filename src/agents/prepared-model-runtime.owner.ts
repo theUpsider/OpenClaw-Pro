@@ -575,6 +575,9 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     results.set(candidate.owner, { ...result, snapshot });
     candidate.owner.pluginGeneration = result.pluginGeneration;
     candidate.owner.needsRefresh = false;
+    // An overdue retry can acquire and drop the generation's only reference
+    // while sibling snapshots build. Resume it only under publication custody.
+    result.resumeFailedDiscovery();
   };
   await using _ = {
     [Symbol.asyncDispose]: async () => {
