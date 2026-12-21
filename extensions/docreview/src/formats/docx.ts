@@ -252,7 +252,13 @@ export type DocxApplyOptions = { author: string; date: string };
 
 function xmlRoot(xml: string, expected: string) {
   const parser = new SaxesParser();
-  const children: { name: string; attributes: Record<string, string>; start: number }[] = [];
+  type Range = { start: number; end: number };
+  const children: (Range & {
+    name: string;
+    attributes: Record<string, string>;
+    idRange?: Range;
+  })[] = [];
+  let idRange: Range | undefined;
   let depth = 0;
   let end = 0;
   let empty = false;
@@ -264,17 +270,29 @@ function xmlRoot(xml: string, expected: string) {
   };
   parser.on("error", invalid);
   parser.on("doctype", invalid);
+  parser.on("attribute", ({ name }) => {
+    if (depth === 1 && name === "w:id") {
+      const quoteAt = parser.position - 1;
+      const start = xml.lastIndexOf(xml.charAt(quoteAt), quoteAt - 1) + 1;
+      idRange = { start, end: quoteAt };
+    }
+  });
   parser.on("opentag", ({ name, attributes }) => {
     if (depth === 0 && name !== expected) {
       invalid();
     }
     if (depth === 1) {
-      children.push({ name, attributes, start: xml.lastIndexOf("<", parser.position - 1) });
+      const start = xml.lastIndexOf("<", parser.position - 1);
+      children.push({ name, attributes, start, end: parser.position, idRange });
+      idRange = undefined;
     }
     depth++;
   });
   parser.on("closetag", (tag) => {
     depth--;
+    if (depth === 1) {
+      children.at(-1)!.end = parser.position;
+    }
     if (depth === 0) {
       end = parser.position;
       empty = tag.isSelfClosing;
@@ -291,6 +309,28 @@ function xmlRoot(xml: string, expected: string) {
         children.find((child) => child.name === before)?.start ?? xml.lastIndexOf("<", end - 1);
       return xml.slice(0, at) + element + xml.slice(at);
     },
+  };
+}
+
+function runProperties(rPr: string | null, allocateId: () => number) {
+  const change = rPr?.includes("<w:rPrChange")
+    ? xmlRoot(rPr, "w:rPr").children.find((child) => child.name === "w:rPrChange")
+    : undefined;
+  if (!rPr || !change) {
+    return { original: () => rPr, inserted: rPr };
+  }
+  const { start, end, idRange } = change;
+  return {
+    original(offset: number) {
+      if (offset === 0) {
+        return rPr;
+      }
+      if (!idRange) {
+        throw new DocReviewError("unsupported-format", "the Word formatting change has no w:id");
+      }
+      return rPr.slice(0, idRange.start) + allocateId() + rPr.slice(idRange.end);
+    },
+    inserted: rPr.slice(0, start) + rPr.slice(end),
   };
 }
 
@@ -496,21 +536,28 @@ function rebuildDocumentXml(
         { at: piece.to, opening: false, piece },
       ])
       .toSorted((a, b) => a.at - b.at || Number(a.opening) - Number(b.opening));
+    const properties = runProperties(run.rPr, allocateId);
     const formats = new Set<Piece>();
+    function formatted(base: string | null) {
+      let props = base;
+      for (const format of formats) {
+        props = formatRPr(props, format.tool);
+      }
+      return props;
+    }
     let deletion: Piece | undefined;
     let cursor = 0;
     const parts: string[] = [];
     for (const { at, opening, piece } of edges) {
       if (at > cursor) {
         const text = segmentText.slice(cursor, at);
-        let props = run.rPr;
-        for (const format of formats) {
-          props = formatRPr(props, format.tool);
-        }
+        const props = formatted(properties.original(cursor));
         if (deletion) {
           parts.push(deletedRun(props, text, allocateId(), opts));
           if (at === deletion.to && deletion.last && deletion.replacement !== undefined) {
-            parts.push(insertedRun(props, deletion.replacement, allocateId(), opts));
+            parts.push(
+              insertedRun(formatted(properties.inserted), deletion.replacement, allocateId(), opts),
+            );
           }
         } else {
           parts.push(plainRun(props, text));
@@ -535,7 +582,7 @@ function rebuildDocumentXml(
     }
     const tail = segmentText.slice(cursor);
     if (tail.length > 0) {
-      parts.push(plainRun(run.rPr, tail));
+      parts.push(plainRun(properties.original(cursor), tail));
     }
     edits.push({ start: run.xmlStart, end: run.xmlEnd, text: parts.join("") });
   }

@@ -142,6 +142,72 @@ it("adds direct properties before rPrChange without reading or rewriting its his
   );
 });
 
+function historyXml(id: string) {
+  return `<w:rPrChange w:author="Prior" w:id = '${id}'><w:rPr><w:i/></w:rPr></w:rPrChange>`;
+}
+
+async function editWithHistory(marks: Annotation[], fragments: number) {
+  const bytes = await archive(
+    `<w:p><w:r><w:rPr><w:b/>${historyXml("7")}</w:rPr><w:t>AB</w:t></w:r></w:p>`,
+    '<w:comment w:id="1"/>',
+  );
+  const result = await applyDocxAnnotations(bytes, marks, opts);
+  expect(result.applied).toEqual(marks.map((item) => item.id));
+  const doc = await readDocxPart(result.bytes, DOCX_DOCUMENT_PART);
+  const tags = xmlTags(doc);
+  const changes = tags.filter((tag) => tag.name === "w:rPrChange");
+  expect(changes).toHaveLength(fragments);
+  const ids = tags
+    .filter((tag) => ["w:rPrChange", "w:del", "w:ins", "w:commentRangeStart"].includes(tag.name))
+    .map((tag) => tag.attributes["w:id"]);
+  expect(new Set(["1", ...ids]).size).toBe(ids.length + 1);
+  const histories = changes.map(({ attributes }) => {
+    const id = attributes["w:id"] ?? "";
+    expect(id).toMatch(/^\d+$/u);
+    return historyXml(id);
+  });
+  expect(histories[0]).toBe(historyXml("7"));
+  return { doc, histories };
+}
+
+it.each(["comment", "underline"] as const)(
+  "keeps distinct formatting histories on both sides of a partial %s",
+  async (tool) => {
+    const { doc, histories } = await editWithHistory([mark("part", 0, 1, tool)], 2);
+    const line = tool === "underline" ? '<w:u w:val="single"/>' : "";
+    expect(doc).toContain(
+      `<w:rPr><w:b/>${line}${histories[0]}</w:rPr><w:t xml:space="preserve">A</w:t>`,
+    );
+    expect(doc).toContain(`<w:rPr><w:b/>${histories[1]}</w:rPr><w:t xml:space="preserve">B</w:t>`);
+  },
+);
+
+it.each([
+  [0, 2, "AB"],
+  [0, 1, "A"],
+  [1, 2, "B"],
+] as const)(
+  "keeps history on original text when replacing [%i, %i)",
+  async (start, end, deleted) => {
+    const { doc, histories } = await editWithHistory(
+      [mark("edit", start, end, "comment", "X"), mark("line", start, end, "underline")],
+      deleted === "AB" ? 1 : 2,
+    );
+    const direct = '<w:b/><w:u w:val="single"/>';
+    expect(doc).toContain(
+      `<w:rPr>${direct}${histories[start]}</w:rPr><w:delText xml:space="preserve">${deleted}</w:delText>`,
+    );
+    expect(doc).toContain(
+      `<w:r><w:rPr>${direct}</w:rPr><w:t xml:space="preserve">X</w:t></w:r></w:ins>`,
+    );
+    if (deleted !== "AB") {
+      expect(doc).toContain(
+        `<w:rPr><w:b/>${histories[1 - start]}</w:rPr><w:t xml:space="preserve">${start ? "A" : "B"}</w:t>`,
+      );
+    }
+  },
+);
+
 async function commentParts(relationships: string, contentTypes: string) {
   const zip = new JSZip();
   zip.file(DOCX_DOCUMENT_PART, word("<w:p><w:r><w:t>A</w:t></w:r></w:p>"));
