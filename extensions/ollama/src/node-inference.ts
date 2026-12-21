@@ -11,10 +11,7 @@ import type {
   OpenClawPluginApi,
   OpenClawPluginNodeHostCommand,
 } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  readProviderJsonResponse,
-  readResponseTextLimited,
-} from "openclaw/plugin-sdk/provider-http";
+import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumber, asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
@@ -42,7 +39,22 @@ import {
   throwIfOllamaRequestAborted,
 } from "./provider-models.js";
 
-const MAX_ERROR_BODY_BYTES = 500;
+// Node host serializes thrown errors into RPC replies. Never forward provider
+// text, parser diagnostics, cancellation reasons or nested causes.
+type ChatHandler = OpenClawPluginNodeHostCommand["handle"];
+function safeChat(handle: ChatHandler): ChatHandler {
+  return async (params, io, context) => {
+    let code: string;
+    try {
+      return await handle(params, io, context);
+    } catch (error) {
+      code = error instanceof ChatFailure ? error.message : "OLLAMA_INVALID_REQUEST";
+    }
+    throw new Error(context?.signal?.aborted ? "OLLAMA_ABORT" : code);
+  };
+}
+
+class ChatFailure extends Error {}
 
 type NodeModel = {
   name: string;
@@ -155,7 +167,7 @@ export function createOllamaNodeHostCommands(options?: {
       command: OLLAMA_CHAT_COMMAND,
       cap: OLLAMA_NODE_INFERENCE_CAPABILITY,
       hasActiveWork: () => false,
-      handle: async (paramsJSON, _io, context) => {
+      handle: safeChat(async (paramsJSON, _io, context) => {
         const params = readNodeCommandParams(paramsJSON);
         const model = readStringParam(params, "model", { required: true });
         const prompt = readStringParam(params, "prompt", { required: true, trim: false });
@@ -187,7 +199,7 @@ export function createOllamaNodeHostCommands(options?: {
         const remainingTimeoutMs = (): number => {
           const remainingMs = Math.ceil(deadlineMs - performance.now());
           if (remainingMs <= 0) {
-            throw new Error(`Ollama node inference timed out after ${timeoutMs}ms`);
+            throw new ChatFailure("OLLAMA_TIMEOUT");
           }
           return remainingMs;
         };
@@ -206,9 +218,7 @@ export function createOllamaNodeHostCommands(options?: {
           : [];
         if (!discovered.reachable || verifiedModel?.capabilities?.includes("completion") !== true) {
           remainingTimeoutMs();
-          throw new Error(
-            `Ollama model ${JSON.stringify(model)} is not a local chat model; discover models first`,
-          );
+          throw new ChatFailure("OLLAMA_MODEL_UNAVAILABLE");
         }
         const messages = [
           ...(system ? [{ role: "system", content: system }] : []),
@@ -243,11 +253,9 @@ export function createOllamaNodeHostCommands(options?: {
           });
           httpResponse = guarded.response;
           release = guarded.release;
-        } catch (error) {
-          throwIfOllamaRequestAborted(signal);
-          throw new Error(`Ollama is unavailable at ${apiBase}: ${errorMessage(error)}`, {
-            cause: error,
-          });
+        } catch {
+          remainingTimeoutMs();
+          throw new ChatFailure("OLLAMA_TRANSPORT");
         }
 
         let data: {
@@ -261,34 +269,29 @@ export function createOllamaNodeHostCommands(options?: {
         };
         try {
           if (!httpResponse.ok) {
-            const body = (await readResponseTextLimited(httpResponse, MAX_ERROR_BODY_BYTES)).trim();
-            let detail = body;
-            try {
-              const parsed = asNullableRecord(JSON.parse(body));
-              detail = typeof parsed?.error === "string" ? parsed.error : body;
-            } catch {
-              // Keep the bounded response text when Ollama returns a non-JSON error.
-            }
-            throw new Error(
-              `Ollama /api/chat failed (HTTP ${httpResponse.status})${detail ? `: ${detail}` : ""}`,
-            );
+            throw new ChatFailure(`OLLAMA_HTTP_${httpResponse.status}`);
           }
-          data = await readProviderJsonResponse<typeof data>(
-            httpResponse,
-            "ollama-node-inference/api/chat",
-          );
+          try {
+            data = await readProviderJsonResponse<typeof data>(
+              httpResponse,
+              "ollama-node-inference/api/chat",
+              { malformedResponseError: "OLLAMA_INVALID_RESPONSE" },
+            );
+          } catch (error) {
+            remainingTimeoutMs();
+            const malformed = error instanceof Error && error.message === "OLLAMA_INVALID_RESPONSE";
+            throw new ChatFailure(malformed ? "OLLAMA_INVALID_RESPONSE" : "OLLAMA_TRANSPORT_BODY");
+          }
         } finally {
           await release();
         }
         const response =
-          typeof data.message?.content === "string" ? data.message.content : undefined;
+          typeof data?.message?.content === "string" ? data.message.content : undefined;
         if (response === undefined) {
-          throw new Error("Ollama /api/chat response did not contain message.content");
+          throw new ChatFailure("OLLAMA_INVALID_RESPONSE");
         }
         if (data.done_reason === "length") {
-          throw new Error(
-            `Ollama stopped after reaching maxTokens (${maxTokens}); retry with a larger maxTokens value`,
-          );
+          throw new ChatFailure("OLLAMA_TOKEN_LIMIT");
         }
         const promptTokens = asFiniteNumber(data.prompt_eval_count);
         const completionTokens = asFiniteNumber(data.eval_count);
@@ -305,7 +308,7 @@ export function createOllamaNodeHostCommands(options?: {
             ? { timings: { loadMs, totalMs } }
             : {}),
         });
-      },
+      }),
     },
   ];
 }
