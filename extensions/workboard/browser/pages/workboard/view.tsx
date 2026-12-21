@@ -13,22 +13,19 @@ import {
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
 } from "../../lib/workboard/derived.ts";
-import {
-  buildWorkboardLabelOptions,
-  sortWorkboardCards,
-} from "../../lib/workboard/index.ts";
+import { buildWorkboardLabelOptions, sortWorkboardCards } from "../../lib/workboard/index.ts";
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { dispatchWorkboard } from "../../lib/workboard/mutations.ts";
+import {
+  needsOperatorAttention,
+  workboardInboxEntries,
+} from "../../lib/workboard/operator-attention.ts";
 import { workboardHasActiveWrites } from "../../lib/workboard/runtime.ts";
 import {
   WORKBOARD_PRIORITIES,
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import {
-  needsOperatorAttention,
-  workboardInboxEntries,
-} from "../../lib/workboard/operator-attention.ts";
 import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
@@ -545,7 +542,10 @@ export function WorkboardView(
                       onChange={props.onRequestUpdate}
                       revision={props.revision}
                     />
-                    <InboxToggle workboard={props} count={workboardInboxHeadlineCount(view().inbox)} />
+                    <InboxToggle
+                      workboard={props}
+                      count={workboardInboxHeadlineCount(view().inbox)}
+                    />
                   </div>
                 </div>
               )}

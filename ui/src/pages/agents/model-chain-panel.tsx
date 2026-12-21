@@ -134,12 +134,14 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     const current = chainFallbacks()[index];
     const currentKey = current ? modelChainEntryKey(current) : null;
     const used = usedChainKeys();
-    return createAgentModelOptions(props.configForm, props.modelCatalog, props.agentId).options.filter(
-      (option) => {
-        const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
-        return key === currentKey || !used.has(key);
-      },
-    );
+    return createAgentModelOptions(
+      props.configForm,
+      props.modelCatalog,
+      props.agentId,
+    ).options.filter((option) => {
+      const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
+      return key === currentKey || !used.has(key);
+    });
   };
   // Primary writes keep the agent's own fallbacks; fallback writes keep the authored primary.
   const applyChain = (primary: ModelChainEntry, fallbacks: ModelChainEntry[]) =>

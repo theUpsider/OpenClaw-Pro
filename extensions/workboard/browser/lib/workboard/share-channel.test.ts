@@ -30,9 +30,9 @@ function requestClient(implementation: (method: string, params?: unknown) => unk
 
 describe("buildShareMessage", () => {
   it("puts the label above the reference", () => {
-    expect(
-      buildShareMessage({ label: "Demo video", reference: "/workspace/demo.mp4" }),
-    ).toBe("Demo video\n/workspace/demo.mp4");
+    expect(buildShareMessage({ label: "Demo video", reference: "/workspace/demo.mp4" })).toBe(
+      "Demo video\n/workspace/demo.mp4",
+    );
     expect(buildShareMessage({ label: "Report", href: "https://example.test/report" })).toBe(
       "Report\nhttps://example.test/report",
     );

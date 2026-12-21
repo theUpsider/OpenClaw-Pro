@@ -1,8 +1,11 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LOCALE,
-  loadLazyLocaleConfigHints, SUPPORTED_LOCALES } from "../../../../src/shared/control-ui-locale.ts";
+import {
+  DEFAULT_LOCALE,
+  loadLazyLocaleConfigHints,
+  SUPPORTED_LOCALES,
+} from "../../../../src/shared/control-ui-locale.ts";
 import { loadLazyLocaleTranslation } from "./registry.ts";
 
 describe("lazy locale registry", () => {

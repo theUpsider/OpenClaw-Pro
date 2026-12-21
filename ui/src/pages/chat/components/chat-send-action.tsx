@@ -59,8 +59,7 @@ export function ChatSendAction(props: ChatSendActionProps) {
   const tooltipTemplate = () =>
     alternateAvailable() ? (
       <span slot="content">
-        {label()}{" "}
-        <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} inline />
+        {label()} <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} inline />
         {" · "}
         {alternateLabel()}{" "}
         <Kbd

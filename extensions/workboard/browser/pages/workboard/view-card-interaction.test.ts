@@ -2,6 +2,7 @@ import "../../test/dom.setup.ts";
 import { render } from "@solidjs/web";
 import { createComponent, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import {
@@ -9,7 +10,6 @@ import {
   createWorkboardCard,
   createWorkboardExecution,
 } from "../../lib/workboard/test/index-helpers.ts";
-import type { GatewaySessionRow } from "../../api/types.ts";
 import type { WorkboardCard } from "../../lib/workboard/types.ts";
 import { getCardActionState } from "./view-card-actions.tsx";
 import { CardSession } from "./view-card-content.tsx";
