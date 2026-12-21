@@ -114,33 +114,32 @@ describe("update_goal completion gate", () => {
     expect(payload.status).toBe("updated");
     expect(readGoal(storePath, SESSION_KEY)?.status).toBe("complete");
   });
-  it.each([
-    ["fail", "fail"],
-    ["unknown", "unknown"],
-    ["unverified", "unverified"],
-  ] as const)("refuses complete on a current %s verdict and returns its gaps", async (outcome) => {
-    const { config, template } = await createStoreConfig();
-    const storePath = resolveSessionStorePathCore(template, { agentId: "main" });
-    await seed({
-      storePath,
-      sessionKey: SESSION_KEY,
-      goal: goal({
-        verification: {
-          outcome,
-          checkedAt: 150,
-          checkedRevision: "goal-1:100:0",
-          missingPoints: ["integration test not run"],
-          ...(outcome === "unverified" ? { error: "timeout" } : {}),
-          attempts: 1,
-        },
-      }),
-    });
-    const payload = await runUpdate(armedConfig(config), "complete");
-    expect(payload.status).toBe("refused");
-    expect(payload.reason).toBe(outcome);
-    expect(payload.missingPoints).toEqual(["integration test not run"]);
-    expect(readGoal(storePath, SESSION_KEY)?.status).toBe("active");
-  });
+  it.each(["fail", "unknown", "unverified"] as const)(
+    "refuses complete on a current %s verdict and returns its gaps",
+    async (outcome) => {
+      const { config, template } = await createStoreConfig();
+      const storePath = resolveSessionStorePathCore(template, { agentId: "main" });
+      await seed({
+        storePath,
+        sessionKey: SESSION_KEY,
+        goal: goal({
+          verification: {
+            outcome,
+            checkedAt: 150,
+            checkedRevision: "goal-1:100:0",
+            missingPoints: ["integration test not run"],
+            ...(outcome === "unverified" ? { error: "timeout" } : {}),
+            attempts: 1,
+          },
+        }),
+      });
+      const payload = await runUpdate(armedConfig(config), "complete");
+      expect(payload.status).toBe("refused");
+      expect(payload.reason).toBe(outcome);
+      expect(payload.missingPoints).toEqual(["integration test not run"]);
+      expect(readGoal(storePath, SESSION_KEY)?.status).toBe("active");
+    },
+  );
   it("refuses complete when the only verdict belongs to an older revision", async () => {
     const { config, template } = await createStoreConfig();
     const storePath = resolveSessionStorePathCore(template, { agentId: "main" });
