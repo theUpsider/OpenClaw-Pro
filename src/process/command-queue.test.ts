@@ -8,6 +8,7 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runt
 import { getLaneState, getQueueState } from "./command-queue.state.js";
 import { resetCommandQueueStateForTest } from "./command-queue.test-support.js";
 import {
+  captureGatewayRootWorkReleaseObserver,
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "./gateway-work-admission.js";
@@ -374,18 +375,20 @@ describe("command queue", () => {
     },
   );
 
-  it.each(["reset", "release"] as const)(
+  it.each(["reset", "release", "release during suspension"] as const)(
     "handles a captured queued root after %s",
     async (mode) => {
       const outerLane = "root-outer";
       queue.setCommandLaneConcurrency(outerLane, 0);
       const root = tryBeginGatewayRootWorkAdmission();
       expect(root).not.toBeNull();
+      const released = vi.fn();
       let task: Promise<string> | undefined;
       await root?.run(async () => {
-        task = queue.enqueueCommandInLane(outerLane, async () =>
-          queue.enqueueCommandInLane("root-inner", async () => "continued"),
-        );
+        task = queue.enqueueCommandInLane(outerLane, async () => {
+          captureGatewayRootWorkReleaseObserver()?.(released);
+          return queue.enqueueCommandInLane("root-inner", async () => "continued");
+        });
       });
       if (mode === "reset") {
         queue.markGatewayDraining();
@@ -393,12 +396,22 @@ describe("command queue", () => {
       } else {
         root?.release();
       }
-      queue.setCommandLaneConcurrency(outerLane, 1);
-      if (mode === "reset") {
-        await expect(task).resolves.toBe("continued");
+      const suspension =
+        mode === "release during suspension"
+          ? tryBeginGatewaySuspendAdmission(() => {})
+          : undefined;
+      try {
+        queue.setCommandLaneConcurrency(outerLane, 1);
+        if (mode === "release during suspension") {
+          await expect(task).rejects.toBeInstanceOf(queue.GatewayDrainingError);
+          expect(released).not.toHaveBeenCalled();
+        } else {
+          await expect(task).resolves.toBe("continued");
+          expect(released).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        suspension?.rollback();
         root?.release();
-      } else {
-        await expect(task).rejects.toBeInstanceOf(queue.GatewayDrainingError);
       }
     },
   );

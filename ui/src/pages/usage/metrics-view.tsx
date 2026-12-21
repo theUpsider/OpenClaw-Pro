@@ -78,9 +78,7 @@ export function UsageMosaic(props: {
                     return (
                       <div class="usage-daypart-cell" style={{ background: bg() }}>
                         <div class="usage-daypart-label">{part.label}</div>
-                        <div class="usage-daypart-value">
-                          {formatUsageTokens(part.tokens)}
-                        </div>
+                        <div class="usage-daypart-value">{formatUsageTokens(part.tokens)}</div>
                       </div>
                     );
                   }}

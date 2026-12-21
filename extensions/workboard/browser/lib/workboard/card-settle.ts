@@ -3,6 +3,7 @@ import { isActiveWorkboardCard, nextWorkboardCardPosition } from "./card-state.t
 import { addWorkboardCardComment, moveWorkboardCard } from "./mutations.ts";
 import {
   getWorkboardState,
+  notifyWorkboard,
   workboardMutationsReady,
   type WorkboardClientContext,
 } from "./runtime.ts";
@@ -62,7 +63,6 @@ export async function moveWorkboardCardToStatus(
   return await moveWorkboardCard({
     host: target.host,
     client: target.client,
-    requestUpdate: target.requestUpdate,
     cardId: card.id,
     status,
     position: nextWorkboardCardPosition(state.cards, card, status),
@@ -88,7 +88,6 @@ export async function recordWorkboardDecision(
   const saved = await addWorkboardCardComment({
     host: target.host,
     client: target.client,
-    requestUpdate: target.requestUpdate,
     cardId,
     body: t("workboard.decisionComment", { decision: target.decision }),
   });
@@ -113,7 +112,7 @@ export async function recordWorkboardDecision(
       // the card blocked without a word. The comment stands, so the message says so: deciding
       // again records a second one.
       state.error ??= t("workboard.decisionMoveFailed");
-      target.requestUpdate?.();
+      notifyWorkboard(target.host);
       return false;
     }
   }
@@ -156,7 +155,6 @@ export async function sendBackWorkboardCard(
   const saved = await addWorkboardCardComment({
     host: target.host,
     client: target.client,
-    requestUpdate: target.requestUpdate,
     cardId: card.id,
     body: options.reason,
   });

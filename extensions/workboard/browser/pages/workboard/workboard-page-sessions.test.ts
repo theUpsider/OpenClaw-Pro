@@ -1254,7 +1254,7 @@ it("reports Board agent failures and a busy board next to the microphone", async
   microphone.props.onStart?.();
   microphone.props.onTranscript("pin the retries session to done");
   await pressVoiceGate("Send");
-  expect(voiceError(page)).toBe("Couldn’t open a session for this board.");
+  expect(voiceError(page)).toBe("Couldn’t confirm that a session was created for this board.");
   expect(page.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   // The failure belongs to the speaker's microphone, not the board's banner.
   expect(page.container.querySelector('.workboard-sessions__warning[role="alert"]')).toBeNull();

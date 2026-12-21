@@ -1,7 +1,12 @@
-import { z } from "zod";
+import * as z from "zod";
+import { isWorkboardAskText } from "../../../browser-api.js";
 import { definedFields } from "../../../record-fields.js";
-import { isWorkboardAskText } from "../../../src/workboard-operator-ask.ts";
+import { t } from "../../i18n/index.ts";
 import {
+  WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
+  WORKBOARD_WORKER_STATES,
+  WORKBOARD_REVIEW_REQUEST_STATUSES,
+  type WorkboardReviewRequest,
   WORKBOARD_ATTEMPT_STATUSES,
   WORKBOARD_DIAGNOSTIC_KINDS,
   WORKBOARD_DIAGNOSTIC_SEVERITIES,
@@ -94,6 +99,7 @@ const automationSchema = sparseObject({
   summary: optionalStringSchema,
   dispatchCount: automationNumberSchema,
   lastDispatchAt: automationNumberSchema,
+  wakeSessionKey: optionalStringSchema,
   awaitingAcceptance: z.boolean().optional().catch(undefined),
   autoCompletedAt: automationNumberSchema,
   acceptanceSeenAt: automationNumberSchema,
@@ -119,7 +125,7 @@ const automationSchema = sparseObject({
   .catch(undefined);
 
 const diagnosticActionSchema = z.object({
-  kind: z.enum(["claim", "unblock", "promote", "reclaim", "reassign", "add_proof", "open_session"]),
+  kind: z.enum(WORKBOARD_DIAGNOSTIC_ACTION_KINDS),
   label: z.string(),
 });
 
@@ -235,7 +241,7 @@ const workerLogSchema = sparseObject({
   runId: optionalStringSchema,
 });
 const workerProtocolSchema = sparseObject({
-  state: z.enum(["idle", "running", "completed", "blocked", "violated"]),
+  state: z.enum(WORKBOARD_WORKER_STATES),
   updatedAt: z.number().catch(() => Date.now()),
   detail: optionalStringSchema,
 })
@@ -291,7 +297,7 @@ const staleSchema = z
     ...(value.lastSessionUpdatedAt !== undefined
       ? { lastSessionUpdatedAt: value.lastSessionUpdatedAt }
       : {}),
-    reason: value.reason ?? "Session has not reported recent activity.",
+    reason: value.reason ?? t("workboard.staleSessionReason"),
   }))
   .optional()
   .catch(undefined);
@@ -438,6 +444,33 @@ const reviewSchema = z
   .optional()
   .catch(undefined);
 
+const reviewRequestSchema = sparseObject({
+  id: trimmedRequiredStringSchema,
+  documentId: trimmedRequiredStringSchema,
+  label: trimmedRequiredStringSchema,
+  reason: optionalStringSchema,
+  link: trimmedRequiredStringSchema,
+  status: z.enum(WORKBOARD_REVIEW_REQUEST_STATUSES),
+  createdAt: z
+    .number()
+    .finite()
+    .refine((value) => value !== 0),
+  updatedAt: optionalNumberSchema,
+  requestedBy: optionalStringSchema,
+  completedAt: optionalNumberSchema,
+});
+const reviewRequestsSchema = z
+  .array(z.unknown())
+  .transform((items) => {
+    const kept = items.flatMap((item) => {
+      const parsed = reviewRequestSchema.safeParse(item);
+      return parsed.success ? [parsed.data as WorkboardReviewRequest] : [];
+    });
+    return kept.length ? kept : undefined;
+  })
+  .optional()
+  .catch(undefined);
+
 const workboardMetadataSchema = z
   .object({
     attempts: tolerantArray(attemptSchema),
@@ -457,6 +490,7 @@ const workboardMetadataSchema = z
     stale: staleSchema,
     interaction: interactionSchema,
     review: reviewSchema,
+    reviewRequests: reviewRequestsSchema,
     lifecycleStatusSourceUpdatedAt: z
       .number()
       .finite()

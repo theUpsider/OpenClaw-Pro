@@ -18,49 +18,51 @@ export { isWorkerTextFrameWithinBudget } from "./worker-text-budget.js";
 export function isWorkerTranscriptFrameWithinBudget(
   frame: WorkerTranscriptCommitRequestFrame,
 ): boolean {
-  return (
-    !checkWorkerProtocolJson(frame) &&
-    Value.Check(WorkerTranscriptCommitRequestFrameSchema, frame) &&
-    isWorkerTextFrameWithinBudget(frame, { messages: frame.params.messages, residual: "context" })
-  );
-}
-
-function isTranscriptBatchWithinTextBudget(
-  frame: WorkerTranscriptCommitRequestFrame,
-  messages: WorkerTranscriptMessage[],
-): boolean {
-  return isWorkerTextFrameWithinBudget(
-    { ...frame, params: { ...frame.params, messages } },
-    { messages, residual: "context" },
-  );
+  try {
+    return (
+      !checkWorkerProtocolJson(frame) &&
+      Value.Check(WorkerTranscriptCommitRequestFrameSchema, frame) &&
+      isWorkerTextFrameWithinBudget(frame, { messages: frame.params.messages, residual: "context" })
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function takeFittingWorkerTranscriptBatch(
   frame: WorkerTranscriptCommitRequestFrame,
 ): WorkerTranscriptMessage[] {
   const batch: WorkerTranscriptMessage[] = [];
+  const prefixBytes = [0];
   try {
-    let bytes = Buffer.byteLength(
-      JSON.stringify({ ...frame, params: { ...frame.params, messages: [] } }),
-      "utf8",
-    );
+    const envelope = { ...frame, params: { ...frame.params, messages: [] } };
+    const envelopeBytes = Buffer.byteLength(JSON.stringify(envelope), "utf8");
+    let bytes = 0;
     for (const message of frame.params.messages) {
-      // JSON messages contribute their own bytes plus the comma between array entries.
+      // The envelope includes both brackets. Each entry adds its JSON and any preceding comma.
       bytes += Buffer.byteLength(JSON.stringify(message), "utf8") + (batch.length > 0 ? 1 : 0);
-      if (bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
+      if (envelopeBytes + bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
         break;
       }
       batch.push(message);
+      prefixBytes.push(bytes);
     }
+    // Count each serialized entry once, but check all text, replay and image leaves as usual.
+    const withinBudget = (messages: WorkerTranscriptMessage[]) =>
+      isWorkerTextFrameWithinBudget(
+        envelope,
+        { messages, residual: "context" },
+        { additionalBytes: prefixBytes[messages.length] },
+      );
     // The Gateway also admits a transcript frame only within the worker text budget (per-message
     // and context text, replay, non-image and residual ceilings). Every budget term grows with the
     // prefix, so keep the longest transport-fitting prefix that also passes it.
-    if (batch.length > 0 && !isTranscriptBatchWithinTextBudget(frame, batch)) {
+    if (batch.length > 0 && !withinBudget(batch)) {
       let fits = 0;
       let exceeds = batch.length;
       while (exceeds - fits > 1) {
         const middle = Math.floor((fits + exceeds) / 2);
-        if (isTranscriptBatchWithinTextBudget(frame, batch.slice(0, middle))) {
+        if (withinBudget(batch.slice(0, middle))) {
           fits = middle;
         } else {
           exceeds = middle;
@@ -69,7 +71,8 @@ export function takeFittingWorkerTranscriptBatch(
       batch.length = fits;
     }
   } catch {
-    // Match frame admission: an unserializable message cannot join the batch.
+    // Never return an unchecked prefix when serialization fails.
+    return [];
   }
   return batch;
 }

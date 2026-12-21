@@ -52,6 +52,10 @@ function receipt(
 beforeEach(() => {
   resetGatewayWorkAdmission();
   resetSystemEventsForTest();
+  runtimeMocks.getRuntimeConfig.mockReturnValue({
+    session: { mainKey: "main" },
+    gateway: { nodes: { notifications: { routeTarget: "main-session" } } },
+  });
   // The real session queue, so replacement is checked by what stays pending.
   enqueue.mockReset().mockImplementation(realQueue.enqueueSystemEventEntry);
   handoff.mockClear();
@@ -81,6 +85,7 @@ describe("posted notification updates", () => {
     const { notify } = phone("phone-a");
     await notify({ text: "Received 13 KB" });
     const [first] = peekSystemEvents(sessionKey);
+    expect(first).toBeDefined();
     await notify({ text: "Received 13 KB" });
 
     expect(peekSystemEvents(sessionKey)).toEqual([first]);

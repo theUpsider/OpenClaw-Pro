@@ -325,6 +325,10 @@ export function createCronPromptExecutor(
           })
             ? params.liveSelection
             : undefined;
+        const pinnedProfileId =
+          !runOptions.isFallbackRetry && liveAuth?.authProfileIdSource === "user"
+            ? liveAuth.authProfileId
+            : undefined;
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -649,7 +653,7 @@ export function createCronPromptExecutor(
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,
           cyberAccessProgram,
-          authProfileId: runOptions.authProfileId ?? liveAuth?.authProfileId,
+          authProfileId: pinnedProfileId ?? runOptions.authProfileId ?? liveAuth?.authProfileId,
           authProfileIdSource: runOptions.authProfileId ? "user" : liveAuth?.authProfileIdSource,
           // An explicit account pin on a scheduled run never rotates onto another account.
           ...(runOptions.authProfileId || liveAuth?.authProfileIdSource === "user"

@@ -39,8 +39,7 @@ import {
   startEmbeddedTurn,
 } from "./session-event.test-support.js";
 
-// mock-isolation: only the model runner is synthetic; capture, enqueue, admission,
-// dispatch and the goal-wait handoff are the shipped code path.
+// mock-isolation: Keep model execution synthetic while exercising real goal-wait dispatch and admission.
 vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
 // Match Gateway startup: activate the real reply runtimes before timing turn authority.

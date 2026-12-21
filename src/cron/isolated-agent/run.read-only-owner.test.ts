@@ -64,7 +64,7 @@ it.each([
   "a $target automation scheduled from a $mode conversation runs with $expected",
   async (scenario) => {
     const { target, mode, expected } = scenario;
-    const agentId = "retarget" in scenario ? "worker" : "main";
+    const agentId = "main";
     const config = await prepareAuthorityConfig({
       gateway: {
         roles: {
@@ -80,7 +80,7 @@ it.each([
       },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
-    if (agentId === "worker") {
+    if ("retarget" in scenario) {
       config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
     }
     replaceSessionEntrySync(
@@ -133,8 +133,14 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
-      if (agentId === "worker") {
-        await execution.update(job.id, { agentId });
+      if ("retarget" in scenario) {
+        const before = execution.getJob(job.id);
+        expect(before).toBeDefined();
+        await expect(execution.update(job.id, { agentId: "worker" })).rejects.toThrow(
+          /owned by agent main's conversation but runs as agent worker/,
+        );
+        expect(execution.getJob(job.id)).toEqual(before);
+        expect((await fixture.read())[0]).toEqual(job);
       }
       await execution.run(job.id, "force");
       const state = execution.getJob(job.id)?.state;

@@ -71,7 +71,7 @@ describe("spawnSubagentDirect thread binding", () => {
     pluginRuntime = await import("../../../plugins/runtime.js");
     pluginFixtures = await import("../../../test-utils/channel-plugins.js");
   });
-  beforeEach(() => {
+  beforeEach(async () => {
     routable = true;
     callGatewayMock.mockReset();
     registerSubagentRunMock.mockReset();
@@ -82,6 +82,9 @@ describe("spawnSubagentDirect thread binding", () => {
       agents: { entries: { main: { workspace: "/tmp/workspace-main" } } },
       session: { threadBindings: { defaultSpawnContext: "isolated" } },
     });
+    const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
+      await import("../../../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot(config);
     bindingService = makeBindingService(async (request) => boundSession(request));
     pluginRuntime.setActivePluginRegistry(
       pluginFixtures.createTestRegistry([
@@ -112,6 +115,7 @@ describe("spawnSubagentDirect thread binding", () => {
         },
       ]),
     );
+    return clearRuntimeConfigSnapshot;
   });
 
   it.each([

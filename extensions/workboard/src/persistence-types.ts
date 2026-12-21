@@ -9,6 +9,7 @@ import type {
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
 import type { SessionReferenceEdits } from "./sessions-board-references.js";
+import type { WorkboardOwnerSlot } from "./store-constants.js";
 
 /**
  * Guard the first accepted write (including CAS retries), then allow its settlement.
@@ -95,9 +96,6 @@ export type WorkboardCardStatsAggregate = {
   updatedAt: number;
   oldestReadyAt: number | undefined;
 };
-
-/** Claim succeeds only while `ownerId` holds fewer than `limit` running or claimed cards. */
-export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
 
 export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";
 

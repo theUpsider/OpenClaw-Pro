@@ -31,6 +31,9 @@ export function createGatewayMethodsIsolatedVitestConfig(
     // This Gateway composition owns native Node modules and renders the actual Solid UI.
     plugins: [
       ...(config.plugins ?? []),
+      import("../../ui/config/control-ui-locales.ts").then(({ controlUiLocaleModulesPlugin }) =>
+        controlUiLocaleModulesPlugin(),
+      ),
       import("../../ui/config/control-ui-solid.ts").then(({ controlUiSolidPlugin }) =>
         controlUiSolidPlugin(),
       ),

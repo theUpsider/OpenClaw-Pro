@@ -224,6 +224,12 @@ describe("node worker environment lifetime", () => {
 
     const poll = nextTurn("preview-poll", "background-poll");
     poll.descriptor.assignment.systemPrompt = '"\\\0\n漢😀';
+    const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+    poll.descriptor.assignment.initialMessages.push({
+      role: "user",
+      timestamp: 1,
+      content: [image],
+    });
     const encodePoll = () =>
       serializeWorkerProcessInput(
         buildWorkerProcessTurn(
@@ -236,7 +242,7 @@ describe("node worker environment lifetime", () => {
           true,
         ),
       );
-    poll.descriptor.assignment.systemPrompt += "x".repeat(
+    image.data += "x".repeat(
       WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES - (Buffer.byteLength(encodePoll()) - 1),
     );
     expect(Buffer.byteLength(encodePoll()) - 1).toBe(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES);

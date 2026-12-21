@@ -32,6 +32,7 @@ import type {
   VerboseLevel,
 } from "../auto-reply/thinking.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveProjectedSessionContextBudgetStatus,
@@ -633,15 +634,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
   const selectedEndpoint = formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
-  const configuredFallbacksLine = configuredFallbacks?.length
-    ? `🔄 Fallbacks: ${configuredFallbacks.join(", ")}`
+  const configuredFallbacks = sessionHasPersistedModelSelection
+    ? undefined
+    : resolveAgentModelFallbackValues(args.agent?.model).join(", ");
+  const configuredFallbacksLine = configuredFallbacks
+    ? `🔄 Fallbacks: ${configuredFallbacks}`
     : null;
 
   const showFallbackAuth = activeAuthLabelValue && activeAuthLabelValue !== selectedAuthLabelValue;
@@ -730,7 +727,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
   }
   pushStatusRow("🌐 Endpoint", selectedEndpoint ?? "unknown");
   pushStatusRow("🔑 Auth", selectedAuthLabelValue);
-  pushStatusRow("🔄 Fallbacks", configuredFallbacks?.join(", "));
+  pushStatusRow("🔄 Fallbacks", configuredFallbacks);
   pushStatusRow("↪️ Fallback", fallbackValue);
   pushStatusRow("🧮 Tokens", tokensValue);
   pushStatusRow("💵 Cost", costLabel);

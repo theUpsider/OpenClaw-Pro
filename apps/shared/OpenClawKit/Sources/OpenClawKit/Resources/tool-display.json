@@ -27,6 +27,7 @@
     "get_goal": {"icon":"target","title":"Get Goal","detailKeys":[]},
     "create_goal": {"icon":"target","title":"Create Goal","detailKeys":["objective","token_budget"]},
     "update_goal": {"icon":"target","title":"Update Goal","detailKeys":["status"]},
+    "goal_wait": {"icon":"target","title":"Wait for Goal","detailKeys":["until","seconds"]},
     "progress_card": {"icon":"listChecks","title":"Progress Card"},
     "ask_user": {"icon":"shieldQuestion","title":"Ask User","detailKeys":["questions.0.question"]},
     "secrets": {"icon":"key","title":"Secrets","detailKeys":["action","name","kind"]},

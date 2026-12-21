@@ -508,8 +508,9 @@ it("transcribes only an authorized voice sender with forum echo routing and quot
       GroupThread: { mentionedAgentIds: expect.arrayContaining(["analyst"]) },
       SourceModality: "voice",
       media: expect.arrayContaining([expect.objectContaining({ transcribed: true })]),
-    });
-  });
+    },
+  );
+});
 
 it.each([{ group: true, topic: undefined, admitted: false }])(
   "honors topic audio-preflight precedence ($group, $topic)",
@@ -562,21 +563,22 @@ it.each([{ name: "DM topic", threadId: 77 }])(
   },
 );
 
-it("preserves named-account DM topic voice echo routing without a group mention", async () => {
+it("routes a named-account DM topic voice note to the agent without a group mention", async () => {
   const cfg = audioConfig();
   cfg.channels!.telegram!.accounts = { default: {}, atlas: {} };
   cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "atlas" } }];
   transcribe.mockResolvedValue("hello from a voice note");
   await receive(await inputBot(cfg, true, "atlas"), {
     ...voiceMessage(false),
-    message_id: 901,
+    // The inbound dedupe cache is shared across bots on this route.
+    message_id: 902,
     message_thread_id: 77,
   });
   expectVoiceInput(
     {
       OriginatingTo: "telegram:42001",
       AccountId: "atlas",
-      MessageSid: "901",
+      MessageSid: "902",
       ChatType: "direct",
       MessageThreadId: 77,
     },

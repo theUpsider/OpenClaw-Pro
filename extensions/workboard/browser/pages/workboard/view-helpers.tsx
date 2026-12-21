@@ -182,6 +182,7 @@ export function dispatchSummaryMessage(state: WorkboardUiState) {
   }
   const total =
     summary.started +
+    summary.queued +
     summary.failures +
     summary.promoted +
     summary.blocked +

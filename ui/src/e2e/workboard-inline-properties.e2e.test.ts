@@ -98,10 +98,15 @@ suite.define(() => {
         const labels = detail.locator(".workboard-detail__text-trigger--labels");
         await labels.click();
         const picker = detail.getByRole("dialog", { name: "Labels" });
-        const search = picker.getByRole("searchbox");
+        const search = picker.getByLabel("New classification");
         await search.fill("rollout");
-        await search.press("Enter");
-        expect(await picker.getByRole("checkbox", { name: "rollout" }).isChecked()).toBe(true);
+
+        expect(await search.inputValue()).toBe("rollout");
+        expect(
+          await picker
+            .getByRole("button", { name: "release", exact: true })
+            .getAttribute("aria-pressed"),
+        ).toBe("true");
         const saveLabels = await gateway.deferNext(method);
         await picker.getByRole("button", { name: "Save" }).click();
         expect((await gateway.waitForRequest(method, { after: saveLabels })).params).toMatchObject({
@@ -111,10 +116,17 @@ suite.define(() => {
         expect(await picker.isVisible()).toBe(false);
         await gateway.rejectDeferred(method, { message: "Labels could not be saved." });
         await page.getByRole("alert").filter({ hasText: "Labels could not be saved" }).waitFor();
+
         expect(await labels.textContent()).not.toContain("rollout");
         await expect.poll(() => labels.evaluate((el) => el === document.activeElement)).toBe(true);
         await labels.click();
-        expect(await picker.getByRole("checkbox", { name: "rollout" }).isChecked()).toBe(true);
+        await picker.getByRole("alert").filter({ hasText: "Labels could not be saved" }).waitFor();
+        expect(await search.inputValue()).toBe("rollout");
+        expect(
+          await picker
+            .getByRole("button", { name: "release", exact: true })
+            .getAttribute("aria-pressed"),
+        ).toBe("true");
       },
     );
   });

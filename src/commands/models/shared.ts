@@ -321,7 +321,7 @@ export function mergePrimaryFallbackConfig(
     next.fallbacks = fallbacks.map((entry) =>
       typeof entry === "string"
         ? normalizeAgentModelRefForConfig(entry)
-        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
+        : Object.assign({}, entry, { model: normalizeAgentModelRefForConfig(entry.model) }),
     );
   }
   return next;

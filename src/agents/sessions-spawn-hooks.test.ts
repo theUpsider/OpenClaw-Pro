@@ -175,6 +175,10 @@ beforeEach(async () => {
   });
   installSessionStoreCaptureMock(hoisted.updateSessionStoreMock);
   setupAcceptedSubagentGatewayMock(hoisted.callGatewayMock);
+  const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
+    await import("../config/runtime-snapshot.js");
+  setRuntimeConfigSnapshot(hoisted.configOverride);
+  return clearRuntimeConfigSnapshot;
 });
 
 afterEach(() => resetSubagentRegistryForTests());

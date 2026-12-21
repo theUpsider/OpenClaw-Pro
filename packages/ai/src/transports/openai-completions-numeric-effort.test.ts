@@ -74,6 +74,20 @@ function directPayload(
 }
 
 describe("numeric reasoning efforts", () => {
+  it("keeps string effort on both routes when no numeric entry is finite", () => {
+    const compat = { supportsReasoningEffort: true };
+    const plain = ds41Model({ compat });
+    const invalid = ds41Model({
+      compat: { ...compat, numericReasoningEfforts: { medium: Number.NaN } },
+    });
+    const direct = directPayload(plain, { reasoningEffort: "medium" });
+    const managed = managedPayload(plain, { reasoning: "medium" });
+    expect(direct.reasoning_effort).toBe("medium");
+    expect(managed.reasoning_effort).toBe("medium");
+    expect(directPayload(invalid, { reasoningEffort: "medium" })).toEqual(direct);
+    expect(managedPayload(invalid, { reasoning: "medium" })).toEqual(managed);
+  });
+
   it.each([
     ["low", 40],
     ["medium", 50],

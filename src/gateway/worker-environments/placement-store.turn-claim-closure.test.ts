@@ -524,8 +524,12 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
   }
   await store.releaseTurn(placementClosedClaim);
   expect(placementGate.validateWorkerTurn(placementClosedClaim)).toBe(false);
-  expect(() => placementReceiptAuthority?.()).toThrow("worker turn ended");
-  await expect(placementCapability.run(async () => "stale")).rejects.toThrow("worker turn ended");
+  expect(() => placementReceiptAuthority?.()).toThrow(
+    "worker turn authority changed (delegated source binding no longer current;",
+  );
+  await expect(placementCapability.run(async () => "stale")).rejects.toThrow(
+    "worker turn authority changed (delegated source binding no longer current;",
+  );
   releaseAgentRunDelegatedAuthority(placementClosedAuthority);
 
   const runClosedClaim = await store.claimTurn({
@@ -554,7 +558,7 @@ it("rejects retained worker lineage capabilities after either owner closes", asy
       releaseAgentRunDelegatedAuthority(runClosedAuthority);
       return "closed-after-await";
     }),
-  ).rejects.toThrow("worker turn ended");
+  ).rejects.toThrow("worker turn authority changed (delegated source binding no longer current;");
   await store.releaseTurn(runClosedClaim);
 });
 

@@ -200,6 +200,6 @@ describe("worker admission handshake pair (live values, no Gateway round trip)",
 
     const validated = validateWorkerAdmissionResponseFrameTolerant(frame);
     expect(validated.ok).toBe(false);
-    expect(validated.ok === false ? validated.error : "").toContain("workspaceOnly");
+    expect(validated.ok ? "" : validated.error).toContain("workspaceOnly");
   });
 });

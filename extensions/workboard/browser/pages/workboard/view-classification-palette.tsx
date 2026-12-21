@@ -399,7 +399,7 @@ function ClassificationOverwritePicker(props: {
         </p>
       </Show>
       <div class="workboard-palette__overwrite-actions">
-        <button type="button" class="btn" disabled={props.busy} onClick={props.onCancel}>
+        <button type="button" class="btn" disabled={props.busy} onClick={() => props.onCancel()}>
           {t("workboard.classificationReplaceBack")}
         </button>
         <button
@@ -462,7 +462,7 @@ export function ClassificationPaletteEditor(props: {
           readonly={props.readOnly}
           aria-invalid={props.draft.error() ? "true" : undefined}
           aria-describedby={props.draft.error() ? errorId() : undefined}
-          onInput={props.onInput}
+          onInput={(event) => props.onInput(event)}
         />
         <button
           type="button"

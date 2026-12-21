@@ -20,7 +20,12 @@ vi.mock("./attempt-session-prepare.js", () => ({
   prepareEmbeddedAttemptAgentSession: async (input: {
     onSessionCreated: (session: unknown) => void;
   }) => {
-    const activeSession = { messages: [], sessionId: "active", agent: { state: { messages: [] } } };
+    const activeSession = {
+      messages: [],
+      sessionId: "active",
+      agent: { state: { messages: [] } },
+      getActiveToolNames: () => [],
+    };
     input.onSessionCreated(activeSession);
     return { activeSession, clientToolDefs: [], setActiveSessionSystemPrompt: vi.fn() };
   },

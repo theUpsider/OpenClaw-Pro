@@ -15,12 +15,12 @@ import {
   unwrapHookFailureClosedError,
   type HookFailurePolicy,
 } from "./hook-failure-policy.js";
-import type { PluginHookMessageSendingResult } from "./hook-message.types.js";
 import {
   getGlobalHookRunner,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "./hook-runner-global.js";
+import type { HookResult } from "./hook-runner-types.js";
 import { createHookRunnerWithRegistry } from "./hooks.test-fixtures.js";
 import { createPluginRegistry } from "./registry.js";
 import { createPluginRuntime } from "./runtime/index.js";
@@ -127,7 +127,7 @@ describe("message_sending failure policy", () => {
           hookName: "message_sending",
           failurePolicy: "fail-closed",
           timeoutMs: 50,
-          handler: () => new Promise<PluginHookMessageSendingResult>(() => {}),
+          handler: () => new Promise<HookResult<"message_sending">>(() => {}),
         },
       ]);
       const asserted = expect(
@@ -141,7 +141,7 @@ describe("message_sending failure policy", () => {
   });
 
   it("lets later handlers run when the failing handler stays fail-open", async () => {
-    const deferred = createDeferred<PluginHookMessageSendingResult>();
+    const deferred = createDeferred<HookResult<"message_sending">>();
     const later = vi.fn(() => ({ cancel: true }) as never);
     const { runner } = createHookRunnerWithRegistry([
       { hookName: "message_sending", priority: 10, handler: () => deferred.promise },

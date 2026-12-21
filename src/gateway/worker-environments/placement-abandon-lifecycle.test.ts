@@ -128,6 +128,7 @@ it.each([
     const destroy = vi.fn(async () => {});
     const cleanupStarted = createDeferred();
     const releaseCleanup = createDeferred();
+    const releaseRetirement = createDeferred();
     const cleanupFailure = new Error("desktop carrier cleanup failed");
     const stopDesktop = vi.fn(async () => {
       cleanupStarted.resolve();
@@ -177,14 +178,23 @@ it.each([
     try {
       const multipleRetired = cleanup === "retired-siblings" || cleanup === "retired-mixed";
       if (multipleRetired) {
-        await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "The device supervisor is unavailable",
-        );
-        await expect(startTunnel(environmentId, attached.ownerEpoch)).rejects.toThrow(
-          "The device supervisor is unavailable",
-        );
-        // Join the failed replacement's own retirement before testing another stop.
-        await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow();
+        // A replacement joins the disconnected owner's in-flight stop. Keep the replacement's
+        // own retirement pending for the move to join, rather than spending the durable owner's
+        // five attempts on extra setup retries before the device can reconnect.
+        const retiring = createDeferred();
+        vi.mocked(transfer.close)
+          .mockResolvedValueOnce(undefined)
+          .mockImplementationOnce(async () => {
+            retiring.resolve();
+            await releaseRetirement.promise;
+          });
+        const stopping = tunnels.stop(environmentId, attached.ownerEpoch);
+        const replacing = startTunnel(environmentId, attached.ownerEpoch);
+        await Promise.all([
+          expect(stopping).rejects.toThrow("The device supervisor is unavailable"),
+          expect(replacing).rejects.toThrow("The device supervisor is unavailable"),
+        ]);
+        await retiring.promise;
         if (cleanup === "retired-mixed") {
           vi.mocked(transfer.close).mockRejectedValueOnce(cleanupFailure);
         }
@@ -229,6 +239,11 @@ it.each([
       }
       authorized = cleanup !== "authorization-closed";
       releaseCleanup.resolve();
+      if (multipleRetired) {
+        await setImmediate();
+        expect.soft(settled).toBe(false);
+        releaseRetirement.resolve();
+      }
       const outcome = await moving;
 
       if (cleanup === "authorization-closed") {
@@ -347,6 +362,7 @@ it.each([
         expectClaimRevoked();
       }
     } finally {
+      releaseRetirement.resolve();
       releaseCleanup.resolve();
       stopDesktop.mockResolvedValue(undefined);
       listNodes.mockResolvedValue(connectedNodes);

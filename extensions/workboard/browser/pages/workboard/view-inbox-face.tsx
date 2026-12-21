@@ -334,7 +334,6 @@ export function WorkboardInboxFace(props: {
   const settleTarget = (): WorkboardSettleTarget => ({
     host: props.workboard.host,
     client: props.workboard.client,
-    requestUpdate: props.workboard.onRequestUpdate,
     connected: props.workboard.connected,
     canWrite: writable(),
   });

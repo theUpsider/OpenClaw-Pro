@@ -30,7 +30,6 @@ import type {
   WorkboardCardStatsAggregate,
   WorkboardKeyedStore,
   WorkboardOwnerClaimResult,
-  WorkboardOwnerSlot,
   WorkboardPersistence,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
@@ -63,6 +62,7 @@ import {
   workboardCardSlotOwner,
   workboardOwnerSlotAdmitsCard,
   workboardOwnerSlotLimit,
+  type WorkboardOwnerSlot,
   type WorkboardOwnerSlotUsage,
 } from "./store-constants.js";
 

@@ -29,7 +29,8 @@ export function* finishPluginCandidate(
 export function* finishPluginPreparations(
   preparing: PendingPluginPreparation[],
   runCandidate: RunCandidate,
-): Generator<(() => Promise<void>) | undefined, void> {
+  signal?: AbortSignal,
+): Generator<(() => Promise<void>) | string | undefined, void> {
   if (!preparing.length) {
     return;
   }
@@ -47,14 +48,16 @@ export function* finishPluginPreparations(
     if (getPluginCache().retirement) {
       throw new PluginInventoryRetiredError();
     }
-    for (const { steps } of batch) {
+    signal?.throwIfAborted();
+    for (const { id, steps } of batch) {
       const outcome = outcomes?.[completed];
       completed++;
       const step = runCandidate(() =>
         outcome?.status === "rejected" ? steps.throw(outcome.reason) : steps.next(),
       );
       yield* finishPluginCandidate(steps, step, runCandidate);
-      yield;
+      yield id;
+      signal?.throwIfAborted();
       if (getPluginCache().retirement) {
         throw new PluginInventoryRetiredError();
       }

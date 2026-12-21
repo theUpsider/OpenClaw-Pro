@@ -14,10 +14,14 @@ export function applyCompletionsReasoningAndRouting(
   const direct = mode === "direct";
   const nativeEffort = compat.thinkingFormat === "openrouter" ? undefined : reasoning.effort;
   const enabled = reasoning.thinkingEnabled ?? false;
+  const useBinaryThinking =
+    direct ||
+    (reasoning.thinkingEnabled === false &&
+      (nativeEffort === undefined || !compat.supportsReasoningEffort));
   if (
     model.reasoning &&
     (!compat.thinkingOffControlUndeclared ||
-      reasoning.thinkingEnabled !== undefined ||
+      reasoning.thinkingEnabled === true ||
       !reasoning.thinkingExplicit)
   ) {
     let allowScalarEffort = true;
@@ -42,7 +46,7 @@ export function applyCompletionsReasoningAndRouting(
           : {}),
       };
       delete params.reasoning_effort;
-    } else if (direct && compat.thinkingFormat === "zai") {
+    } else if (useBinaryThinking && compat.thinkingFormat === "zai") {
       params.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen") {
@@ -61,7 +65,7 @@ export function applyCompletionsReasoningAndRouting(
       allowScalarEffort = false;
     } else if (
       compat.thinkingFormat === "together" ||
-      (direct && compat.thinkingFormat === "deepseek")
+      (useBinaryThinking && compat.thinkingFormat === "deepseek")
     ) {
       if (compat.thinkingFormat === "deepseek") {
         params.thinking = { type: enabled ? "enabled" : "disabled" };

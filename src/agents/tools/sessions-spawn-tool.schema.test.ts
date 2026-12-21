@@ -10,6 +10,7 @@ it("distinguishes cwd binding from inherited roots in the advertised spawn contr
   });
   expect(schema).toMatchObject({
     properties: {
+      allowMessaging: { type: "boolean" },
       cwd: {
         description: expect.stringMatching(
           /configuration-only.*cwd.*explicit restricted permission.*inherited recorded root.*Required roots.*sender.*sandbox/,

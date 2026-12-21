@@ -59,15 +59,16 @@ export function cardReadingPosition(
       if (top !== undefined) {
         body.scrollTop = top;
         clamped = body.scrollTop;
-        // Session history can arrive after the drawer. Only follow its growth until the reader moves.
-        if (tab !== "session" || clamped >= top - 1) {
+        // Notes and session history can arrive after the drawer. Keep the bookmark
+        // through a clamped first layout, until the reader moves or changes tabs.
+        if ((tab !== "overview" && tab !== "session") || clamped >= top - 1) {
           top = undefined;
         }
       }
       const next = JSON.stringify({
         scope,
         tab,
-        top: body.scrollTop,
+        top: top ?? body.scrollTop,
         status,
         column: column?.scrollTop,
         left: board?.scrollLeft,

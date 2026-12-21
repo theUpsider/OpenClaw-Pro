@@ -619,12 +619,12 @@ describe("WhatsAppConnectionController", () => {
   });
 
   it.each([
-    ["transport", "socket close could not be confirmed", 0],
-    ["credentials", "credential persistence did not drain", 0],
-    ["release", "owner release failed", 1],
+    ["transport", "socket close could not be confirmed", 0, 1],
+    ["credentials", "credential persistence did not drain", 1, 1],
+    ["release", "owner release failed", 1, 2],
   ] as const)(
-    "retains ownership after %s failure until cleanup can retry",
-    async (stage, message, releases) => {
+    "retries cleanup after %s failure and releases only confirmed-closed sockets",
+    async (stage, message, releases, totalReleases) => {
       const sock = createSocketWithTransportEmitter();
       if (stage === "transport") {
         sock.end.mockRejectedValueOnce(new Error("end failed"));
@@ -650,7 +650,11 @@ describe("WhatsAppConnectionController", () => {
         expect(sock.end).toHaveBeenCalledOnce();
       }
       await expect(controller.shutdown()).resolves.toBeUndefined();
-      expect(connectionOwnerMocks.release).toHaveBeenCalledTimes(releases + 1);
+      expect(connectionOwnerMocks.release).toHaveBeenCalledTimes(totalReleases);
+      if (stage === "credentials") {
+        expect(sock.end).toHaveBeenCalledOnce();
+        expect(waitForCredsSaveQueueWithTimeoutMock).toHaveBeenCalledTimes(2);
+      }
     },
   );
 

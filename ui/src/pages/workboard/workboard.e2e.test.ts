@@ -299,11 +299,14 @@ suite.define(() => {
         await button(overview, "Stop session").click({ trial: true });
         await button(overview, "Open session").click({ trial: true });
         for (const text of [sessionName, "Active run in progress"]) {
-          const lines = await overview.getByText(text, { exact: true }).evaluate((element) => {
-            const range = document.createRange();
-            range.selectNodeContents(element);
-            return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
-          });
+          const lines = await overview
+            .getByRole("region", { name: "Session" })
+            .getByText(text, { exact: true })
+            .evaluate((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;
+            });
           expect(lines, text).toBe(1);
         }
       },

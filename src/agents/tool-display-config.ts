@@ -87,6 +87,7 @@ export const TOOL_DISPLAY_BASE = {
     get_goal: displayTool("target", "Get Goal", []),
     create_goal: displayTool("target", "Create Goal", ["objective", "token_budget"]),
     update_goal: displayTool("target", "Update Goal", ["status"]),
+    goal_wait: displayTool("target", "Wait for Goal", ["until", "seconds"]),
     progress_card: displayTool("listChecks", "Progress Card"),
     ask_user: displayTool("shieldQuestion", "Ask User", ["questions.0.question"]),
     secrets: displayTool("key", "Secrets", ["action", "name", "kind"]),

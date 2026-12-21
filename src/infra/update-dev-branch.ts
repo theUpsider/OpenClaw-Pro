@@ -1,5 +1,5 @@
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import type { UpdateChannel } from "./update-channels.js";
+import type { UpdateChannel } from "./update-install-kind.js";
 
 /**
  * Env var that names the Git branch carrying a fork's development update stream

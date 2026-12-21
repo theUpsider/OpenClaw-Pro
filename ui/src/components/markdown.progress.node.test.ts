@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stripProgressCardRawContentBlocks } from "./markdown-raw-content.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
+
+// mock-isolation: The standalone English Markdown budget must not load virtual foreign locale chunks.
+vi.mock("../i18n/lib/registry.ts", () => {
+  const unexpectedLocaleRead = () => {
+    throw new Error("Markdown rendering requested a foreign locale chunk");
+  };
+  return {
+    loadLazyLocaleTranslation: unexpectedLocaleRead,
+    loadLazyLocaleConfigHints: unexpectedLocaleRead,
+  };
+});
 
 describe("progress-card markdown", () => {
   it("allows only progress markup when explicitly enabled", () => {

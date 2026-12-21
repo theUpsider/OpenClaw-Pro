@@ -3,11 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createWorkboardTestClient } from "../../lib/workboard/test/index-helpers.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import { openCreateModal } from "./view-card-modal.tsx";
-import { createWorkboardView, toast } from "./view.test-support.ts";
+import { createWorkboardView } from "./view.test-support.ts";
+import { mountPage } from "./workboard-page.test-support.ts";
 
 // Test names map to the "New card: Sprachentwurf" row of docs/ui/screen-state-matrix.md.
 
@@ -19,22 +19,39 @@ function newCardDialog(
 ) {
   const client = createWorkboardTestClient((method, params) =>
     method === "workboard.cards.draft" ? draftResponse(params) : undefined,
-  ) as unknown as GatewayBrowserClient & { request: ReturnType<typeof vi.fn> };
+  );
   const onRequestUpdate = vi.fn();
   const view = createWorkboardView({ client, onRequestUpdate, ...overrides });
   openCreateModal(view.state, { agentsList: overrides.agentsList ?? null });
   view.renderView();
-  const field = <T extends HTMLElement>(selector: string) =>
-    expectDefined(view.container.querySelector<T>(selector), selector);
   return {
     ...view,
     client,
     onRequestUpdate,
-    microphone: () => field<Microphone>(".workboard-modal__header [data-test-dictation]"),
-    title: () => field<HTMLInputElement>(".workboard-draft__title"),
-    notes: () => field<HTMLTextAreaElement>(".workboard-draft__notes"),
-    labels: () => field<HTMLInputElement>(".workboard-draft__labels"),
-    status: () => field<HTMLElement>(".workboard-draft__voice-status"),
+    microphone: () =>
+      expectDefined(
+        view.container.querySelector<Microphone>(".workboard-modal__header [data-test-dictation]"),
+        "microphone",
+      ),
+    title: () =>
+      expectDefined(
+        view.container.querySelector<HTMLInputElement>(".workboard-draft__title"),
+        "title",
+      ),
+    notes: () =>
+      expectDefined(
+        view.container.querySelector<HTMLTextAreaElement>(".workboard-draft__notes"),
+        "notes",
+      ),
+    labels: () =>
+      [...view.container.querySelectorAll(".workboard-label-choices input:checked")].map((input) =>
+        input.parentElement?.textContent?.trim(),
+      ),
+    status: () =>
+      expectDefined(
+        view.container.querySelector<HTMLElement>(".workboard-draft__voice-status"),
+        "status",
+      ),
     requests: (method: string) => client.request.mock.calls.filter(([called]) => called === method),
   };
 }
@@ -109,12 +126,12 @@ describe("New card voice draft", () => {
       draftNotes: "Safari only.",
       draftStatus: "ready",
       draftPriority: "urgent",
-      draftLabels: "Frontend, Infra",
+      draftLabels: ["Frontend", "Infra"],
       draftAgentId: "writer",
     });
     expect(dialog.title().value).toBe("Fix the login bug");
     expect(dialog.notes().value).toBe("Safari only.");
-    expect(dialog.labels().value).toBe("Frontend, Infra");
+    expect(dialog.labels()).toEqual(["Frontend", "Infra"]);
     expect(dialog.onRequestUpdate).toHaveBeenCalled();
     expect(dialog.microphone().disabled).toBe(false);
   });
@@ -144,7 +161,7 @@ describe("New card voice draft", () => {
       draftNotes: "My notes",
       draftPriority: "high",
       draftAgentId: "writer",
-      draftLabels: "Frontend",
+      draftLabels: ["Frontend"],
     });
     expect(dialog.title().value).toBe("My title");
     expect(dialog.state.draftOpen).toBe(true);
@@ -152,29 +169,52 @@ describe("New card voice draft", () => {
   });
 
   it("error path: shows the failure and leaves every field and the dialog as they were", async () => {
-    const dialog = newCardDialog(() => {
-      throw new Error("Plugin LLM completion denied: capability denied");
+    const page = mountPage();
+    const request = expectDefined(page.request.getMockImplementation(), "gateway");
+    page.request.mockImplementation(async (method, params) => {
+      if (method === "workboard.cards.draft") {
+        throw new Error("Plugin LLM completion denied: capability denied");
+      }
+      return request(method, params);
     });
-    Object.assign(dialog.state, { draftTitle: "Keep me", draftLabels: "Infra" });
-    dialog.renderView();
-
-    dialog.microphone().props.onTranscript("fix login");
-
-    await waitForFast(() =>
-      expect(toast(dialog.container).textContent).toContain(
-        "Could not fill in the form from your words; your entries are unchanged. Plugin LLM completion denied: capability denied",
+    page.fixture.connection.connected = true;
+    page.fixture.notify();
+    const state = page.workboard.state;
+    await waitForFast(() => expect(state.loaded).toBe(true));
+    openCreateModal(state, { agentsList: null });
+    Object.assign(state, { draftTitle: "Keep me", draftLabels: ["Infra"] });
+    page.fixture.notify();
+    const microphone = await waitForFast(() =>
+      expectDefined(
+        document.querySelector<Microphone>(".workboard-modal__header [data-test-dictation]"),
+        "draft microphone",
       ),
     );
-    expect(dialog.state).toMatchObject({
+    microphone.props.onTranscript("fix login");
+    await waitForFast(() =>
+      expect(page.activeNotices()).toContainEqual(
+        expect.objectContaining({
+          placement: "action",
+          severity: "error",
+          message:
+            "Could not fill in the form from your words; your entries are unchanged. Plugin LLM completion denied: capability denied",
+        }),
+      ),
+    );
+    expect(state).toMatchObject({
       draftOpen: true,
       draftTitle: "Keep me",
-      draftLabels: "Infra",
+      draftLabels: ["Infra"],
       draftPriority: "normal",
     });
-    expect(dialog.title().value).toBe("Keep me");
-    expect(dialog.status().textContent).toBe("");
-    expect(dialog.requests("workboard.cards.create")).toEqual([]);
-    expect(dialog.microphone().disabled).toBe(false);
+    expect(document.querySelector<HTMLInputElement>(".workboard-draft__title")?.value).toBe(
+      "Keep me",
+    );
+    expect(document.querySelector(".workboard-draft__voice-status")?.textContent).toBe("");
+    expect(
+      page.request.mock.calls.filter(([method]) => method === "workboard.cards.create"),
+    ).toEqual([]);
+    expect(microphone.disabled).toBe(false);
   });
 
   it("drops a late answer once the dialog was dismissed", async () => {

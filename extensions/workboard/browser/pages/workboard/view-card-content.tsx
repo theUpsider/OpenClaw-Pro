@@ -272,7 +272,12 @@ function labelOverflowRef(
     };
   };
 }
-export function CardLabelChip(input: { label: string; color?: string; class?: string }) {
+export function CardLabelChip(input: {
+  label: string;
+  color?: string;
+  class?: string;
+  bind?: (element: HTMLElement) => void;
+}) {
   return (
     <span
       class={[
@@ -281,6 +286,7 @@ export function CardLabelChip(input: { label: string; color?: string; class?: st
         input.color ? "workboard-card__label--colored" : "",
       ]}
       style={input.color ? { "--workboard-label-color": input.color } : undefined}
+      ref={input.bind}
       title={input.label}
     >
       {/* The colored chip is a flex row, so its text needs its own truncating box. */}
@@ -342,10 +348,13 @@ export function CardMeta(input: {
    */
   maxLabels?: number;
 }) {
-  const labels = () =>
-    input.maxLabels === undefined
-      ? input.classification.orderedLabels
-      : input.classification.orderedLabels.slice(0, input.maxLabels);
+  const labels = createMemo(
+    () =>
+      input.maxLabels === undefined
+        ? input.classification.orderedLabels
+        : input.classification.orderedLabels.slice(0, input.maxLabels),
+    { equals: (a, b) => a.length === b.length && a.every((value, index) => value === b[index]) },
+  );
   const hiddenLabels = () => input.classification.orderedLabels.slice(labels().length);
   const chips = createElementRefs<HTMLElement>();
   let overflow: HTMLElement | undefined;
@@ -373,14 +382,17 @@ export function CardMeta(input: {
           {labels().length ? (
             <div class="workboard-card__labels" ref={overflowRef()}>
               <For each={labels()} keyed={(label) => label}>
-                {(label) => (
-                  <CardLabelChip
-                    label={label()}
-                    color={input.classification.colors.get(label())}
-                    class="workboard-card__label"
-                    ref={chips.ref(() => label())}
-                  />
-                )}
+                {(label) => {
+                  const bind = chips.ref(() => label());
+                  return (
+                    <CardLabelChip
+                      label={label()}
+                      color={input.classification.colors.get(label())}
+                      class="workboard-card__label"
+                      bind={bind}
+                    />
+                  );
+                }}
               </For>
               {/* With a cap, the hidden labels are named in the chip itself; the measured
                   overflow ref only manages chips that fit the available width. */}
@@ -397,12 +409,12 @@ export function CardMeta(input: {
                 </span>
               ) : (
                 <span
-                class="workboard-chip workboard-card__label-overflow"
-                hidden
-                ref={(element) => {
-                  overflow = element;
-                }}
-              />
+                  class="workboard-chip workboard-card__label-overflow"
+                  hidden
+                  ref={(element) => {
+                    overflow = element;
+                  }}
+                />
               )}
             </div>
           ) : null}

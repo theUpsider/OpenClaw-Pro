@@ -15,6 +15,7 @@ const spanish = { common: { health: "Salud" } } satisfies TranslationMap;
 const settingsKey = "commandPalette.newSessionSettings";
 const rememberKey = "commandPalette.rememberUnavailable";
 const offline = new Error("offline");
+const loadConfigHints = vi.fn<(locale: Locale) => Promise<TranslationMap | null>>();
 const loadTranslation = vi.fn<(locale: Locale) => Promise<TranslationMap | null>>();
 const subscriber = vi.fn<(locale: Locale) => void>();
 let manager: ReturnType<typeof createI18nManagerForTesting>;
@@ -22,21 +23,6 @@ let manager: ReturnType<typeof createI18nManagerForTesting>;
 async function retryPendingLocale() {
   manager.retryPendingLocale();
   await Promise.allSettled(loadTranslation.mock.results.map((result) => result.value));
-}
-
-function createManager() {
-  const loadTranslation = vi.fn<(locale: Locale) => Promise<TranslationMap | null>>();
-  const loadConfigHints = vi.fn<(locale: Locale) => Promise<TranslationMap | null>>();
-  const manager = createI18nManagerForTesting(loadTranslation, loadConfigHints);
-  return {
-    loadTranslation,
-    loadConfigHints,
-    manager,
-    retryPendingLocale: async () => {
-      manager.retryPendingLocale();
-      await Promise.allSettled(loadTranslation.mock.results.map((result) => result.value));
-    },
-  };
 }
 
 const state = () => ({
@@ -50,8 +36,9 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", storageHelpers.createStorageMock());
   vi.stubGlobal("navigator", { language: "en-US" } as Navigator);
   loadTranslation.mockReset();
+  loadConfigHints.mockReset();
   subscriber.mockReset();
-  manager = createI18nManagerForTesting(loadTranslation);
+  manager = createI18nManagerForTesting(loadTranslation, loadConfigHints);
   manager.subscribe(subscriber);
 });
 
@@ -98,7 +85,7 @@ it.each(["loaded", "failed"] as const)(
     localStorage.setItem("openclaw.i18n.locale", "de");
     const entry = deferred<TranslationMap | null>();
     loadTranslation.mockReturnValueOnce(entry.promise);
-    manager = createI18nManagerForTesting(loadTranslation);
+    manager = createI18nManagerForTesting(loadTranslation, loadConfigHints);
     let ready = false;
     const preparation = manager.prepareLocale().then(() => {
       ready = true;
@@ -243,13 +230,10 @@ it.each(["failure", "success"] as const)("ignores a stale locale load's %s", asy
 });
 
 it("loads config hint copy on first lookup instead of with the locale catalog", async () => {
-  const { loadTranslation, loadConfigHints, manager } = createManager();
   const hintKey = "configHints.gateway%2Eauth%2Etoken.label.v1-abc-d";
   const hintLoad = deferred<TranslationMap | null>();
   loadTranslation.mockResolvedValueOnce(german);
   loadConfigHints.mockReturnValueOnce(hintLoad.promise);
-  const subscriber = vi.fn();
-  manager.subscribe(subscriber);
 
   expect(manager.translateConfigHint(hintKey)).toBeUndefined();
   expect(loadConfigHints).not.toHaveBeenCalled();
@@ -271,7 +255,6 @@ it("loads config hint copy on first lookup instead of with the locale catalog", 
 });
 
 it("keeps registered catalogs complete and retries a failed hint load", async () => {
-  const { loadTranslation, loadConfigHints, manager } = createManager();
   vi.spyOn(console, "error").mockImplementation(() => {});
   const hintKey = "configHints.cloudWorkers.label.v1-abc-d";
   manager.registerTranslation("de", german);

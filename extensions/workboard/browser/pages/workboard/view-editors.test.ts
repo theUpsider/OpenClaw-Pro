@@ -42,13 +42,9 @@ function addLabel(container: Element, value: string) {
   flush();
 }
 function selectedLabels(container: Element) {
-  return [
-    ...container.querySelectorAll<HTMLInputElement>(
-      '.workboard-label-choices input[type="checkbox"]',
-    ),
-  ]
-    .filter((input) => input.checked)
-    .map((input) => input.parentElement?.textContent?.trim());
+  return [...container.querySelectorAll('.workboard-palette__slot[aria-pressed="true"]')].map(
+    (slot) => slot.textContent?.trim(),
+  );
 }
 
 describe("WorkboardView", () => {
@@ -303,12 +299,23 @@ describe("WorkboardView", () => {
       state.cards = [card];
       state.detailCardId = card.id;
       state.showArchived = false;
+      state.boards = [
+        {
+          id: "default",
+          total: 1,
+          active: 1,
+          archived: 0,
+          byStatus: {},
+          classifications: [{ name: "Unsaved change", color: "red" }],
+        },
+      ];
       renderView({ canWrite });
       const editor = await inlineEditor(container, field);
       const { trigger, owner, popover } = editor;
       let input = await editor.open();
       if (field === "labels") {
-        addLabel(owner, "Unsaved change");
+        textButton(owner, "Unsaved change").click();
+        flush();
       } else {
         input.value = "Unsaved change";
         input.dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -342,9 +349,11 @@ describe("WorkboardView", () => {
       expect(input.isConnected).toBe(true);
       if (field === "labels") {
         expect(selectedLabels(owner)).toEqual(["Unsaved change"]);
-        expect(owner.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(
-          true,
-        );
+        const selected = textButton(owner, "Unsaved change");
+        expect(selected.getAttribute("aria-disabled")).toBe("true");
+        selected.click();
+        flush();
+        expect(selected.getAttribute("aria-pressed")).toBe("true");
       } else {
         expect(input.value).toBe("Unsaved change");
       }
@@ -366,9 +375,11 @@ describe("WorkboardView", () => {
       textButton(container.querySelector(".workboard-discard")!, "Keep editing").click();
       if (field === "labels") {
         expect(selectedLabels(owner)).toEqual(["Unsaved change"]);
-        expect(owner.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(
-          true,
-        );
+        const selected = textButton(owner, "Unsaved change");
+        expect(selected.getAttribute("aria-disabled")).toBe("true");
+        selected.click();
+        flush();
+        expect(selected.getAttribute("aria-pressed")).toBe("true");
       } else {
         expect(input.value).toBe("Unsaved change");
       }
@@ -550,7 +561,9 @@ describe("WorkboardView", () => {
     expect(trigger.isConnected).toBe(true);
     expect(trigger.textContent).toContain("review");
     const input = expectDefined(popup.querySelector<HTMLInputElement>("input"), "input");
-    addLabel(popup, "quality");
+    input.value = "quality";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    flush();
     buttonByText(popup, "Save")!.click();
     // A refused label write is reported at the field, not as a page error.
     await waitForFast(() =>
@@ -563,7 +576,8 @@ describe("WorkboardView", () => {
       expectedUpdatedAt: card.updatedAt,
       patch: { labels: ["review", "quality"] },
     });
-    expect(selectedLabels(popup)).toEqual(["quality", "review"]);
+    expect(input.value).toBe("quality");
+    expect(selectedLabels(popup)).toEqual(["review"]);
     expect(trigger.isConnected).toBe(true);
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     input.dispatchEvent(escape);

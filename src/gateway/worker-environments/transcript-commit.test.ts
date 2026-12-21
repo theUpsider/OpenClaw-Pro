@@ -410,42 +410,73 @@ describe("worker transcript commit application", () => {
     expect(updates).toEqual([]);
   });
 
-  it("preserves large reasoning and replay through durable commit, reload and next inference", async () => {
-    const message = expectDefined(createTurnMessages().find((entry) => entry.role === "assistant"));
-    delete message.diagnostics; // Diagnostic projection normalization has separate coverage.
-    message.content = [
-      { type: "thinking", thinking: "é".repeat(60_000), thinkingSignature: "s\\".repeat(1000) },
-      { type: "text", text: 'answer"'.repeat(12_000), textSignature: "text-signature" },
-    ];
-    message.stopReason = "stop";
-    // Provider checkpoints are opaque printable tokens; Unicode/quotes belong
-    // in the visible content fixtures above, not in this provider token field.
-    message.providerReplay = { ...PROVIDER_REPLAY, data: "opaque-replay_token".repeat(24_000) };
-    message.providerReplay.replayIndex = 0;
-    const request = createRequest({ messages: [message] });
-    const first = await committer.commit({ ...ADMITTED_OWNER, request });
-    expect(first.ok).toBe(true);
-    expect(await committer.commit({ ...ADMITTED_OWNER, request })).toEqual(first);
-    const reopened = await SessionManager.openAsync(sessionTarget);
-    const loaded = reopened.buildSessionContext().messages;
-    expect(loaded).toMatchObject([message]);
-    const projected = toWorkerInferenceContext({ messages: loaded });
-    if (projected.kind !== "complete") {
-      throw new Error("expected complete context");
-    }
-    expect(projected.context.messages[0]).toMatchObject(message);
-    expect(
-      validateWorkerInferenceStartParams({
-        runEpoch: RUN_EPOCH,
-        sessionId: SESSION_ID,
-        runId: IDENTITY.runId,
-        turnId: "next",
-        modelRef: { provider: "openai", model: "gpt-5.5" },
-        options: {},
-        context: projected.context,
-      }),
-    ).toBe(true);
-  });
+  it.each(["fixture-provider-replay", "openai-responses-compaction"] as const)(
+    "preserves large reasoning but filters unsupported %s at durable commit",
+    async (type) => {
+      const message = expectDefined(
+        createTurnMessages().find((entry) => entry.role === "assistant"),
+        "assistant occurrence",
+      );
+      delete message.diagnostics; // Diagnostic projection normalization has separate coverage.
+      message.content = [
+        { type: "thinking", thinking: "é".repeat(60_000), thinkingSignature: "s\\".repeat(1000) },
+        { type: "text", text: 'answer"'.repeat(12_000), textSignature: "text-signature" },
+      ];
+      message.stopReason = "stop";
+      // Provider checkpoints are opaque printable tokens; Unicode/quotes belong
+      // in the visible content fixtures above, not in this provider token field.
+      message.providerReplay = {
+        v: 1,
+        type,
+        data: "opaque-replay_token".repeat(24_000),
+        provider: message.provider,
+        api: message.api,
+        model: message.model,
+        baseUrlHash: "ozhevd1smnk8s",
+        replayIndex: 0,
+      };
+      // Transport accepts opaque replay. Storage only admits validated item recovery receipts.
+      const before = toWorkerInferenceContext({ messages: [message] });
+      if (before.kind !== "complete") {
+        throw new Error("expected complete input context");
+      }
+      expect(before.context.messages[0]).toMatchObject(message);
+      const expected = structuredClone(message);
+      delete expected.providerReplay;
+      const request = createRequest({ messages: [message] });
+      const first = await committer.commit({ ...ADMITTED_OWNER, request });
+      expect(first.ok).toBe(true);
+      expect(await committer.commit({ ...ADMITTED_OWNER, request })).toEqual(first);
+      const reopened = await SessionManager.openAsync(sessionTarget);
+      const loaded = reopened.buildSessionContext().messages;
+      const entries = reopened.getEntries();
+      expect(entries).toMatchObject([{ type: "message", message: expected }]);
+      expect(entries[0]).not.toHaveProperty("message.providerReplay");
+      expect(loaded[0]).not.toHaveProperty("providerReplay");
+      expect(loaded).toMatchObject([expected]);
+      const assistant = expectDefined(loaded[0], "reopened assistant");
+      if (assistant.role !== "assistant") {
+        throw new Error("expected assistant replay");
+      }
+      const projected = toWorkerInferenceContext({ messages: [assistant] });
+      if (projected.kind !== "complete") {
+        throw new Error("expected complete context");
+      }
+      expect(projected.context.messages[0]).toMatchObject(expected);
+      expect(projected.context.messages[0]).not.toHaveProperty("providerReplay");
+      expect(
+        validateWorkerInferenceStartParams({
+          runEpoch: RUN_EPOCH,
+          sessionId: SESSION_ID,
+          runId: IDENTITY.runId,
+          turnId: "next",
+          modelRef: { provider: "openai", model: "gpt-5.5" },
+          options: {},
+          context: projected.context,
+        }),
+      ).toBe(true);
+    },
+  );
 
   it("replays the same tuple without duplicates and rejects a changed payload", async () => {
     const request = createRequest();

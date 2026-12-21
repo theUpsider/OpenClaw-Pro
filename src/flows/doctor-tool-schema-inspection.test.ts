@@ -18,6 +18,8 @@ import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as pluginTools from "../plugins/tools.js";
 import { defaultRuntime } from "../runtime.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
+import { withTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { CORE_HEALTH_CHECKS } from "./doctor-core-checks.js";
 import type { HealthFinding } from "./health-checks.js";
@@ -243,23 +245,30 @@ module.exports = { id, register(api) {
             };
           },
         );
-        const operation = withPluginRuntimeRegistryScope(caller.registry, () =>
-          check!.detect({
-            mode,
-            cfg,
-            runtime: defaultRuntime,
-            env: process.env,
-            ...(deferred
-              ? {
-                  deferInspectionDisposal: (dispose: () => Promise<void>) => {
-                    if (variant === "rejected-deferral") {
-                      throw deferralFailure;
+        const operation = withTemplateInstallSchemaVersionFacts(
+          {
+            path: resolveDatabasePath({ env: state.env }),
+            snapshot: { kind: "ready", schemaVersions: [] },
+          },
+          async () =>
+            withPluginRuntimeRegistryScope(caller.registry, () =>
+              check!.detect({
+                mode,
+                cfg,
+                runtime: defaultRuntime,
+                env: process.env,
+                ...(deferred
+                  ? {
+                      deferInspectionDisposal: (dispose: () => Promise<void>) => {
+                        if (variant === "rejected-deferral") {
+                          throw deferralFailure;
+                        }
+                        deferredDisposals.push(dispose);
+                      },
                     }
-                    deferredDisposals.push(dispose);
-                  },
-                }
-              : {}),
-          }),
+                  : {}),
+              }),
+            ),
         );
         if (fails || variant === "rejected-deferral") {
           await expect(operation).rejects.toBe(fails ? detectorFailure : deferralFailure);

@@ -7,7 +7,7 @@ import { asRecord } from "./json.js";
 
 /**
  * Automatic pre-review. One model pass reads a document and returns suggestions as data;
- * each suggestion is recorded through the `docreview_annotate` tool, so it lands exactly
+ * each suggestion is recorded through the `docreview_annotate` handler, so it lands exactly
  * like an agent pre-annotation: origin agent, triage pending, editable with the human tools.
  *
  * The model gets the document text and nothing else: no tools, no other documents, no

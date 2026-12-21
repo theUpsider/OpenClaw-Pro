@@ -16,20 +16,12 @@ import type {
   GatewayConfigReloadCandidate,
   GatewayConfigReloaderOptions,
 } from "./config-reload.types.js";
-import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
-import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+} from "./server-plugin-reload-cleanup.js";
 
 // Write-application receipts travel with config candidates until one settles them.
-
-export function isConfigReloadSuperseded(error: unknown): boolean {
-  // Only completed rollback preserves the direct cause. Cleanup failures and
-  // published replacements must settle instead of transferring the write.
-  const cause =
-    error instanceof PluginRuntimeApplicationError && !error.details.committed
-      ? error.cause
-      : error;
-  return cause instanceof GatewayConfigReloadSupersededError;
-}
 
 export function isDeferredPluginApplication(
   error: unknown,
@@ -37,7 +29,8 @@ export function isDeferredPluginApplication(
   return (
     error instanceof PluginRuntimeApplicationError &&
     !error.details.committed &&
-    error.cause instanceof PluginAdmittedWorkDeferredError
+    error.cause instanceof PluginAdmittedWorkDeferredError &&
+    !(error.cause instanceof PluginAdmittedWorkTimeoutError)
   );
 }
 

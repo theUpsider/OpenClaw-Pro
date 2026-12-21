@@ -32,13 +32,11 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import { diffConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
   formatConfigReloadFailure,
-  isConfigReloadSuperseded,
   isDeferredPluginApplication,
   promoteAcceptedConfigSnapshot,
   reportConfigReloadFailure,
@@ -48,6 +46,10 @@ import {
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
 import { isNoopGatewayReloadPlan, type GatewayReloadPlan } from "./config-reload-plan.js";
+import {
+  createConfigPluginDrainTracker,
+  isConfigReloadSuperseded,
+} from "./config-reload-plugin-drain.js";
 import { resolveGatewayReloadSettings } from "./config-reload-settings.js";
 import { refreshConfigReloadSkills } from "./config-reload-skills.js";
 import { appendExternalConfigReloadAudit } from "./config-reload-source-audit.js";
@@ -66,6 +68,7 @@ import type {
   GatewayConfigReloadCandidate,
   PluginInstallRecords,
 } from "./config-reload.types.js";
+import { PluginReloadDeferredError } from "./server-plugin-reload-cleanup.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -546,6 +549,7 @@ export function startGatewayConfigReloader(
         return completeApplication();
       }
       await commitReloadBaseline();
+      pluginDrain.applied();
       pluginDrainRetry?.abort();
       pluginDrainRetry = undefined;
       deferredPluginApplication = undefined;
@@ -625,8 +629,27 @@ export function startGatewayConfigReloader(
       applicationStatus = await applyRuntime(plan, nextConfig, ownership, nextSourceConfig);
     } catch (error) {
       ownership.rollbackRuntimeEnv();
+      if (!pluginLifecycle && error instanceof PluginReloadDeferredError) {
+        await checkpoint();
+        await opts.onConfigAccepted?.(nextConfig, ownership, nextSourceConfig, {
+          runtimeApplied: false,
+        });
+        await checkpoint();
+        pluginDrain.recordDeferred(plan, error);
+        settleCandidateApplications(candidate, {
+          status: "deferred",
+          reason: error.message,
+          appliesWhen: error.appliesWhen,
+        });
+        pluginDrain.observeAfterReceipt();
+        opts.log.info("config reload deferred: " + error.message);
+        return { ...completeApplication(), sourceAccepted: false };
+      }
+      // A pre-stop timeout has already failed. Only a pending retirement is deferred.
       if (!pluginLifecycle && isDeferredPluginApplication(error)) {
         deferredPluginApplication = { snapshot: sourceSnapshot, error, pluginInputs };
+      } else {
+        pluginDrain.recordFailure(plan, error, pluginInputs);
       }
       throw error;
     }
@@ -960,6 +983,13 @@ export function startGatewayConfigReloader(
           settleCandidateApplications(attemptedCandidate, "superseded");
         }
         opts.log.info(`config reload superseded: ${String(err)}`);
+      } else if (!pluginDrain.shouldReport(err)) {
+        settleCandidateApplications(attemptedCandidate, "failed");
+        opts.log.info(
+          pluginDrain.retriesWhenIdle()
+            ? "config reload deferred: retries when the failed plugin's work settles"
+            : "config reload deferred: retry the failed plugin reload with --wait",
+        );
       } else {
         pluginDrainRetry = reportConfigReloadFailure({
           error: err,
@@ -973,6 +1003,7 @@ export function startGatewayConfigReloader(
           },
           log: opts.log,
         });
+        pluginDrain.observeAfterReceipt();
       }
     } finally {
       if (activeConfigCandidate === attemptedCandidate) {
@@ -1216,6 +1247,7 @@ export function startGatewayConfigReloader(
       trackReload(initialReconcile);
     },
     onObserved: (observation) => {
+      pluginDrain.supersedeDeferred();
       opts.onConfigCandidateObserved?.();
       const event = observation.write;
       if (!event) {
@@ -1371,6 +1403,7 @@ export function startGatewayConfigReloader(
       stopped = true;
       wakeStartupDrain();
       lifecycle.abort(new GatewayConfigReloadSupersededError());
+      pluginDrain.clear();
       settleCandidateApplications(pendingInProcessConfig, "stopped");
       settleCandidateApplications(activeConfigCandidate, "stopped");
       settleCandidateApplications(retryCandidate, "stopped");

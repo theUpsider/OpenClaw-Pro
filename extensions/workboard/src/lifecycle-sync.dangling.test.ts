@@ -15,8 +15,8 @@ async function runSweep(
     exactUnavailable?: boolean;
   } = {},
 ) {
-  const readSessions = vi.fn(async (options: { includeUnknown: boolean; sessionKey?: string }) => {
-    if (options.sessionKey) {
+  const readSessions = vi.fn(async (options: { sessionKey: string; sweep?: object }) => {
+    if (!options.sweep) {
       if (params.exact instanceof Error) {
         throw params.exact;
       }
@@ -25,7 +25,7 @@ async function runSweep(
         // an empty list that establishes nothing about the key.
         return { sessions: [], complete: false };
       }
-      return { sessions: params.exact ?? [], complete: false, authoritative: true };
+      return { sessions: params.exact ?? [], complete: true, authoritative: true };
     }
     return { sessions: params.sessions ?? [], complete: params.complete ?? true };
   });
@@ -92,7 +92,8 @@ describe("Workboard lifecycle sync for dangling session links", () => {
     expect(marked?.metadata?.notifications ?? []).toEqual([]);
     expect(first.onMatched).not.toHaveBeenCalled();
     // The exact read of the linked key is what confirms the absence.
-    expect(first.readSessions).toHaveBeenCalledWith({ includeUnknown: false, sessionKey });
+    expect(first.readSessions).toHaveBeenNthCalledWith(1, { sessionKey, sweep: {} });
+    expect(first.readSessions).toHaveBeenNthCalledWith(2, { sessionKey });
 
     const second = await runSweep(store);
     const blocked = await store.get(card.id);

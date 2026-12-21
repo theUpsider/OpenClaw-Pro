@@ -89,7 +89,6 @@ function seeded(initial: WorkboardCard, onComment?: () => void, beforeMove?: () 
     client: server.client,
     connected: true,
     canWrite: true,
-    requestUpdate: () => undefined,
   };
   return { ...server, host, state, target };
 }

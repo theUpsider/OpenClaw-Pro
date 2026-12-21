@@ -18,6 +18,8 @@ import {
   workboardCardSessionKey,
 } from "../../lib/workboard/card-state.ts";
 import { addWorkboardCardComment, saveWorkboardCardDraft } from "../../lib/workboard/mutations.ts";
+import { formatError } from "../../lib/workboard/normalization-utils.ts";
+import { normalizeCardDraftPayload } from "../../lib/workboard/normalization.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import {
   WORKBOARD_PRIORITIES,
@@ -27,8 +29,6 @@ import {
   type WorkboardTemplateId,
   type WorkboardUiState,
 } from "../../lib/workboard/types.ts";
-import { formatError } from "../../lib/workboard/normalization-utils.ts";
-import { normalizeCardDraftPayload } from "../../lib/workboard/normalization.ts";
 import { buildAssignableAgentPickerOptions } from "./agent-filter.ts";
 import { DraftChoices } from "./view-draft-choices.tsx";
 import {
@@ -368,22 +368,24 @@ function CardModalContent(props: WorkboardProps) {
             </div>
             <div class="workboard-modal__header-actions">
               {!editing() ? (
-                <DictationControl
-                  enabled={Boolean(props.client) && !draftFieldsBusy() && !voiceDrafting()}
-                  disabledReason={
-                    voiceDrafting()
-                      ? t("workboard.voice.newCardDrafting")
-                      : t("workboard.voice.newCardUnavailable")
-                  }
-                  accessibleLabel={t("workboard.voice.newCardLabel")}
-                  onStart={() => setVoiceDraft(undefined)}
-                  onTranscript={(text) => void draftFromVoice(text)}
-                  onError={(message) => {
-                    state().error = message;
-                    props.onRequestUpdate?.();
-                  }}
-                  class="workboard-draft__voice"
-                />
+                <fieldset disabled={state().draftSaving} style={{ display: "contents" }}>
+                  <DictationControl
+                    enabled={Boolean(props.client) && !draftFieldsBusy() && !voiceDrafting()}
+                    disabledReason={
+                      voiceDrafting()
+                        ? t("workboard.voice.newCardDrafting")
+                        : t("workboard.voice.newCardUnavailable")
+                    }
+                    accessibleLabel={t("workboard.voice.newCardLabel")}
+                    onStart={() => setVoiceDraft(undefined)}
+                    onTranscript={(text) => void draftFromVoice(text)}
+                    onError={(message) => {
+                      state().error = message;
+                      props.onRequestUpdate?.();
+                    }}
+                    class="workboard-draft__voice"
+                  />
+                </fieldset>
               ) : undefined}
               <span title={t("common.cancel")}>
                 <button

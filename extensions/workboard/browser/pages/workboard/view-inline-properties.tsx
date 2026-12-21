@@ -702,8 +702,8 @@ export function InlineText(props: InlineTextProps) {
               onStateChange={({ active }) => setDictating(active)}
               class={[
                 "workboard-detail__dictation",
-                dictating() ? "workboard-detail__dictation--active" : "",
-              ].join(" ")}
+                { "workboard-detail__dictation--active": dictating() },
+              ]}
             />
           ) : null}
           <button
@@ -749,6 +749,13 @@ export function InlineText(props: InlineTextProps) {
       ) : props.field === "labels" ? (
         <>
           <Trigger />
+          <Show when={!isEditing() && classifications.error()}>
+            {(message) => (
+              <span class="workboard-palette__error" role="alert">
+                {message()}
+              </span>
+            )}
+          </Show>
           <div
             id={labelsPopoverId()}
             class="workboard-detail__labels-popover"

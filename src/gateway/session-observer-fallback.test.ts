@@ -21,7 +21,10 @@ import {
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
 
-vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: vi.fn() }));
+vi.mock("../agents/isolated-completion.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/isolated-completion.js")>()),
+  runIsolatedCompletion: vi.fn(),
+}));
 
 const isolated = vi.mocked(runIsolatedCompletion);
 const { createHarness } = useObserverSuite();

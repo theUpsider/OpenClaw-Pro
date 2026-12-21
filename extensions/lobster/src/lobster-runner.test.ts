@@ -1,14 +1,41 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DECISION_REJECTION_MARKER } from "./decision-bridge.js";
-import { resolveLobsterCwd } from "./lobster-runner.js";
+import {
+  createEmbeddedLobsterRunner,
+  resolveLobsterCwd,
+  type LobsterRunnerParams,
+  type loadedLobsterCore,
+} from "./lobster-runner.js";
 import { createLobsterTool } from "./lobster-tool.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const success = { ok: true, status: "ok" as const, output: [], requiresApproval: null };
+
+function runParams(overrides: Partial<LobsterRunnerParams> = {}): LobsterRunnerParams {
+  return {
+    action: "run",
+    pipeline: "commands.list",
+    cwd: process.cwd(),
+    timeoutMs: 2000,
+    maxStdoutBytes: 4096,
+    ...overrides,
+  };
+}
+
+function createRunner() {
+  type Runtime = ReturnType<typeof loadedLobsterCore>;
+  const runtime = {
+    runToolRequest: vi.fn<Runtime["runToolRequest"]>(),
+    resumeToolRequest: vi.fn<Runtime["resumeToolRequest"]>(),
+  };
+  const loadRuntime = vi.fn(async () => runtime);
+  return { runtime, loadRuntime, runner: createEmbeddedLobsterRunner({ loadRuntime }) };
+}
 
 async function createWorkflow() {
   const cwd = tempDirs.make("openclaw-lobster-runner-");
@@ -41,10 +68,11 @@ describe("createEmbeddedLobsterRunner", () => {
     runRequest.mockReset();
     resumeRequest.mockReset();
     vi.doMock("@clawdbot/lobster/core", () => ({
+      createDefaultRegistry: () => ({ get: () => undefined, list: () => [] }),
       runToolRequest: runRequest,
       resumeToolRequest: resumeRequest,
     }));
-    tool = createLobsterTool();
+    tool = createLobsterTool(createTestPluginApi());
   });
 
   it("applies a numeric-string output limit through the tool to embedded workflows", async () => {
@@ -107,7 +135,15 @@ describe("createEmbeddedLobsterRunner", () => {
     expect(runtime.resumeToolRequest).toHaveBeenCalledExactlyOnceWith({
       approvalId: "dbc98d05",
       approved: true,
-      ctx: toolContext(),
+      ctx: expect.objectContaining({
+        cwd: process.cwd(),
+        mode: "tool",
+        signal: expect.any(AbortSignal),
+        stdin: expect.anything(),
+        stdout: expect.anything(),
+        stderr: expect.anything(),
+        env: expect.any(Object),
+      }),
     });
   });
 
@@ -173,7 +209,7 @@ describe("createEmbeddedLobsterRunner", () => {
   it("fails the run instead of the process when a sink exceeds its cap", async () => {
     const { runtime, runner } = createRunner();
     runtime.runToolRequest.mockImplementation(async ({ ctx }) => {
-      ctx.stderr?.write("x".repeat(4096));
+      ctx?.stderr?.write("x".repeat(4096));
       return success;
     });
 
@@ -191,6 +227,7 @@ describe("createEmbeddedLobsterRunner", () => {
     await runner.run(
       runParams({ action: "resume", pipeline: undefined, token: "resume-token", approve: false }),
     );
+    expect(loadRuntime).toHaveBeenCalledOnce();
   });
 
   it.each<[Record<string, unknown>, RegExp]>([

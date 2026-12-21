@@ -3,12 +3,13 @@ import { parse as parseSemver, type SemVer } from "semver";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import { DEFAULT_UPDATE_BRANCH, readDevUpdateBranch } from "./update-dev-branch.js";
-import type { UpdateInstallKind } from "./update-install-kind.js";
+import {
+  UPDATE_CHANNELS,
+  type UpdateChannel,
+  type UpdateInstallKind,
+} from "./update-install-kind.js";
 
-const UPDATE_CHANNELS = ["stable", "extended-stable", "beta", "dev"] as const;
-
-/** Release stream used to choose registry tags and update policy defaults. */
-export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
+export type { UpdateChannel };
 /** Evidence source that decided the effective update channel. */
 type UpdateChannelSource = "config" | "git-tag" | "git-branch" | "installed-version" | "default";
 

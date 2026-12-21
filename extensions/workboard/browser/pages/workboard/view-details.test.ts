@@ -153,6 +153,7 @@ describe("WorkboardView", () => {
     state.cards = [
       createWorkboardCard({
         id: "card-boundary",
+        agentId: "main",
         title: "Boundary badge",
         metadata: {
           diagnostics: [
@@ -720,9 +721,7 @@ describe("card overview interactions", () => {
     state.detailCardId = card.id;
     renderView();
     const line = container.querySelector(".workboard-waiting");
-    expect(line?.textContent).toBe(
-      "Queued 2 of 2 for b — slot held by Ship <b>lane</b> view.",
-    );
+    expect(line?.textContent).toBe("Queued 2 of 2 for b — slot held by Ship <b>lane</b> view.");
     expect(line?.querySelector("b")).toBeNull();
   });
 

@@ -459,7 +459,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await expect(applyPluginChange(harness, config, { pluginIds: ["codex"] })).rejects.toBe(
             failure,
           );
-          expect(harness.onHotReload).toHaveBeenCalledTimes(2);
+          // The same drain failure is returned without starting an unsafe second replacement.
+          expect(harness.onHotReload).toHaveBeenCalledOnce();
+          expect(harness.onConfigApplied).not.toHaveBeenCalled();
           const drainSignal = new AbortController().signal;
           await expect(
             applyPluginChange(harness, config, {
@@ -468,7 +470,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               drainSignal,
             }),
           ).resolves.toBe(runtime);
-          expectApplied(harness, 3, config);
+          expectApplied(harness, 2, config);
           expect(harness.onHotReload.mock.lastCall?.[0].pluginLifecycle).toMatchObject({
             waitForDrain: true,
             drainSignal,
@@ -476,13 +478,13 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
 
           config = { ...config, agents: { defaults: { model: "openai/gpt-5.6-sol" } } };
           await flushWatcherChange(harness);
-          expectApplied(harness, 4, config);
+          expectApplied(harness, 3, config);
           expect(harness.onHotReload.mock.lastCall?.[0].reloadPlugins).toBe(false);
         },
       );
 
       it.each([true, false])(
-        "applies partial and complete plugin reverts with another plugin edit (%s)",
+        "holds another plugin edit through partial reversion and applies it after full reversion (%s)",
         async (existingEntries) => {
           const codex = {
             enabled: true,
@@ -516,13 +518,17 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             other: nextOther,
           });
           await flushWatcherChange(harness);
+          // The appServer change is still pending. Do not publish it with the other edit.
+          expect(harness.onHotReload).toHaveBeenCalledOnce();
+          expect(harness.onConfigApplied).not.toHaveBeenCalled();
+          expect(harness.onConfigCandidateCommitted).not.toHaveBeenCalled();
+          expect(harness.onConfigRevisionApplied).not.toHaveBeenCalled();
+          expect(harness.log.info).toHaveBeenCalledWith(expect.stringContaining("--wait"));
+
+          config = pluginConfig({ ...(existingEntries ? { codex } : {}), other: nextOther });
+          await flushWatcherChange(harness);
           expectApplied(harness, 2, config);
           expect(harness.onHotReload.mock.lastCall?.[0].reloadPlugins).toBe(true);
-          expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).toContain(
-            existingEntries
-              ? "plugins.entries.codex.config.appServer.args"
-              : "plugins.entries.codex",
-          );
           expectCalls(
             1,
             harness.onConfigApplied,
@@ -531,11 +537,6 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             harness.onConfigRevisionApplied,
           );
           expect(harness.onConfigAccepted.mock.lastCall?.[0]).toEqual(config);
-
-          config = pluginConfig({ ...(existingEntries ? { codex } : {}), other: nextOther });
-          await flushWatcherChange(harness);
-          expectApplied(harness, 3, config);
-          expect(harness.onHotReload.mock.lastCall?.[0].reloadPlugins).toBe(true);
           expect(harness.log.error).toHaveBeenCalledOnce();
         },
       );

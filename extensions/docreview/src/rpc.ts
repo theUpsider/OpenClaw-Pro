@@ -1,6 +1,12 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import type { AnnotationOrigin, ResolutionState, TriageState } from "./domain/model.js";
+import {
+  ANNOTATION_ORIGINS,
+  ANNOTATION_VIA,
+  type AnnotationOrigin,
+  type ResolutionState,
+  type TriageState,
+} from "./domain/model.js";
 import {
   parseSpeechMode,
   type SpeechGranularity,
@@ -51,6 +57,103 @@ function stringParam(params: Record<string, unknown>, field: string): string {
 function optionalStringParam(params: Record<string, unknown>, field: string): string | undefined {
   const value = params[field];
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function annotationRequest(params: Record<string, unknown>): CreateAnnotationRequest {
+  const request: CreateAnnotationRequest = {
+    documentId: stringParam(params, "documentId"),
+    tool: stringParam(params, "tool"),
+  };
+  for (const field of [
+    "body",
+    "color",
+    "stamp",
+    "quote",
+    "part",
+    "severity",
+    "author",
+    "agentRunId",
+    "at",
+  ] as const) {
+    const value = params[field];
+    if (value !== undefined) {
+      if (typeof value !== "string") {
+        throw new Error(`${field} must be a string`);
+      }
+      request[field] = value;
+    }
+  }
+  if (params.general !== undefined) {
+    if (typeof params.general !== "boolean") {
+      throw new Error("general must be a boolean");
+    }
+    request.general = params.general;
+  }
+  for (const field of ["page", "start", "end"] as const) {
+    const value = params[field];
+    if (value !== undefined) {
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error(`${field} must be a number`);
+      }
+      request[field] = value;
+    }
+  }
+  if (params.range !== undefined) {
+    const range = asRecord(params.range);
+    if (typeof range?.start !== "number" || typeof range.end !== "number") {
+      throw new Error("range requires start and end");
+    }
+    request.range = { start: range.start, end: range.end };
+  }
+  if (params.rect !== undefined) {
+    const rect = asRecord(params.rect);
+    if (
+      typeof rect?.x !== "number" ||
+      typeof rect.y !== "number" ||
+      typeof rect.width !== "number" ||
+      typeof rect.height !== "number"
+    ) {
+      throw new Error("rect requires x, y, width and height");
+    }
+    request.rect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+  if (params.quadPoints !== undefined) {
+    if (
+      !Array.isArray(params.quadPoints) ||
+      !params.quadPoints.every((n) => typeof n === "number" && Number.isFinite(n))
+    ) {
+      throw new Error("quadPoints must be an array of numbers");
+    }
+    request.quadPoints = params.quadPoints;
+  }
+  if (params.proposal !== undefined) {
+    const proposal = asRecord(params.proposal);
+    if (
+      typeof proposal?.replacement !== "string" ||
+      (proposal.note !== undefined && typeof proposal.note !== "string")
+    ) {
+      throw new Error("proposal requires a replacement and optional note");
+    }
+    request.proposal = {
+      replacement: proposal.replacement,
+      ...(proposal.note !== undefined ? { note: proposal.note } : {}),
+    };
+  }
+  if (params.origin !== undefined) {
+    const origin = ANNOTATION_ORIGINS.find((value) => value === params.origin);
+    if (!origin) {
+      throw new Error("invalid annotation origin");
+    }
+    request.origin = origin;
+  }
+  if (params.via !== undefined) {
+    const via = ANNOTATION_VIA.find((value) => value === params.via);
+    if (!via) {
+      throw new Error("invalid annotation via");
+    }
+    request.via = via;
+  }
+  return request;
 }
 
 /**
@@ -186,7 +289,7 @@ export function registerDocReviewMethods(
     return { linked: true };
   });
   write("docreview.annotations.create", async (params) =>
-    service().createAnnotation(params as unknown as CreateAnnotationRequest),
+    service().createAnnotation(annotationRequest(params)),
   );
   write("docreview.annotations.triage", async (params) =>
     service().triage({

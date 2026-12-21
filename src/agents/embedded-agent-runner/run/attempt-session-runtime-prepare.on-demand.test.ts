@@ -79,11 +79,17 @@ it.each([
       const seen: { sent?: string[]; deferred?: string[] } = {};
       mocks.agentSession.mockImplementation(async (input) => {
         const tools = input.clientToolPreparation;
-        seen.sent = prepareEmbeddedAttemptClientTools({
+        const sent = prepareEmbeddedAttemptClientTools({
           attempt: input.attempt,
           ...tools,
         }).allCustomTools.map((tool) => tool.name);
-        const activeSession = { messages: [], sessionId, agent: { state: { messages: [] } } };
+        seen.sent = sent;
+        const activeSession = {
+          messages: [],
+          sessionId,
+          agent: { state: { messages: [] } },
+          getActiveToolNames: () => sent,
+        };
         input.onSessionCreated(activeSession);
         return { activeSession, clientToolDefs: [], setActiveSessionSystemPrompt: vi.fn() };
       });

@@ -57,16 +57,18 @@ it.each([true])(
     fs.writeFileSync(path.join(root, "package.json"), '{"private":true}\n');
     fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
     const sharedInstall = fs.realpathSync.native(createTempDir("native-shared-install-"));
-    const nativeRoot = path.join(sharedInstall, "node_modules/typescript");
     const resolverExecuted = path.join(primary, "resolver-executed");
-    fs.mkdirSync(path.join(nativeRoot, "lib"), { recursive: true });
-    fs.writeFileSync(path.join(nativeRoot, "package.json"), '{"type":"module"}\n');
-    fs.writeFileSync(
-      path.join(nativeRoot, "lib/getExePath.js"),
-      `import fs from "node:fs";
+    for (const compiler of ["typescript", "tsrs"]) {
+      const nativeRoot = path.join(sharedInstall, "node_modules", compiler);
+      fs.mkdirSync(path.join(nativeRoot, "lib"), { recursive: true });
+      fs.writeFileSync(path.join(nativeRoot, "package.json"), '{"type":"module"}\n');
+      fs.writeFileSync(
+        path.join(nativeRoot, "lib/getExePath.js"),
+        `import fs from "node:fs";
 fs.writeFileSync(${JSON.stringify(resolverExecuted)}, "executed");
 export default () => process.execPath;\n`,
-    );
+      );
+    }
     fs.symlinkSync(
       path.join(sharedInstall, "node_modules"),
       path.join(primary, "node_modules"),
@@ -341,7 +343,10 @@ describe.skipIf(process.platform === "win32")("run-tsgo local memory cap", () =>
     writeFakeCompiler(cwd, "#!/bin/sh\nexit 0\n");
     // The runner normalizes the local flag before applying any policy, so the cap
     // and the throttling keep sharing one on/off decision outside CI.
-    const command = await prepareCap(cwd, capEnv({ [LIMIT_ENV]: "12288", OPENCLAW_LOCAL_CHECK: "0" }));
+    const command = await prepareCap(
+      cwd,
+      capEnv({ [LIMIT_ENV]: "12288", OPENCLAW_LOCAL_CHECK: "0" }),
+    );
     expect(command.memoryLimitBytes).toBe(12 * 1024 ** 3);
   });
 

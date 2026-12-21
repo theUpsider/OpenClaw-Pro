@@ -2,6 +2,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withClaimingHookAdmission } from "./hook-claim-admission.js";
+import { HookFailureClosedError } from "./hook-failure-policy.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry } from "./hooks.test-fixtures.js";
 import { PluginInstance } from "./plugin-instance.js";
@@ -35,6 +36,25 @@ afterEach(() => {
 });
 
 describe("hook dispatch across a plugin replacement", () => {
+  it("uses the failure policy of the replacement that handles the event", async () => {
+    const swap = createSwap("guard", (instance, replacement) => ({
+      hookName: "message_sending",
+      pluginId: "guard",
+      failurePolicy: replacement ? "fail-closed" : "fail-open",
+      handler: instance.wrap(() => {
+        throw new Error("guard unavailable");
+      }),
+    }));
+    const dispatch = swap.runner.runMessageSending(
+      { to: "recipient", content: "guarded" },
+      { channelId: "chat" },
+    );
+    const rejected = expect(dispatch).rejects.toBeInstanceOf(HookFailureClosedError);
+    await setImmediate();
+    await swap.publish();
+    await rejected;
+  });
+
   it("checks binding admission again before the replacement receives an inbound claim", async () => {
     const replacementHandler = vi.fn(() => ({ handled: true }));
     const swap = createSwap("claim-owner", (instance, replacement) => ({

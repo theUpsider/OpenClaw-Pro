@@ -213,6 +213,10 @@ describe("spawnSubagentDirect seam flow", () => {
         return store;
       },
     );
+    const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
+      await import("../../../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot(configOverride);
+    return clearRuntimeConfigSnapshot;
   });
 
   afterEach(async () => {

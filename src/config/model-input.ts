@@ -204,6 +204,10 @@ export function normalizeAgentModelRefForConfig(model: string): string {
 }
 
 /** Normalizes primary/fallback refs without replacing unchanged config values. */
+export function normalizeAgentModelSelectionForConfig(
+  value: AgentModelConfig | undefined,
+): AgentModelConfig | undefined;
+export function normalizeAgentModelSelectionForConfig(value: unknown): unknown;
 export function normalizeAgentModelSelectionForConfig(value: unknown): unknown {
   if (typeof value === "string") {
     return normalizeAgentModelRefForConfig(value);

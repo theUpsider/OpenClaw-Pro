@@ -9,7 +9,10 @@ import {
   redactWorkerFrame,
   type WorkerAdmissionRejectionRecord,
 } from "./worker-admission-rejection.js";
-import { toolSurfaceWithPathScopePolicy } from "./worker-admission-rejection.test-support.js";
+import {
+  installLegacyAdmissionValidator,
+  toolSurfaceWithPathScopePolicy,
+} from "./worker-admission-rejection.test-support.js";
 
 const ADMISSION_ID = "0f4b1d4e-6a4f-4a7e-9a8f-2f4b1d4e6a4f";
 
@@ -101,14 +104,14 @@ describe("worker admission rejection record", () => {
   });
 
   it("names the lagging key when the compiled predicate rejects a schema-valid frame", () => {
-    // The live failure: the schema declares the key, the generated predicate allowlist lags it, and
-    // TypeBox reports no error at all — the case that produced "without a diagnosable field".
+    using legacy = installLegacyAdmissionValidator();
     const frame = response(hello({ toolSurface: toolSurfaceWithPathScopePolicy() }));
     expect(validateWorkerAdmissionResponseFrame(frame)).toBe(false);
     expect(validateWorkerAdmissionResponseFrame.errors).toEqual([]);
 
     const record = rejectedFrame(frame);
 
+    expect(legacy.admission).toHaveBeenCalled();
     expect(record).toMatchObject({
       reason: "predicate-schema-drift",
       field: "payload.toolSurface.policy.pathScopePolicy",
@@ -203,7 +206,9 @@ describe("worker admission rejection redaction", () => {
   });
 
   it("keeps the whole record bounded even for a frame with a tool surface", () => {
-    const frame = response(hello({ toolSurface: toolSurfaceWithPathScopePolicy() }));
+    const frame = response(
+      hello({ ownerEpoch: "1", toolSurface: toolSurfaceWithPathScopePolicy() }),
+    );
 
     const record = rejectedFrame(frame);
 

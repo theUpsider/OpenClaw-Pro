@@ -36,7 +36,9 @@ describe("runStepsWithYieldBudget", () => {
       { budgetMs: 12, now: () => 0 },
     );
     events.push("settled");
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(events).toEqual(["step 0", "step 1", "step 2", "settled", "immediate"]);
   });
 

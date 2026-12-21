@@ -146,7 +146,7 @@ function describeProblem(error: ValidationError, frame: unknown): string {
 function findPredicateOnlyRejection(frame: unknown): string | undefined {
   // Deepest keys first: dropping an outer object would also hide the fields below it, so the
   // innermost key that makes the predicate pass is the one worth naming.
-  const paths = collectKeyPaths(frame).sort((left, right) => right.length - left.length);
+  const paths = collectKeyPaths(frame).toSorted((left, right) => right.length - left.length);
   for (const path of paths.slice(0, MAX_DIVERGENCE_PROBES)) {
     const probe = omitAtPath(frame, path);
     if (probe !== undefined && validateWorkerAdmissionResponseFrame(probe)) {
@@ -169,17 +169,17 @@ function collectKeyPaths(value: unknown, prefix: string[] = [], out: string[][] 
   return out;
 }
 
-function omitAtPath(frame: unknown, path: string[]): unknown | undefined {
+function omitAtPath(frame: unknown, path: string[]): Record<string, unknown> | undefined {
   if (!isRecord(frame) || path.length === 0) {
     return undefined;
   }
-  let probe: unknown;
+  let probe: Record<string, unknown>;
   try {
-    probe = JSON.parse(JSON.stringify(frame)) as unknown;
+    probe = structuredClone(frame);
   } catch {
     return undefined;
   }
-  let current = probe as Record<string, unknown>;
+  let current = probe;
   for (const segment of path.slice(0, -1)) {
     const next = current[segment];
     if (!isRecord(next)) {
@@ -225,7 +225,7 @@ function renderValue(value: unknown): string | undefined {
   }
   let rendered: string;
   try {
-    rendered = JSON.stringify(value) ?? String(value);
+    rendered = JSON.stringify(value);
   } catch {
     return undefined;
   }

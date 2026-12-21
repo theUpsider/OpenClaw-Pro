@@ -324,9 +324,9 @@ catalogSuite.define(() => {
           expect(await selected()).toBe("fixture/selected");
           expect(await identityName.inputValue()).toBe(draftName);
           expect(
-            await fallbacks
-              .locator(".multi-select__chip")
-              .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("data-value"))),
+            await chain
+              .locator(".model-chain__row .picker-select__trigger")
+              .evaluateAll((triggers) => triggers.map((trigger) => trigger.getAttribute("title"))),
           ).toContain("fixture/anchor");
           expect(mutations).toEqual(writesBeforePublication);
           expect(await readConfig("agents.entries.main.model")).toEqual(selectedModel);

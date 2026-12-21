@@ -1,5 +1,5 @@
 import { DocReviewError } from "./errors.js";
-import { asRecord } from "./json.js";
+import { asNonEmptyString, asRecord } from "./json.js";
 
 /** Automatic pre-review: one model pass over each new document that leaves pending suggestions. */
 export type PreAnnotationConfig = {
@@ -37,14 +37,15 @@ export const DEFAULT_PRE_ANNOTATION: PreAnnotationConfig = {
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-function optionalString(value: unknown, field: string): string | undefined {
+function readConfigString(value: unknown, field: string): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
-  if (typeof value !== "string" || value.trim().length === 0) {
+  const text = asNonEmptyString(value);
+  if (text === undefined) {
     throw new DocReviewError("invalid-input", `${field} must be a non-empty string`);
   }
-  return value;
+  return text;
 }
 
 function optionalBoolean(value: unknown, field: string): boolean | undefined {
@@ -85,7 +86,7 @@ export function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
   if (model !== undefined && !/^[^\s/]+\/\S+$/u.test(model)) {
     throw new DocReviewError("invalid-input", "preAnnotation.model must be a provider/model ref");
   }
-  const thinking = optionalString(record.thinking, "preAnnotation.thinking")?.trim();
+  const thinking = readConfigString(record.thinking, "preAnnotation.thinking")?.trim();
   if (thinking !== undefined && !THINKING_LEVELS.has(thinking)) {
     throw new DocReviewError(
       "invalid-input",
@@ -145,9 +146,9 @@ export function parseDocReviewConfig(raw: unknown): DocReviewConfig {
   }
   const preAnnotationRequired = record.preAnnotationRequired;
   return {
-    dataDir: optionalString(record.dataDir, "dataDir"),
+    dataDir: readConfigString(record.dataDir, "dataDir"),
     fileRoots,
-    defaultAuthor: optionalString(record.defaultAuthor, "defaultAuthor") ?? DEFAULT_AUTHOR,
+    defaultAuthor: readConfigString(record.defaultAuthor, "defaultAuthor") ?? DEFAULT_AUTHOR,
     preAnnotationRequired:
       preAnnotationRequired === undefined ? true : preAnnotationRequired === true,
     preAnnotation: parsePreAnnotationConfig(record.preAnnotation),

@@ -158,6 +158,9 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
         defaults: { workspace: tempDir, model: { primary: "openai/gpt-5.6-luna" } },
       },
     };
+    const { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
+      await import("../../../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot(config);
     threadBindingAvailable = false;
     forkedEntry = undefined;
     initialForkVisibility = undefined;
@@ -216,6 +219,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     ]) {
       await sessions.appendTranscriptMessage({ ...scope(), sessionId: parentId }, { message });
     }
+    return clearRuntimeConfigSnapshot;
   });
 
   afterEach(() => schedulerWork.close());

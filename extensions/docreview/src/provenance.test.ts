@@ -62,6 +62,29 @@ it("takes the ingest tool origin from its session, not model input", async () =>
   expect(reviewOrigin(document)).toEqual({ ...caller, fallback: false });
 });
 
+it("keeps the annotation anchor and proposal from a gateway request", async () => {
+  await request("docreview.document.ingest", { path: file });
+  const document = await storedDocument();
+  const range = { start: 0, end: 9 };
+  const proposal = { replacement: "Example", note: "Clarify" };
+  const annotation = await request("docreview.annotations.create", {
+    documentId: document.id,
+    tool: "comment",
+    body: "Edit",
+    quote: "Synthetic",
+    range,
+    proposal,
+    origin: "human",
+    via: "ui",
+  });
+  expect(annotation).toMatchObject({
+    anchor: { kind: "text-quote", quote: "Synthetic", range },
+    proposal,
+    origin: "human",
+    via: "ui",
+  });
+});
+
 it("uses the gateway caller without persisting its other runtime fields", async () => {
   await request(
     "docreview.ingest.link",

@@ -1,11 +1,11 @@
 import type { ControlUiHost, ControlUiSession } from "openclaw/plugin-sdk/control-ui";
-import type { ReviewSnapshot } from "../src/domain/review.js";
 import type {
   CreateAnnotationRequest,
   DictationRequest,
   DocReviewService,
+  ReviewSnapshot,
   ReviewStatus,
-} from "../src/service.js";
+} from "../api.js";
 
 type Result<K extends keyof DocReviewService> = Awaited<ReturnType<DocReviewService[K]>>;
 type Input<K extends keyof DocReviewService> = Parameters<DocReviewService[K]>[0];

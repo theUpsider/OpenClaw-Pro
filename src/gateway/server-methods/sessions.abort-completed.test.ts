@@ -30,6 +30,7 @@ it.each([
   "metadata",
   "pending metadata",
   "pending member",
+  "pending writer",
   "pending run",
   "pending session",
   "controller",
@@ -61,7 +62,8 @@ it.each([
   };
   const pending = change.startsWith("pending ");
   const changedSession = change === "session" || change === "pending session";
-  const aborts = change === "metadata" || change === "pending metadata";
+  const aborts =
+    change === "metadata" || change === "pending metadata" || change === "pending writer";
   const read = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
   const metadata = vi
     .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
@@ -189,8 +191,11 @@ it.each([
                   ? { sessionId: "replacement-session" }
                   : pending
                     ? {
-                        lifecycleRunId: change === "pending run" ? "replacement-run" : "run",
-                        activeWriterRunId: change === "pending run" ? "replacement-run" : "run",
+                        lifecycleRunId: "replacement-run",
+                        activeWriterRunId: "replacement-run",
+                        ...(change === "pending run"
+                          ? { lifecycleRevision: "replacement-revision" }
+                          : {}),
                       }
                     : { label: "Renamed" }),
               });

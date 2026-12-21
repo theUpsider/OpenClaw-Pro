@@ -63,6 +63,7 @@ export function resolveBrowserGatewayClose(
   if (nativeAuthError) {
     return {
       retry: nativeAuthError.retryable,
+      reconnectDelayMs: nativeAuthError.retryAfterMs,
       notify: true,
       pendingError: nativeAuthError,
     };

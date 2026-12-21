@@ -9,6 +9,9 @@
   "activation": {
     "onStartup": true
   },
+  "providerNames": {
+    "example": "Example Decisions"
+  },
   "contracts": {
     "decisionProviders": [
       "example"
@@ -69,5 +72,48 @@
         "confidence": "none"
       }
     }
-  ]
+  ],
+  "modelCatalog": {
+    "providers": {
+      "example": {
+        "models": [
+          {
+            "id": "ds41-314113f8",
+            "name": "DeepSeek V4.1 (ds41, HF 314113f8)",
+            "inference": {
+              "chat": false,
+              "decision": {
+                "protocol": "example-vllm-json-schema",
+                "input": [
+                  "text"
+                ],
+                "questions": {
+                  "boolean": {
+                    "probabilities": "boolean",
+                    "abstention": false
+                  },
+                  "choice": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 64
+                  },
+                  "score": {
+                    "probabilities": "categorical",
+                    "abstention": false,
+                    "minOptions": 2,
+                    "maxOptions": 10
+                  }
+                },
+                "confidence": "none",
+                "limits": {
+                  "maxQuestions": 32
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
 }

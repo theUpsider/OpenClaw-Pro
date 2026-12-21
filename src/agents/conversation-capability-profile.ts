@@ -325,13 +325,12 @@ export function prepareDelegatedToolDenyFloor(
     !continuation &&
     policy.requesterPolicySource === "completion-handoff" &&
     policy.inheritedToolPolicyForSpawn;
+  const completionBlocksGrant =
+    completionPolicy &&
+    !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy));
   return {
     policyAgentId: policy.agentId,
-    ...(completionPolicy && {
-      completionBlocksGrant: !expandToolGroups(policy.agentPolicy?.deny).some(
-        createToolPolicyMatcher(completionPolicy),
-      ),
-    }),
+    ...(completionPolicy && { completionBlocksGrant }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist([
         policy.globalPolicy,
@@ -343,10 +342,10 @@ export function prepareDelegatedToolDenyFloor(
         policy.senderPolicy,
         policy.sandboxPolicy,
         policy.subagentPolicy,
-        // A completion handoff replays the requester's own snapshot as its execution
-        // ceiling. That replay is a local fact, not a nonlocal restriction, so it must
-        // never reach a target's delegateToolsTo grant.
         continuation ? policy.inheritedToolPolicy : policy.sessionInheritedToolPolicy,
+        // A fully blocked grant is rejected before spawn. For a partial grant,
+        // keep the original snapshot as well as any nonlocal session restrictions.
+        completionPolicy && !completionBlocksGrant ? completionPolicy : undefined,
         policy.runtimeToolPolicyForInheritance,
       ]),
       ...additionalDeny,

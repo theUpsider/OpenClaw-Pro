@@ -64,13 +64,19 @@ it("applyOpencodeZenModelDefault no-ops when already the legacy default", () => 
 
 it("preserves fallbacks when setting primary", () => {
   const cfg = withDefaults({
-    model: { primary: "anthropic/claude-opus-4-6", fallbacks: ["google/gemini-3-pro"] },
+    model: {
+      primary: "anthropic/claude-opus-4-6",
+      fallbacks: ["google/gemini-3-pro", { model: "google/gemini-3-pro", thinking: "high" }],
+    },
   });
   const applied = applyOpencodeZenModelDefault(cfg);
   expect(applied.changed).toBe(true);
   expect(applied.next.agents?.defaults?.model).toEqual({
     primary: OPENCODE_ZEN_DEFAULT_MODEL,
-    fallbacks: ["google/gemini-3.1-pro-preview"],
+    fallbacks: [
+      "google/gemini-3.1-pro-preview",
+      { model: "google/gemini-3.1-pro-preview", thinking: "high" },
+    ],
   });
 });
 

@@ -167,9 +167,14 @@ it.each(["before response", "before publication"])(
     expect(client).toMatchObject({ connecting: false, connected: true });
     await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
     expect(replacement.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(
+      STABLE_CONNECTION_BACKOFF_RESET_MS - DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+    );
+    expect(replacement.close).not.toHaveBeenCalled();
     replacement.close(1012, "restart");
     replacement.handlers.close(1012, "restart");
-    await expectCountAfter(10, connections, 4);
+    await expectCountAfter(9, connections, 3);
+    await expectCountAfter(1, connections, 4);
   },
 );
 it.each([false, true])("suppresses a resolved hello after stop (restart=%s)", async (restart) => {

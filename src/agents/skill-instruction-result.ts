@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
 
@@ -39,8 +40,6 @@ export function getSkillInstructionFingerprint(result: unknown): string | undefi
     ? deliveredFingerprints.get(result)
     : undefined;
 }
-
-import { hash } from "node:crypto";
 
 export type SkillInstructionResult = {
   name: string;

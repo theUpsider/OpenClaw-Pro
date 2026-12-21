@@ -212,6 +212,7 @@ try {
             setup: {
               effectiveCwd: state.workspaceDir,
               effectiveWorkspace: state.workspaceDir,
+              hyperThinking: false,
               proactiveSubagentOrchestration: false,
               sandbox: null,
               sandboxReport: { mode: "off", sandboxed: false },

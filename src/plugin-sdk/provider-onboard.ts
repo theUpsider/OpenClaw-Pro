@@ -10,6 +10,7 @@ import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selec
 import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
+  normalizeAgentModelSelectionForConfig,
 } from "../config/model-input.js";
 import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
 import type {
@@ -385,13 +386,8 @@ export function applyAgentDefaultModelPrimary(
   primary: string,
 ): OpenClawConfig {
   const defaults = cfg.agents?.defaults;
-  const model = defaults?.model;
-  const normalizedFallbacks = (typeof model === "string" ? undefined : model?.fallbacks)?.map(
-    (entry) =>
-      typeof entry === "string"
-        ? normalizeAgentModelRefForConfig(entry)
-        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
-  );
+  const model = normalizeAgentModelSelectionForConfig(defaults?.model);
+  const normalizedFallbacks = typeof model === "string" ? undefined : model?.fallbacks;
   const normalizedModels =
     defaults?.models === undefined ? undefined : normalizeAgentModelMapForConfig(defaults.models);
   const normalizedProviders = normalizeModelProvidersForConfig(cfg.models?.providers);

@@ -111,6 +111,7 @@ type ComposerVoiceButtonProps = {
   microphonePicker?: JSX.Element;
   /** Dictation-only surfaces must not promise Talk. */
   idleLabel?: string;
+  disabledReason?: string;
   onDirectDictationStart?: () => void;
 };
 
@@ -132,7 +133,10 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
       ]}
       style={microphoneHoverStyle}
     >
-      <openclaw-tooltip prop:content={label()} prop:delay={MICROPHONE_HOVER_DELAY_MS}>
+      <openclaw-tooltip
+        prop:content={!active() && props.disabled ? (props.disabledReason ?? label()) : label()}
+        prop:delay={MICROPHONE_HOVER_DELAY_MS}
+      >
         <button
           class={["chat-send-btn", active() ? "chat-send-btn--dictating" : "chat-send-btn--voice"]}
           type="button"

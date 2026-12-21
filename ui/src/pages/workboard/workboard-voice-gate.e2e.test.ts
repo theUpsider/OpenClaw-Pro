@@ -6,7 +6,7 @@ import { installTalkBrowserFixtures } from "../../e2e/browser-talk-start-stop.fi
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiViewportScreenshot } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 const suite = createControlUiE2eSuite({
@@ -39,7 +39,7 @@ suite.define(() => {
         viewport: { width: 1400, height: 900 },
       },
       async ({ page }) => {
-        const gateway = await installMockGateway(page, {
+        const gateway = await installNativePluginMockGateway(page, {
           ...workboardUi,
           deferredMethods: ["talk.session.create"],
           methodResponses: {
@@ -71,7 +71,7 @@ suite.define(() => {
             },
           },
         });
-        await installTalkBrowserFixtures(page);
+        await installTalkBrowserFixtures(page, "dictation");
         await page.goto(`${suite.server.baseUrl}workboard`);
         const title = page.locator(".workboard-page-title");
         const microphone = title.getByRole("button", { name: "Talk to the board" });
@@ -79,6 +79,7 @@ suite.define(() => {
         await microphone.click();
         await gateway.waitForRequest("talk.session.create");
         await gateway.resolveDeferred("talk.session.create");
+        await gateway.waitForRequest("talk.session.appendAudio");
         await gateway.emitGatewayEvent("talk.event", {
           transcriptionSessionId: "workboard-voice-gate",
           type: "transcript",
@@ -87,6 +88,12 @@ suite.define(() => {
         });
         await title.getByRole("button", { name: "Stop and keep text" }).click();
 
+        await gateway.waitForRequest("talk.session.close");
+        await gateway.emitGatewayEvent("talk.event", {
+          transcriptionSessionId: "workboard-voice-gate",
+          type: "close",
+          reason: "completed",
+        });
         const dialog = page.getByRole("dialog", { name: "Check transcript" });
         const gate = dialog.locator(".workboard-voice-gate");
         await gate.waitFor({ state: "visible" });

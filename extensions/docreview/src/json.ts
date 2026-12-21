@@ -1,3 +1,10 @@
+import {
+  asOptionalRecord as asRecord,
+  readNonBlankString as asNonEmptyString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+
+export { asRecord, asNonEmptyString };
+
 export type JsonValue =
   | string
   | number
@@ -25,14 +32,10 @@ export function isJsonValue(value: unknown): value is JsonValue {
   }
 }
 
-/** Reads a plain record without trusting the caller's declared type. */
-export function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
+export function requireString(input: Record<string, unknown>, field: string): string {
+  const value = asNonEmptyString(input[field]);
+  if (!value) {
+    throw new Error(`${field} is required`);
   }
-  return value as Record<string, unknown>;
-}
-
-export function asNonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+  return value;
 }

@@ -1,6 +1,8 @@
+export type { ReviewSnapshot } from "./src/domain/review.js";
 export { DocReviewService, createDocReviewService } from "./src/service.js";
 export type {
   CreateAnnotationRequest,
+  DictationRequest,
   DocReviewServiceOptions,
   ReviewStatus,
 } from "./src/service.js";

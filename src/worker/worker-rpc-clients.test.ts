@@ -19,7 +19,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
@@ -170,6 +170,12 @@ const userMessage = (text: string): WorkerTranscriptMessage => ({
   timestamp: 1,
 });
 
+const imageMessage = (data: string): WorkerTranscriptMessage => ({
+  role: "user",
+  content: [{ type: "image", mimeType: "image/png", data }],
+  timestamp: 1,
+});
+
 const LIVE_EVENT: WorkerLiveEvent = {
   kind: "assistant",
   payload: { text: "local result", delta: "local result" },
@@ -225,10 +231,14 @@ it("splits semantic batches at the gateway frame byte ceiling", async () => {
     .mockResolvedValueOnce(successResponse({ entryIds: ["entry-1"], newLeafId: "leaf-1" }))
     .mockImplementationOnce(() => acknowledged.promise);
   const halfFrame = WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES / 2;
-  const messages = [userMessage("a".repeat(halfFrame)), userMessage("b".repeat(halfFrame))];
+  const messages = [imageMessage("a".repeat(halfFrame)), imageMessage("b".repeat(halfFrame))];
 
   const committed = client.commit(messages, () => submitted.resolve());
-  await submitted.promise;
+  await awaitGateBeforeSettlement(
+    submitted.promise,
+    committed,
+    "expected submission before final acknowledgment",
+  );
   // Inference may follow only the final submitted frame, before its ACK arrives.
   expect(client.baseLeafId).toBe("leaf-1");
   expect(harness.commit).toHaveBeenCalledTimes(2);
@@ -323,11 +333,6 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
   for (const delta of [-1, 0, 1]) {
     fixtures.push([prefix, userMessage("x".repeat(controlRoom + delta)), userMessage("tail")]);
   }
-  const imageMessage = (data: string): WorkerTranscriptMessage => ({
-    role: "user",
-    content: [{ type: "image", mimeType: "image/png", data }],
-    timestamp: 1,
-  });
   const imageRoom =
     WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
     Buffer.byteLength(JSON.stringify(frame([prefix, imageMessage("")], 9, null)), "utf8");

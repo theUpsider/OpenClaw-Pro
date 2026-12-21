@@ -38,6 +38,7 @@ it.each([
   "policy",
   "revoked",
   "child writer handoff",
+  "child lifecycle change",
   "unchanged while blocked",
   "revision while blocked",
 ] as const)("revalidates a retained requester completion after %s", async (change) => {
@@ -124,7 +125,7 @@ it.each([
           { agentId: "main", sessionKey: requesterSessionKey },
           { ...requester, updatedAt: 2, label: "Progress after retaining completion" },
         );
-      } else if (change === "child writer handoff") {
+      } else if (change === "child writer handoff" || change === "child lifecycle change") {
         const sharing = await prepareSessionMutationFacts({
           cfg,
           agentId: "main",
@@ -137,6 +138,7 @@ it.each([
         if (typeof identity !== "string") {
           throw new Error("Expected a file-backed child session");
         }
+        const writerOnly = change === "child writer handoff";
         const publication = retainSessionEntryWorkerPublication({
           agentId: "main",
           storePath: database.path,
@@ -147,17 +149,32 @@ it.each([
             [targetSessionKey],
             [],
             [],
-            [targetSessionKey],
+            writerOnly ? [targetSessionKey] : [],
             undefined,
             new Map([
               [
                 targetSessionKey,
-                { ...child, activeWriterRunId: "child-followup", lifecycleRunId: "child-followup" },
+                {
+                  ...child,
+                  activeWriterRunId: "child-followup",
+                  lifecycleRunId: "child-followup",
+                  ...(!writerOnly ? { lifecycleRevision: "successor" } : {}),
+                },
               ],
             ]),
           );
-          expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
-          expect(() => request!.custody.assertCurrent()).not.toThrow();
+          if (writerOnly) {
+            expect(sharing.readCurrent(cfg).target.entry).toMatchObject({
+              sessionId: child.sessionId,
+              lifecycleRevision: child.lifecycleRevision,
+            });
+            expect(() => request!.custody.assertCurrent()).not.toThrow();
+          } else {
+            expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
+            expect(() => request!.custody.assertCurrent()).toThrow(
+              "Session access facts are unavailable",
+            );
+          }
         } finally {
           publication.settle(undefined, false);
         }

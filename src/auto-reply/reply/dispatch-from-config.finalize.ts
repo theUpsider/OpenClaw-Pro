@@ -5,10 +5,12 @@ import {
   shouldDeliverMissingReplyNotice,
   shouldDeliverSilentTurnNotice,
 } from "../../agents/reply-completion.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
+import { classifySilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
@@ -73,11 +75,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const explicitSilence = state.replyOperationRunState.replyCompletion?.outcome === "silent";
   const finalReplies = Array.isArray(finalResult) ? finalResult : finalResult ? [finalResult] : [];
   const replies = explicitSilence ? retainSilentFinalPayloads(finalReplies) : finalReplies;
-  // Authored silence still ends a turn. Where a human is waiting (webchat, dashboard, direct),
-  // the surface shows at least that marker; board, collector, subagent, cron and unaddressed
-  // groups keep their deliberate silence because the same policy already declines them there.
+  const chatType = normalizeChatType(ctx.ChatType);
   if (
     explicitSilence &&
+    classifySilentReplyConversationType({
+      conversationType: chatType === "channel" ? "group" : chatType,
+      sessionKey,
+      surface: ctx.Surface ?? ctx.Provider,
+    }) !== "group" &&
     shouldDeliverSilentTurnNotice({
       terminalReplyExpectation: state.replyOperationRunState.replyCompletion?.expectation,
       config: cfg,

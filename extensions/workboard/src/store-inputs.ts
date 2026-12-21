@@ -12,7 +12,7 @@ import type {
 } from "@openclaw/workboard-contract";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
 import type { WorkboardMover } from "./move-wake.js";
-import type { WorkboardOwnerSlot } from "./persistence-types.js";
+import type { WorkboardOwnerSlot } from "./store-constants.js";
 
 type WorkboardCardInput = {
   title?: unknown;

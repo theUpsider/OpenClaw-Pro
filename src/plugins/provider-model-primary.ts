@@ -1,6 +1,7 @@
 import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
+  normalizeAgentModelSelectionForConfig,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
@@ -16,23 +17,12 @@ export function applyPrimaryModel(
   };
   models[normalizedModel] = models[normalizedModel] ?? {};
 
-  const existingModel = cfg.agents?.defaults?.model;
-  const existingPrimary =
-    typeof existingModel === "string"
-      ? existingModel
-      : typeof existingModel === "object"
-        ? existingModel?.primary
-        : undefined;
-  const normalizedExistingPrimary = existingPrimary
-    ? normalizeAgentModelRefForConfig(existingPrimary)
-    : undefined;
+  const existingModel = normalizeAgentModelSelectionForConfig(cfg.agents?.defaults?.model);
+  const normalizedExistingPrimary =
+    typeof existingModel === "string" ? existingModel : existingModel?.primary;
   const existingFallbacks =
-    typeof existingModel === "object" && Array.isArray(existingModel?.fallbacks)
-      ? existingModel.fallbacks.map((entry) =>
-          typeof entry === "string"
-            ? normalizeAgentModelRefForConfig(entry)
-            : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
-        )
+    typeof existingModel === "object" && Array.isArray(existingModel.fallbacks)
+      ? existingModel.fallbacks
       : undefined;
   return {
     ...cfg,
@@ -45,7 +35,7 @@ export function applyPrimaryModel(
           ...(existingFallbacks ? { fallbacks: existingFallbacks } : undefined),
           primary:
             opts?.preserveExistingPrimary === true
-              ? (normalizedExistingPrimary ?? normalizedModel)
+              ? normalizedExistingPrimary || normalizedModel
               : normalizedModel,
         },
       },

@@ -48,10 +48,7 @@ export const COMPACT_DESCRIPTION_MAX_CHARS = 220;
 // Descriptions are untrusted metadata: strip C0/C1 control characters, fold any whitespace to a
 // single line, and leave XML escaping (applied at render time) to keep catalog tags intact.
 function normalizeSkillDescription(description: string): string {
-  return description
-    .replace(/[\u0000-\u001F\u007F-\u009F]/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
+  return description.replace(/[\p{Cc}\s]+/gu, " ").trim();
 }
 
 function truncateSkillDescription(description: string, maxChars: number): string {

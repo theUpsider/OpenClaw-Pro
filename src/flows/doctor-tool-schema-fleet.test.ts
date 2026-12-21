@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
+import { withTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectRuntimeToolSchemaFindings } from "./doctor-tool-schema-runtime.js";
 
@@ -34,28 +36,35 @@ it("bounds metadata copies while inspecting a fleet's per-agent schemas", async 
       return clone(value, options);
     };
     try {
-      const findings = await collectRuntimeToolSchemaFindings(
+      const findings = await withTemplateInstallSchemaVersionFacts(
         {
-          agents: {
-            ownership: "explicit",
-            defaults: { systemAgent: { agentId: "agent0" }, model: "fixture/local" },
-            entries: Object.fromEntries(
-              Array.from({ length: 200 }, (_, i) => [
-                `agent${i}`,
-                {
-                  workspace: state.path(`workspace${i}`),
-                  tools: { allow: ["fleet-tool"] },
-                },
-              ]),
-            ),
-          },
-          ...configFor("fixture", "http://127.0.0.1:1/v1", {
-            api: "openai-completions",
-            models: [modelDefinition("local", { name: "Local fixture", reasoning: false })],
-          }),
-          plugins: { allow: ["fleet-tool"], slots: { memory: "none" } },
+          path: resolveDatabasePath({ env: state.env }),
+          snapshot: { kind: "ready", schemaVersions: [] },
         },
-        { mode: "doctor", env: state.env },
+        () =>
+          collectRuntimeToolSchemaFindings(
+            {
+              agents: {
+                ownership: "explicit",
+                defaults: { systemAgent: { agentId: "agent0" }, model: "fixture/local" },
+                entries: Object.fromEntries(
+                  Array.from({ length: 200 }, (_, i) => [
+                    `agent${i}`,
+                    {
+                      workspace: state.path(`workspace${i}`),
+                      tools: { allow: ["fleet-tool"] },
+                    },
+                  ]),
+                ),
+              },
+              ...configFor("fixture", "http://127.0.0.1:1/v1", {
+                api: "openai-completions",
+                models: [modelDefinition("local", { name: "Local fixture", reasoning: false })],
+              }),
+              plugins: { allow: ["fleet-tool"], slots: { memory: "none" } },
+            },
+            { mode: "doctor", env: state.env },
+          ),
       );
       expect(findings).toEqual([
         expect.objectContaining({

@@ -1,5 +1,4 @@
 /** Native composition entry for ordinary, restricted, and cold provider-hook loading. */
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { createExternalAuthRuntime } from "../agents/auth-profiles/external-auth.js";
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
@@ -17,8 +16,11 @@ import {
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import { warn } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { MAIN_THREAD_STALL_ATTRIBUTION_MS } from "../infra/main-thread-stall.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { createYieldBudgetStepStats, runStepsWithYieldBudget } from "../infra/yield-budget.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDebugProxyWebSocketAgent, resolveDebugProxySettings } from "../proxy-capture/env.js";
 import { captureWsEvent, captureWsEventAsync } from "../proxy-capture/runtime.js";
 import { createRealtimeTranscriptionWebSocketSession } from "../realtime-transcription/websocket-session.js";
@@ -222,7 +224,7 @@ export async function loadOpenClawPluginsAsync(
 ): Promise<PluginRegistry> {
   const steps = loadOpenClawPluginsSteps(options, loaderBindings);
   if (!canShareAsyncPluginLoad(options)) {
-    return runPluginLoadStepsAsync(steps);
+    return runPluginLoadStepsAsync(steps, options.logger);
   }
   const { cacheState, cacheKey, onlyPluginIds } = resolvePluginLoadCacheContext(options);
   let pending = pendingCachedLoads.get(cacheState);
@@ -255,7 +257,10 @@ export async function loadOpenClawPluginsAsync(
     retainCachedRegistry?.(first.value);
     return first.value;
   }
-  const entry: PendingCachedLoad = { promise: runPluginLoadStepsAsync(steps, first), strict };
+  const entry: PendingCachedLoad = {
+    promise: runPluginLoadStepsAsync(steps, options.logger, first),
+    strict,
+  };
   pending.set(cacheKey, entry);
   try {
     return await entry.promise;
@@ -266,21 +271,50 @@ export async function loadOpenClawPluginsAsync(
   }
 }
 
-async function runPluginLoadStepsAsync(
-  steps: ReturnType<typeof loadOpenClawPluginsSteps>,
-  first = steps.next(),
-): Promise<PluginRegistry> {
-  let step = first;
+type PluginLoadSteps = ReturnType<typeof loadOpenClawPluginsSteps>;
+type ResumePluginLoad = () => ReturnType<PluginLoadSteps["next"]>;
+
+function* runUntilPluginPreparation(steps: PluginLoadSteps, resume: ResumePluginLoad) {
+  let step = resume();
   while (!step.done) {
-    await nextTurn();
-    try {
-      await step.value?.();
-      step = steps.next();
-    } catch (error) {
-      step = steps.throw(error);
+    if (typeof step.value === "function") {
+      return step.value;
     }
+    yield step.value;
+    step = steps.next();
   }
   return step.value;
+}
+
+async function runPluginLoadStepsAsync(
+  steps: PluginLoadSteps,
+  logger: PluginLoadOptions["logger"],
+  first?: ReturnType<PluginLoadSteps["next"]>,
+): Promise<PluginRegistry> {
+  const stats = createYieldBudgetStepStats();
+  let resume: ResumePluginLoad = () => first ?? steps.next();
+  try {
+    for (;;) {
+      const result = await runStepsWithYieldBudget(runUntilPluginPreparation(steps, resume), {
+        stats,
+      });
+      if (typeof result !== "function") {
+        return result;
+      }
+      try {
+        await result();
+        resume = () => steps.next();
+      } catch (error) {
+        resume = () => steps.throw(error);
+      }
+    }
+  } finally {
+    if (stats.outliers > 0) {
+      (logger ?? createSubsystemLogger("plugins")).warn(
+        `[plugins] generation run held the event loop for ${stats.outliers} step(s) >= ${MAIN_THREAD_STALL_ATTRIBUTION_MS}ms; longest ${Math.round(stats.maxStepMs)}ms at ${stats.maxStepLabel ?? "finalization"}`,
+      );
+    }
+  }
 }
 
 /** Publishes synchronously, then joins every accepted health write before returning to its host. */
@@ -297,6 +331,7 @@ export async function loadAndActivateRootPluginRegistry(
         undefined,
         (completion) => cleanup.push(completion),
       ),
+      options.logger,
     );
   } finally {
     await Promise.allSettled(cleanup);
@@ -316,6 +351,7 @@ export async function acquirePluginRegistryForInspection(
           undefined,
           resources,
         ),
+        options.logger,
       ),
     options,
   );
@@ -418,6 +454,7 @@ export function acquirePluginRegistryWithInternalOverrides(
     (resources) =>
       runPluginLoadStepsAsync(
         loadRegistryWithInternalOverridesSteps(options, overrides, resources),
+        options.logger,
       ),
     options,
   );

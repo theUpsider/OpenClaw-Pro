@@ -34,6 +34,7 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
       message: {
         content: [
           { type: "tool_result", tool_use_id: `sub-${index}`, content: unit.repeat(chars) },
+          { type: "text", text: "note" },
         ],
       },
       parent_tool_use_id: parentToolUseId,
@@ -54,11 +55,11 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
 
 describe("Claude subagent output budget", () => {
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
-    // 12 MiB of forwarded subagent tool results, which the parser never keeps.
-    const { parser, progress } = runTurn(AGENT_CALL, 300, 40 * 1024);
+    const records = Math.ceil(maxTurnRawChars / (40 * 1024)) + 2;
+    const { parser, progress } = runTurn(AGENT_CALL, records, 40 * 1024);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");
-    expect(progress.length).toBe(300);
+    expect(progress.length).toBe(records);
     expect(new Set(progress)).toEqual(new Set([AGENT_CALL]));
   });
 
@@ -90,7 +91,7 @@ describe("Claude subagent output budget", () => {
   });
 
   it("still bounds a subagent flood by frames", () => {
-    const { parser } = runTurn(AGENT_CALL, maxTurnLines + 1, 1);
+    const { parser } = runTurn(AGENT_CALL, maxTurnLines + 1, 1_100);
     expect(parser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
   });
 });
@@ -109,7 +110,10 @@ it.each([
   { name: "non-string attribution", extra: { parent_tool_use_id: 1 } },
   { name: "empty attribution", extra: { parent_tool_use_id: " " } },
   { name: "oversized attribution", extra: { parent_tool_use_id: "x".repeat(129) } },
-  { name: "padded attribution", extra: { parent_tool_use_id: " ".repeat(129) + AGENT_CALL } },
+  {
+    name: "internally padded attribution",
+    extra: { parent_tool_use_id: "agent" + " ".repeat(129) + "-call-1" },
+  },
   { name: "unknown format", extra: { type: "unknown" } },
 ])("keeps the full charge for $name", ({ extra }) => {
   const parser = createParser();
@@ -126,6 +130,13 @@ it.each([
   parser.finish();
   expect(parser.getErrorText()).toContain(`exceeded ${maxTurnRawChars} characters`);
   expect(parser.getOutput()?.text).toBe("");
+});
+
+it("normalizes external padding before attributing child progress", () => {
+  const { parser, progress } = runTurn(" ".repeat(129) + AGENT_CALL, 2, HALF_BUDGET);
+  expect(parser.getErrorText()).toBeNull();
+  expect(progress).toEqual([AGENT_CALL, AGENT_CALL]);
+  expect(parser.getOutput()?.text).toBe("completed");
 });
 
 it("rejects an individually oversized discarded child line", () => {

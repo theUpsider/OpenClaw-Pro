@@ -105,6 +105,8 @@ export type WorkboardOwnerConcurrencyCard = Pick<WorkboardCard, "labels"> & {
   metadata?: Pick<WorkboardMetadata, "automation">;
 };
 
+export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
+
 /** Owner slot usage: how many cards hold the slot and the tightest declared ceiling. */
 export type WorkboardOwnerSlotUsage = { count: number; limit: number };
 

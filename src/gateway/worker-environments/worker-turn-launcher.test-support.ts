@@ -6,6 +6,7 @@ import {
   prepareAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import * as elicitation from "../../agents/mcp-client-elicitation.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -20,6 +21,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import type { SpawnResult } from "../../process/exec.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -566,6 +568,28 @@ export function turn(
   runId = "run-worker-turn",
   options: { executionIdentity?: boolean; extraPlugins?: readonly string[] } = {},
 ) {
+  const remote = placements.get(SESSION_ID)?.executionMode === "remote-exec";
+  const runtime = remote ? "test-remote" : "openclaw";
+  if (remote) {
+    const harnesses = requireActivePluginRegistry().agentHarnesses;
+    if (!harnesses.some(({ harness }) => harness.id === runtime)) {
+      registerAgentHarness({
+        id: runtime,
+        label: runtime,
+        cloudPlacement: { mode: "remote-exec" },
+        supports: () => ({ supported: true }),
+        async runAttempt() {
+          throw new Error("unexpected local harness execution");
+        },
+      });
+      const entry = harnesses.find(({ harness }) => harness.id === runtime);
+      onTestFinished(() => {
+        if (entry && harnesses.includes(entry)) {
+          harnesses.splice(harnesses.indexOf(entry), 1);
+        }
+      });
+    }
+  }
   const config = {
     ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
@@ -585,7 +609,7 @@ export function turn(
       defaults: {
         userTimezone: "UTC",
         models: {
-          "openai/gpt-5.6-luna": { agentRuntime: { id: "openclaw" } },
+          "openai/gpt-5.6-luna": { agentRuntime: { id: runtime } },
         },
       },
     },

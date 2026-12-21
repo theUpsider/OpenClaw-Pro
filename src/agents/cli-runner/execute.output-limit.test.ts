@@ -245,7 +245,7 @@ describe("CLI stream-json output limit", () => {
       async *execute() {
         yield { type: "assistant", message: { id: "msg-1", role: "assistant", content: [tool] } };
         yield { type: "user", message: { role: "user", content: [result] } };
-        for (let i = 0; i < 12; i += 1) {
+        for (let i = 0; i <= Math.floor(maxTurnRawChars / padding.padding.length); i += 1) {
           yield padding;
         }
       },

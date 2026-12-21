@@ -28,7 +28,10 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { PRESENCE_QUERY_TIMEOUT_MS } from "../agents/tools/presence-tool-contract.js";
-import { toolSurfaceWithPathScopePolicy } from "./worker-admission-rejection.test-support.js";
+import {
+  installLegacyAdmissionValidator,
+  toolSurfaceWithPathScopePolicy,
+} from "./worker-admission-rejection.test-support.js";
 import {
   WorkerAdmissionDeadlineExceededError,
   WorkerAdmissionError,
@@ -1204,13 +1207,29 @@ it("rejects a hello even when the rejection record cannot be written", async () 
   expect(await closed).toEqual({ code: 1008, reason: "invalid-frame" });
 });
 
-it("records the lagging key of a schema-valid hello the compiled predicate rejects", async () => {
+it("admits a path-scoped tool surface intact without reporting drift", async () => {
+  const { server, endpoint } = await listen();
+  const toolSurface = toolSurfaceWithPathScopePolicy();
+  const admitted = acceptHello(server, { toolSurface });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const [, hello] = await Promise.all([admitted, connection.start()]);
+  expect(hello.toolSurface).toEqual(toolSurface);
+  expect(connection.state.kind).toBe("ready");
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([]);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+it("records the lagging key of a schema-valid hello rejected by a legacy worker", async () => {
+  using legacy = installLegacyAdmissionValidator();
   const { server, endpoint } = await listen();
   const admitted = acceptHello(server, { toolSurface: toolSurfaceWithPathScopePolicy() });
   using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
   using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const connection = makeConnection({ endpoint });
   const error = await connection.start().catch((cause: unknown) => cause);
+  expect(legacy.admission).toHaveBeenCalled();
   expect(error).toBeInstanceOf(WorkerAdmissionError);
   expect(error).toMatchObject({ reason: "invalid-handshake" });
   expect(rejectionRecords(stderr.mock.calls)).toEqual([

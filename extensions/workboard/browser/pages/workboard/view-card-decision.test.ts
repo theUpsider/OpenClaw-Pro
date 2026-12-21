@@ -9,9 +9,10 @@ import {
 import type { WorkboardDecisionOption } from "../../lib/workboard/types.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import { createWorkboardView, requireButton, textButton } from "./view.test-support.ts";
+import { mountPage } from "./workboard-page.test-support.ts";
 
 describe("decision card", () => {
-  function decisionView(
+  function decisionFixture(
     notes = "Pick a store",
     onComment?: () => void | Promise<void>,
     decisionOptions?: WorkboardDecisionOption[],
@@ -40,6 +41,11 @@ describe("decision card", () => {
       const labels = card.labels.filter((label) => !record.labelsRemove?.includes(label));
       return { card: { ...card, status: record.status, labels, updatedAt: 3 } };
     });
+    return { card, client };
+  }
+
+  function decisionView(...args: Parameters<typeof decisionFixture>) {
+    const { card, client } = decisionFixture(...args);
     const view = createWorkboardView({ client, onRequestUpdate: () => view.renderView() });
     view.state.cards = [card];
     view.state.detailCardId = card.id;
@@ -100,12 +106,29 @@ describe("decision card", () => {
 
   it("reports a decision whose move a dispatch refused, and lets the operator decide again", async () => {
     let dispatchStarted = false;
-    const view = decisionView("Pick a store", () => {
+    const { card, client } = decisionFixture("Pick a store", () => {
       // A dispatch run starts while the first comment is in flight.
-      view.state.dispatching = !dispatchStarted;
+      state.dispatching = !dispatchStarted;
       dispatchStarted = true;
     });
-    const { container, content, client, card, state } = view;
+    const page = mountPage({ cardId: card.id });
+    const { container } = page;
+    const state = page.workboard.state;
+    page.cards([card]);
+    const request = expectDefined(page.request.getMockImplementation(), "gateway");
+    page.request.mockImplementation(async (method, params) =>
+      method === "workboard.cards.comment" || method === "workboard.cards.move"
+        ? client.request(method, params)
+        : request(method, params),
+    );
+    page.fixture.connection.connected = true;
+    page.fixture.notify();
+    const content = await waitForFast(() =>
+      expectDefined(
+        container.querySelector<HTMLElement>(".workboard-detail__content"),
+        "detail content",
+      ),
+    );
     const input = typeDecision(content, "Use SQLite");
     textButton(content, "Decision made").click();
     await waitForFast(() =>
@@ -118,16 +141,16 @@ describe("decision card", () => {
     ]);
     expect(state.cards[0]).toMatchObject({ status: "blocked", labels: ["decision"] });
     await waitForFast(() =>
-      expect(
-        container.querySelector("openclaw-workboard-toast:not([hidden]) [role='alert']")
-          ?.textContent,
-      ).toBe(state.error),
+      expect(page.activeNotices()).toContainEqual(
+        expect.objectContaining({ placement: "action", severity: "error", message: state.error }),
+      ),
     );
     expect(container.querySelector(".workboard-decision")).not.toBeNull();
     expect(input.value).toBe("Use SQLite");
 
     state.dispatching = false;
-    view.renderView();
+    page.fixture.notify();
+    await waitForFast(() => expect(textButton(content, "Decision made").disabled).toBe(false));
     textButton(content, "Decision made").click();
     await waitForFast(() => expect(state.cards[0]?.status).toBe("ready"));
     expect(client.request).toHaveBeenLastCalledWith("workboard.cards.move", {

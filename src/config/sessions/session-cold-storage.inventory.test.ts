@@ -199,7 +199,7 @@ it("keeps the maintenance pass healthy when a configured agent has no database",
     acp: { allowedAgents: ["codex"] },
     session: {
       store,
-      maintenance: { mode: "enforce", resetArchiveRetention: "365d" },
+      maintenance: { mode: "enforce" as const, resetArchiveRetention: "365d" },
     },
     env: state.env,
   };

@@ -5,7 +5,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../lib/model-catalog-store.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../lit/solid-bridge.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { readChatPaneMutationAccess } from "../pages/chat/chat-pane-session-controls.ts";
 import { switchChatModel, switchChatSetting } from "../pages/chat/chat-session.ts";
 import { ChatModelControls } from "../pages/chat/components/chat-model-controls.tsx";
@@ -95,7 +95,6 @@ function PluginComposerSessionControlsContent(props: PluginComposerSessionContro
           props.onError(message);
         }
       },
-      requestUpdate: notify,
     };
   });
   const controls = createMemo(() => {

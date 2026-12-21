@@ -69,7 +69,7 @@ export function BoardPaletteEditor(props: {
   draft: BoardPaletteDraft;
   canWrite: boolean;
   saving: boolean;
-  requestUpdate: () => void;
+  onChange: () => void;
   revision?: number;
   /** The board's effective slot limit from the server; falls back to the default. */
   slots?: number;
@@ -97,11 +97,11 @@ export function BoardPaletteEditor(props: {
     }
     const [entry] = list.splice(index, 1);
     list.splice(target, 0, entry!);
-    props.requestUpdate();
+    props.onChange();
   };
   const remove = (key: string) => {
     props.draft.entries = props.draft.entries.filter((candidate) => candidate.key !== key);
-    props.requestUpdate();
+    props.onChange();
   };
   return (
     <fieldset class="workboard-palette-editor" disabled={disabled()}>
@@ -138,7 +138,7 @@ export function BoardPaletteEditor(props: {
                       ref={nameValue}
                       onInput={(event) => {
                         current().name = event.currentTarget.value;
-                        props.requestUpdate();
+                        props.onChange();
                       }}
                     />
                   </label>
@@ -163,7 +163,7 @@ export function BoardPaletteEditor(props: {
                         ref={colorValue}
                         onChange={(event) => {
                           current().color = event.currentTarget.value;
-                          props.requestUpdate();
+                          props.onChange();
                         }}
                       >
                         <For each={WORKBOARD_CLASSIFICATION_COLORS} keyed={(color) => color}>
@@ -227,7 +227,7 @@ export function BoardPaletteEditor(props: {
               ...props.draft.entries,
               { key: crypto.randomUUID(), name: "", color: nextColor(props.draft.entries) },
             ];
-            props.requestUpdate();
+            props.onChange();
           }}
         >
           {icons.plus}

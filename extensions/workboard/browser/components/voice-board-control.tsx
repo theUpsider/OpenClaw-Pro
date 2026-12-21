@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary, WorkboardCard } from "@openclaw/workboard-contract";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createSignal, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import type { VoiceBoardConversation } from "../lib/workboard/voice-board.ts";
 import { DictationControl } from "./host-components.tsx";
@@ -30,6 +30,7 @@ export function VoiceBoardControl(props: {
   card?: VisibleCard;
   /** The agent that owns `card`; a card turn runs as it in the card's own dock conversation. */
   cardAgentId?: string;
+  onCardTranscript?: (turn: VoiceTurn, text: string) => void;
   class?: string;
 }) {
   const [error, setError] = createSignal<string>();
@@ -37,14 +38,20 @@ export function VoiceBoardControl(props: {
   const [gate, setGate] = createSignal<{ turn: VoiceTurn; text: string }>();
   // Captured when capture starts: navigation during speech must not retarget the turn.
   let captured: VoiceTurn | undefined;
+  let onCardTranscript: typeof props.onCardTranscript;
+  let retired = false;
+  onSettled(() => () => {
+    retired = true;
+  });
   return (
-    <div class={`workboard-voice ${props.class ?? ""}`}>
+    <div class={["workboard-voice", props.class ?? ""]}>
       <DictationControl
         enabled={!gate()}
         accessibleLabel={props.card ? t("workboard.voice.cardLabel") : t("workboard.voice.label")}
         onStart={() => {
           setError(undefined);
           setNotice(undefined);
+          onCardTranscript = props.onCardTranscript;
           captured = {
             board: props.board,
             card: props.card && {
@@ -59,7 +66,9 @@ export function VoiceBoardControl(props: {
         onTranscript={(text) => {
           const turn = captured;
           captured = undefined;
-          if (turn) {
+          if (turn && retired && onCardTranscript) {
+            onCardTranscript(turn, text);
+          } else if (turn) {
             setGate({ turn, text });
           }
         }}

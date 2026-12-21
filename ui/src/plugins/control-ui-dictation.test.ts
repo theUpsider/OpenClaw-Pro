@@ -14,7 +14,7 @@ import { createControlUiComponents } from "./control-ui-components.ts";
 const harness = vi.hoisted(() => ({
   controllers: [] as Array<{
     active: boolean;
-    options: { enabled: boolean; onCommit: (text: string) => void; onStateChange: () => void };
+    options: { enabled: boolean; onCommit: (text: string) => void };
     startDirect: ReturnType<typeof vi.fn>;
   }>,
   transcript: "  move the release card to review  ",
@@ -24,7 +24,7 @@ const harness = vi.hoisted(() => ({
 // for the microphone so the test observes only the host wiring around it.
 vi.mock("../pages/chat/composer-dictation.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof ComposerDictationModule>()),
-  ComposerDictationController: class {
+  ComposerDictationOwner: class extends EventTarget {
     active = false;
     connecting = false;
     finalizing = false;
@@ -34,7 +34,12 @@ vi.mock("../pages/chat/composer-dictation.ts", async (importOriginal) => ({
       return this.active;
     }
     constructor(public options: (typeof harness.controllers)[number]["options"]) {
-      harness.controllers.push(this as never);
+      super();
+      harness.controllers.push(this);
+    }
+    subscribe(listener: () => void) {
+      this.addEventListener("change", listener);
+      return () => this.removeEventListener("change", listener);
     }
     update(options: (typeof harness.controllers)[number]["options"]) {
       this.options = options;
@@ -44,25 +49,28 @@ vi.mock("../pages/chat/composer-dictation.ts", async (importOriginal) => ({
         return false;
       }
       this.active = true;
-      this.options.onStateChange();
+      this.dispatchEvent(new Event("change"));
       return true;
     });
-    handleClick = vi.fn(() => {
+    finishActive = vi.fn(async () => {
       this.active = false;
       this.options.onCommit(harness.transcript);
-      this.options.onStateChange();
+      this.dispatchEvent(new Event("change"));
     });
-    handleContextMenu() {}
     dispose() {
       this.active = false;
-      this.options.onStateChange();
+      this.dispatchEvent(new Event("change"));
     }
   },
 }));
 
 vi.mock("../pages/chat/composer-microphone-picker.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../pages/chat/composer-microphone-picker.ts")>()),
-  ComposerMicrophonePicker: class {
+  ComposerMicrophoneOwner: class {
+    subscribe() {
+      return () => {};
+    }
+    readDictationReady = () => true;
     devices = [];
     loading = false;
     open = false;
@@ -137,11 +145,20 @@ it("runs the composer's direct dictation and hands the plugin one trimmed transc
   expect(callbacks.onStateChange).toHaveBeenLastCalledWith({ active: false });
 
   harness.transcript = "   ";
-  container.querySelector<HTMLButtonElement>(".chat-send-btn--voice")?.click();
-  container.querySelector<HTMLButtonElement>(".chat-send-btn--dictating")?.click();
+  await vi.waitFor(() => expect(microphone.classList).toContain("chat-send-btn--voice"));
+  microphone.click();
+  await vi.waitFor(() => expect(microphone.classList).toContain("chat-send-btn--dictating"));
+  microphone.click();
+  expect(harness.controllers[0]?.startDirect).toHaveBeenCalledTimes(2);
   expect(callbacks.onTranscript).toHaveBeenCalledOnce();
   harness.transcript = "  move the release card to review  ";
 
+  expect(callbacks.onStateChange.mock.calls).toEqual([
+    [{ active: true }],
+    [{ active: false }],
+    [{ active: true }],
+    [{ active: false }],
+  ]);
   const stateChanges = callbacks.onStateChange.mock.calls.length;
   handle.dispose();
   expect(container.childElementCount).toBe(0);
@@ -156,6 +173,10 @@ it("renders the disabled reason and never starts capture while disabled", async 
   });
 
   expect(microphone.disabled).toBe(true);
+  microphone.click();
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+  expect(harness.controllers[0]?.startDirect).not.toHaveBeenCalled();
+  expect(callbacks.onStateChange).not.toHaveBeenCalled();
   expect(
     (microphone.closest("openclaw-tooltip") as (HTMLElement & { content?: string }) | null)
       ?.content,

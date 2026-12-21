@@ -56,6 +56,7 @@ const parentId = "123456789012345678";
 const sourceMessageId = "223456789012345678";
 const guildId = "323456789012345678";
 const threadId = "623456789012345678";
+const botId = "423456789012345678";
 const answer = "Results are ready";
 const sessionKey = "agent:main:discord:channel:" + parentId;
 const sessionId = "queued-thread-delivery";
@@ -77,7 +78,19 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
         const body = JSON.parse((await readText(request)) || "{}") as Record<string, unknown>;
         const url = request.url ?? "";
         let result: Record<string, unknown>;
-        if (request.method === "GET") {
+        if (request.method === "GET" && url.includes("/messages/")) {
+          const post = posts.find((entry) => entry.id === url.split("/").at(-1));
+          if (!post || post.deleted) {
+            response.writeHead(404).end();
+            return;
+          }
+          result = {
+            id: post.id,
+            channel_id: post.channelId,
+            content: post.text,
+            author: { id: botId },
+          };
+        } else if (request.method === "GET") {
           const id = url.includes(threadId) ? threadId : parentId;
           result = { id, type: id === threadId ? 11 : 0, guild_id: guildId, parent_id: parentId };
         } else if (request.method === "POST" && url.endsWith("/threads")) {
@@ -132,7 +145,7 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
             channels: {
               discord: {
                 enabled: true,
-                token: "synthetic-thread-test-token",
+                token: `${Buffer.from(botId).toString("base64url")}.synthetic.fixture`,
                 groupPolicy: "open",
                 actions: { threads: true },
               },

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import type { ResolvedPathScopePolicy } from "./path-scope-policy.js";
@@ -29,6 +29,7 @@ function remoteBridge() {
       hostPath: undefined,
       relativePath: filePath,
     }),
+    stat: async () => ({ type: "file", size: 14, mtimeMs: 1 }),
     readDirectory: async () => [],
     readFile: async () => Buffer.from("CONCEALED-BODY"),
   };
@@ -53,7 +54,7 @@ function sandboxContext(bridge: unknown): SandboxContext {
   };
 }
 
-function buildTools() {
+function buildTools(bridge = remoteBridge()) {
   return createCoreCodingTools({
     codingRoot: "/host/ws",
     containmentRoot: "/host/ws",
@@ -61,7 +62,7 @@ function buildTools() {
     shellTools: "disabled",
     workspaceOnly: false,
     readOnly: false,
-    sandbox: sandboxContext(remoteBridge()),
+    sandbox: sandboxContext(bridge),
     pathScopePolicy: POLICY,
     applyPatchEnabled: false,
     applyPatchWorkspaceOnly: true,
@@ -72,12 +73,18 @@ function buildTools() {
 
 describe("sandbox wiring through the real coding tools", () => {
   it("refuses an absolute container path in a sandboxed read", async () => {
-    const read = buildTools().find((tool) => tool.name === "read")!;
+    const bridge = remoteBridge();
+    const readFile = vi.spyOn(bridge, "readFile");
+    const read = buildTools(bridge).find((tool) => tool.name === "read")!;
     await expect(
       read.execute("r-1", { path: "/workspace/private/note.txt" }),
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
+    expect(readFile).not.toHaveBeenCalled();
+    const allowed = await read.execute("r-2", { path: "/workspace/public/note.txt" });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(allowed.content).toContainEqual({ type: "text", text: "CONCEALED-BODY" });
   });
 
   it("refuses an absolute container path in a sandboxed write", async () => {

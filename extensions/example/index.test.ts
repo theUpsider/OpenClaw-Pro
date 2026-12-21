@@ -34,7 +34,10 @@ it("registers a example decision provider backed by plugin config", () => {
   const provider = registerDecisionProvider.mock.calls[0]?.[0];
   expect(provider?.id).toBe("example");
   expect(provider?.contractVersion).toBe(1);
-  expect(provider?.isReady?.()).toBe(true);
+  if (provider?.contractVersion !== 1) {
+    throw new Error("expected a v1 decision provider");
+  }
+  expect(provider.isReady?.()).toBe(true);
 });
 
 it("declares the pinned decision model and ownership contract", () => {

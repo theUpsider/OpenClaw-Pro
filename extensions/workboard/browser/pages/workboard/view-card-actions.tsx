@@ -1,5 +1,4 @@
 /** @jsxImportSource @solidjs/web */
-import type { BoardGetParams } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
@@ -12,17 +11,14 @@ import {
   startWorkboardCard,
   stopWorkboardCard,
 } from "../../lib/workboard/execution.ts";
-import { findWorkboardSession } from "../../lib/workboard/lifecycle.ts";
-import {
-  archiveWorkboardCard,
-  deleteWorkboardCard,
-} from "../../lib/workboard/mutations.ts";
-import { getWorkboardState } from "../../lib/workboard/runtime.ts";
-import { getWorkboardLaneQueue } from "../../lib/workboard/lane-queue.ts";
 import {
   resolveWorkboardInteraction,
   workboardInteractionTarget,
 } from "../../lib/workboard/interaction.ts";
+import { getWorkboardLaneQueue } from "../../lib/workboard/lane-queue.ts";
+import { findWorkboardSession } from "../../lib/workboard/lifecycle.ts";
+import { archiveWorkboardCard, deleteWorkboardCard } from "../../lib/workboard/mutations.ts";
+import { getWorkboardState } from "../../lib/workboard/runtime.ts";
 import { workboardCardSessionTarget } from "../../lib/workboard/session-resolution.ts";
 import type {
   WorkboardCard,
@@ -59,7 +55,6 @@ export async function moveCardToStatus(
     {
       host: props.host,
       client: props.client,
-      requestUpdate: props.onRequestUpdate,
       connected: props.connected,
       ...(props.canWrite !== undefined ? { canWrite: props.canWrite } : {}),
     },
@@ -293,7 +288,7 @@ export function CardAction(
 }
 export function OpenSessionCardAction(input: {
   workboard: WorkboardProps;
-  session: BoardGetParams | undefined;
+  session: ReturnType<typeof workboardCardSessionTarget>;
   options?: {
     quiet?: boolean;
   };

@@ -187,9 +187,12 @@ describe("createCliJsonlStreamingParser framing", () => {
     expect(parseJsonlEvent).not.toHaveBeenCalled();
 
     const overflowParser = createParser();
-    overflowParser.push("\n".repeat(maxTurnLines + 1));
+    overflowParser.push("\n".repeat(maxTurnLines));
+    overflowParser.push(" ".repeat(maxTurnRawChars - maxTurnLines - 1) + "\n");
+    expect(overflowParser.getErrorText()).toBeNull();
+    overflowParser.push("\n");
 
-    expect(overflowParser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
+    expect(overflowParser.getErrorText()).toContain(`exceeded ${maxTurnRawChars} characters`);
     expect(parseJsonlEvent).not.toHaveBeenCalled();
   });
 
@@ -203,7 +206,7 @@ describe("createCliJsonlStreamingParser framing", () => {
       createLine: () => `${" ".repeat(OVER_BUDGET_LINE_CHARS)}{}`,
     },
     {
-      name: "formatting inside a compacted media record",
+      name: "formatting inside a mixed compacted media record",
       createLine: () =>
         JSON.stringify({
           type: "user",
@@ -219,6 +222,7 @@ describe("createCliJsonlStreamingParser framing", () => {
                   },
                 ],
               },
+              { type: "text", text: "note" },
             ],
           },
         }).replace('"message":', `"message":${" ".repeat(OVER_BUDGET_LINE_CHARS)}`),
@@ -498,26 +502,29 @@ describe("createCliJsonlStreamingParser framing", () => {
     expect(growingPartialLineParser.getErrorText()).toContain("JSONL line exceeded");
 
     const oversizedTextParser = createParser();
-    for (const toolCallId of ["first", "second"]) {
+    for (const id of ["first", "second"]) {
       oversizedTextParser.push(
-        `${JSON.stringify({
-          type: "user",
-          message: {
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: toolCallId,
-                content: [{ type: "text", text: "a".repeat(OVER_BUDGET_LINE_CHARS) }],
-              },
-            ],
-          },
-        })}\n`,
+        JSON.stringify({
+          type: "assistant",
+          message: { id, content: [{ type: "text", text: "a".repeat(OVER_BUDGET_LINE_CHARS) }] },
+        }) + "\n",
       );
     }
     expect(oversizedTextParser.getErrorText()).toContain("JSONL output exceeded");
 
     const excessiveLinesParser = createParser();
-    excessiveLinesParser.push("{}\n".repeat(maxTurnLines + 1));
+    const discardedLine =
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "call", content: "x".repeat(1_100) }],
+        },
+      }) + "\n";
+    for (let i = 0; i < maxTurnLines; ++i) {
+      excessiveLinesParser.push(discardedLine);
+    }
+    expect(excessiveLinesParser.getErrorText()).toBeNull();
+    excessiveLinesParser.push(discardedLine);
     expect(excessiveLinesParser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
   });
 

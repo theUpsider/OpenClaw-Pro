@@ -112,17 +112,17 @@ describe("agent command registration", () => {
     },
     {
       args: "agent exec fix --json --skill-exposure-receipt".split(" "),
-      timeout: "600",
+      timeout: undefined,
       receipt: true,
     },
   ])("resolves parent and leaf exec options for $args", async ({ args, timeout, receipt }) => {
     await runCli(args);
-    expect(agentExecCommandMock).toHaveBeenCalledWith(
+    expect(exec).toHaveBeenCalledExactlyOnceWith(
       "fix",
       expect.objectContaining({ timeout, skillExposureReceipt: receipt }),
       runtime,
     );
-    expect(agentCliCommandMock).not.toHaveBeenCalled();
+    expect(agent).not.toHaveBeenCalled();
   });
 
   it.each([

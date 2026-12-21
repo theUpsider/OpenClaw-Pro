@@ -12,7 +12,7 @@ const generator = "scripts/generate-gateway-validators.mts";
 const gatewayProtocolPackage = "gateway-protocol";
 const packageSource = `packages/${gatewayProtocolPackage}/src`;
 const artifact = "packages/gateway-protocol/src/compiled/protocol.generated/predicates.js";
-const surfaceSchema = "packages/gateway-protocol/src/schema/worker-gateway-tool.ts";
+const surfaceSchema = "packages/gateway-protocol/src/schema/worker-gateway-tool-schemas.ts";
 const node = resolveTestNodeExecPath();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 

@@ -129,7 +129,9 @@ it("preserves fail-closed behavior for async handlers", () => {
     runner.runToolResultPersist({ message: createToolResultMessage("original") }, {}),
   ).toThrow(/fail-closed-hook.*returned a Promise/);
   expect(logger.warn).not.toHaveBeenCalled();
-  expect(logger.error).not.toHaveBeenCalled();
+  expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+    "[hooks] tool_result_persist handler from fail-closed-hook returned a Promise; this hook is synchronous and the result was ignored. (failing closed)",
+  );
 });
 
 it.each(

@@ -19,8 +19,8 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { buildGatewayReloadPlan } from "./config-reload-plan.js";
-import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import {
+  createConfigPluginDrainTracker,
   LIFECYCLE_DRAIN_RETRY_BACKOFF_MAX_MS,
   LIFECYCLE_DRAIN_RETRY_BACKOFF_MS,
   PluginLifecycleRetryBackoffError,

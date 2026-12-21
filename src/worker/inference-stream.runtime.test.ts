@@ -18,9 +18,9 @@ import {
   type WorkerInferenceStartParams,
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
-import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
@@ -368,32 +368,45 @@ it("preserves large assistant text, signed thinking, and tool calls", async () =
   }
 });
 
-it("preserves the provider failure, partial text, and usage after a large response", async () => {
-  const fixture = createAdapterFixture();
-  fixture.start.mockImplementation(async (request, handlers) => {
-    const events: WorkerInferenceEventParams["event"][] = [
-      { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + 1) },
-    ];
-    events.forEach((event, index) => handlers?.onEvent?.({ ...request, seq: index + 1, event }));
-    return { type: "error", reason: "provider-error", message: "429: rate limit exceeded", usage };
-  });
-
-  try {
-    const result = await fixture
-      .stream({ modelRef, context: { messages: [] }, options: {} })
-      .result();
-    expect(result).toMatchObject({
-      stopReason: "error",
-      errorMessage: "429: rate limit exceeded",
-      usage,
-      content: [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) }],
+it.each([0, 1])(
+  "preserves provider failure and usage, retaining partial text only within the limit +%i",
+  async (delta) => {
+    const fixture = createAdapterFixture();
+    fixture.start.mockImplementation(async (request, handlers) => {
+      const events: WorkerInferenceEventParams["event"][] = [
+        { type: "text_start", contentIndex: 0 },
+        {
+          type: "text_delta",
+          contentIndex: 0,
+          delta: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + delta),
+        },
+      ];
+      events.forEach((event, index) => handlers?.onEvent?.({ ...request, seq: index + 1, event }));
+      return {
+        type: "error",
+        reason: "provider-error",
+        message: "429: rate limit exceeded",
+        usage,
+      };
     });
-    expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
-  } finally {
-    fixture.client.dispose();
-  }
-});
+
+    try {
+      const result = await fixture
+        .stream({ modelRef, context: { messages: [] }, options: {} })
+        .result();
+      expect(result).toMatchObject({
+        stopReason: "error",
+        errorMessage: "429: rate limit exceeded",
+        usage,
+        content:
+          delta === 0 ? [{ type: "text", text: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES) }] : [],
+      });
+      expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
+    } finally {
+      fixture.client.dispose();
+    }
+  },
+);
 
 it("rejects an oversized successful reply without truncating it or losing its usage", async () => {
   const fixture = createAdapterFixture();

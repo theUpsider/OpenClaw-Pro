@@ -27,7 +27,7 @@ suite.define(() => {
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
       const cards = createMobileScrollCards(baseTime);
       const card = cards[0]!;
-      card.notes = "Synthetic detail paragraph.\n\n".repeat(80);
+      card.notes = "Stand: " + "Synthetic detail paragraph.\n\n".repeat(80);
       const boards = [makeBoard("default", { total: cards.length, active: cards.length })];
       await installNativePluginMockGateway(page, {
         ...workboardUi,
@@ -41,6 +41,9 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}workboard/default?p.cardId=${card.id}`);
       const body = page.locator(".workboard-detail__body");
       const top = () => body.evaluate((el) => el.scrollTop);
+      await expect
+        .poll(() => body.evaluate((el) => el.scrollHeight - el.clientHeight))
+        .toBeGreaterThanOrEqual(500);
       await body.evaluate(async (el) => {
         const scrolled = new Promise((resolve) => {
           el.addEventListener("scroll", resolve, { once: true });

@@ -12,21 +12,7 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { normalizeWorkboardChange } from "../../lib/workboard/change-payload.ts";
 
-/** Optional host contract supplied by the shared page dock owner. */
-type BoardDockHost = ControlUiHost & {
-  dock?: {
-    openSession: (params: {
-      sessionKey: string;
-      agentId: string;
-      label: string;
-      context?: { page: string; detail?: Readonly<Record<string, string>> };
-    }) => void;
-    close: () => void;
-    readonly openSessionKey: string | null;
-  };
-};
-
-export function createSessionsBoardController(host: BoardDockHost, notify: () => void) {
+export function createSessionsBoardController(host: ControlUiHost, notify: () => void) {
   let boardId: string | undefined;
   let active = false;
   let generation = 0;
@@ -257,10 +243,9 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         host.connection.assistantAgentId ??
         undefined);
     if (sessionKey) {
-      const { session } = await host.request<{ session: ControlUiSession | null }>(
-        "sessions.describe",
-        { key: sessionKey },
-      );
+      const { session } = await host.request<{
+        session: Pick<ControlUiSession, "agentId" | "isDock"> | null;
+      }>("sessions.describe", { key: sessionKey });
       if (!current(id, receipt) || !writable()) {
         return undefined;
       }
@@ -524,12 +509,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         throw new Error(t("workboard.voice.busy"));
       }
       let conversation: Awaited<ReturnType<typeof ensureAgent>>;
-      let failure: unknown;
+      let failure: Error | undefined;
       await write(async (id, receipt) => {
         try {
           conversation = await ensureAgent(id, receipt);
         } catch (cause) {
-          failure = cause;
+          failure = cause instanceof Error ? cause : new Error(String(cause), { cause });
         }
       });
       if (failure) {

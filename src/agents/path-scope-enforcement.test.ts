@@ -64,7 +64,6 @@ async function buildHarness(params: {
     config,
     modelProvider: params.modelProvider ?? "anthropic",
     modelId: params.modelId ?? "probe-model",
-    workspaceOnly: false,
   });
   const tools = createCoreCodingTools({
     ...policy,

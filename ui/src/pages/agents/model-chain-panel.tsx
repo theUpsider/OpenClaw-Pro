@@ -134,25 +134,25 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     const current = chainFallbacks()[index];
     const currentKey = current ? modelChainEntryKey(current) : null;
     const used = usedChainKeys();
-    return createAgentModelOptions(props.configForm, props.modelCatalog, props.agentId).options.filter(
-      (option) => {
-        const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
-        return key === currentKey || !used.has(key);
-      },
-    );
+    return createAgentModelOptions(
+      props.configForm,
+      props.modelCatalog,
+      props.agentId,
+    ).options.filter((option) => {
+      const key = modelChainEntryKey(modelChainEntryFromRef(option.value));
+      return key === currentKey || !used.has(key);
+    });
   };
   // Primary writes keep the agent's own fallbacks; fallback writes keep the authored primary.
   const applyChain = (primary: ModelChainEntry, fallbacks: ModelChainEntry[]) =>
     props.onModelChainChange(props.agentId, { primary, fallbacks });
   const onPrimaryChainPatch = (patch: Partial<ModelChainEntry>) =>
     applyChain({ ...authoredPrimary(), ...patch }, ownFallbacks());
-  const onFallbackCommit = (index: number, patch: Partial<ModelChainEntry>) =>
-    applyChain(
-      authoredPrimary(),
-      chainFallbacks().map((entry, position) =>
-        position === index ? { ...entry, ...patch } : entry,
-      ),
-    );
+  const onFallbackCommit = (index: number, patch: Partial<ModelChainEntry>) => {
+    const entries = chainFallbacks();
+    const entry = entries[index];
+    return entry && applyChain(authoredPrimary(), entries.with(index, { ...entry, ...patch }));
+  };
   const onFallbackMove = (index: number, delta: -1 | 1) => {
     // Moving the top fallback up promotes it across the primary boundary.
     if (delta === -1 && index === 0) {
@@ -187,6 +187,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
   return (
     <>
       <SettingsRow
+        info
         title={props.primaryLabel}
         control={
           <div class="model-chain model-chain--primary">
@@ -228,6 +229,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
         }
       />
       <SettingsRow
+        info
         title={t("agents.overview.fallbacks")}
         control={
           <ModelChainFallbacks

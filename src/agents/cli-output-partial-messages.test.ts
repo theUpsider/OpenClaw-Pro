@@ -29,6 +29,17 @@ function createParser() {
   });
 }
 
+function expectFullFrameCharge(parser: ReturnType<typeof createParser>, record: unknown) {
+  const line = JSON.stringify(record) + "\n";
+  const frames = Math.floor(maxTurnRawChars / line.length);
+  for (let index = 0; index < frames; index++) {
+    parser.push(line);
+  }
+  expect(parser.getErrorText()).toBeNull();
+  parser.push(line);
+  expect(parser.getErrorText()).toContain(`exceeded ${maxTurnRawChars} characters`);
+}
+
 describe("Claude partial-message output budgets", () => {
   it.each([
     { name: "envelope characters", count: 18_000, chars: 128, resultChars: 2_000_000 },
@@ -117,25 +128,18 @@ describe("Claude partial-message output budgets", () => {
       name: "oversized metadata",
       record: { ...streamDelta({ type: "text_delta", text: "a" }), uuid: "u".repeat(129) },
     },
-  ])("keeps the ordinary frame limit for $name", ({ record }) => {
-    const parser = createParser();
-    parser.push(`${JSON.stringify(record)}\n`.repeat(maxTurnLines + 1));
-    expect(parser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
+  ])("charges every raw character for $name", ({ record }) => {
+    expectFullFrameCharge(createParser(), record);
   });
 
-  it("keeps the ordinary frame limit when a custom parser claims deltas", () => {
+  it("charges every raw character when a custom parser claims deltas", () => {
     const parser = createCliJsonlStreamingParser({
       backend: { command: "claude", output: "jsonl", jsonlDialect: "claude-stream-json" },
       providerId: "claude-cli",
       parseJsonlEvent: () => ({ kind: "text", text: "a" }),
       onAssistantDelta: () => {},
     });
-    parser.push(
-      `${JSON.stringify(streamDelta({ type: "text_delta", text: "a" }))}\n`.repeat(
-        maxTurnLines + 1,
-      ),
-    );
-    expect(parser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
+    expectFullFrameCharge(parser, streamDelta({ type: "text_delta", text: "a" }));
   });
 
   it.each(["outer"])("still counts %s whitespace around a recognized delta", (location) => {

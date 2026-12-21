@@ -46,7 +46,7 @@ import { annotatePdf, readPdf, renderPdfPage, type PdfPageSize } from "./formats
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
-import { asNonEmptyString } from "./json.js";
+import { asNonEmptyString, asRecord, requireString } from "./json.js";
 import {
   PreAnnotator,
   type PreAnnotationCompletion,
@@ -62,7 +62,17 @@ import {
   type DocumentSourceKind,
   type IngestOrigin,
 } from "./store.js";
-import { createDocReviewTools } from "./tools.js";
+
+function optionalNumber(input: Record<string, unknown>, field: string): number | undefined {
+  const value = input[field];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`${field} must be a number`);
+  }
+  return value;
+}
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
 
@@ -151,14 +161,6 @@ export class DocReviewService {
     this.preAnnotationRequired = options.preAnnotationRequired ?? true;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
-    // The pre-review records suggestions through the agent tool itself: one annotation path.
-    const annotateTool = createDocReviewTools(() => this).find(
-      (tool) => tool.name === "docreview_annotate",
-    );
-    if (!annotateTool) {
-      throw new Error("docreview_annotate is not registered");
-    }
-    const annotate = annotateTool.execute as (id: string, params: unknown) => Promise<unknown>;
     this.preAnnotator = new PreAnnotator({
       config: options.preAnnotation ?? { ...DEFAULT_PRE_ANNOTATION },
       complete: options.complete,
@@ -167,7 +169,7 @@ export class DocReviewService {
       port: {
         source: (documentId) => this.preAnnotationSource(documentId),
         annotations: (documentId) => this.listAnnotations(documentId),
-        annotate: (params) => annotate("preannotation", params),
+        annotate: (params) => this.createAgentAnnotation(params),
         readState: async (documentId) => {
           const document = await this.store.getDocument(documentId);
           return this.store.readPreAnnotation<PreAnnotationState>(document.id);
@@ -668,6 +670,49 @@ export class DocReviewService {
       "invalid-input",
       "an annotation needs an anchor: a quote, a page with a rectangle, or an office range",
     );
+  }
+
+  async createAgentAnnotation(input: unknown): Promise<Annotation> {
+    const params = asRecord(input) ?? {};
+    const rect = asRecord(params.rect);
+    const replacement = typeof params.replacement === "string" ? params.replacement : undefined;
+    const request: CreateAnnotationRequest = {
+      documentId: requireString(params, "documentId"),
+      tool: requireString(params, "tool"),
+      origin: "agent",
+      via: "agent",
+      author: "agent",
+      ...(typeof params.body === "string" ? { body: params.body } : {}),
+      ...(typeof params.quote === "string" ? { quote: params.quote } : {}),
+      ...(typeof params.part === "string" ? { part: params.part } : {}),
+      ...(typeof params.severity === "string" ? { severity: params.severity } : {}),
+      ...(typeof params.agentRunId === "string" ? { agentRunId: params.agentRunId } : {}),
+      ...(replacement === undefined
+        ? {}
+        : {
+            proposal: {
+              replacement,
+              ...(typeof params.proposalNote === "string" ? { note: params.proposalNote } : {}),
+            },
+          }),
+    };
+    const page = optionalNumber(params, "page");
+    const start = optionalNumber(params, "start");
+    const end = optionalNumber(params, "end");
+    if (page !== undefined && rect) {
+      request.page = page;
+      request.rect = {
+        x: Number(rect.x),
+        y: Number(rect.y),
+        width: Number(rect.width),
+        height: Number(rect.height),
+      };
+    }
+    if (start !== undefined && end !== undefined) {
+      request.start = start;
+      request.end = end;
+    }
+    return this.createAnnotation(request);
   }
 
   async createAnnotation(request: CreateAnnotationRequest): Promise<Annotation> {

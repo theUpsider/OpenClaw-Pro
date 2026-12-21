@@ -497,7 +497,7 @@ export function BoardModal(props: {
                 draft={draft().palette}
                 canWrite={props.canWrite}
                 saving={saving()}
-                requestUpdate={props.onChange}
+                onChange={props.onChange}
                 revision={props.revision}
                 slots={draft().slots}
               />

@@ -206,7 +206,9 @@ describe("Workboard worker completion and acceptance", () => {
 
       const hops = [
         await sendBack(store, card.id).catch((error: unknown) => error),
-        await store.move(card.id, "done", undefined, { ownerId: "main" }).catch((error) => error),
+        await store
+          .move(card.id, "done", undefined, { ownerId: "main" })
+          .catch((error: unknown) => error),
       ];
 
       expect((await store.get(card.id))?.status).toBe("review");

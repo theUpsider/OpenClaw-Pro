@@ -184,7 +184,7 @@ function bindRuntimeLoadContext(
 function assertPluginInventoryCurrent(signal: AbortSignal | undefined): void {
   signal?.throwIfAborted();
   if (getPluginCache().retirement) {
-    throw new Error("Plugin inventory has retired; begin a new plugin operation.");
+    throw new PluginInventoryRetiredError();
   }
 }
 
@@ -206,10 +206,8 @@ export function* loadOpenClawPluginsSteps(
   overrides?: InternalPluginLoadOverrides,
   inspectionResources?: PluginRegistryInspectionResources,
   trackActivationCleanup?: (completion: Promise<void>) => void,
-): Generator<(() => Promise<void>) | undefined, PluginRegistry> {
-  if (getPluginCache().retirement) {
-    throw new PluginInventoryRetiredError();
-  }
+): Generator<(() => Promise<void>) | string | undefined, PluginRegistry> {
+  assertPluginInventoryCurrent(options.signal);
   const requestedOnlyPluginIds = normalizePluginIdScope(options.onlyPluginIds);
   const requestedOnlyPluginIdSet = createPluginIdScopeSet(requestedOnlyPluginIds);
   if (requestedOnlyPluginIdSet && requestedOnlyPluginIdSet.size === 0) {
@@ -271,6 +269,7 @@ export function* loadOpenClawPluginsSteps(
       pending ??= await readPluginStateMigrationReadinessAsync({ env: context.env });
       sourcePreparationConcurrency = Math.min(4, availableParallelism());
     };
+    assertPluginInventoryCurrent(options.signal);
     pending ??= readPluginStateMigrationReadiness({ env: context.env });
     const pendingStateMigrations = new Map(
       pending.map((entry) => [normalizePluginPolicyId(entry.pluginId), entry]),
@@ -412,7 +411,7 @@ export function* loadOpenClawPluginsSteps(
       memorySlot,
     });
     // Inventory preparation is its own step so a slow scan is not attributed to a candidate.
-    yield;
+    yield "plugin inventory";
     assertPluginInventoryCurrent(options.signal);
     const inputs = new Map<string, PluginLoadInput>();
     const retained = new Map<string, PluginRegistry["plugins"][number]>();
@@ -545,7 +544,7 @@ export function* loadOpenClawPluginsSteps(
       }
       // Signatures, validation, and projection are independent per candidate. Retained
       // projections already outlive main-loop yields, so this boundary adds no new staleness.
-      yield;
+      yield manifest.id;
       assertPluginInventoryCurrent(options.signal);
     }
     for (const source of [options.previousRegistry, options.borrowRegistry]) {
@@ -575,7 +574,7 @@ export function* loadOpenClawPluginsSteps(
         state.seenIds.has(manifestRecord.id) ||
         preparing.some(({ id }) => id === manifestRecord.id)
       ) {
-        yield* finishPluginPreparations(preparing, runCandidate);
+        yield* finishPluginPreparations(preparing, runCandidate, options.signal);
       }
       const previous = retained.get(manifestRecord.id);
       if (previous && !state.seenIds.has(manifestRecord.id)) {
@@ -587,7 +586,6 @@ export function* loadOpenClawPluginsSteps(
         }
         continue;
       }
-      const attemptedBefore = state.pluginLoadAttemptCount;
       const input = inputs.get(manifestRecord.id);
       const candidateSteps = loadRuntimePluginCandidate({
         candidate,
@@ -614,21 +612,17 @@ export function* loadOpenClawPluginsSteps(
           prepare: candidateStep.value,
         });
         if (preparing.length === sourcePreparationConcurrency) {
-          yield* finishPluginPreparations(preparing, runCandidate);
+          yield* finishPluginPreparations(preparing, runCandidate, options.signal);
         }
         continue;
       }
       // A candidate with visible preflight effects is an ordering barrier.
-      yield* finishPluginPreparations(preparing, runCandidate);
+      yield* finishPluginPreparations(preparing, runCandidate, options.signal);
       yield* finishPluginCandidate(candidateSteps, candidateStep, runCandidate);
-      if (state.pluginLoadAttemptCount !== attemptedBefore) {
-        yield;
-        if (getPluginCache().retirement) {
-          throw new PluginInventoryRetiredError();
-        }
-      }
+      yield manifestRecord.id;
+      assertPluginInventoryCurrent(options.signal);
     }
-    yield* finishPluginPreparations(preparing, runCandidate);
+    yield* finishPluginPreparations(preparing, runCandidate, options.signal);
     const pluginLoadElapsedMs = performance.now() - pluginLoadStartMs;
     if (state.pluginLoadAttemptCount > 0) {
       logger.debug?.(

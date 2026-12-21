@@ -137,7 +137,7 @@ export function createAgentViewTestProps(
       onFastModeDefaultChange: () => false,
       onUtilityFallbacksChange: () => false,
       onModelFallbacksChange: () => false,
-      onModelChainChange: () => undefined,
+      onModelChainChange: () => false,
       onModelCatalogOpen: () => undefined,
       onIdentityFieldChange: () => undefined,
       onIdentityAvatarSelect: () => undefined,

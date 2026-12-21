@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   clearSessionGoalWait,
   createSessionGoal,
@@ -35,10 +35,6 @@ describe("session goal waits", () => {
     await seed();
     return createSessionGoal({ ...scope(), objective });
   };
-
-  beforeEach(() => {
-    seed();
-  });
 
   it("persists the wait on the goal and returns it from get_goal", async () => {
     const goal = await startGoal();

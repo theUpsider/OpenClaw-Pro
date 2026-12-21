@@ -292,7 +292,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       )
     : sandboxFileMounts;
 
-  const guardWorkspaceTool = (tool: AnyAgentTool) =>
+  const guardWorkspaceTool = <TDetails>(tool: AnyAgentTool<TDetails>) =>
     options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(
           tool,
@@ -434,7 +434,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                   : undefined,
               },
         )
-      : read;
+      : sandboxRoot
+        ? guardWorkspaceTool(read)
+        : read;
     // Relative read semantics (including optional daily journals) run before
     // the guard forwards its checked absolute path to the filesystem reader.
     const wrapped = sandboxRoot

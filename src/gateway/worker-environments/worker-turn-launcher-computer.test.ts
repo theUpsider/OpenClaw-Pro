@@ -320,6 +320,7 @@ describe("worker launch capabilities", () => {
       await mkdir(remote);
       const bytes = Buffer.from("remote attachment");
       const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, "note.txt");
+      await fx.seedActivePlacement("remote-exec", remote);
       const inputTurn = {
         ...fx.turn("run-remote-exec"),
         transcriptPrompt: "Canonical transcript request",
@@ -331,7 +332,6 @@ describe("worker launch capabilities", () => {
           prompt: originalPrompt,
           transcriptPrompt: "Canonical transcript request",
         });
-      await fx.seedActivePlacement("remote-exec", remote);
       const order: string[] = [];
       let quiescenceCalls = 0;
       let reconciliationCalls = 0;
@@ -580,7 +580,8 @@ describe("worker launch capabilities", () => {
                 workspaceDir: fx.root,
                 sessionKey: fx.SESSION_KEY,
                 preparation: { kind: "direct" },
-                resolveRuntimeOverride: () => "openclaw",
+                resolveRuntimeOverride: () =>
+                  inputTurn.config.agents.defaults.models["openai/gpt-5.6-luna"].agentRuntime.id,
               },
               behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
               sessionOverride: { kind: "preserve" },

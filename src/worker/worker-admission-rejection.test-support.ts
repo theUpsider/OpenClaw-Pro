@@ -1,11 +1,44 @@
-/**
- * Fixtures for the worker admission rejection record tests.
- *
- * The tool surface is shaped like the one a session-bound worker hello carries. `policy.pathScopePolicy`
- * is the field the model's path-visibility rules add and the one the generated key allowlist in
- * `compiled/protocol.generated/predicates.js` of this build does not know (measured 2026-12-12: the
- * compiled check rejects the frame, and TypeBox reports no error for it).
- */
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { vi } from "vitest";
+import * as tolerance from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
+import * as validators from "../../packages/gateway-protocol/src/worker-response-validators.js";
+
+export function installLegacyAdmissionValidator() {
+  const strict = validators.validateWorkerAdmissionResponseFrame;
+  const legacy = vi
+    .spyOn(validators, "validateWorkerAdmissionResponseFrame")
+    .mockImplementation((data) => {
+      if (
+        isRecord(data) &&
+        isRecord(data.payload) &&
+        isRecord(data.payload.toolSurface) &&
+        isRecord(data.payload.toolSurface.policy) &&
+        Object.hasOwn(data.payload.toolSurface.policy, "pathScopePolicy")
+      ) {
+        return false;
+      }
+      return strict(data);
+    });
+  Object.assign(legacy, { errors: [] });
+  const tolerant = tolerance.validateWorkerAdmissionResponseFrameTolerant;
+  const admission = vi
+    .spyOn(tolerance, "validateWorkerAdmissionResponseFrameTolerant")
+    .mockImplementation((data) => {
+      const result = tolerant(data);
+      if (result.ok && result.ignoredKeys.includes("payload.toolSurface.policy.pathScopePolicy")) {
+        return { ok: false, ignoredKeys: [] };
+      }
+      return result;
+    });
+  return {
+    admission,
+    [Symbol.dispose]() {
+      admission.mockRestore();
+      legacy.mockRestore();
+    },
+  };
+}
+
 export function toolSurfaceWithPathScopePolicy(): Record<string, unknown> {
   return {
     generation: "1",

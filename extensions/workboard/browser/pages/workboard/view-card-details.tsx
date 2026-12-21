@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { For, Show, createEffect, createMemo, merge } from "solid-js";
+import { For, Show, createSignal, createEffect, createMemo, merge } from "solid-js";
 import {
   AgentAvatar,
   SessionSummary,
@@ -8,6 +8,7 @@ import {
 } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { VoiceBoardControl } from "../../components/voice-board-control.tsx";
+import { VoiceTranscriptGate, type VoiceTurn } from "../../components/voice-gate.tsx";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
@@ -111,38 +112,81 @@ export function getVisibleDetailCard(state: WorkboardUiState): WorkboardCard | n
 type DetailProps = WorkboardProps & { cardRow: (id: string) => HTMLElement | undefined };
 
 export function CardDetailsPanel(props: DetailProps) {
+  const [pending, setPending] = createSignal<{ turn: VoiceTurn; text: string }>();
+  const [notice, setNotice] = createSignal<string>();
+  const onCardTranscript = (turn: VoiceTurn, text: string) => {
+    setNotice(undefined);
+    setPending({ turn, text });
+  };
   const card = () => {
     void props.revision;
     return getVisibleDetailCard(getWorkboardState(props.host));
   };
   return (
-    <Show when={card()}>
-      {(visible) => (
-        <Show
-          when={JSON.stringify([
-            props.scopeAgentId,
-            getWorkboardState(props.host).boardFilter,
-            workboardCardBoardId(visible()),
-            visible().id,
-          ])}
-          keyed
-        >
-          {(scope) => {
-            const reading = cardReadingPosition(
-              props.getRecoveryStorage,
-              scope,
-              getWorkboardState(props.host),
-            );
-            return <CardDetailsContent {...props} card={visible()} reading={reading} />;
-          }}
-        </Show>
-      )}
-    </Show>
+    <>
+      <Show when={card()}>
+        {(visible) => (
+          <Show
+            when={JSON.stringify([
+              props.scopeAgentId,
+              getWorkboardState(props.host).boardFilter,
+              workboardCardBoardId(visible()),
+              visible().id,
+            ])}
+            keyed
+          >
+            {(scope) => {
+              const reading = cardReadingPosition(
+                props.getRecoveryStorage,
+                scope,
+                getWorkboardState(props.host),
+              );
+              return (
+                <CardDetailsContent
+                  {...props}
+                  card={visible()}
+                  reading={reading}
+                  onCardTranscript={onCardTranscript}
+                />
+              );
+            }}
+          </Show>
+        )}
+      </Show>
+      <Show when={props.controlUi}>
+        {(host) => (
+          <Show when={pending()}>
+            {(gate) => (
+              <VoiceTranscriptGate
+                host={host()}
+                turn={gate().turn}
+                text={gate().text}
+                onClose={(message) => {
+                  setPending(undefined);
+                  setNotice(message);
+                }}
+              />
+            )}
+          </Show>
+        )}
+      </Show>
+      <Show when={notice()}>
+        {(message) => (
+          <span class="workboard-voice__sent" role="status">
+            {message()}
+          </span>
+        )}
+      </Show>
+    </>
   );
 }
 
 function CardDetailsContent(
-  props: DetailProps & { card: WorkboardCard; reading: ReturnType<typeof cardReadingPosition> },
+  props: DetailProps & {
+    onCardTranscript: (turn: VoiceTurn, text: string) => void;
+    card: WorkboardCard;
+    reading: ReturnType<typeof cardReadingPosition>;
+  },
 ) {
   const initialActiveElement = document.activeElement;
   const initialReturnFocusTarget =
@@ -531,6 +575,7 @@ function CardDetailsContent(
                           <span>{t("workboard.voice.cardRow")}</span>
                           <VoiceBoardControl
                             host={host()}
+                            onCardTranscript={props.onCardTranscript}
                             // The card's own board, not the filtered one: the all-boards view has none.
                             board={board() ?? { id: boardId(), kind: "cards" }}
                             card={card()}

@@ -42,9 +42,9 @@ describe("resolveArtifactPreviewPlan", () => {
     expect(
       resolveArtifactPreviewPlan({ path, agentId: "a", confirmedRoot: "/other/workspace" }),
     ).toEqual({ kind: "unsupported" });
-    expect(
-      resolveArtifactPreviewPlan({ path, agentId: "a", confirmedRoot: `${root}-x` }),
-    ).toEqual({ kind: "unsupported" });
+    expect(resolveArtifactPreviewPlan({ path, agentId: "a", confirmedRoot: `${root}-x` })).toEqual({
+      kind: "unsupported",
+    });
   });
 
   it("reports outside paths, traversal and workspace-prefix guesses as unsupported", () => {

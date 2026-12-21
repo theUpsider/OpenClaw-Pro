@@ -17,8 +17,8 @@ import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { resolveWorkboardCardByIdOrPrefix } from "./card-lookup.js";
 import { buildWorkboardParallelismPatch, isWorkboardOwnerSlotCeiling } from "./card-parallelism.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
-import { compareCards } from "./store-card-helpers.js";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
+import { compareCards } from "./store-card-helpers.js";
 import { MAX_WORKBOARD_OWNER_SLOT_LIMIT } from "./store-constants.js";
 import type { WorkboardStore } from "./store.js";
 

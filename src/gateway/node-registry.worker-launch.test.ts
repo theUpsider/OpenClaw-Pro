@@ -132,6 +132,12 @@ describe("private worker launch wire", () => {
   it.each([0, 1])("enforces the complete node frame at cap %+i byte(s)", async (delta) => {
     const input = testWorkerLaunchInput("/tmp/workspace", "fixture-turn");
     input.descriptor.assignment.systemPrompt = '"\\\0\n漢😀'.repeat(10_000);
+    const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
+    input.descriptor.assignment.initialMessages.push({
+      role: "user",
+      timestamp: 1,
+      content: [image],
+    });
     const encode = () =>
       serializeNodeEvent(
         "node.invoke.request",
@@ -145,9 +151,7 @@ describe("private worker launch wire", () => {
         }),
       );
     const targetBytes = WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES + delta;
-    input.descriptor.assignment.systemPrompt += "x".repeat(
-      targetBytes - Buffer.byteLength(encode()),
-    );
+    image.data += "x".repeat(targetBytes - Buffer.byteLength(encode()));
     parseNodeWorkerLaunchInput(JSON.stringify(input));
     expect(Buffer.byteLength(encode())).toBe(targetBytes);
     expect(measureNodeWorkerLaunchBytes(nodeId, input)).toBeGreaterThanOrEqual(targetBytes);
@@ -195,6 +199,9 @@ describe("private worker launch wire", () => {
         const launch = parseNodeWorkerLaunchInput(decoded.payload.paramsJSON);
         expect(launch.descriptor.assignment.systemPrompt?.length).toBe(
           input.descriptor.assignment.systemPrompt.length,
+        );
+        expect(launch.descriptor.assignment.initialMessages).toEqual(
+          input.descriptor.assignment.initialMessages,
         );
         expect(launch.descriptor.assignment.operationalRunInstance).toEqual(
           input.descriptor.assignment.operationalRunInstance,

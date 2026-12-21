@@ -6,13 +6,13 @@ import { t } from "../../i18n/index.ts";
 import type { createElementRefs } from "../../lib/element-refs.ts";
 import { workboardCardBoardId } from "../../lib/workboard/board-filter.ts";
 import { getCardAlerts, visibleCardAlerts } from "../../lib/workboard/card-alerts.ts";
+import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
 import {
   boardClassifications,
   resolveCardClassification,
 } from "../../lib/workboard/classification.ts";
-import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
-import { needsOperatorAttention } from "../../lib/workboard/operator-attention.ts";
 import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
+import { needsOperatorAttention } from "../../lib/workboard/operator-attention.ts";
 import type { WorkboardCard } from "../../lib/workboard/types.ts";
 import { getCardActionState, CardMoveControl } from "./view-card-actions.tsx";
 import {
@@ -137,7 +137,11 @@ export function WorkboardCardView(input: {
     input.workboard.onRequestUpdate?.();
   };
   const ActionsMenu = () => (
-    <Show when={!widget() && (action().writable || action().linkedSessionKey || action().interactionTarget)}>
+    <Show
+      when={
+        !widget() && (action().writable || action().linkedSessionKey || action().interactionTarget)
+      }
+    >
       <div class="workboard-card__action-menu">
         <WorkboardCardMenuTrigger cardId={input.card.id} />
       </div>

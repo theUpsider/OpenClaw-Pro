@@ -14,12 +14,12 @@ afterEach(() => {
   resetPluginLoaderTestStateForTest();
 });
 
-type K1TestGlobals = { __k1Registered?: string[]; __k1Clock?: { value: number } };
+type K1TestGlobals = { yieldBudgetRegistered?: string[]; yieldBudgetClock?: { value: number } };
 const testGlobals = globalThis as K1TestGlobals;
 
 afterEach(() => {
-  delete testGlobals.__k1Registered;
-  delete testGlobals.__k1Clock;
+  delete testGlobals.yieldBudgetRegistered;
+  delete testGlobals.yieldBudgetClock;
 });
 
 /** Each plugin's registration body runs when its candidate step loads the module. */
@@ -51,6 +51,7 @@ function writePreflightInventory(count: number): PluginLoadOptions {
     ),
     // Gateway replacement preflight: no candidate attempts a module load.
     loadModules: false,
+    pendingStateMigrations: [],
   };
 }
 
@@ -90,14 +91,14 @@ it("returns to the event loop during a metadata-only generation run once each tu
 
 it("stops a cancelled generation run at its next step boundary and releases the load slot", async () => {
   const registered: string[] = [];
-  testGlobals.__k1Registered = registered;
+  testGlobals.yieldBudgetRegistered = registered;
   const controller = new AbortController();
   const options: PluginLoadOptions = {
     ...writeInventory(
       Object.fromEntries(
         Array.from({ length: 4 }, (_, index) => [
           `yield-cancel-${index}`,
-          `globalThis.__k1Registered.push(${JSON.stringify(`yield-cancel-${index}`)});`,
+          `globalThis.yieldBudgetRegistered.push(${JSON.stringify(`yield-cancel-${index}`)});`,
         ]),
       ),
     ),
@@ -123,12 +124,12 @@ it.each([
   "names a step the budget cannot split once it reaches 500 ms ($slowMs ms)",
   async ({ slowMs, warned }) => {
     const clock = { value: 0 };
-    testGlobals.__k1Clock = clock;
+    testGlobals.yieldBudgetClock = clock;
     const warn = vi.fn();
     const options: PluginLoadOptions = {
       ...writeInventory({
         "yield-quick": "",
-        "yield-slow": `globalThis.__k1Clock.value += ${slowMs};`,
+        "yield-slow": `globalThis.yieldBudgetClock.value += ${slowMs};`,
         "yield-after": "",
       }),
       logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },

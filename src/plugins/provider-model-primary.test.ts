@@ -14,9 +14,23 @@ type PrimaryCase = {
 
 const cases: PrimaryCase[] = [
   {
+    name: "uses the new primary when the preserved primary is empty",
+    defaults: { model: { primary: "" } },
+    model: "openrouter/auto",
+    options: { preserveExistingPrimary: true },
+    expectedModel: { primary: "openrouter/auto" },
+    expectedModels: { "openrouter/auto": {} },
+  },
+  {
     name: "normalizes retired Gemini allowlist keys and fallbacks before writing the primary",
     defaults: {
-      model: { primary: "openai/gpt-5.5", fallbacks: ["google/gemini-3-pro-preview"] },
+      model: {
+        primary: "openai/gpt-5.5",
+        fallbacks: [
+          "google/gemini-3-pro-preview",
+          { model: "google/gemini-3-pro-preview", thinking: "high" },
+        ],
+      },
       models: {
         "google/gemini-3-pro-preview": { alias: "gemini", params: { thinking: "high" } },
       },
@@ -24,7 +38,10 @@ const cases: PrimaryCase[] = [
     model: "google/gemini-3-pro-preview",
     expectedModel: {
       primary: "google/gemini-3.1-pro-preview",
-      fallbacks: ["google/gemini-3.1-pro-preview"],
+      fallbacks: [
+        "google/gemini-3.1-pro-preview",
+        { model: "google/gemini-3.1-pro-preview", thinking: "high" },
+      ],
     },
     expectedModels: {
       "google/gemini-3.1-pro-preview": { alias: "gemini", params: { thinking: "high" } },

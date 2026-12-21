@@ -61,6 +61,21 @@ afterEach(() => {
 });
 
 describe("buildStatusMessageParts presentation", () => {
+  it("shows ordered fallback refs from mixed model chains in text and table", () => {
+    const parts = buildStatusMessageParts({
+      ...haiku,
+      agent: {
+        model: {
+          primary: "anthropic/claude-haiku-4-5",
+          fallbacks: ["openai/gpt-5.4", { model: "google/gemini@google:work", thinking: "high" }],
+        },
+      },
+    });
+    const refs = "openai/gpt-5.4, google/gemini@google:work";
+    expect(parts.text).toContain(`🔄 Fallbacks: ${refs}`);
+    expect(statusRows(parts).get("🔄 Fallbacks")).toBe(refs);
+  });
+
   it.each(["openai", "anthropic"])(
     "shows configured text verbosity only for OpenAI (%s)",
     (provider) => {

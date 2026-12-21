@@ -64,6 +64,7 @@ const discordDm = "100000000000000005";
 const discordGuild = "100000000000000001";
 const discordManagementRole = "100000000000000006";
 const discordMessage = "100000000000000020";
+const discordBot = "100000000000000021";
 const discordWorkToken = "synthetic-scheduled-work-token";
 const discordChannelPath = `/api/v10/channels/${channels.discord.current}`;
 const discordMessagePath = `${discordChannelPath}/messages/${discordMessage}`;
@@ -248,6 +249,11 @@ describe("CLI message authority integration", () => {
     } else if (req.method === "GET" && /^\/api\/v10\/channels\/\d+$/.test(url.pathname)) {
       const channelId = url.pathname.split("/").at(-1);
       body = channelId === discordDm ? dmData : channelData(channelId);
+    } else if (req.method === "GET" && url.pathname === discordMessagePath) {
+      body = {
+        ...messageData(channels.discord.current, discordMessage, "bot message"),
+        author: { id: discordBot },
+      };
     } else if (req.method === "GET" && /\/channels\/\d+\/messages$/.test(url.pathname)) {
       body = [];
     } else if (req.method === "POST" && url.pathname === "/api/v10/users/@me/channels") {
@@ -315,7 +321,7 @@ describe("CLI message authority integration", () => {
       channels: {
         discord: {
           enabled: true,
-          token: "synthetic-message-provider-token",
+          token: `${Buffer.from(discordBot).toString("base64")}.synthetic.fixture`,
           groupPolicy: "allowlist",
           guilds: { [discordGuild]: { channels: { "*": { enabled: true } } } },
         },
@@ -789,6 +795,12 @@ describe("CLI message authority integration", () => {
       );
       if (target === "named") {
         expectDirectoryLookup();
+      }
+      if (action === "delete") {
+        expect(requests.filter((entry) => entry.path === discordMessagePath)).toEqual([
+          request("GET", discordMessagePath),
+          request("DELETE", discordMessagePath),
+        ]);
       }
       const mutations = writes();
       expect(mutations).toEqual([request(method, requestPath)]);

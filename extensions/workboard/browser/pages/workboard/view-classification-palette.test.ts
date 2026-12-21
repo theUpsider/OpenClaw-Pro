@@ -8,7 +8,6 @@ import {
 } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
-import type { WorkboardInlineText } from "./view-inline-properties.tsx";
 import { createWorkboardView, inlineEditor, textButton } from "./view.test-support.ts";
 
 const COLORS = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"] as const;
@@ -140,7 +139,16 @@ describe("label editor classification palette", () => {
       slot.click();
     }
     expect(view.palette.querySelectorAll('[aria-pressed="true"]')).toHaveLength(0);
-    expect((view.editor.owner as WorkboardInlineText).hasUnsavedChanges).toBe(false);
+    view.popover.dispatchEvent(new Event("toggle"));
+    await waitForFast(() => expect(view.editor.owner.querySelector("input")).toBeNull());
+    expectDefined(
+      view.editor.owner
+        .closest(".workboard-detail")
+        ?.querySelector<HTMLButtonElement>(".workboard-detail__close"),
+      "close",
+    ).click();
+    await waitForFast(() => expect(view.state.detailCardId).toBeNull());
+    expect(document.querySelector(".workboard-discard")).toBeNull();
     expect(view.client.request).not.toHaveBeenCalled();
   });
 
