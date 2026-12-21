@@ -62,6 +62,9 @@ export type { ChatProps } from "./chat-view-frame.ts";
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
+const ChatTasks = lazy(() => import("./components/chat-task-suggestions.tsx"), {
+  export: "ChatTasks",
+});
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
   {
@@ -138,6 +141,13 @@ function ChatFooterContent(
           onOpenSessionDiff={input.props.onOpenSessionDiff}
           publication={publicationOutsidePills(input.activities, input.props.githubPublication)}
         />
+      </Show>
+      <Show when={input.props.taskTray}>
+        {(tray) => (
+          <ChatLazyBoundary>
+            <ChatTasks tray={tray()} />
+          </ChatLazyBoundary>
+        )}
       </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>

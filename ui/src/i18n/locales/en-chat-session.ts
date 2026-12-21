@@ -6,6 +6,23 @@ import { en } from "./en.ts";
 // This copy follows its lazy rendering consumers; shared labels stay in en.ts.
 const enChatSession = {
   chat: {
+    taskSuggestions: {
+      review: "Review",
+      hide: "Collapse",
+      start: "Start locally",
+      dismiss: "Dismiss",
+      target: "New local session in",
+      prompt: "Prompt",
+      pending: "Working…",
+      started: "Session started.",
+      expired: "Suggestion expired.",
+      dismissed: "Suggestion dismissed.",
+      gone: "Suggestion no longer available.",
+      loadFailed: "Could not load suggestions.",
+      unconfirmed: "Action not confirmed.",
+      close: "Close",
+      title: "Suggested tasks",
+    },
     settingErrors: {
       model: "Couldn’t change the model. Try again. {error}",
       thinking: "Couldn’t change effort. Try again. {error}",

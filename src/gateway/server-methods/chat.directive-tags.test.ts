@@ -31,8 +31,8 @@ import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-regist
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { formatChatWorkContext } from "../../chat/work-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -5055,6 +5055,39 @@ describe("chat.send local operator client sender context", () => {
   );
 
   it.each([
+    {
+      name: "checks task suggestions delivery for legacy-webchat",
+      id: "legacy-webchat",
+      message: "hello from webchat",
+      clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      platform: "web",
+      scopes: ["operator.admin"],
+      caps: [],
+      expected: undefined,
+    },
+    {
+      name: "checks task suggestions delivery for write-webchat",
+      id: "write-webchat",
+      message: "hello from webchat",
+      clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      platform: "web",
+      scopes: ["operator.write"],
+      caps: [GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS],
+      expected: undefined,
+    },
+    {
+      name: "checks task suggestions delivery for admin-webchat",
+      id: "admin-webchat",
+      message: "hello from webchat",
+      clientId: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      platform: "web",
+      scopes: ["operator.admin"],
+      caps: [GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS],
+      expected: "gateway",
+    },
     {
       name: "withholds task suggestions from operator UI clients that cannot accept them",
       id: "write-only-tui",

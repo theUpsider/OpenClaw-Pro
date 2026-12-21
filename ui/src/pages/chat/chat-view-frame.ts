@@ -145,6 +145,7 @@ export type ChatProps = Omit<
       }>;
       defaultId?: string;
     } | null;
+    taskTray?: import("./chat-pane-task-suggestions.ts").TaskTray;
     sessionSuggestions?: readonly SessionSuggestion[];
     sessionSuggestionLiveResolutions?: ReadonlyMap<string, boolean>;
     sessionSuggestionRole?: SessionSharingRole;
