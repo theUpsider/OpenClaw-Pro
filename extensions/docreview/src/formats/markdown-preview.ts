@@ -129,8 +129,9 @@ export function markdownPreview(source: string): PreviewNode[] {
         }
         return tokens.map((token, index) => {
           const value = node.value.slice(tokens[index - 1]?.valueEnd ?? 0, token.valueEnd);
-          const range = { start: token.start, end: token.end };
-          return source.slice(token.start, token.end) === value ? range : { ...range, value };
+          return source.slice(token.start, token.end) === value
+            ? { start: token.start, end: token.end }
+            : { start: token.start, end: token.end, value };
         });
       }
       default:
