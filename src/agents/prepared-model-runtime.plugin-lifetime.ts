@@ -93,7 +93,15 @@ function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () =
   const references = new Set<object>();
   let closing: Deferred | undefined;
   let disposing = false;
+  let constructing = false;
   const lifetime = {
+    /** Background catalog work can borrow and release a generation before its publication. */
+    holdForConstruction() {
+      constructing = true;
+    },
+    endConstruction() {
+      constructing = false;
+    },
     get referenced() {
       return references.size > 0;
     },
@@ -109,7 +117,9 @@ function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () =
       let releaseCompletion: Promise<void> | undefined;
       return () => {
         if (references.delete(reference)) {
-          const completion = references.size === 0 ? lifetime.close() : undefined;
+          // Construction owns idle resources, but it never delays a requested close.
+          const idle = references.size === 0 && (!constructing || closing !== undefined);
+          const completion = idle ? lifetime.close() : undefined;
           releaseCompletion = releaseWork
             ? releaseRuntimePluginWork(() => completion, releaseWork)
             : completion;
@@ -470,11 +480,23 @@ export function releasePreparedPluginPublication(owner: object): void {
   void previous?.release()?.catch(() => {});
 }
 
-/** Failed unpublished builds release only their own generations, never a sibling's cache. */
+/**
+ * Keeps a newly built generation open until its batch settles. Its catalog access can already
+ * retry failed discovery while sibling agents build; that borrow must not be the last reference.
+ * The batch ends this custody with discardPreparedPluginGeneration, published or not.
+ */
+export function holdPreparedPluginGenerationForConstruction(
+  generation: PreparedModelRuntimePluginGeneration,
+): void {
+  ownPreparedPluginGeneration(generation).holdForConstruction();
+}
+
+/** Ends construction custody; unpublished generations close, never a sibling's cache. */
 export async function discardPreparedPluginGeneration(
   generation: PreparedModelRuntimePluginGeneration,
 ): Promise<void> {
   const lifetime = generations.get(generation);
+  lifetime?.endConstruction();
   if (lifetime && !lifetime.referenced) {
     await lifetime.close();
   }
