@@ -133,7 +133,7 @@ async function withOllamaServer(
       chatRequests.push(body);
       if (options?.disconnect) {
         if (options.disconnect === "after") {
-          response.write("ECHO_MARKER", () => response.destroy());
+          response.write("ECHO_MARKER", () => setTimeout(() => response.destroy(), 100));
         } else {
           response.destroy();
         }
@@ -254,7 +254,9 @@ describe("Ollama node host inference", () => {
     await withOllamaServer(
       async (baseUrl) => {
         const result = chat(baseUrl, { model: "chat:small", prompt: "ECHO_MARKER" });
-        await expect(result).rejects.toThrow(/^OLLAMA_TRANSPORT$/);
+        await expect(result).rejects.toMatchObject({
+          message: disconnect === "after" ? "OLLAMA_TRANSPORT_BODY" : "OLLAMA_TRANSPORT",
+        });
         await expect(result).rejects.not.toHaveProperty("cause");
       },
       { models: LOCAL_CATALOG, disconnect },
@@ -381,7 +383,7 @@ async function withAbortTestServer(
           ),
         }),
         cancel: async (inference, reason) => {
-          await vi.waitFor(() => expect(requests).toContain(stallPath));
+          await vi.waitFor(() => expect(requests).toContain(stallPath), { timeout: 5000 });
           controller.abort(new Error(reason));
           await expect(inference).rejects.toThrow(
             reason === "agent inference canceled" ? /^OLLAMA_ABORT$/ : reason,

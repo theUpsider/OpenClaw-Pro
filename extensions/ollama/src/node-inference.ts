@@ -280,7 +280,7 @@ export function createOllamaNodeHostCommands(options?: {
           } catch (error) {
             remainingTimeoutMs();
             const malformed = error instanceof Error && error.message === "OLLAMA_INVALID_RESPONSE";
-            throw new ChatFailure(malformed ? "OLLAMA_INVALID_RESPONSE" : "OLLAMA_TRANSPORT");
+            throw new ChatFailure(malformed ? "OLLAMA_INVALID_RESPONSE" : "OLLAMA_TRANSPORT_BODY");
           }
         } finally {
           await release();
