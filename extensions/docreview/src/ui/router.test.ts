@@ -265,7 +265,11 @@ describe("OpenReview standalone route", () => {
         window.fetch = async (endpoint, init) => {
           const response = await call(
             init?.method ?? "GET",
-            String(endpoint),
+            typeof endpoint === "string"
+              ? endpoint
+              : "url" in endpoint
+                ? endpoint.url
+                : endpoint.href,
             typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
           );
           return new Response(response.body(), { status: response.status() });
