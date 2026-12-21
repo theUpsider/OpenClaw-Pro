@@ -248,6 +248,29 @@ async function setup(
 const images = (ui: Awaited<ReturnType<typeof setup>>) =>
   [...ui.shadow.querySelectorAll<HTMLImageElement>(".pdf-page img")].map((image) => image.src);
 
+async function expectPageImages(ui: Awaited<ReturnType<typeof setup>>, count: number) {
+  const pages = ui.query("#pages");
+  expect(pages.querySelectorAll(".pdf-page")).toHaveLength(count);
+  await new Promise<void>((resolve, reject) => {
+    function check() {
+      const error = pages.querySelector('.pdf-page[data-state="error"]');
+      if (!error && pages.querySelectorAll('.pdf-page[data-state="ready"]').length !== count) {
+        return;
+      }
+      observer.disconnect();
+      if (error) {
+        reject(new Error(error.textContent ?? "PDF page failed"));
+      } else {
+        resolve();
+      }
+    }
+    const observer = new ui.dom.window.MutationObserver(check);
+    observer.observe(pages, { subtree: true, attributeFilter: ["data-state"] });
+    check();
+  });
+  expect(images(ui)).toHaveLength(count);
+}
+
 it("renders every page of a stored PDF, a scanned page included, and remarks on its text", async () => {
   // An agent pre-annotation with a page rectangle, in PDF points from the bottom left.
   let agentId = "";
@@ -266,7 +289,7 @@ it("renders every page of a stored PDF, a scanned page included, and remarks on 
   expect(ui.query('[data-slot="no-text"]').hidden).toBe(true);
   expect(ui.query("#doc").hidden).toBe(true);
   expect(ui.query("#pages").hidden).toBe(false);
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(3));
+  await expectPageImages(ui, 3);
   // Pages are requested at the width they are shown at (450 px, rounded up to 200s).
   expect(ui.pageCalls()).toEqual(
     [1, 2, 3].map((page) => ({ documentId: ui.ids.contract, page, width: 600 })),
@@ -316,7 +339,7 @@ it("shows a scanned PDF's pages and says it has no text to select", async () => 
   const ui = await setup();
   ui.update(ui.ids.scan);
   await ui.ready();
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(2));
+  await expectPageImages(ui, 2);
   const text = ui.query('[data-view="text"]');
   expect(text.disabled).toBe(true);
   expect(text.title).toContain("no selectable text");
@@ -359,7 +382,7 @@ it("never shows an earlier document's page after switching", async () => {
   await vi.waitFor(() => expect(ui.pageCalls().length).toBeGreaterThan(0));
   ui.update(ui.ids.scan);
   await ui.ready();
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(2));
+  await expectPageImages(ui, 2);
   late.resolve();
   await vi.waitFor(() => expect(ui.settledPages()).toBe(ui.pageCalls().length));
   await new Promise<void>((resolve) => {
@@ -373,7 +396,7 @@ it("never shows an earlier document's page after switching", async () => {
 it("selects directly on a cropped page, retains its absolute text offset and leaves scans image-only", async () => {
   const ui = await setup();
   await ui.ready();
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(3));
+  await expectPageImages(ui, 3);
   const selector = '.pdf-page[data-page="2"] .pdf-layer > span';
   const span = ui.query(selector);
   expect(span.textContent).toBe("Page two names the parties.");
