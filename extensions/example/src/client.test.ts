@@ -4,7 +4,8 @@ import { evaluate } from "./client.js";
 
 const BASE_URL = "http://127.0.0.1:8011";
 const CONFIG = { baseUrl: BASE_URL, timeoutMs: 30000, maxTokens: 4096 };
-const MODEL = "example/ds41-314113f8";
+const MODEL_ID = "ds41-314113f8";
+const MODEL = `example/${MODEL_ID}`;
 
 function batchOf(
   questions: Record<string, DecisionQuestion>,
@@ -83,7 +84,7 @@ it("maps a choice answer to the exact real-label shape", async () => {
   expect(outcome).toEqual({
     status: "ok",
     result: {
-      model: "ds41-314113f8",
+      model: MODEL_ID,
       answers: {
         route: {
           type: "choice",
@@ -111,7 +112,7 @@ it("maps a score answer with index-aligned probabilities and a fractional score"
   expect(outcome).toEqual({
     status: "ok",
     result: {
-      model: "ds41-314113f8",
+      model: MODEL_ID,
       answers: { urgency: { type: "score", score: 2.5, probabilities: [0, 0, 0.02, 0.98] } },
       usage: { inputTokens: 10, outputTokens: 20 },
     },
@@ -128,7 +129,7 @@ it("maps a boolean answer to probabilityTrue", async () => {
   expect(outcome).toEqual({
     status: "ok",
     result: {
-      model: "ds41-314113f8",
+      model: MODEL_ID,
       answers: { escalate: { type: "boolean", probabilityTrue: 0.99 } },
       usage: { inputTokens: 10, outputTokens: 20 },
     },
@@ -160,7 +161,7 @@ it("maps all three question types in one batch", async () => {
   expect(outcome).toEqual({
     status: "ok",
     result: {
-      model: "ds41-314113f8",
+      model: MODEL_ID,
       answers: {
         route: {
           type: "choice",
