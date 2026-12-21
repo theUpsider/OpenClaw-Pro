@@ -74,7 +74,7 @@ concurrency:
 
 jobs:
   darwin:
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.repository_id != '1466369001' && github.event.pull_request.draft == false }}
     runs-on: macos-15
     timeout-minutes: 20
     defaults:

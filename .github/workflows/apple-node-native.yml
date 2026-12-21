@@ -31,6 +31,7 @@ env:
 
 jobs:
   swift:
+    if: github.repository_id != '1466369001'
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
