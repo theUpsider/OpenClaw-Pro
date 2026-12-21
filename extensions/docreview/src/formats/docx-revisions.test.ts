@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { SaxesParser, type SaxesTagPlain } from "saxes";
 import { expect, it } from "vitest";
 import type { Annotation } from "../domain/model.js";
 import { docxPreview } from "./docx-preview.js";
@@ -13,6 +14,17 @@ import {
 
 const opts = { author: "Reviewer", date: "2026-12-21T00:00:00Z" };
 const rels = "word/_rels/document.xml.rels";
+const types = "[Content_Types].xml";
+const commentsType = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
+const commentsRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+
+function xmlTags(xml: string) {
+  const tags: SaxesTagPlain[] = [];
+  const parser = new SaxesParser();
+  parser.on("opentag", (tag) => tags.push(tag));
+  parser.write(xml).close();
+  return tags;
+}
 
 function word(body: string) {
   return `<w:document><w:body>${body}</w:body></w:document>`;
@@ -103,6 +115,87 @@ it("keeps empty attributed paragraphs and ignores empty runs and text before wri
   ]);
   const result = await applyDocxAnnotations(bytes, [mark("edit", 1, 5, "comment", "Done")], opts);
   expect((await extractDocxText(result.bytes)).text).toBe("\nDone\n");
+});
+
+it.each(["<w:rPr />", "<w:rPr/>"])("writes direct formatting into %s", async (props) => {
+  const bytes = await archive(`<w:p><w:r>${props}<w:t>A</w:t></w:r></w:p>`);
+  const result = await applyDocxAnnotations(bytes, [mark("line", 0, 1, "underline")], opts);
+  expect(result.applied).toEqual(["line"]);
+  const doc = await readDocxPart(result.bytes, DOCX_DOCUMENT_PART);
+  expect(xmlTags(doc).filter((tag) => tag.name === "w:u")).toHaveLength(1);
+  expect(doc).toContain('<w:u w:val="single"/></w:rPr>');
+});
+
+it("adds direct properties before rPrChange without reading or rewriting its history", async () => {
+  const history =
+    '<w:rPrChange w:id="7" w:author="Prior"><w:rPr><w:highlight w:val="red"/></w:rPr></w:rPrChange>';
+  const bytes = await archive(`<w:p><w:r><w:rPr><w:b/>${history}</w:rPr><w:t>A</w:t></w:r></w:p>`);
+  const result = await applyDocxAnnotations(
+    bytes,
+    [mark("color", 0, 1, "highlight"), mark("line", 0, 1, "underline")],
+    opts,
+  );
+  const doc = await readDocxPart(result.bytes, DOCX_DOCUMENT_PART);
+  expect(xmlTags(doc).filter((tag) => tag.name === "w:highlight")).toHaveLength(2);
+  expect(doc).toContain(
+    `<w:rPr><w:b/><w:highlight w:val="yellow"/><w:u w:val="single"/>${history}</w:rPr>`,
+  );
+});
+
+async function commentParts(relationships: string, contentTypes: string) {
+  const zip = new JSZip();
+  zip.file(DOCX_DOCUMENT_PART, word("<w:p><w:r><w:t>A</w:t></w:r></w:p>"));
+  zip.file(rels, relationships);
+  zip.file(types, contentTypes);
+  const result = await applyDocxAnnotations(
+    await zip.generateAsync({ type: "uint8array" }),
+    [mark("note", 0, 1)],
+    opts,
+  );
+  expect(result.applied).toEqual(["note"]);
+  return {
+    relationships: await readDocxPart(result.bytes, rels),
+    contentTypes: await readDocxPart(result.bytes, types),
+  };
+}
+
+it("attaches comments inside both self-closing package roots and preserves their attributes", async () => {
+  const ns = "http://schemas.openxmlformats.org/package/2006";
+  const { relationships, contentTypes } = await commentParts(
+    `<?xml version="1.0"?><Relationships xmlns="${ns}/relationships" />`,
+    `<?xml version="1.0"?><Types xmlns='${ns}/content-types'/>`,
+  );
+  expect(xmlTags(relationships)).toMatchObject([
+    { name: "Relationships", attributes: { xmlns: `${ns}/relationships` } },
+    { name: "Relationship", attributes: { Id: "rId1", Type: commentsRel, Target: "comments.xml" } },
+  ]);
+  expect(xmlTags(contentTypes)).toMatchObject([
+    { name: "Types", attributes: { xmlns: `${ns}/content-types` } },
+    { name: "Override", attributes: { PartName: "/word/comments.xml", ContentType: commentsType } },
+  ]);
+});
+
+it.each(["'", '"'])("respects relationship IDs and comment overrides quoted with %s", async (q) => {
+  const existing = `<Types><Override PartName = ${q}/word/comments.xml${q} ContentType="${commentsType}"/></Types>`;
+  const { relationships, contentTypes } = await commentParts(
+    `<Relationships><Relationship Id = ${q}rId1${q} Type="urn:image" Target="a.png"/></Relationships>`,
+    existing,
+  );
+  expect(xmlTags(relationships)).toMatchObject([
+    { name: "Relationships" },
+    { name: "Relationship", attributes: { Id: "rId1", Target: "a.png" } },
+    { name: "Relationship", attributes: { Id: "rId2", Type: commentsRel } },
+  ]);
+  expect(contentTypes).toBe(existing);
+});
+
+it.each([
+  ["<Other/>", "<Types/>"],
+  ["<Relationships/>", "<Types/><Types/>"],
+])("rejects unusable comment package roots %s and %s", async (relationships, contentTypes) => {
+  await expect(commentParts(relationships, contentTypes)).rejects.toMatchObject({
+    code: "unsupported-format",
+  });
 });
 
 const letters = "abcdefghijklmno";

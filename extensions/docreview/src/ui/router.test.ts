@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { JSDOM } from "jsdom";
 import JSZip from "jszip";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,13 +50,39 @@ function makeResponse(): {
   };
 }
 
+async function expectReviewReady(dom: JSDOM) {
+  const region = dom.window.document.querySelector('[data-region="review"]')!;
+  if (region.getAttribute("data-state") === "loading") {
+    await new Promise<void>((resolve) => {
+      const observer = new dom.window.MutationObserver(() => {
+        if (region.getAttribute("data-state") !== "loading") {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(region, { attributeFilter: ["data-state"] });
+    });
+  }
+  expect(
+    region.getAttribute("data-state"),
+    region.querySelector(".error-text")?.textContent || undefined,
+  ).toBe("ready");
+}
+
+function closePage(dom: JSDOM) {
+  dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  dom.window.close();
+}
+
 describe("OpenReview standalone route", () => {
   let root: string;
   let service: DocReviewService;
   let documentId: string;
+  let requests: Promise<void>[];
   let handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
   beforeEach(async () => {
+    requests = [];
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-ui-"));
     root = path.join(base, "root");
     await fs.mkdir(root, { recursive: true });
@@ -73,12 +100,20 @@ describe("OpenReview standalone route", () => {
   });
 
   afterEach(async () => {
+    const results = await Promise.allSettled(requests);
+    await service.settlePreAnnotation();
     await fs.rm(path.dirname(root), { recursive: true, force: true });
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
   });
 
   const call = async (method: string, url: string, body?: unknown) => {
     const response = makeResponse();
-    await handler(makeRequest(method, url, body), response.res);
+    const request = handler(makeRequest(method, url, body), response.res);
+    requests.push(request);
+    await request;
     return response;
   };
 
@@ -165,13 +200,10 @@ describe("OpenReview standalone route", () => {
         },
       });
       try {
-        await vi.waitFor(() => {
-          expect(requested).toContain(
-            BASE + "/api/review?documentId=" + (hash ? "other" : encodeURIComponent(documentId)),
-          );
-          const region = dom.window.document.querySelector('[data-region="review"]');
-          expect(region?.getAttribute("data-state")).toBe("ready");
-        });
+        await expectReviewReady(dom);
+        expect(requested).toContain(
+          BASE + "/api/review?documentId=" + (hash ? "other" : encodeURIComponent(documentId)),
+        );
         expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
           "notes.txt",
         );
@@ -183,7 +215,7 @@ describe("OpenReview standalone route", () => {
           "Live speech runs in the OpenReview tab of the Control UI.",
         );
       } finally {
-        dom.window.close();
+        closePage(dom);
       }
     },
   );
@@ -246,7 +278,7 @@ describe("OpenReview standalone route", () => {
       );
       expect(requested).toContain(BASE + "/api/page?documentId=" + pdfId + "&page=1&width=800");
     } finally {
-      dom.window.close();
+      closePage(dom);
     }
   });
 
@@ -289,7 +321,8 @@ describe("OpenReview standalone route", () => {
       const { dom, id } = await openMarkdown(source);
       try {
         const doc = dom.window.document;
-        await vi.waitFor(() => expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes"));
+        await expectReviewReady(dom);
+        expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes");
         const heading = doc.querySelector<HTMLElement>("#doc h1 span")!;
         expect(Number(heading.dataset.start)).toBe(source.indexOf("Notes"));
         expect(Number(heading.dataset.end)).toBe(source.indexOf("Notes") + 5);
@@ -320,7 +353,7 @@ describe("OpenReview standalone route", () => {
         const review = await call("GET", BASE + "/api/review?documentId=" + id);
         expect(review.json()).toMatchObject({ text: source.replace("Jerry", "MAX") });
       } finally {
-        dom.window.close();
+        closePage(dom);
       }
     },
   );
@@ -330,7 +363,8 @@ describe("OpenReview standalone route", () => {
     const { dom, id } = await openMarkdown(source);
     try {
       const doc = dom.window.document;
-      await vi.waitFor(() => expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes"));
+      await expectReviewReady(dom);
+      expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes");
       expect(doc.querySelector("#doc img,#doc a,#doc script")).toBeNull();
       expect(doc.querySelector("#doc")?.textContent).toContain("<img src=");
       const range = doc.createRange();
@@ -394,7 +428,7 @@ describe("OpenReview standalone route", () => {
       expect(doc.querySelector("#doc")?.textContent).toBe(source);
       expect(doc.querySelector("#doc mark")?.textContent).toBe(quote);
     } finally {
-      dom.window.close();
+      closePage(dom);
     }
   });
 

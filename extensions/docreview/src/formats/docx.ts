@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { SaxesParser } from "saxes";
 import type { Annotation, AnnotationTool } from "../domain/model.js";
 import { DocReviewError } from "../errors.js";
 
@@ -21,7 +22,11 @@ const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 /** Tools whose accepted remark is a Word comment rather than a text change. */
 const COMMENT_TOOLS = new Set<AnnotationTool>(["note", "comment", "text-box", "stamp"]);
-const FORMAT_TOOLS = new Set<AnnotationTool>(["highlight", "underline", "strikethrough"]);
+const FORMAT_TOOLS = new Map<AnnotationTool, { name: string; value: string }>([
+  ["highlight", { name: "w:highlight", value: "yellow" }],
+  ["underline", { name: "w:u", value: "single" }],
+  ["strikethrough", { name: "w:strike", value: "true" }],
+]);
 
 export type DocxTextSegment = { start: number; end: number; text: string };
 export type DocxTextRun = { simple: boolean; segments: DocxTextSegment[] };
@@ -245,27 +250,60 @@ export function extractFromXml(xml: string): DocxText {
 
 export type DocxApplyOptions = { author: string; date: string };
 
-function formatRPr(rPr: string | null, tool: AnnotationTool): string {
-  const additions: string[] = [];
-  if (tool === "highlight") {
-    additions.push('<w:highlight w:val="yellow"/>');
-  } else if (tool === "underline") {
-    additions.push('<w:u w:val="single"/>');
-  } else if (tool === "strikethrough") {
-    additions.push('<w:strike w:val="true"/>');
-  }
-  if (!rPr) {
-    return `<w:rPr>${additions.join("")}</w:rPr>`;
-  }
-  let out = rPr;
-  for (const element of additions) {
-    const name = element.slice(1, element.indexOf(" "));
-    if (new RegExp(`<${name}[ />]`, "u").test(out)) {
-      continue;
+function xmlRoot(xml: string, expected: string) {
+  const parser = new SaxesParser();
+  const children: { name: string; attributes: Record<string, string>; start: number }[] = [];
+  let depth = 0;
+  let end = 0;
+  let empty = false;
+  const invalid = () => {
+    throw new DocReviewError(
+      "unsupported-format",
+      `invalid Word XML: expected a single ${expected} root`,
+    );
+  };
+  parser.on("error", invalid);
+  parser.on("doctype", invalid);
+  parser.on("opentag", ({ name, attributes }) => {
+    if (depth === 0 && name !== expected) {
+      invalid();
     }
-    out = out.replace("</w:rPr>", `${element}</w:rPr>`);
+    if (depth === 1) {
+      children.push({ name, attributes, start: xml.lastIndexOf("<", parser.position - 1) });
+    }
+    depth++;
+  });
+  parser.on("closetag", (tag) => {
+    depth--;
+    if (depth === 0) {
+      end = parser.position;
+      empty = tag.isSelfClosing;
+    }
+  });
+  parser.write(xml).close();
+  return {
+    children,
+    insert(element: string, before?: string) {
+      if (empty) {
+        return `${xml.slice(0, end - 2)}>${element}</${expected}>${xml.slice(end)}`;
+      }
+      const at =
+        children.find((child) => child.name === before)?.start ?? xml.lastIndexOf("<", end - 1);
+      return xml.slice(0, at) + element + xml.slice(at);
+    },
+  };
+}
+
+function formatRPr(rPr: string | null, tool: AnnotationTool): string {
+  const { name, value } = FORMAT_TOOLS.get(tool)!;
+  const element = `<${name} w:val="${value}"/>`;
+  if (!rPr) {
+    return `<w:rPr>${element}</w:rPr>`;
   }
-  return out;
+  const root = xmlRoot(rPr, "w:rPr");
+  return root.children.some((child) => child.name === name)
+    ? rPr
+    : root.insert(element, "w:rPrChange");
 }
 
 function plainRun(rPr: string | null, text: string): string {
@@ -534,16 +572,10 @@ async function writeComments(
   existing: string | undefined,
   entries: string[],
 ): Promise<void> {
-  if (existing) {
-    const root = existing.replace(/(<w:comments\b[^>]*?)\/>/u, "$1></w:comments>");
-    const merged = root.replace("</w:comments>", () => `${entries.join("")}</w:comments>`);
-    zip.file(DOCX_COMMENTS_PART, merged);
-  } else {
-    zip.file(
-      DOCX_COMMENTS_PART,
-      `${XML_DECLARATION}<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${entries.join("")}</w:comments>`,
-    );
-  }
+  const xml =
+    existing ??
+    `${XML_DECLARATION}<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`;
+  zip.file(DOCX_COMMENTS_PART, xmlRoot(xml, "w:comments").insert(entries.join("")));
   await ensureContentType(zip);
   await ensureCommentsRelationship(zip);
 }
@@ -553,14 +585,16 @@ async function ensureContentType(zip: JSZip): Promise<void> {
   const xml = file
     ? await file.async("string")
     : `${XML_DECLARATION}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>`;
-  if (xml.includes('PartName="/word/comments.xml"')) {
+  const root = xmlRoot(xml, "Types");
+  if (
+    root.children.some(
+      ({ name, attributes }) => name === "Override" && attributes.PartName === "/word/comments.xml",
+    )
+  ) {
     return;
   }
   const override = `<Override PartName="/word/comments.xml" ContentType="${COMMENTS_CONTENT_TYPE}"/>`;
-  zip.file(
-    CONTENT_TYPES_PART,
-    xml.includes("</Types>") ? xml.replace("</Types>", `${override}</Types>`) : `${xml}${override}`,
-  );
+  zip.file(CONTENT_TYPES_PART, root.insert(override));
 }
 
 async function ensureCommentsRelationship(zip: JSZip): Promise<void> {
@@ -572,21 +606,23 @@ async function ensureCommentsRelationship(zip: JSZip): Promise<void> {
     );
   }
   const xml = await file.async("string");
-  if (xml.includes(COMMENTS_REL_TYPE)) {
-    return;
-  }
+  const root = xmlRoot(xml, "Relationships");
   let maxId = 0;
-  for (const match of xml.matchAll(/Id="rId(\d+)"/gu)) {
-    const value = Number(match[1]);
-    if (Number.isFinite(value) && value > maxId) {
-      maxId = value;
+  for (const { name, attributes } of root.children) {
+    if (name !== "Relationship") {
+      continue;
+    }
+    if (attributes.Type === COMMENTS_REL_TYPE) {
+      return;
+    }
+    const match = attributes.Id?.match(/^rId(\d+)$/u);
+    if (match) {
+      const value = Number(match[1]);
+      if (Number.isSafeInteger(value) && value > maxId) {
+        maxId = value;
+      }
     }
   }
   const rel = `<Relationship Id="rId${maxId + 1}" Type="${COMMENTS_REL_TYPE}" Target="comments.xml"/>`;
-  zip.file(
-    DOCUMENT_RELS_PART,
-    xml.includes("</Relationships>")
-      ? xml.replace("</Relationships>", `${rel}</Relationships>`)
-      : xml,
-  );
+  zip.file(DOCUMENT_RELS_PART, root.insert(rel));
 }
