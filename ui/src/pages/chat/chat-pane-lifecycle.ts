@@ -553,6 +553,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         }
         if (state && !parseCatalogSessionKey(state.sessionKey)) {
           if (event.event === "task.suggestion" && event.payload) {
+            // SAFETY: The Gateway emits TaskSuggestionEvent for task.suggestion; only the scoped list admits cards.
             this.handleTaskEvent(event.payload as TaskSuggestionEvent);
           }
           if (event.event === "session.suggestion" && event.payload) {
