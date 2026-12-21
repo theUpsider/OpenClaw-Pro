@@ -106,7 +106,6 @@ type EnglishCatalog = TranslationMap & {
       startupStatus: TranslationMap;
       progressLabels: TranslationMap;
       pendingInputs: TranslationMap & { agentUpdate: TranslationMap };
-      taskSuggestions: TranslationMap;
       sessionSuggestions: TranslationMap & { state: TranslationMap };
       catalog: TranslationMap;
       sessionRoute: TranslationMap;
@@ -1622,7 +1621,6 @@ const startupEnglish = {
       draft: "Draft",
     },
     reactions: {},
-    taskSuggestions: {},
     sessionSuggestions: {
       state: {},
     },

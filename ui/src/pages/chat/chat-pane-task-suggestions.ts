@@ -7,6 +7,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { t } from "../../i18n/index.ts";
+import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
@@ -15,6 +16,7 @@ import { ChatPaneSharing } from "./chat-pane-sharing.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 
 registerChatSessionEnglish();
+registerChatQuestionPanelEnglish();
 
 type Action = "accept" | "dismiss";
 export type TaskTray = {
@@ -146,7 +148,7 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
       }
     } catch (error) {
       if (current()) {
-        this.taskLoadError = t("chat.taskSuggestions.loadFailed") + " " + formatUiError(error);
+        this.taskLoadError = t("common.failed") + " " + formatUiError(error);
         this.tasks.notice = this.taskLoadError;
       }
     } finally {
@@ -175,10 +177,10 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
       this.removeTask(event.taskId);
       this.tasks.notice = t(
         event.resolution === "accepted"
-          ? "chat.taskSuggestions.started"
+          ? "chat.sessionSuggestions.state.accepted"
           : event.resolution === "expired"
-            ? "chat.taskSuggestions.expired"
-            : "chat.taskSuggestions.dismissed",
+            ? "chat.questions.expired"
+            : "chat.sessionSuggestions.state.dismissed",
       );
     }
   }
@@ -217,19 +219,21 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
           { taskId, mode: "local" },
         );
         if (result.taskId !== taskId || !result.key?.trim()) {
-          throw new Error(t("chat.taskSuggestions.unconfirmed"));
+          throw new Error(t("common.failed"));
         }
-        notice = t("chat.taskSuggestions.started") + " " + result.key;
+        notice = t("chat.sessionSuggestions.state.accepted") + " " + result.key;
       } else {
         const result = await scope.client.request<TaskSuggestionsDismissResult>(
           "taskSuggestions.dismiss",
           { taskId },
         );
         if (result.taskId !== taskId) {
-          throw new Error(t("chat.taskSuggestions.unconfirmed"));
+          throw new Error(t("common.failed"));
         }
         notice = t(
-          result.dismissed ? "chat.taskSuggestions.dismissed" : "chat.taskSuggestions.gone",
+          result.dismissed
+            ? "chat.sessionSuggestions.state.dismissed"
+            : "chat.questions.unavailable",
         );
       }
       if (current()) {
@@ -238,7 +242,7 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
       }
     } catch (error) {
       if (current()) {
-        this.tasks.notice = t("chat.taskSuggestions.unconfirmed") + " " + formatUiError(error);
+        this.tasks.notice = formatUiError(error);
         void this.refreshTasks(true);
       }
     } finally {

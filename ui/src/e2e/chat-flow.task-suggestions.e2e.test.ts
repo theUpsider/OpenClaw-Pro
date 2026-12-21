@@ -62,11 +62,13 @@ suite.define(() => {
       await card.waitFor({ state: "visible", timeout: 10_000 });
       await gateway.setMethodResponse("taskSuggestions.list", { suggestions: [] });
       const button = (name: string) => card.getByRole("button", { name, exact: true });
-      expect(await button(german ? "Lokal starten" : "Start locally").isVisible()).toBe(false);
+      expect(
+        await button(german ? "Sitzung starten · Lokal" : "Start session · Local").isVisible(),
+      ).toBe(false);
       if (action === "read") {
         await button("Review").click();
         await card.getByText(suggestion.prompt, { exact: true }).waitFor();
-        expect(await button("Start locally").count()).toBe(0);
+        expect(await button("Start session · Local").count()).toBe(0);
         expect(await button("Dismiss").count()).toBe(0);
         await gateway.emitGatewayEvent("task.suggestion", {
           action: "resolved",
@@ -81,10 +83,11 @@ suite.define(() => {
         await button("Review").click();
         await card.getByText(suggestion.prompt, { exact: true }).waitFor();
         expect(await gateway.getRequests("taskSuggestions.accept")).toHaveLength(0);
-        await button("Start locally").click();
+        await button("Start session · Local").click();
       } else {
-        await button("Prüfen").click();
+        await button("Überprüfen").click();
         await card.getByText(suggestion.cwd, { exact: true }).waitFor();
+        expect(await button("Sitzung starten · Lokal").isVisible()).toBe(true);
         await button("Verwerfen").click();
       }
       await gateway.waitForRequest(`taskSuggestions.${action}`);

@@ -1,15 +1,20 @@
 import { createSignal, For, Show } from "solid-js";
-import { t } from "../../../i18n/index.ts";
+import { registerNewSessionSetupEnglish } from "../../../i18n/locales/en-new-session-setup.ts";
+import { registerSessionMachineDetailsEnglish } from "../../../i18n/locales/en-session-machine-details.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { TaskTray } from "../chat-pane-task-suggestions.ts";
+
+registerEnglishCatalog(registerNewSessionSetupEnglish);
+registerEnglishCatalog(registerSessionMachineDetailsEnglish);
 
 export function ChatTasks(props: { tray: TaskTray }) {
   return (
-    <section class="task-suggestion-tray" aria-label={t("chat.taskSuggestions.title")}>
+    <section class="task-suggestion-tray" aria-label={t("newSession.title")}>
       <Show when={props.tray.notice}>
         <div role="status">
           {props.tray.notice}{" "}
           <button type="button" class="btn btn--sm" onClick={() => props.tray.close()}>
-            {t("chat.taskSuggestions.close")}
+            {t("common.close")}
           </button>
         </div>
       </Show>
@@ -23,10 +28,13 @@ export function ChatTasks(props: { tray: TaskTray }) {
               <div>{item.tldr}</div>
               <Show when={review()}>
                 <div>
-                  {t("chat.taskSuggestions.target")} <bdi>{item.cwd}</bdi> ·{" "}
-                  <bdi>{item.agentId}</bdi>
+                  {t("newSession.folder")}: <bdi>{item.cwd}</bdi>
+                  <Show when={item.agentId}>
+                    {" "}
+                    · <bdi>{item.agentId}</bdi>
+                  </Show>
                 </div>
-                <strong>{t("chat.taskSuggestions.prompt")}</strong>
+                <strong>{t("chat.messages.unattributedSender")}</strong>
                 <div class="task-suggestion-prompt">{item.prompt}</div>
               </Show>
               <div class="task-suggestion-actions">
@@ -35,7 +43,7 @@ export function ChatTasks(props: { tray: TaskTray }) {
                   class="btn btn--sm"
                   onClick={() => setReview((value) => !value)}
                 >
-                  {t(review() ? "chat.taskSuggestions.hide" : "chat.taskSuggestions.review")}
+                  {t(review() ? "common.close" : "chat.sidePanel.review")}
                 </button>
                 <Show when={review() && props.tray.canAccept}>
                   <button
@@ -44,7 +52,7 @@ export function ChatTasks(props: { tray: TaskTray }) {
                     disabled={busy()}
                     onClick={() => props.tray.resolve(item, "accept")}
                   >
-                    {t("chat.taskSuggestions.start")}
+                    {t("newSession.start")} · {t("sessionsView.machineLocal")}
                   </button>
                 </Show>
                 <Show when={props.tray.canDismiss}>
@@ -54,11 +62,11 @@ export function ChatTasks(props: { tray: TaskTray }) {
                     disabled={busy()}
                     onClick={() => props.tray.resolve(item, "dismiss")}
                   >
-                    {t("chat.taskSuggestions.dismiss")}
+                    {t("chat.pendingInputs.dismiss")}
                   </button>
                 </Show>
                 <Show when={busy()}>
-                  <span role="status">{t("chat.taskSuggestions.pending")}</span>
+                  <span role="status">{t("common.working")}</span>
                 </Show>
               </div>
             </article>
