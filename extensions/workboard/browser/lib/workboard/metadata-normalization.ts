@@ -6,7 +6,6 @@ import {
   WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_REVIEW_REQUEST_STATUSES,
-  type WorkboardReviewRequest,
   WORKBOARD_ATTEMPT_STATUSES,
   WORKBOARD_DIAGNOSTIC_KINDS,
   WORKBOARD_DIAGNOSTIC_SEVERITIES,
@@ -459,17 +458,6 @@ const reviewRequestSchema = sparseObject({
   requestedBy: optionalStringSchema,
   completedAt: optionalNumberSchema,
 });
-const reviewRequestsSchema = z
-  .array(z.unknown())
-  .transform((items) => {
-    const kept = items.flatMap((item) => {
-      const parsed = reviewRequestSchema.safeParse(item);
-      return parsed.success ? [parsed.data as WorkboardReviewRequest] : [];
-    });
-    return kept.length ? kept : undefined;
-  })
-  .optional()
-  .catch(undefined);
 
 const workboardMetadataSchema = z
   .object({
@@ -490,7 +478,7 @@ const workboardMetadataSchema = z
     stale: staleSchema,
     interaction: interactionSchema,
     review: reviewSchema,
-    reviewRequests: reviewRequestsSchema,
+    reviewRequests: tolerantArray(reviewRequestSchema),
     lifecycleStatusSourceUpdatedAt: z
       .number()
       .finite()

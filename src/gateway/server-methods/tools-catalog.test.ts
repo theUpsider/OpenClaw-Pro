@@ -7,6 +7,7 @@ import {
 } from "../../agents/tool-catalog.js";
 import { filterToolsByPolicy } from "../../agents/tool-operation-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { DEFAULT_YIELD_BUDGET_MS } from "../../infra/yield-budget.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadAndActivateRootPluginRegistry } from "../../plugins/loader.js";
 import * as loaderFixtures from "../../plugins/loader.test-fixtures.js";
@@ -44,6 +45,7 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
       },
       async (state) => {
         const probe = {
+          registrationMs: 0,
           progressed: false,
           progressBeforeRegistration: [] as boolean[],
           registrations: 0,
@@ -62,7 +64,10 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
     const probe = globalThis["${probeKey}"];
     probe.progressBeforeRegistration.push(probe.progressed);
     probe.registrations++;
-    if (probe.registrations === 1) setImmediate(() => { probe.progressed = true; });
+    if (probe.registrations === 1) {
+      probe.registrationMs += ${DEFAULT_YIELD_BUDGET_MS};
+      setImmediate(() => { probe.progressed = true; });
+    }
     api.lifecycle.registerRuntimeLifecycle({ id: "catalog", dispose() { probe.disposals++; } });
     if (probe.registrations === 2) probe.retire();
     if (${mode === "failed"} && "${id}" === "catalog-beta") throw new Error("synthetic registration failure");
@@ -155,6 +160,9 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
           });
         }
         try {
+          // A fast pair may share a turn. Spend one budget in the first registration.
+          const now = performance.now.bind(performance);
+          vi.spyOn(performance, "now").mockImplementation(() => now() + probe.registrationMs);
           const invocation = invoke({ agentId: "other" });
           if (["retired", "load", "resolve", "cleanup"].includes(mode)) {
             await expect(invocation).rejects.toThrow(

@@ -256,6 +256,8 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     skipMaintenance: true,
   });
   sessionFile = SESSION_KEY;
+  // Prepare the empty placement receipt before turn() reads the fixture synchronously.
+  await placements.getAsync(SESSION_ID);
 }
 
 export function cleanupWorkerTurnLauncherTest(): Promise<void>;

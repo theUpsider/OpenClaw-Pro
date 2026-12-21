@@ -52,27 +52,20 @@ export function normalizeChatModelOverrideValue(
     : resolveUniqueCatalogValueById(trimmed, catalog) || trimmed;
 }
 
-function hasCatalogQualifiedValue(catalog: ModelCatalogEntry[], value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized) {
-    return false;
-  }
-  return catalog.some(
-    (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalized,
-  );
-}
-
 function resolveUniqueCatalogValueById(model: string, catalog: ModelCatalogEntry[]): string {
-  const normalizedModel = model.trim().toLowerCase();
-  if (!normalizedModel) {
-    return "";
+  const id = model.toLowerCase();
+  let first: string | undefined;
+  for (const entry of catalog) {
+    if (entry.id.trim().toLowerCase() !== id) {
+      continue;
+    }
+    const value = buildQualifiedChatModelValue(entry.id, entry.provider);
+    first ??= value;
+    if (value.toLowerCase() !== first.toLowerCase()) {
+      return "";
+    }
   }
-
-  const values = catalog
-    .filter((entry) => entry.id.trim().toLowerCase() === normalizedModel)
-    .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider));
-  const first = values[0] ?? "";
-  return values.every((value) => value.toLowerCase() === first.toLowerCase()) ? first : "";
+  return first ?? "";
 }
 
 export function resolvePreferredServerChatModelValue(
@@ -115,19 +108,19 @@ export function resolvePreferredServerChatModelValue(
     return buildQualifiedChatModelValue(trimmedModel, trimmedProvider);
   }
 
-  if (hasCatalogQualifiedValue(catalog, trimmedModel)) {
+  if (
+    catalog.some(
+      (entry) =>
+        buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === normalizedModel,
+    )
+  ) {
     return trimmedModel;
-  }
-
-  const matchedCatalogValue = resolveUniqueCatalogValueById(trimmedModel, catalog);
-  if (matchedCatalogValue) {
-    return matchedCatalogValue;
   }
 
   // Without catalog confirmation, preserve slash-containing server values as-is.
   // Re-qualifying them here can turn an already-qualified ref under a stale
   // provider into a nonsense double-prefix like "zai/openai/gpt-5-mini".
-  return trimmedModel;
+  return resolveUniqueCatalogValueById(trimmedModel, catalog) || trimmedModel;
 }
 
 function formatChatModelDisplay(value: string): string {
@@ -178,33 +171,31 @@ function resolveCatalogDisplayName(entry: ModelCatalogEntry): string {
 type ChatModelDisplayLookup = ReadonlyMap<string, { label: string; brandedLabel?: string }>;
 
 export function buildCatalogDisplayLookup(catalog: ModelCatalogEntry[]): ChatModelDisplayLookup {
-  const nameToValues = new Map<string, Set<string>>();
-  const nameProviderToValues = new Map<string, Set<string>>();
   const entries = catalog.map((entry) => {
     const name = resolveCatalogDisplayName(entry);
+    const nameKey = name.toLowerCase();
     return {
       entry,
       name,
       qualifiedKey: normalizeAgentModelRefForConfig(
         buildQualifiedChatModelValue(entry.id, entry.provider),
       ),
-      nameKey: name.toLowerCase(),
-      providerKey: `${name.toLowerCase()}\u0000${entry.provider?.trim().toLowerCase() ?? ""}`,
+      nameKey,
+      providerKey: `${nameKey}\u0000${entry.provider?.trim().toLowerCase() ?? ""}`,
     };
   });
 
-  for (const { name, qualifiedKey, nameKey, providerKey } of entries) {
-    if (!name) {
-      continue;
+  function indexValues(key: "nameKey" | "providerKey") {
+    const values = new Map<string, Set<string>>();
+    for (const row of entries) {
+      const group = values.get(row[key]) ?? new Set<string>();
+      group.add(row.qualifiedKey);
+      values.set(row[key], group);
     }
-    const nameValues = nameToValues.get(nameKey) ?? new Set<string>();
-    nameValues.add(qualifiedKey);
-    nameToValues.set(nameKey, nameValues);
-
-    const nameProviderValues = nameProviderToValues.get(providerKey) ?? new Set<string>();
-    nameProviderValues.add(qualifiedKey);
-    nameProviderToValues.set(providerKey, nameProviderValues);
+    return values;
   }
+  const nameToValues = indexValues("nameKey");
+  const nameProviderToValues = indexValues("providerKey");
 
   return new Map(
     entries.map(({ entry, name, qualifiedKey, nameKey, providerKey }) => {

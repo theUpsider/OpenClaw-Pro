@@ -841,7 +841,8 @@ import { defineConfig } from "vitest/config";
 // ordinary setup hooks that could close A's database before runner cleanup.
 export default defineConfig({
   cacheDir: ${JSON.stringify(path.join(root, `.vite-${mode}`))},
-  plugins: gateway.plugins,
+  // Resolve lazy plugins before the runner closes this config's module transport.
+  plugins: await Promise.all(gateway.plugins ?? []),
   resolve: gateway.resolve,
   test: {
     name: "${name}",

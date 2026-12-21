@@ -30,14 +30,14 @@ afterEach(() => {
   container.remove();
 });
 
-function mountPicker(optionsReady = true) {
+function mountPicker(optionsReady = true, firstProvider = "example") {
   document.body.append(container);
   dispose = installChatComposerPickerDismissal(document);
   const modelOptions = ["Alpha", "Beta", "Gamma"].map((label) =>
-    modelOption(label === "Gamma" ? "other" : "example", label.toLowerCase(), { label }),
+    modelOption(label === "Gamma" ? "other" : firstProvider, label.toLowerCase(), { label }),
   );
   const params = modelPickerProps({
-    selectedModelValue: "example/alpha",
+    selectedModelValue: `${firstProvider}/alpha`,
     triggerModelLabel: "Alpha",
     modelOptions: optionsReady ? modelOptions : [],
     onOpenChange: vi.fn(),
@@ -733,13 +733,16 @@ function preserveProviderOrder() {
   });
 }
 
+// Use an unbranded provider: the bundled example plugin supplies a localized tab name.
 it("moves a provider to the destination of a native drag", async () => {
   await page.viewport(1280, 900);
   preserveProviderOrder();
-  const { open } = mountPicker();
+  const { open } = mountPicker(true, "fixture-a");
   await open();
   const tabs = page.getByRole("tab");
-  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await page
+    .getByRole("tab", { name: "other" })
+    .dropTo(page.getByRole("tab", { name: "fixture-a" }));
   await expect.element(tabs.first()).toHaveAccessibleName("other");
 });
 
@@ -747,7 +750,7 @@ it.each(["cancel", "drop"])(
   "keeps the dragged provider visible and restores tabs on %s",
   async (end) => {
     await page.viewport(1280, 900);
-    const { picker, open, params, update } = mountPicker();
+    const { picker, open, params, update } = mountPicker(true, "fixture-a");
     params.modelOptions.push(modelOption("third", "delta", { label: "Delta" }));
     update();
     await open();
@@ -784,7 +787,7 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
+      end === "drop" ? ["fixture-a", "third", "other"] : ["fixture-a", "other", "third"],
     );
   },
 );

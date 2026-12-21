@@ -530,9 +530,12 @@ describe("gateway plugin instance bindings", () => {
       });
 
       const beforeRetryRegistrations = coordinator.runtimes.length;
-      const retry = await rpcReq(socket, "plugins.reload", {
-        plugins: [{ pluginId: "instance-binding-probe" }],
-      });
+      const plugins = [{ pluginId: "instance-binding-probe" }];
+      const refused = await rpcReq(socket, "plugins.reload", { plugins });
+      expect(refused.ok).toBe(false);
+      expect(refused.error?.message).toContain("backing off");
+      expect(coordinator.runtimes).toHaveLength(beforeRetryRegistrations);
+      const retry = await rpcReq(socket, "plugins.reload", { plugins, waitForDrain: true });
       if (serviceStopFailure === "timeout") {
         expect(retry, retry.error?.message).toMatchObject({
           ok: true,
