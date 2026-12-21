@@ -279,11 +279,10 @@ async function runIsolatedCompletionOwned(
       if (subscription) {
         assertCurrent();
       }
-      const claudeSubscription =
-        subscription && provider === "anthropic" ? subscription : undefined;
+      const cliSubscription = subscription?.kind === "cli" ? subscription : undefined;
       // Pin the admitted material privately; never put credentials on CLI run params.
-      const pinnedCredential = claudeSubscription
-        ? structuredClone(claudeSubscription.store.profiles[claudeSubscription.profileId])
+      const pinnedCredential = cliSubscription
+        ? structuredClone(cliSubscription.store.profiles[cliSubscription.profileId])
         : undefined;
       await ensureSelectedAgentHarnessPlugin({
         provider,
@@ -302,30 +301,30 @@ async function runIsolatedCompletionOwned(
         ...(subscription && { preparedAuthStore: subscription.store }),
         ...context,
       });
-      // Direct anthropic-messages calls can be metered even with subscription OAuth.
-      const cliOwner = claudeSubscription ? "claude-cli" : selectedCliOwner;
-      if (claudeSubscription) {
+      const cliOwner = cliSubscription?.backendId ?? selectedCliOwner;
+      if (cliSubscription) {
         const metadata = lease.snapshot.metadataSnapshot;
+        const { backendId, ownerPluginId, profileId } = cliSubscription;
+        const policy = resolveBundledCliBackendAuthPolicy(backendId);
         if (
           provider !== input.provider ||
-          (selectedCliOwner && selectedCliOwner !== cliOwner) ||
-          metadata?.byPluginId.get("anthropic")?.origin !== "bundled" ||
-          !metadata.owners.cliBackends.get("claude-cli")?.includes("anthropic") ||
-          resolveBundledCliBackendAuthPolicy("claude-cli")?.nativeAuthProfileIds?.includes(
-            claudeSubscription.profileId,
-          )
+          (selectedCliOwner && selectedCliOwner !== backendId) ||
+          metadata?.byPluginId.get(ownerPluginId)?.origin !== "bundled" ||
+          !metadata.owners.cliBackends.get(backendId)?.includes(ownerPluginId) ||
+          !policy?.strictSelectedProfile ||
+          policy.nativeAuthProfileIds?.includes(profileId)
         ) {
           throw observerSubscriptionError();
         }
       } else if (
         subscription &&
-        (cliOwner ||
+        (subscription.kind !== "model" ||
+          cliOwner ||
           provider !== input.provider ||
           (!selection.builtIn &&
             !(
-              provider === "openai" &&
-              selection.ownerPluginId === "codex" &&
-              selection.harness.id === "codex" &&
+              selection.ownerPluginId === subscription.ownerPluginId &&
+              selection.harness.id === subscription.harnessId &&
               selection.harness.authBootstrap === "harness" &&
               selection.harness.runIsolatedCompletionV2
             )))
@@ -356,11 +355,11 @@ async function runIsolatedCompletionOwned(
               config: request.config,
               agentId: request.agentId,
             });
-            if (claudeSubscription && !acceptsForwarding) {
+            if (cliSubscription && !acceptsForwarding) {
               throw observerSubscriptionError();
             }
             const authProfileId =
-              claudeSubscription?.profileId ??
+              cliSubscription?.profileId ??
               (acceptsForwarding
                 ? await resolveCliExecutionAuthProfileId({
                     cliExecutionProvider: cliOwner,
@@ -401,10 +400,10 @@ async function runIsolatedCompletionOwned(
                   requesterModel: { provider, model: request.model },
                   model: request.model,
                   authProfileId,
-                  assertClaudeSubscription: claudeSubscription
+                  assertClaudeSubscription: cliSubscription
                     ? (id, credential) => {
                         if (
-                          id !== claudeSubscription.profileId ||
+                          id !== cliSubscription.profileId ||
                           !isDeepStrictEqual(credential, pinnedCredential)
                         ) {
                           throw observerSubscriptionError();
@@ -564,10 +563,11 @@ async function runIsolatedCompletionOwned(
         }
         if (
           subscription &&
-          (prepared.auth.profileId !== subscription.profileId ||
+          (subscription.kind !== "model" ||
+            prepared.auth.profileId !== subscription.profileId ||
             prepared.auth.mode !== subscription.mode ||
             prepared.model.provider !== provider ||
-            prepared.model.api !== "openai-chatgpt-responses")
+            prepared.model.api !== subscription.hostApi)
         ) {
           throw observerSubscriptionError();
         }

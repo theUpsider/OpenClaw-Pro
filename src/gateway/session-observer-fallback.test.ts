@@ -21,7 +21,10 @@ import {
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
 
-vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: vi.fn() }));
+vi.mock(import("../agents/isolated-completion.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runIsolatedCompletion: vi.fn(),
+}));
 
 const isolated = vi.mocked(runIsolatedCompletion);
 const { createHarness } = useObserverSuite();
@@ -29,7 +32,7 @@ const routes = [
   "openai/gpt-test@openai:pro",
   "openai/gpt-test@openai:business",
   "anthropic/claude-test@anthropic:team",
-];
+] as const;
 const digest = { headline: "Checking the fix", health: "on-track" } as const;
 
 let state: OpenClawTestState;

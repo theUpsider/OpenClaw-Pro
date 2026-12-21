@@ -62,6 +62,23 @@ it.each(["openai", "anthropic"])(
   },
 );
 
+it("rejects an undeclared observer provider before loading its profile", async () => {
+  await expect(observe("other")).rejects.toThrow("subscription profile");
+  expect(mocks.ensureAuthProfileStore).not.toHaveBeenCalled();
+  expect(mocks.prepareSimpleCompletionModel).not.toHaveBeenCalled();
+});
+
+it("rejects a metered host transport even when the profile and mode match", async () => {
+  prepareQuotaProfiles();
+  mocks.prepareSimpleCompletionModel.mockResolvedValue({
+    model: { provider: "openai", id: "gpt-test", api: "openai-responses" },
+    auth: { profileId: "openai:first", mode: "token", apiKey: "synthetic" },
+  });
+  await expect(observe()).rejects.toThrow("subscription profile");
+  expect(mocks.prepareSimpleCompletionModel).toHaveBeenCalledOnce();
+  expect(mocks.runCliAgent).not.toHaveBeenCalled();
+});
+
 it("rejects a matching profile backed by an API key", async () => {
   mocks.ensureAuthProfileStore.mockReturnValue({
     version: 1,
@@ -164,7 +181,7 @@ it.each(["token", "oauth"] as const)(
         isolatedCompletion: true,
       }),
     );
-    const check = mocks.runCliAgent.mock.calls[0][0].assertClaudeSubscription;
+    const check = mocks.runCliAgent.mock.calls[0]?.[0].assertClaudeSubscription;
     expect(check).toBeDefined();
     expect(() => check?.("anthropic:first", { ...admitted })).not.toThrow();
     for (const changed of [

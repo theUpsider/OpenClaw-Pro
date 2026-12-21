@@ -28,6 +28,22 @@ export function observerSubscriptionError() {
   );
 }
 
+const observerSubscriptionRoutes = [
+  {
+    provider: "openai",
+    kind: "model",
+    hostApi: "openai-chatgpt-responses",
+    harnessId: "codex",
+    ownerPluginId: "codex",
+  },
+  {
+    provider: "anthropic",
+    kind: "cli",
+    backendId: "claude-cli",
+    ownerPluginId: "anthropic",
+  },
+] as const;
+
 export async function prepareObserverSubscription(params: {
   provider: string;
   profileId?: string;
@@ -35,8 +51,9 @@ export async function prepareObserverSubscription(params: {
   config: OpenClawConfig;
 }) {
   const { provider, profileId, agentDir, config } = params;
+  const route = observerSubscriptionRoutes.find((candidate) => candidate.provider === provider);
   if (
-    (provider !== "openai" && provider !== "anthropic") ||
+    !route ||
     !profileId?.startsWith(provider + ":") ||
     !profileId.slice(provider.length + 1).trim()
   ) {
@@ -57,6 +74,7 @@ export async function prepareObserverSubscription(params: {
   }
   // Both authorization owners must plan against the same checked credential.
   return {
+    ...route,
     profileId,
     mode: credential.type,
     store: { ...store, profiles: { [profileId]: credential } },

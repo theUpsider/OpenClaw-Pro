@@ -14,7 +14,7 @@ it("exhausts only the observer profiles without dispatching with available API k
     "openai/gpt-test@openai:first",
     "openai/gpt-test@openai:second",
     "anthropic/other@anthropic:team",
-  ];
+  ] as const;
   mocks.ensureAuthProfileStore.mockReturnValue({
     version: 1,
     profiles: {
