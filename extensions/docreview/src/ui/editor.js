@@ -530,9 +530,9 @@ export function mountReviewEditor(
     show(slot("view-switch"), (pdf || rich) && !review.previewError);
     root.querySelector('[data-view="pages"]').textContent = pdf ? "Pages" : "Preview";
     host.classList.toggle("rich", preview);
-    if (!pdf && review.previewError) {
-      status(review.previewError);
-    }
+    const warning = slot("preview-error");
+    warning.textContent = pdf ? "" : review.previewError || "";
+    show(warning, Boolean(warning.textContent));
     each(root.querySelectorAll("[data-view]"), function (button) {
       button.setAttribute("aria-pressed", button.dataset.view === state.view ? "true" : "false");
     });
@@ -571,20 +571,9 @@ export function mountReviewEditor(
       span.dataset.start = node.start;
       span.dataset.end = node.end;
       const text = state.review.text;
-      if (node.value !== undefined && node.value !== text.slice(node.start, node.end)) {
-        const fragment = buildTextNodes(text, state.review.annotations || [], node.start, node.end);
-        const mark = fragment.querySelector("mark");
-        if (mark) {
-          mark.textContent = node.value;
-          span.appendChild(mark);
-        } else {
-          span.textContent = node.value;
-        }
-      } else {
-        span.appendChild(
-          buildTextNodes(text, state.review.annotations || [], node.start, node.end),
-        );
-      }
+      span.appendChild(
+        buildTextNodes(text, state.review.annotations || [], node.start, node.end, node.value),
+      );
       return span;
     }
     if (node.tag === "page-break") {
@@ -741,6 +730,9 @@ export function mountReviewEditor(
       figure.prepend(image);
       renderLayer(figure, result.spans);
       figure.dataset.state = "ready";
+      if (live.target || live.captions.size) {
+        decorateLive();
+      }
       view.observer.unobserve(figure);
     } catch (error) {
       if (pdfPages !== view || !active()) {
@@ -821,7 +813,13 @@ export function mountReviewEditor(
     });
   }
 
-  function buildTextNodes(text, annotations, from = 0, to = text.length) {
+  function buildTextNodes(
+    text,
+    annotations,
+    from = 0,
+    to = text.length,
+    value = text.slice(from, to),
+  ) {
     const ranges = [];
     annotations.forEach(function (annotation) {
       if (annotation.revisionId !== state.review.revisionId) {
@@ -842,24 +840,36 @@ export function mountReviewEditor(
       return left.start - right.start || right.end - left.end;
     });
     const fragment = document.createDocumentFragment();
-    let cursor = from;
-    ranges.forEach(function (entry) {
-      if (entry.start < cursor) {
-        return;
+    const display =
+      value.length === to - from ||
+      ranges.every((entry) => entry.start === from && entry.end === to)
+        ? value
+        : text.slice(from, to);
+    const activeRanges = new Set();
+    let next = 0;
+    for (let cursor = from; cursor < to;) {
+      while (next < ranges.length && ranges[next].start === cursor) {
+        activeRanges.add(ranges[next++]);
       }
-      if (entry.start > cursor) {
-        fragment.appendChild(document.createTextNode(text.slice(cursor, entry.start)));
+      let end = ranges[next]?.start ?? to;
+      let parent = fragment;
+      for (const entry of activeRanges) {
+        if (entry.end <= cursor) {
+          activeRanges.delete(entry);
+          continue;
+        }
+        end = Math.min(end, entry.end);
+        const mark = document.createElement("mark");
+        mark.className = "mark mark-" + entry.annotation.tool;
+        mark.dataset.annotationId = entry.annotation.id;
+        mark.title = markTitle(entry.annotation);
+        parent.appendChild(mark);
+        parent = mark;
       }
-      const mark = document.createElement("mark");
-      mark.className = "mark mark-" + entry.annotation.tool;
-      mark.dataset.annotationId = entry.annotation.id;
-      mark.title = markTitle(entry.annotation);
-      mark.appendChild(document.createTextNode(text.slice(entry.start, entry.end)));
-      fragment.appendChild(mark);
-      cursor = entry.end;
-    });
-    if (cursor < to) {
-      fragment.appendChild(document.createTextNode(text.slice(cursor, to)));
+      const part =
+        cursor === from && end === to ? display : display.slice(cursor - from, end - from);
+      parent.appendChild(document.createTextNode(part));
+      cursor = end;
     }
     return fragment;
   }
@@ -1711,6 +1721,8 @@ export function mountReviewEditor(
     if (container === el("pages") || container.classList.contains("rich")) {
       let start;
       let end;
+      let firstCode;
+      let lastCode;
       for (const span of container.querySelectorAll("[data-start]")) {
         if (!range.intersectsNode(span)) {
           continue;
@@ -1736,10 +1748,18 @@ export function mountReviewEditor(
         if (to - from !== length && (left !== 0 || right !== length)) {
           return null;
         }
+        const code = span.closest("code");
+        if (code && lastCode === code && end !== from) {
+          return null;
+        }
+        if (start === undefined) {
+          firstCode = code;
+        }
+        lastCode = code;
         start ??= from + left;
         end = right === length ? to : from + right;
       }
-      if (start === undefined || end <= start) {
+      if (start === undefined || end <= start || firstCode !== lastCode) {
         return null;
       }
       const quote = state.review.text.slice(start, end);
@@ -1993,10 +2013,9 @@ export function mountReviewEditor(
     if (!previous || previous.tool !== annotation.tool) {
       renderDocText();
     } else {
-      const mark = root.querySelector('mark[data-annotation-id="' + annotation.id + '"]');
-      if (mark) {
+      each(root.querySelectorAll('mark[data-annotation-id="' + annotation.id + '"]'), (mark) => {
         mark.title = markTitle(annotation);
-      }
+      });
     }
     renderRemarks();
   }
@@ -2021,7 +2040,9 @@ export function mountReviewEditor(
     each(root.querySelectorAll("mark[data-target], mark[data-live]"), function (mark) {
       mark.removeAttribute("data-target");
       mark.removeAttribute("data-live");
+      mark.removeAttribute("data-caption");
     });
+    each(root.querySelectorAll(".pdf-live-caption"), (caption) => caption.remove());
     each(root.querySelectorAll(".remark"), function (card) {
       card.removeAttribute("data-target");
       const interim = card.querySelector(".remark-interim");
@@ -2033,14 +2054,30 @@ export function mountReviewEditor(
       if (!target.annotationId) {
         continue;
       }
-      const mark = root.querySelector('mark[data-annotation-id="' + target.annotationId + '"]');
+      const marks = root.querySelectorAll('mark[data-annotation-id="' + target.annotationId + '"]');
       const card = findCard(target.annotationId);
       if (target === current) {
-        mark?.setAttribute("data-target", "");
+        each(marks, (mark) => mark.setAttribute("data-target", ""));
         card?.setAttribute("data-target", "true");
       }
       if (target.interim) {
-        mark?.setAttribute("data-live", clip(target.interim, 240));
+        const text = clip(target.interim, 240);
+        each(marks, (mark) => mark.setAttribute("data-live", text));
+        const first = Array.from(marks).find((mark) => !mark.closest("[hidden]"));
+        const page = first?.closest(".pdf-page");
+        if (page) {
+          const caption = document.createElement("span");
+          caption.className = "pdf-live-caption";
+          caption.dataset.caption = text;
+          const box = first.getBoundingClientRect();
+          const frame = page.getBoundingClientRect();
+          caption.style.left =
+            Math.max(0, Math.min(box.left - frame.left, frame.width * 0.25)) + "px";
+          caption.style.top = box.bottom - frame.top + "px";
+          page.appendChild(caption);
+        } else if (first) {
+          first.dataset.caption = text;
+        }
         const interim = card?.querySelector(".remark-interim");
         if (interim) {
           interim.textContent = target.interim;

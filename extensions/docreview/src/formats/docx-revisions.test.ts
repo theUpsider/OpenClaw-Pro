@@ -1,0 +1,203 @@
+import JSZip from "jszip";
+import { expect, it } from "vitest";
+import type { Annotation } from "../domain/model.js";
+import { docxPreview } from "./docx-preview.js";
+import {
+  applyDocxAnnotations,
+  DOCX_COMMENTS_PART,
+  DOCX_DOCUMENT_PART,
+  extractDocxText,
+  extractFromXml,
+  readDocxPart,
+} from "./docx.js";
+
+const opts = { author: "Reviewer", date: "2026-12-21T00:00:00Z" };
+const rels = "word/_rels/document.xml.rels";
+
+function word(body: string) {
+  return `<w:document><w:body>${body}</w:body></w:document>`;
+}
+
+async function archive(body: string, comments?: string) {
+  const zip = new JSZip();
+  zip.file(DOCX_DOCUMENT_PART, word(body));
+  zip.file(rels, "<Relationships></Relationships>");
+  if (comments) {
+    zip.file(DOCX_COMMENTS_PART, `<w:comments>${comments}</w:comments>`);
+  }
+  return zip.generateAsync({ type: "uint8array" });
+}
+
+function mark(
+  id: string,
+  start: number,
+  end: number,
+  tool: Annotation["tool"] = "comment",
+  replacement?: string,
+): Annotation {
+  return {
+    id,
+    documentId: "doc",
+    revisionId: "rev",
+    tool,
+    anchor: { kind: "office-range", part: DOCX_DOCUMENT_PART, start, end, fileSha256: "test" },
+    body: id,
+    origin: "human",
+    author: opts.author,
+    createdAt: opts.date,
+    offsetMs: 0,
+    via: "ui",
+    triage: "accepted",
+    resolution: "open",
+    replies: [],
+    history: [],
+    ...(replacement === undefined ? {} : { proposal: { replacement } }),
+  };
+}
+
+it.each(["comment", "revision"])(
+  "keeps unique Word IDs across rounds starting with a %s",
+  async (first) => {
+    const comment = mark("note", 0, 1);
+    const revision = mark("change", 1, 2, "comment", "B");
+    const rounds = first === "comment" ? [[comment], [revision]] : [[revision], [comment]];
+    rounds.push([mark("change2", 2, 3, "comment", "C"), mark("note2", 3, 4)]);
+    let bytes = await archive(
+      "<w:p><w:bookmarkStart w:id='1' w:name='keep'/><w:r><w:t>abcd</w:t></w:r><w:bookmarkEnd w:id='1'/></w:p>",
+      '<w:comment w:id="2"><w:p><w:moveTo w:id="3"/></w:p></w:comment>',
+    );
+    for (const batch of rounds) {
+      const result = await applyDocxAnnotations(bytes, batch, opts);
+      expect(result.applied).toEqual(batch.map((item) => item.id));
+      bytes = result.bytes;
+    }
+    const doc = await readDocxPart(bytes, DOCX_DOCUMENT_PART);
+    const notes = await readDocxPart(bytes, DOCX_COMMENTS_PART);
+    const comments = Array.from(notes.matchAll(/<w:comment w:id="(\d+)"/gu), (match) => match[1]);
+    const changes = Array.from(doc.matchAll(/<w:(?:del|ins) w:id="(\d+)"/gu), (match) => match[1]);
+    expect(comments).toHaveLength(3);
+    expect(changes).toHaveLength(4);
+    expect(new Set(["1", "3", ...comments, ...changes]).size).toBe(9);
+    for (const id of comments.slice(1)) {
+      for (const name of ["commentRangeStart", "commentRangeEnd", "commentReference"]) {
+        expect(doc).toContain(`<w:${name} w:id="${id}"/>`);
+      }
+    }
+    expect((await extractDocxText(bytes)).text).toBe("aBCd\n");
+  },
+);
+
+it("keeps empty attributed paragraphs and ignores empty runs and text before write-back", async () => {
+  const body =
+    '<w:p w:rsidR="01" /><w:p><w:r w:rsidR="02"/><w:r><w:t xml:space="preserve" /></w:r><w:r><w:t>Tail</w:t></w:r></w:p>';
+  const bytes = await archive(body);
+  const { text, paragraphs } = await extractDocxText(bytes);
+  expect(text).toBe("\nTail\n");
+  expect(paragraphs).toEqual([
+    { index: 0, start: 0, end: 0 },
+    { index: 1, start: 1, end: 5 },
+  ]);
+  expect(await docxPreview(new JSZip(), word(body), text)).toMatchObject([
+    { tag: "p", children: [] },
+    { tag: "p" },
+  ]);
+  const result = await applyDocxAnnotations(bytes, [mark("edit", 1, 5, "comment", "Done")], opts);
+  expect((await extractDocxText(result.bytes)).text).toBe("\nDone\n");
+});
+
+const letters = "abcdefghijklmno";
+
+it("splits intersecting comment and formatting ranges without repeating their shared text", async () => {
+  const bytes = await archive(`<w:p><w:r><w:t>${letters}</w:t></w:r></w:p>`);
+  const result = await applyDocxAnnotations(
+    bytes,
+    [mark("note", 0, 10), mark("color", 5, 15, "highlight")],
+    opts,
+  );
+  expect(result.applied).toEqual(["note", "color"]);
+  expect((await extractDocxText(result.bytes)).text).toBe(letters + "\n");
+  const doc = await readDocxPart(result.bytes, DOCX_DOCUMENT_PART);
+  expect(doc).toMatch(
+    /commentRangeStart.*>abcde<.*w:highlight.*>fghij<.*commentRangeEnd.*w:highlight.*>klmno</u,
+  );
+});
+
+it("tracks a replacement once inside crossing comments in the same run", async () => {
+  const zip = new JSZip();
+  zip.file(DOCX_DOCUMENT_PART, word(`<w:p><w:r><w:t>${letters}</w:t></w:r></w:p>`));
+  zip.file(DOCX_COMMENTS_PART, '<w:comments xmlns:w="urn:test" />');
+  zip.file(rels, "<Relationships></Relationships>");
+  const result = await applyDocxAnnotations(
+    await zip.generateAsync({ type: "uint8array" }),
+    [mark("left", 0, 10), mark("edit", 3, 12, "comment", "X"), mark("right", 5, 15)],
+    opts,
+  );
+  expect(result.applied).toEqual(["left", "edit", "right"]);
+  expect((await extractDocxText(result.bytes)).text).toBe("abcXmno\n");
+  const doc = await readDocxPart(result.bytes, DOCX_DOCUMENT_PART);
+  const notes = await readDocxPart(result.bytes, DOCX_COMMENTS_PART);
+  expect(notes).toMatch(/>left<.*>right</u);
+  expect(doc.match(/<w:ins /gu)).toHaveLength(1);
+  expect(Array.from(doc.matchAll(/<w:delText[^>]*>([^<]*)</gu), (m) => m[1]).join("")).toBe(
+    "defghijkl",
+  );
+});
+
+it("rejects a conflicting replacement as a whole even when it extends into another run", async () => {
+  const bytes = await archive(`<w:p><w:r><w:t>${letters}</w:t></w:r><w:r><w:t>!</w:t></w:r></w:p>`);
+  const result = await applyDocxAnnotations(
+    bytes,
+    [mark("first", 0, 10, "comment", "A"), mark("second", 5, 16, "comment", "B")],
+    opts,
+  );
+  expect(result.skipped).toEqual([
+    { annotationId: "second", reason: expect.stringMatching(/overlap/u) },
+  ]);
+  expect(result.applied).toEqual(["first"]);
+  expect((await extractDocxText(result.bytes)).text).toBe("Aklmno!\n");
+});
+
+it.each(["w:del", "w:moveFrom"])(
+  "excludes the entire %s subtree from text, preview and picture budget but preserves its XML",
+  async (tag) => {
+    const hidden = `<${tag} w:id="8"><w:r><w:t>Gone</w:t><w:tab/><w:br w:type="page"/><w:drawing><a:blip r:embed="old"/><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r></${tag}>`;
+    const body = `<w:p><w:r><w:t>A</w:t></w:r>${hidden}<w:ins w:id="9"><w:r><w:t>BC</w:t></w:r></w:ins><w:r><w:drawing><a:blip r:embed="live"/></w:drawing></w:r><w:r><w:t>Tail</w:t></w:r></w:p>`;
+    const zip = new JSZip();
+    zip.file(
+      rels,
+      '<Relationships><Relationship Id="old" Type="urn:test/image" Target="media/old.png"/><Relationship Id="live" Type="urn:test/image" Target="media/live.png"/></Relationships>',
+    );
+    zip.file("word/media/old.png", new Uint8Array(4 * 1024 * 1024 + 1));
+    zip.file("word/media/live.png", "ok");
+    const xml = word(body);
+    const { text } = extractFromXml(xml);
+    expect(text).toBe("ABCTail\n");
+    expect(await docxPreview(zip, xml, text)).toEqual([
+      {
+        tag: "p",
+        children: [
+          { start: 0, end: 1 },
+          { start: 1, end: 3 },
+          { tag: "img", src: "data:image/png;base64,b2s=", alt: "Embedded picture" },
+          { start: 3, end: 7 },
+        ],
+      },
+    ]);
+    const result = await applyDocxAnnotations(
+      await archive(body),
+      [mark("tail", 3, 7, "comment", "End")],
+      opts,
+    );
+    expect(await readDocxPart(result.bytes, DOCX_DOCUMENT_PART)).toContain(hidden);
+    expect((await extractDocxText(result.bytes)).text).toBe("ABCEnd\n");
+  },
+);
+
+it("lets numId zero override list styles", async () => {
+  const xml = word(
+    '<w:p><w:pPr><w:pStyle w:val="ListBullet"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p>',
+  );
+  expect(await docxPreview(new JSZip(), xml, "A\n")).toEqual([
+    { tag: "p", children: [{ start: 0, end: 1 }] },
+  ]);
+});

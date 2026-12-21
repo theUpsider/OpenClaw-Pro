@@ -12,12 +12,46 @@ export function markdownPreview(source: string): PreviewNode[] {
   // Keep parser comparisons relative, but expose ranges in the unmodified source.
   const bias = source.startsWith("\uFEFF") ? 1 : 0;
   const textTokens = new WeakMap<object, { start: number; end: number; valueEnd: number }[]>();
+  const codeTokens = new WeakMap<object, { start: number; end: number; value?: string }[]>();
   const tree = fromMarkdown(source, {
     extensions: [gfmTable()],
     mdastExtensions: [
       gfmTableFromMarkdown(),
       {
         afterExit(token) {
+          const code = this.stack.at(-2);
+          if (
+            (code?.type === "inlineCode" || code?.type === "code") &&
+            (token.type === "codeTextData" ||
+              token.type === "codeFlowValue" ||
+              token.type === "lineEnding")
+          ) {
+            const tokens = codeTokens.get(code) ?? [];
+            const start = bias + token.start.offset;
+            const end =
+              token.type === "lineEnding"
+                ? start + this.sliceSerialize(token).length
+                : bias + token.end.offset;
+            let cursor = start;
+            if (token.type === "codeTextData" && this.data.inTable) {
+              for (const match of source.slice(start, end).matchAll(/\\[\\|]/gu)) {
+                if (match[0] !== "\\|") {
+                  continue;
+                }
+                const pipe = start + match.index;
+                if (pipe > cursor) {
+                  tokens.push({ start: cursor, end: pipe });
+                }
+                tokens.push({ start: pipe, end: pipe + 2, value: "|" });
+                cursor = pipe + 2;
+              }
+            }
+            if (cursor < end) {
+              tokens.push({ start: cursor, end });
+            }
+            codeTokens.set(code, tokens);
+            return;
+          }
           if (
             !["data", "characterReference", "characterEscape", "lineEnding"].includes(token.type)
           ) {
@@ -104,18 +138,22 @@ export function markdownPreview(source: string): PreviewNode[] {
         return children;
       case "inlineCode":
       case "code": {
-        const opening =
-          node.type === "inlineCode"
-            ? /^`+/u.exec(raw)?.[0]
-            : /^(?:`{3,}|~{3,}).*?\r?\n/u.exec(raw)?.[0];
-        const from = opening?.length ?? 0;
-        const offset = raw.indexOf(node.value, from);
-        const code = wrap(
-          "code",
-          offset >= 0
-            ? [{ start: start + offset, end: start + offset + node.value.length }]
-            : [{ start: start + from, end, value: node.value }],
-        );
+        const tokens = codeTokens.get(node) ?? [];
+        if (node.type === "code") {
+          if (tokens.length && /[\r\n]/u.test(source[tokens[0]!.start]!)) {
+            tokens.shift();
+          }
+          if (tokens.length && /[\r\n]/u.test(source[tokens.at(-1)!.start]!)) {
+            tokens.pop();
+          }
+        }
+        if (
+          tokens.map((token) => token.value ?? source.slice(token.start, token.end)).join("") !==
+          node.value
+        ) {
+          throw new Error("Markdown code preview text mismatch");
+        }
+        const code = wrap("code", tokens);
         return node.type === "code" ? wrap("pre", code) : code;
       }
       case "text":

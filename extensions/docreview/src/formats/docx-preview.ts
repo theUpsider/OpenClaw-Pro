@@ -1,5 +1,6 @@
 import type JSZip from "jszip";
 import { SaxesParser } from "saxes";
+import { visibleDocxXml } from "./docx.js";
 import type { PreviewNode, PreviewTag } from "./preview.js";
 
 type Element = {
@@ -127,7 +128,7 @@ async function pictures(zip: JSZip, body: Element) {
 }
 
 export async function docxPreview(zip: JSZip, xml: string, text: string): Promise<PreviewNode[]> {
-  const body = child(parse(xml), "w:body");
+  const body = child(parse(visibleDocxXml(xml)), "w:body");
   if (!body) {
     throw new Error("No Word body");
   }
@@ -220,7 +221,7 @@ export async function docxPreview(zip: JSZip, xml: string, text: string): Promis
           const num = child(props, "w:numPr");
           const id = value(num, "w:numId");
           const style = value(props, "w:pStyle") ?? "";
-          if ((id && id !== "0") || /^List(?:Bullet|Number)/iu.test(style)) {
+          if (id ? id !== "0" : /^List(?:Bullet|Number)/iu.test(style)) {
             const level = value(num, "w:ilvl") ?? "0";
             const next = (id ?? style) + ":" + level;
             if (!list || key !== next) {

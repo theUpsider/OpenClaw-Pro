@@ -613,9 +613,12 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .live-error .error-text { flex: 1; min-width: 12ch; margin: 0; }
 .live-error button { padding: 3px 8px; font-size: var(--text-sm); }
 .mark[data-target] { outline: 2px solid var(--accent); outline-offset: 1px; }
-.mark[data-live] { position: relative; }
-.mark[data-live]::after {
-  content: attr(data-live);
+.mark[data-caption] { position: relative; }
+.pdf-live-caption { position: absolute; pointer-events: none; }
+[data-caption]::after {
+  content: attr(data-caption);
+  -webkit-text-fill-color: currentColor;
+  overflow-wrap: anywhere;
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
@@ -848,6 +851,7 @@ export function renderReviewBody(): string {
           <div class="live-error" data-slot="live-error" hidden><p class="error-text" role="alert"></p><button type="button" id="live-retry" data-speech hidden>Retry saving</button></div>
         </div>
         <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}</div>
+        <p class="region-note" data-slot="preview-error" hidden></p>
         <div class="editor">
           <div class="doc-pages" id="pages" tabindex="0" aria-label="Document pages" hidden></div>
           <div class="doc-text" id="doc" tabindex="0" aria-label="Document text"></div>

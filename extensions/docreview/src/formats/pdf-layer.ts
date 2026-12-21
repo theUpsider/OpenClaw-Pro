@@ -37,14 +37,22 @@ export async function pdfLayer(
     const spans: PdfSpan[] = [];
     let cursor = 0;
     for (const item of items) {
-      if (!("str" in item) || !item.str || !item.width) {
+      if (!("str" in item) || !item.str) {
         continue;
       }
-      const at = text.indexOf(item.str, cursor);
-      if (at < 0) {
-        continue;
+      if (!text.startsWith(item.str, cursor)) {
+        if (!item.str.trim()) {
+          continue;
+        }
+        while (cursor < text.length && /\s/u.test(text[cursor]!)) {
+          cursor++;
+        }
+        if (!text.startsWith(item.str, cursor)) {
+          return [];
+        }
       }
-      cursor = at + item.str.length;
+      const at = cursor;
+      cursor += item.str.length;
       const [a, b, c, d, x, y] = Util.transform(viewport.transform, item.transform);
       const angle = Math.atan2(b, a);
       const height = Math.hypot(c, d);
@@ -53,7 +61,10 @@ export async function pdfLayer(
       const size = height / viewport.width;
       const width = (item.width * viewport.scale) / viewport.width;
       if (!(size > 0 && width > 0) || ![angle, x, y, size, width, ascent].every(Number.isFinite)) {
-        continue;
+        if (!item.str.trim()) {
+          continue;
+        }
+        return [];
       }
       spans.push({
         start: start + at,
@@ -71,7 +82,7 @@ export async function pdfLayer(
               : "sans-serif",
       });
     }
-    return spans;
+    return text.slice(cursor).trim() ? [] : spans;
   } finally {
     await task.destroy();
   }
