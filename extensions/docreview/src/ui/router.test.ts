@@ -250,9 +250,9 @@ describe("OpenReview standalone route", () => {
     }
   });
 
-  it("anchors repeated inline Markdown in the standalone preview and never embeds remote content", async () => {
-    const source =
-      "# Notes\n\nSame words. **Same** *words*.\n\n3. Tom &amp; Jerry &amp; Friends \\*here\\* &#x1F40C; again\n\n![map](https://example.invalid/map)\n\n<img src='https://example.invalid/track'>\n\n[unsafe](javascript:alert(1))";
+  const markdownSource =
+    "# Notes\n\nSame words. **Same** *words*.\n\n3. Tom &amp; Jerry &amp; Friends \\*here\\* &#x1F40C; again\n\n![map](https://example.invalid/map)\n\n<img src='https://example.invalid/track'>\n\n[unsafe](javascript:alert(1))";
+  async function openMarkdown(source: string) {
     const id = (
       await service.ingestBytes({ name: "notes.md", bytes: new TextEncoder().encode(source) })
     ).document.id;
@@ -276,6 +276,58 @@ describe("OpenReview standalone route", () => {
         };
       },
     });
+    return { dom, id };
+  }
+
+  it.each([
+    { bom: "", label: "without BOM" },
+    { bom: "\uFEFF", label: "with BOM" },
+  ])(
+    "anchors repeated inline Markdown and writes back only the selection ($label)",
+    async ({ bom }) => {
+      const source = bom + markdownSource;
+      const { dom, id } = await openMarkdown(source);
+      try {
+        const doc = dom.window.document;
+        await vi.waitFor(() => expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes"));
+        const heading = doc.querySelector<HTMLElement>("#doc h1 span")!;
+        expect(Number(heading.dataset.start)).toBe(source.indexOf("Notes"));
+        expect(Number(heading.dataset.end)).toBe(source.indexOf("Notes") + 5);
+        const item = doc.querySelector("#doc li")!;
+        const walker = doc.createTreeWalker(item, dom.window.NodeFilter.SHOW_TEXT);
+        const selection = doc.createRange();
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const at = node.textContent!.indexOf("Jerry");
+          if (at >= 0) {
+            selection.setStart(node, at);
+            selection.setEnd(node, at + 5);
+            break;
+          }
+        }
+        expect(selection.toString()).toBe("Jerry");
+        dom.window.getSelection()!.addRange(selection);
+        doc.querySelector("#doc")!.dispatchEvent(new dom.window.Event("pointerup"));
+        doc.querySelector<HTMLInputElement>("#replacement")!.value = "MAX";
+        doc.querySelector<HTMLButtonElement>("#annotate")!.click();
+        await vi.waitFor(() => expect(doc.querySelector("#doc li mark")).not.toBeNull());
+        const start = source.indexOf("Jerry");
+        expect.soft((await service.listAnnotations(id))[0]?.anchor).toMatchObject({
+          quote: "Jerry",
+          range: { start, end: start + 5 },
+        });
+        const written = await call("POST", BASE + "/api/writeback", { documentId: id });
+        expect(written.status()).toBe(200);
+        const review = await call("GET", BASE + "/api/review?documentId=" + id);
+        expect(review.json()).toMatchObject({ text: source.replace("Jerry", "MAX") });
+      } finally {
+        dom.window.close();
+      }
+    },
+  );
+
+  it("anchors repeated inline Markdown in the standalone preview and never embeds remote content", async () => {
+    const source = markdownSource;
+    const { dom, id } = await openMarkdown(source);
     try {
       const doc = dom.window.document;
       await vi.waitFor(() => expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes"));

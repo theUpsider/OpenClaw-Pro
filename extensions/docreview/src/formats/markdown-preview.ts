@@ -8,6 +8,9 @@ type MarkdownNode =
   | ReturnType<typeof fromMarkdown>["children"][number];
 
 export function markdownPreview(source: string): PreviewNode[] {
+  // Micromark consumes one leading BOM before counting UTF-16 offsets.
+  // Keep parser comparisons relative, but expose ranges in the unmodified source.
+  const bias = source.startsWith("\uFEFF") ? 1 : 0;
   const textTokens = new WeakMap<object, { start: number; end: number; valueEnd: number }[]>();
   const tree = fromMarkdown(source, {
     extensions: [gfmTable()],
@@ -27,8 +30,8 @@ export function markdownPreview(source: string): PreviewNode[] {
           }
           const tokens = textTokens.get(node) ?? [];
           tokens.push({
-            start: token.start.offset,
-            end: token.end.offset,
+            start: bias + token.start.offset,
+            end: bias + token.end.offset,
             valueEnd: node.value.length,
           });
           textTokens.set(node, tokens);
@@ -38,8 +41,8 @@ export function markdownPreview(source: string): PreviewNode[] {
   });
 
   function render(node: MarkdownNode, header = false): PreviewNode[] {
-    const start = node.position?.start.offset ?? 0;
-    const end = node.position?.end.offset ?? source.length;
+    const start = bias + (node.position?.start.offset ?? 0);
+    const end = bias + (node.position?.end.offset ?? source.length - bias);
     const raw = source.slice(start, end);
     const children =
       "children" in node
