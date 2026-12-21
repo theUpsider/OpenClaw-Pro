@@ -3089,31 +3089,3 @@ openclaw-chat-ci-details {
 .session-automation-mobile__group {
   min-width: 0;
 }
-
-.task-suggestion-tray {
-  max-height: min(35dvh, 22rem);
-  overflow: auto;
-  overflow-wrap: anywhere;
-  font-size: 0.875rem;
-  color: var(--text);
-}
-
-.task-suggestion-card {
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
-}
-
-.task-suggestion-prompt {
-  white-space: pre-wrap;
-  user-select: text;
-}
-
-.task-suggestion-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-}

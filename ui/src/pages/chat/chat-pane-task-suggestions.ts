@@ -5,7 +5,7 @@ import type {
   TaskSuggestionsDismissResult,
   TaskSuggestionsListResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { GATEWAY_SERVER_CAPS } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
+import { TASK_SUGGESTIONS_ACCEPT_MODES } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -80,7 +80,7 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
       (action !== "accept" ||
         isGatewayCapabilityAdvertised(
           this.context.gateway.snapshot,
-          GATEWAY_SERVER_CAPS.TASK_SUGGESTIONS_ACCEPT_MODES,
+          TASK_SUGGESTIONS_ACCEPT_MODES,
         ) === true) &&
       (action === "list" || !this.isCurrentSessionArchived(state)) &&
       canCallGatewayMethod(

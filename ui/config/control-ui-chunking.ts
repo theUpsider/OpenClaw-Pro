@@ -384,6 +384,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-mobile-people-grid.css":
       // Keep gesture and People implementations separate from retained header chrome.
       return "chat-mobile-runtime";
+    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
+    case "ui/src/components/neutral-mark-svg.ts":
+      // Keep environment overrides and deferred favicon work out of the stale boot group.
+      return "environment-presentation-runtime";
     case "ui/src/lib/device-pair-setup.ts":
       // Pairing loads on interaction; the earlier boot capture must not pull it into either route.
       return "device-pair-setup-runtime";
