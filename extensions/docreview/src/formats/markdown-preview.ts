@@ -8,9 +8,33 @@ type MarkdownNode =
   | ReturnType<typeof fromMarkdown>["children"][number];
 
 export function markdownPreview(source: string): PreviewNode[] {
+  const textTokens = new WeakMap<object, { start: number; end: number; valueEnd: number }[]>();
   const tree = fromMarkdown(source, {
     extensions: [gfmTable()],
-    mdastExtensions: [gfmTableFromMarkdown()],
+    mdastExtensions: [
+      gfmTableFromMarkdown(),
+      {
+        afterExit(token) {
+          if (
+            !["data", "characterReference", "characterEscape", "lineEnding"].includes(token.type)
+          ) {
+            return;
+          }
+          const parent = this.stack.at(-1);
+          const node = parent && "children" in parent ? parent.children.at(-1) : undefined;
+          if (node?.type !== "text" || node.position?.end.offset !== token.end.offset) {
+            return;
+          }
+          const tokens = textTokens.get(node) ?? [];
+          tokens.push({
+            start: token.start.offset,
+            end: token.end.offset,
+            valueEnd: node.value.length,
+          });
+          textTokens.set(node, tokens);
+        },
+      },
+    ],
   });
 
   function render(node: MarkdownNode, header = false): PreviewNode[] {
@@ -40,7 +64,7 @@ export function markdownPreview(source: string): PreviewNode[] {
       case "blockquote":
         return wrap("blockquote");
       case "list":
-        return wrap(node.ordered ? "ol" : "ul");
+        return node.ordered ? [{ tag: "ol", listStart: node.start ?? 1, children }] : wrap("ul");
       case "listItem":
         return wrap("li");
       case "table":
@@ -92,36 +116,19 @@ export function markdownPreview(source: string): PreviewNode[] {
         return node.type === "code" ? wrap("pre", code) : code;
       }
       case "text":
-      case "html":
-        if (raw !== node.value) {
-          let prefix = 0;
-          while (prefix < node.value.length && raw[prefix] === node.value[prefix]) {
-            prefix++;
-          }
-          if (raw[prefix - 1] === "&") {
-            prefix--;
-          }
-          let suffix = 0;
-          while (
-            suffix < Math.min(raw.length, node.value.length) - prefix &&
-            raw.at(-1 - suffix) === node.value.at(-1 - suffix)
-          ) {
-            suffix++;
-          }
-          const pieces: PreviewNode[] = [];
-          if (prefix) {
-            pieces.push({ start, end: start + prefix });
-          }
-          const value = node.value.slice(prefix, node.value.length - suffix);
-          if (value) {
-            pieces.push({ start: start + prefix, end: end - suffix, value });
-          }
-          if (suffix) {
-            pieces.push({ start: end - suffix, end });
-          }
-          return pieces;
+      case "html": {
+        if (raw === node.value) {
+          return [{ start, end }];
         }
-        return [{ start, end }];
+        const tokens = textTokens.get(node);
+        if (!tokens || tokens.at(-1)?.valueEnd !== node.value.length) {
+          return [{ start, end, value: node.value }];
+        }
+        return tokens.map(({ start, end, valueEnd }, index) => {
+          const value = node.value.slice(tokens[index - 1]?.valueEnd ?? 0, valueEnd);
+          return source.slice(start, end) === value ? { start, end } : { start, end, value };
+        });
+      }
       default:
         return children.length ? children : [{ start, end }];
     }

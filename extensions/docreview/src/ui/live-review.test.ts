@@ -861,6 +861,67 @@ it("keeps a spoken remark on the second of two identical Word sentences through 
   ).rejects.toThrow(/not at that place in the current Word text/);
 });
 
+it("selects shifted Word text after write-back without replaying old tracked changes", async () => {
+  const ui = await setup({ word: true });
+  await ui.ready();
+  const { service, documentId } = ui;
+  const { document } = await service.readDocument(documentId);
+  const original = document.originals[0]!.path;
+  const bytes = await fs.readFile(original);
+  const replace = async (start: number, replacement: string, expected: string) => {
+    ui.select({ start, end: start + "term".length });
+    (ui.query("#replacement") as HTMLInputElement).value = replacement;
+    ui.click("#annotate");
+    await vi.waitFor(() => expect(ui.query("#doc mark").textContent).toBe("term"));
+    ui.click("#writeback");
+    await vi.waitFor(() => expect(ui.query("#doc p").textContent).toBe(expected));
+    return service.readDocument(documentId);
+  };
+  const revised = "The agreement ends. The term ends.";
+  const first = await replace(4, "agreement", revised);
+  expect(first.text).toBe(revised + "\n");
+  expect(first.sha256).toBe(first.currentRevision.sha256);
+  expect((await service.snapshot(documentId)).document.sha256).toBe(first.sha256);
+  expect(ui.query("#doc").querySelector("mark")).toBeNull();
+  ui.click('[data-view="text"]');
+  expect(ui.query("#doc").textContent).toBe(first.text);
+  ui.click('[data-view="pages"]');
+  const shifted = revised.indexOf("term");
+  const second = await replace(shifted, "lease", "The agreement ends. The lease ends.");
+  const [old, current] = await service.listAnnotations(documentId);
+  expect(current).toMatchObject({
+    revisionId: first.currentRevision.id,
+    anchor: {
+      kind: "office-range",
+      start: shifted,
+      end: shifted + 4,
+      quote: "term",
+      fileSha256: first.sha256,
+    },
+  });
+  expect(second.currentRevision.baseSha256).toBe(first.sha256);
+  expect(second.currentRevision.appliedAnnotationIds).toEqual([current!.id]);
+  expect(second.currentRevision.skipped).toContainEqual({
+    annotationId: old!.id,
+    reason: expect.stringMatching(/earlier revision/u),
+  });
+  const written = await fs.readFile(
+    path.join(
+      ui.base,
+      "store/documents",
+      documentId,
+      "revisions",
+      second.currentRevision.id,
+      "payload/terms.docx",
+    ),
+  );
+  const xml = await readDocxPart(new Uint8Array(written), "word/document.xml");
+  const ids = [...xml.matchAll(/<w:(?:del|ins) w:id="(\d+)"/gu)].map((match) => match[1]);
+  expect(ids).toHaveLength(4);
+  expect(new Set(ids).size).toBe(4);
+  expect(await fs.readFile(original)).toEqual(bytes);
+});
+
 it("keeps an open edit and its unsaved text when another remark is triaged", async () => {
   const ui = await setup();
   const remark = (range: { start: number; end: number }, body: string) =>

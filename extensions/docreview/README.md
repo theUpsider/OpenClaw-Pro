@@ -156,13 +156,16 @@ on the rendered pages.
 
 The native and standalone editors open Markdown and Word in **Preview**. Select a passage
 there to annotate it, or switch to **Source** (Markdown) or **Text** (Word). Markdown ranges
-refer to the original source, including delimiters between the selected endpoints. Check
+refer to the original source, including the full spelling of selected entities and escapes
+and any formatting delimiters between the selected endpoints. Check
 the source before replacing a selection across formatting. HTML stays literal, images show
 their description without loading remote content, and links only support HTTP(S) or mailto.
 
 Word shows headings, direct emphasis, lists, tables, explicit page breaks and local raster
 pictures (PNG, JPEG, GIF, WebP; up to 4 MiB of image data per document). Layout reflows; this
-is not Word pagination. Text offsets use the same paragraph and run text as OOXML write-back.
+is not Word pagination. Preview and Text show the current revision, including insertions
+but not deleted text. Write-back uses those same offsets and skips ranges from older
+revisions rather than applying them again. The original file stays unchanged.
 If the preview cannot match that text, the editor falls back to the extracted text. The
 agent read tool returns text without the presentation data.
 

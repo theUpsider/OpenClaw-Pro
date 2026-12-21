@@ -48,15 +48,19 @@ function enabled(node: Element | undefined, name: string) {
 
 function numbering(xml: string) {
   const root = parse(xml);
-  const levels = new Map<string, Map<string, "ol" | "ul">>();
+  type ListStyle = { tag: "ol" | "ul"; listStart?: number };
+  const levels = new Map<string, Map<string, ListStyle>>();
   const numbers = new Map<string, string>();
   for (const node of root.children) {
     if (node.name === "w:abstractNum") {
-      const kinds = new Map<string, "ol" | "ul">();
+      const kinds = new Map<string, ListStyle>();
       for (const level of node.children.filter((item) => item.name === "w:lvl")) {
+        const start = Number(value(level, "w:start"));
         kinds.set(
           level.attrs["w:ilvl"] ?? "0",
-          value(level, "w:numFmt") === "bullet" ? "ul" : "ol",
+          value(level, "w:numFmt") === "bullet"
+            ? { tag: "ul" }
+            : { tag: "ol", listStart: Number.isInteger(start) ? start : 1 },
         );
       }
       levels.set(node.attrs["w:abstractNumId"]!, kinds);
@@ -64,7 +68,8 @@ function numbering(xml: string) {
       numbers.set(node.attrs["w:numId"]!, value(node, "w:abstractNumId") ?? "");
     }
   }
-  return (id: string, level: string) => levels.get(numbers.get(id) ?? "")?.get(level) ?? "ul";
+  return (id: string, level: string): ListStyle =>
+    levels.get(numbers.get(id) ?? "")?.get(level) ?? { tag: "ul" };
 }
 
 async function pictures(zip: JSZip, body: Element) {
@@ -141,9 +146,10 @@ export async function docxPreview(zip: JSZip, xml: string, text: string): Promis
     return { start, end: offset };
   }
 
-  function render(node: Element): PreviewNode[] {
+  function render(node: Element, inParagraph = false): PreviewNode[] {
     const wrap = (tag: PreviewTag, children: PreviewNode[]): PreviewNode[] => [{ tag, children }];
-    const children = () => node.children.flatMap(render);
+    const children = () =>
+      node.children.flatMap((item) => render(item, inParagraph || node.name === "w:p"));
     switch (node.name) {
       case "w:pPr":
       case "w:rPr":
@@ -154,9 +160,10 @@ export async function docxPreview(zip: JSZip, xml: string, text: string): Promis
         return wrap("table", children());
       case "w:tr":
         return wrap("tr", children());
-      case "w:tc":
-        return wrap("td", children());
       case "w:p": {
+        if (inParagraph) {
+          return wrap("span", children());
+        }
         const props = child(node, "w:pPr");
         const style = value(props, "w:pStyle") ?? "";
         const heading = /^(?:Heading|Überschrift)\s*([1-6])$/iu.exec(style);
@@ -209,7 +216,7 @@ export async function docxPreview(zip: JSZip, xml: string, text: string): Promis
         let list: PreviewNode[] | undefined;
         let key = "";
         for (const item of node.children) {
-          const props = item.name === "w:p" ? child(item, "w:pPr") : undefined;
+          const props = !inParagraph && item.name === "w:p" ? child(item, "w:pPr") : undefined;
           const num = child(props, "w:numPr");
           const id = value(num, "w:numId");
           const style = value(props, "w:pStyle") ?? "";
@@ -219,18 +226,19 @@ export async function docxPreview(zip: JSZip, xml: string, text: string): Promis
             if (!list || key !== next) {
               key = next;
               list = [];
-              result.push({
-                tag: id ? kind(id, level) : /^ListNumber/iu.test(style) ? "ol" : "ul",
-                children: list,
-              });
+              result.push(
+                id
+                  ? { ...kind(id, level), children: list }
+                  : { tag: /^ListNumber/iu.test(style) ? "ol" : "ul", children: list },
+              );
             }
             list.push({ tag: "li", children: render(item) });
           } else {
             list = undefined;
-            result.push(...render(item));
+            result.push(...render(item, inParagraph));
           }
         }
-        return result;
+        return node.name === "w:tc" ? wrap("td", result) : result;
       }
     }
   }

@@ -338,8 +338,7 @@ export async function applyDocxAnnotations(
   const skipped: { annotationId: string; reason: string }[] = [];
   const planned = new Map<number, Piece[]>();
   const documents: { id: string; body: string; author: string }[] = [];
-  let changeId = 1;
-  let commentId = nextCommentId(await readCommentsXml(zip));
+  let commentId = nextMarkupId(await readCommentsXml(zip));
 
   for (const annotation of annotations) {
     const anchor = annotation.anchor;
@@ -431,9 +430,6 @@ export async function applyDocxAnnotations(
       list.push(piece);
       planned.set(index, list);
     }
-    if (kind === "delete") {
-      changeId += 1;
-    }
     applied.push(annotation.id);
   }
 
@@ -441,7 +437,7 @@ export async function applyDocxAnnotations(
     return { bytes, applied, skipped, changedParts: [], comments: 0 };
   }
 
-  const rebuilt = rebuildDocumentXml(parsed, planned, opts, changeId);
+  const rebuilt = rebuildDocumentXml(parsed, planned, opts);
   zip.file(DOCX_DOCUMENT_PART, rebuilt);
   const changedParts = [DOCX_DOCUMENT_PART];
   if (documents.length > 0) {
@@ -456,10 +452,9 @@ function rebuildDocumentXml(
   parsed: ParsedDocument,
   planned: Map<number, Piece[]>,
   opts: DocxApplyOptions,
-  changeCount: number,
 ): string {
   const edits: { start: number; end: number; text: string }[] = [];
-  let nextChangeId = changeCount;
+  let nextChangeId = nextMarkupId(parsed.xml);
   for (const [index, pieces] of planned) {
     const run = parsed.runs[index];
     if (!run) {
@@ -483,10 +478,9 @@ function rebuildDocumentXml(
         parts.push(`<w:commentRangeStart w:id="${piece.commentId}"/>`);
       }
       if (piece.kind === "delete") {
-        parts.push(deletedRun(run.rPr, coveredText, nextChangeId, opts));
+        parts.push(deletedRun(run.rPr, coveredText, nextChangeId++, opts));
         if (piece.last && piece.replacement !== undefined) {
-          nextChangeId += 1;
-          parts.push(insertedRun(run.rPr, piece.replacement, nextChangeId, opts));
+          parts.push(insertedRun(run.rPr, piece.replacement, nextChangeId++, opts));
         }
       } else if (piece.kind === "format") {
         parts.push(plainRun(formatRPr(run.rPr, piece.tool), coveredText));
@@ -512,12 +506,14 @@ function rebuildDocumentXml(
   return out;
 }
 
-function nextCommentId(existing: string | undefined): number {
+function nextMarkupId(existing: string | undefined): number {
   if (!existing) {
     return 1;
   }
   let max = 0;
-  for (const match of existing.matchAll(/<w:comment\b[^>]*\bw:id="(\d+)"/gu)) {
+  for (const match of existing.matchAll(
+    /<w:(?:ins|del|comment)\b[^>]*\bw:id\s*=\s*["'](\d+)["']/gu,
+  )) {
     const value = Number(match[1]);
     if (Number.isFinite(value) && value > max) {
       max = value;
@@ -541,7 +537,7 @@ async function writeComments(
   opts: DocxApplyOptions,
 ): Promise<void> {
   const existing = await readCommentsXml(zip);
-  const startId = nextCommentId(existing);
+  const startId = nextMarkupId(existing);
   const entries = documents.map((doc, offset) =>
     commentEntry(startId + offset, doc.body, doc.author, opts.date),
   );

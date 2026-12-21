@@ -481,14 +481,12 @@ export class DocReviewService {
   }> {
     const document = await this.store.getDocument(documentId);
     const currentRevision = await this.currentRevision(document);
-    const bytes = TEXT_FORMATS.has(document.format)
-      ? await this.store.readRevisionPayload(document.id, currentRevision)
-      : await this.store.readOriginalBytes(document, document.originSha256);
+    const pdf = document.format === "pdf";
+    const bytes = pdf
+      ? await this.store.readOriginalBytes(document, document.originSha256)
+      : await this.store.readRevisionPayload(document.id, currentRevision);
     const sha256 = sha256Hex(bytes);
-    if (
-      sha256 !==
-      (TEXT_FORMATS.has(document.format) ? currentRevision.sha256 : document.originSha256)
-    ) {
+    if (sha256 !== (pdf ? document.originSha256 : currentRevision.sha256)) {
       throw new DocReviewError(
         "invalid-input",
         "Review payload no longer matches its recorded hash",
@@ -1174,10 +1172,24 @@ export class DocReviewService {
     let skipped: { annotationId: string; reason: string }[];
     let diff: RevisionRecord["diff"];
     if (document.format === "docx") {
-      const result = await applyDocxAnnotations(payload, contributors, { author, date: at });
+      skipped = [];
+      const current = contributors.filter(({ id, revisionId, anchor }) => {
+        if (
+          anchor.kind === "office-range" &&
+          (revisionId !== base.id || anchor.fileSha256 !== base.sha256)
+        ) {
+          skipped.push({
+            annotationId: id,
+            reason: "the Word range belongs to an earlier revision",
+          });
+          return false;
+        }
+        return true;
+      });
+      const result = await applyDocxAnnotations(payload, current, { author, date: at });
       bytes = result.bytes;
       applied = result.applied;
-      skipped = result.skipped;
+      skipped.push(...result.skipped);
       if (applied.length > 0) {
         diff = {
           patch: "",
@@ -1325,10 +1337,11 @@ export class DocReviewService {
         id: document.id,
         name: document.name,
         format: document.format,
-        sha256: TEXT_FORMATS.has(document.format)
-          ? (revisions.find((r) => r.id === document.currentRevisionId)?.sha256 ??
-            document.originSha256)
-          : document.originSha256,
+        sha256:
+          document.format !== "pdf"
+            ? (revisions.find((r) => r.id === document.currentRevisionId)?.sha256 ??
+              document.originSha256)
+            : document.originSha256,
       },
       revisionId: document.currentRevisionId,
       annotations: stored.annotations,

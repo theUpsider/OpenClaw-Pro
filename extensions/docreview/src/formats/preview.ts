@@ -26,7 +26,7 @@ export type PreviewTag =
 
 export type PreviewNode =
   | { start: number; end: number; value?: string }
-  | { tag: PreviewTag; children: PreviewNode[] }
+  | { tag: PreviewTag; children: PreviewNode[]; listStart?: number }
   | { tag: "a"; href: string; children: PreviewNode[] }
   | { tag: "img"; src: string; alt: string }
   | { tag: "page-break" };

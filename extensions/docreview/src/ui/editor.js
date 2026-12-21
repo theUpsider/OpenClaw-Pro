@@ -595,7 +595,9 @@ export function mountReviewEditor(
       return separator;
     }
     const element = document.createElement(node.tag);
-    if (node.tag === "img") {
+    if (node.tag === "ol" && node.listStart !== undefined) {
+      element.start = node.listStart;
+    } else if (node.tag === "img") {
       element.src = node.src;
       element.alt = node.alt;
     } else if (node.tag === "a") {
