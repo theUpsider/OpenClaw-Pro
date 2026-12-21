@@ -1,0 +1,20 @@
+name: Pro runner smoke
+on:
+  push:
+    branches: [ci/linux-smoke-132-1221]
+permissions: {}
+jobs:
+  smoke:
+    if: github.repository_id == '1466369001' && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner && github.event_name == 'push' && github.ref == 'refs/heads/ci/linux-smoke-132-1221'
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 3
+    steps:
+      - name: Check platform without checkout or secrets
+        run: |
+          set -eu
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          for tool in git node python3 jq gh docker; do
+            if command -v "$tool" >/dev/null; then echo "$tool available"; else echo "$tool missing"; fi
+          done
+          if test -S /var/run/docker.sock; then echo 'docker socket present'; else echo 'no docker socket'; fi
