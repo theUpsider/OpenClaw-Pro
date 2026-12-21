@@ -156,7 +156,7 @@ export const REVIEW_STYLES = [
   grid-area: editor;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: auto;
   padding: var(--space-3) var(--space-4);
 }
 .pane-remarks {
@@ -340,7 +340,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: var(--accent-subtle);
   border-color: var(--accent);
 }
-.editor { display: flex; flex: 1; min-height: 0; padding-bottom: var(--space-3); }
+.editor { display: flex; flex: 1; min-height: calc(200px + var(--space-3)); padding-bottom: var(--space-3); }
 .doc-text {
   flex: 1;
   min-height: 140px;
@@ -356,6 +356,27 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   overflow-wrap: anywhere;
 }
 .doc-text[hidden] { display: none; }
+.doc-text.rich { white-space: normal; }
+.rich :is(h1,h2,h3,h4,h5,h6) { margin: 1em 0 .45em; line-height: 1.25; color: var(--text-strong); }
+.rich h1 { font-size: 1.8em; }
+.rich h2 { font-size: 1.45em; }
+.rich h3 { font-size: 1.2em; }
+.rich :is(p,ol,ul,blockquote,table,pre) { margin: 0 0 1em; }
+.rich > :first-child { margin-top: 0; }
+.rich li > p { margin: 0; }
+.rich :is(ul,ol) { padding-inline-start: 1.6em; }
+.rich blockquote { border-inline-start: 3px solid var(--border-strong); padding-inline-start: 1em; }
+.rich a { color: var(--accent-text); text-decoration: underline; }
+.rich code { background: var(--elevated); font-family: var(--font-mono); }
+.rich pre { padding: var(--space-3); background: var(--elevated); white-space: pre-wrap; }
+.rich table { width: 100%; border-collapse: collapse; }
+.rich :is(td,th) { padding: var(--space-2); border: 1px solid var(--border-strong); text-align: start; }
+.rich th { background: var(--elevated); }
+.rich td > :last-child { margin-bottom: 0; }
+.rich img { max-width: 100%; height: auto; }
+.rich .page-break { display: block; border-top: 2px dashed var(--border-strong); margin: var(--space-5) 0; }
+.rich [data-start] { white-space: pre-wrap; }
+.rich span:empty:not(.page-break,[data-start]) { display: inline-block; width: 2em; }
 .view-switch { display: flex; flex: none; gap: var(--space-1); }
 .view-switch button { padding: 3px 10px; font-size: var(--text-sm); color: var(--muted-strong); }
 .view-switch button[aria-pressed="true"] {
@@ -387,6 +408,27 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border: 1px solid var(--border);
 }
 .pdf-page img { display: block; width: 100%; height: 100%; user-select: none; }
+.pdf-layer {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  -webkit-text-fill-color: transparent;
+  cursor: text;
+  user-select: text;
+}
+.pdf-layer > span {
+  position: absolute;
+  white-space: pre;
+  line-height: 1;
+  transform-origin: left top;
+  font-weight: normal;
+  letter-spacing: normal;
+}
+@media (forced-colors: active) {
+  .pdf-layer > span { -webkit-text-fill-color: CanvasText; background: Canvas; }
+}
+.pdf-layer ::selection { color: transparent; background: color-mix(in srgb, var(--info) 40%, transparent); }
+.pdf-rect { pointer-events: none; }
 .pdf-page-note {
   position: absolute;
   inset: 0;
@@ -479,6 +521,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   border-top: 1px solid var(--border);
 }
 #revision-history { overflow: auto; max-height: 24vh; overflow-wrap: anywhere; }
+#revision-history summary { min-height: 24px; }
 #revision-history pre { white-space: pre-wrap; }
 .actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .export { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }

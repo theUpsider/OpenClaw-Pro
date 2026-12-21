@@ -108,16 +108,27 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     },
     async review(documentId: string) {
       const params = { documentId };
-      const [snapshot, { text, pages, previewError, origin, currentRevision, reviewToken }] =
-        await Promise.all([
-          host.request<ReviewSnapshot>("docreview.review.snapshot", params),
-          host.request<Result<"readDocument">>("docreview.document.read", params),
-        ]);
+      const [
+        snapshot,
+        { text, pages, preview, previewError, origin, currentRevision, reviewToken },
+      ] = await Promise.all([
+        host.request<ReviewSnapshot>("docreview.review.snapshot", params),
+        host.request<Result<"readDocument">>("docreview.document.read", params),
+      ]);
       signal.throwIfAborted();
       if (snapshot.revisionId !== currentRevision.id) {
         throw new Error("Revision changed. Reload the review.");
       }
-      return { ...snapshot, text, pages, previewError, origin, currentRevision, reviewToken };
+      return {
+        ...snapshot,
+        text,
+        pages,
+        preview,
+        previewError,
+        origin,
+        currentRevision,
+        reviewToken,
+      };
     },
     async page(input: Input<"renderPage">) {
       const page = await host.request<Result<"renderPage">>("docreview.document.page", input);

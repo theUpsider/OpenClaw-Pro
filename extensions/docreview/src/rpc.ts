@@ -115,7 +115,7 @@ export function registerDocReviewMethods(
   read("docreview.documents.list", async () => ({ documents: await service().listDocuments() }));
   read("docreview.status", async (params) => service().status(stringParam(params, "documentId")));
   read("docreview.document.read", async (params) =>
-    service().readDocument(stringParam(params, "documentId")),
+    service().readDocument(stringParam(params, "documentId"), true),
   );
   read("docreview.document.page", async (params) =>
     service().renderPage({

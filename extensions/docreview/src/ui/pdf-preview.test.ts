@@ -233,14 +233,14 @@ async function setup(
     ready: () =>
       vi.waitFor(() => expect(query('[data-region="review"]').dataset.state).toBe("ready")),
     /** Selects the given passage of the text view, like a drag in the pane. */
-    select(quote: string) {
-      const doc = query("#doc");
+    select(quote: string, selector = "#doc") {
+      const doc = query(selector);
       const node = doc.firstChild!;
       const start = node.textContent!.indexOf(quote);
       range = dom.window.document.createRange();
       range.setStart(node, start);
       range.setEnd(node, start + quote.length);
-      doc.dispatchEvent(new dom.window.Event("pointerup"));
+      doc.dispatchEvent(new dom.window.Event("pointerup", { bubbles: true }));
     },
   };
 }
@@ -368,4 +368,25 @@ it("never shows an earlier document's page after switching", async () => {
   expect(images(ui)).toHaveLength(2);
   expect(ui.shadow.querySelectorAll(".pdf-page")).toHaveLength(2);
   expect(ui.blobs.size).toBe(2);
+});
+
+it("selects directly on a cropped page, retains its absolute text offset and leaves scans image-only", async () => {
+  const ui = await setup();
+  await ui.ready();
+  await vi.waitFor(() => expect(images(ui)).toHaveLength(3));
+  const selector = '.pdf-page[data-page="2"] .pdf-layer > span';
+  const span = ui.query(selector);
+  expect(span.textContent).toBe("Page two names the parties.");
+  expect(Number.parseFloat(span.style.left)).toBeCloseTo(10);
+  expect(Number.parseFloat(span.style.top)).toBeCloseTo(10.35, 0);
+  expect(ui.shadow.querySelector('.pdf-page[data-page="3"] .pdf-layer')).toBeNull();
+  ui.select("the parties", selector);
+  ui.query("#annotate").click();
+  await vi.waitFor(() => expect(ui.query(selector + " mark").textContent).toBe("the parties"));
+  const start = "Page one says the term ends in May.\n\nPage two names ".length;
+  expect((await ui.service.listAnnotations(ui.ids.contract))[0]?.anchor).toMatchObject({
+    kind: "text-quote",
+    quote: "the parties",
+    range: { start, end: start + 11 },
+  });
 });

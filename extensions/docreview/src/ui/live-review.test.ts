@@ -294,9 +294,13 @@ async function setup(options: { word?: boolean } = {}) {
     const doc = query("#doc");
     range = null;
     if (target) {
-      const walker = dom.window.document.createTreeWalker(doc, dom.window.NodeFilter.SHOW_TEXT);
+      const paragraph = query("#doc p");
+      const walker = dom.window.document.createTreeWalker(
+        paragraph,
+        dom.window.NodeFilter.SHOW_TEXT,
+      );
       const selected = dom.window.document.createRange();
-      let offset = 0;
+      let offset = wordId ? 0 : TEXT.indexOf("The term");
       let started = false;
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const length = node.textContent!.length;
@@ -356,9 +360,10 @@ async function setup(options: { word?: boolean } = {}) {
     markOffset(annotationId: string) {
       const mark = query(`mark[data-annotation-id="${annotationId}"]`);
       const before = dom.window.document.createRange();
-      before.selectNodeContents(query("#doc"));
+      const paragraph = mark.closest("p");
+      before.selectNodeContents(paragraph ?? query("#doc"));
       before.setEndBefore(mark);
-      return before.toString().length;
+      return before.toString().length + (paragraph && !wordId ? TEXT.indexOf("The term") : 0);
     },
   };
 }
@@ -809,6 +814,7 @@ it("keeps a spoken remark on the second of two identical Word sentences through 
   const ui = await setup({ word: true });
   await ui.ready();
   const quote = "The term ends.";
+  expect(ui.query("#doc p").textContent).toBe("The term ends. The term ends.");
   const second = ui.query("#doc").textContent!.lastIndexOf(quote);
   ui.click("#mark-toggle");
   ui.select({ start: second, end: second + quote.length });

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import JSZip from "jszip";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocReviewService } from "../service.js";
@@ -247,6 +248,124 @@ describe("OpenReview standalone route", () => {
     } finally {
       dom.window.close();
     }
+  });
+
+  it("anchors repeated inline Markdown in the standalone preview and never embeds remote content", async () => {
+    const source =
+      "# Notes\n\nSame words. **Same** *words*.\n\n![map](https://example.invalid/map)\n\n<img src='https://example.invalid/track'>\n\n[unsafe](javascript:alert(1))";
+    const id = (
+      await service.ingestBytes({ name: "notes.md", bytes: new TextEncoder().encode(source) })
+    ).document.id;
+    const url = BASE + "/?documentId=" + id;
+    const { JSDOM } = await import("jsdom");
+    const dom = new JSDOM((await call("GET", url)).body(), {
+      url: "http://localhost" + url,
+      runScripts: "dangerously",
+      beforeParse(window) {
+        window.fetch = async (endpoint, init) => {
+          const response = await call(
+            init?.method ?? "GET",
+            String(endpoint),
+            typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          );
+          return new Response(response.body(), { status: response.status() });
+        };
+      },
+    });
+    try {
+      const doc = dom.window.document;
+      await vi.waitFor(() => expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes"));
+      expect(doc.querySelector("#doc img,#doc a,#doc script")).toBeNull();
+      expect(doc.querySelector("#doc")?.textContent).toContain("<img src=");
+      const range = doc.createRange();
+      range.setStart(doc.querySelector("#doc strong span")!.firstChild!, 0);
+      range.setEnd(doc.querySelector("#doc em span")!.firstChild!, 5);
+      dom.window.getSelection()!.addRange(range);
+      doc.querySelector("#doc")!.dispatchEvent(new dom.window.Event("pointerup"));
+      doc.querySelector<HTMLButtonElement>("#annotate")!.click();
+      const quote = "Same** *words";
+      const start = source.lastIndexOf("Same");
+      await vi.waitFor(async () =>
+        expect((await service.listAnnotations(id))[0]?.anchor).toMatchObject({
+          quote,
+          range: { start, end: start + quote.length },
+        }),
+      );
+      await vi.waitFor(() => expect(doc.querySelector("#doc em mark")?.textContent).toBe("words"));
+      expect(doc.querySelector("#doc strong mark")?.textContent).toBe("Same");
+      doc.querySelector<HTMLButtonElement>('[data-view="text"]')!.click();
+      expect(doc.querySelector("#doc")?.textContent).toBe(source);
+      expect(doc.querySelector("#doc mark")?.textContent).toBe(quote);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it("previews Word structure and only local raster pictures without changing office offsets", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      `<w:document><w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Field notes</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Review</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Review</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:drawing><a:blip r:embed="one"/><a:blip r:embed="two"/></w:drawing><w:br w:type="page"/></w:r></w:p>
+    </w:body></w:document>`,
+    );
+    zip.file(
+      "word/media/logo.png",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      { base64: true },
+    );
+    zip.file(
+      "word/_rels/document.xml.rels",
+      `<Relationships>
+      <Relationship Id="one" Type="urn:test/image" Target="media/logo.png"/>
+      <Relationship Id="two" Type="urn:test/image" TargetMode="External" Target="https://example.invalid/map.png"/>
+    </Relationships>`,
+    );
+    const id = (
+      await service.ingestBytes({
+        name: "notes.docx",
+        bytes: await zip.generateAsync({ type: "uint8array" }),
+      })
+    ).document.id;
+    const review = (await call("GET", BASE + "/api/review?documentId=" + id)).json();
+    expect(review).toMatchObject({
+      text: "Field notes\nReview\nReview\n\n",
+      preview: [
+        { tag: "h1" },
+        {
+          tag: "ul",
+          children: [{ tag: "li", children: [{ tag: "p", children: [{ tag: "strong" }] }] }],
+        },
+        {
+          tag: "table",
+          children: [
+            {
+              tag: "tr",
+              children: [
+                {
+                  tag: "td",
+                  children: [
+                    { tag: "p", children: [{ tag: "em", children: [{ start: 19, end: 25 }] }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          tag: "p",
+          children: [
+            { tag: "img", src: expect.stringMatching(/^data:image\/png;base64,/u) },
+            { tag: "page-break" },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(review)).not.toContain("example.invalid");
+    expect(await service.readDocument(id)).not.toHaveProperty("preview");
   });
 
   it("lists documents with status counts and reads one review", async () => {

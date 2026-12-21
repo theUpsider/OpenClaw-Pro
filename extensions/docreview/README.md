@@ -152,6 +152,20 @@ Rendered PDF view: a PDF opens on its pages, scanned pages included. See [PDF vi
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, drawing page rectangles
 on the rendered pages.
 
+## Markdown and Word previews
+
+The native and standalone editors open Markdown and Word in **Preview**. Select a passage
+there to annotate it, or switch to **Source** (Markdown) or **Text** (Word). Markdown ranges
+refer to the original source, including delimiters between the selected endpoints. Check
+the source before replacing a selection across formatting. HTML stays literal, images show
+their description without loading remote content, and links only support HTTP(S) or mailto.
+
+Word shows headings, direct emphasis, lists, tables, explicit page breaks and local raster
+pictures (PNG, JPEG, GIF, WebP; up to 4 MiB of image data per document). Layout reflows; this
+is not Word pagination. Text offsets use the same paragraph and run text as OOXML write-back.
+If the preview cannot match that text, the editor falls back to the extracted text. The
+agent read tool returns text without the presentation data.
+
 ## PDF view
 
 A PDF review opens on **Pages**: each page of the stored original is rendered on the Gateway
@@ -163,21 +177,23 @@ drawn on their page, measured from where the page's visible (crop) box starts. O
 or one whose visible box the two PDF readers don't agree on, the rectangle isn't drawn and its
 remark says which page it belongs to.
 
-**Text** shows the PDF's text layer, page by page. Select a passage there to add a remark,
+On **Pages**, select and copy text directly over the page image, or add a remark. PDF.js
+supplies positions for text runs that match the PDFium extraction. Use **Text** if a run
+cannot be matched, or for a continuous text selection across pages. Both views work
 exactly like a text document; the remark keeps the quote and its offsets in that text. A scanned
 PDF has no text layer, so **Text** is unavailable and remarks can't point at a passage (OCR is
 still open). Write-back draws only page rectangles into the annotated copy and reports text
 remarks as skipped.
 
 Bounds: PDFs up to 64 MB are previewed; a page image stays within about 4 megapixels and
-8,000 pixels a side; PDF work runs one call at a time on the Gateway. The text and page sizes
+8,000 pixels a side; PDFium work runs one call at a time on the Gateway. The text and page sizes
 of the eight most recently read originals are kept in memory, keyed by the original's hash. A
 PDF that can't be read (damaged, password protected, too large) keeps its review: the page
 area names the reason, and remarks, verdict and export stay available.
 
 The Gateway method is `docreview.document.page` (`operator.read`) with `documentId`, `page`
-(from 1) and an optional `width` in pixels; it answers `{ page, mimeType, data }` with base64
-PNG data. The standalone page uses `GET <basePath>/api/page` with the same parameters.
+(from 1) and an optional `width` in pixels; it answers `{ page, mimeType, data, spans }` with base64
+PNG data and positioned text ranges (empty on scans). The standalone page uses `GET <basePath>/api/page` with the same parameters.
 `docreview.document.read` carries the PDF's `text`, its `pages` (width and height in points,
 rotation applied, the rotation, and `x`/`y` where the visible box starts in user space when
 known), or `previewError`.

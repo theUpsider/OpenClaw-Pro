@@ -70,7 +70,6 @@ export function mountReviewEditor(
     documents: [],
     tool: "highlight",
     review: null,
-    // A PDF opens on its rendered pages; its text view selects passages for remarks.
     view: "pages",
     verdictChoice: null,
     editingId: null,
@@ -526,11 +525,19 @@ export function mountReviewEditor(
     const text = typeof review.text === "string" ? review.text : "";
     const noText = slot("no-text");
     const pdf = review.document && review.document.format === "pdf";
-    show(slot("view-switch"), pdf && !review.previewError);
+    const rich = Boolean(review.preview?.length);
+    const preview = rich && state.view === "pages";
+    show(slot("view-switch"), (pdf || rich) && !review.previewError);
+    root.querySelector('[data-view="pages"]').textContent = pdf ? "Pages" : "Preview";
+    host.classList.toggle("rich", preview);
+    if (!pdf && review.previewError) {
+      status(review.previewError);
+    }
     each(root.querySelectorAll("[data-view]"), function (button) {
       button.setAttribute("aria-pressed", button.dataset.view === state.view ? "true" : "false");
     });
     const textView = root.querySelector('[data-view="text"]');
+    textView.textContent = review.document.format === "markdown" ? "Source" : "Text";
     textView.disabled = !text;
     textView.title = text ? "" : "This PDF has no selectable text (scanned pages).";
     show(el("pages"), pdf && state.view === "pages");
@@ -540,16 +547,97 @@ export function mountReviewEditor(
       renderPages();
       return;
     }
-    if (text.length === 0) {
+    if (!preview && text.length === 0) {
       show(host, false);
       show(noText, true);
       return;
     }
     show(host, true);
     show(noText, false);
-    host.appendChild(buildTextNodes(text, review.annotations || []));
+    if (preview) {
+      for (const node of review.preview) {
+        host.appendChild(renderNode(node));
+      }
+    } else {
+      host.appendChild(buildTextNodes(text, review.annotations || []));
+    }
     host.scrollTop = scrollTop;
     decorateLive();
+  }
+
+  function renderNode(node) {
+    if (node.start !== undefined) {
+      const span = document.createElement("span");
+      span.dataset.start = node.start;
+      span.dataset.end = node.end;
+      const text = state.review.text;
+      if (node.value !== undefined && node.value !== text.slice(node.start, node.end)) {
+        const fragment = buildTextNodes(text, state.review.annotations || [], node.start, node.end);
+        const mark = fragment.querySelector("mark");
+        if (mark) {
+          mark.textContent = node.value;
+          span.appendChild(mark);
+        } else {
+          span.textContent = node.value;
+        }
+      } else {
+        span.appendChild(
+          buildTextNodes(text, state.review.annotations || [], node.start, node.end),
+        );
+      }
+      return span;
+    }
+    if (node.tag === "page-break") {
+      const separator = document.createElement("span");
+      separator.className = "page-break";
+      separator.setAttribute("role", "separator");
+      separator.setAttribute("aria-label", "Page break");
+      return separator;
+    }
+    const element = document.createElement(node.tag);
+    if (node.tag === "img") {
+      element.src = node.src;
+      element.alt = node.alt;
+    } else if (node.tag === "a") {
+      element.href = node.href;
+      element.rel = "noopener noreferrer nofollow";
+      element.target = "_blank";
+    }
+    for (const child of node.children || []) {
+      element.appendChild(renderNode(child));
+    }
+    return element;
+  }
+
+  function renderLayer(figure, spans) {
+    if (!spans?.length) {
+      return;
+    }
+    const layer = document.createElement("div");
+    layer.className = "pdf-layer";
+    const context = window.OffscreenCanvas
+      ? new window.OffscreenCanvas(1, 1).getContext("2d")
+      : null;
+    for (const item of spans) {
+      const span = renderNode(item);
+      let stretch = 1;
+      if (context) {
+        context.font = "100px " + item.family;
+        const measured = context.measureText(span.textContent).width;
+        if (measured) {
+          stretch = (item.width * 100) / (item.size * measured);
+        }
+      }
+      Object.assign(span.style, {
+        left: item.left * 100 + "%",
+        top: item.top * 100 + "%",
+        fontSize: item.size * 100 + "cqw",
+        fontFamily: item.family,
+        transform: "rotate(" + item.angle + "rad) scaleX(" + stretch + ")",
+      });
+      layer.appendChild(span);
+    }
+    figure.appendChild(layer);
   }
 
   // Builds the page boxes once per document (select() clears them); a refresh only
@@ -649,6 +737,7 @@ export function mountReviewEditor(
       image.draggable = false;
       image.src = url;
       figure.prepend(image);
+      renderLayer(figure, result.spans);
       figure.dataset.state = "ready";
       view.observer.unobserve(figure);
     } catch (error) {
@@ -704,6 +793,16 @@ export function mountReviewEditor(
   }
 
   function drawPageMarks() {
+    each(el("pages").querySelectorAll(".pdf-layer [data-start]"), (span) => {
+      span.replaceChildren(
+        buildTextNodes(
+          state.review.text,
+          state.review.annotations || [],
+          Number(span.dataset.start),
+          Number(span.dataset.end),
+        ),
+      );
+    });
     each(el("pages").querySelectorAll("mark.pdf-rect"), (mark) => mark.remove());
     (state.review.annotations || []).forEach(function (annotation) {
       const placement = pagePlacement(annotation.anchor);
@@ -720,9 +819,7 @@ export function mountReviewEditor(
     });
   }
 
-  // Marks only where the anchors are reliable: text ranges over the extracted
-  // text. Office XML offsets stay in the remark list; PDF rectangles mark the pages.
-  function buildTextNodes(text, annotations) {
+  function buildTextNodes(text, annotations, from = 0, to = text.length) {
     const ranges = [];
     annotations.forEach(function (annotation) {
       if (annotation.revisionId !== state.review.revisionId) {
@@ -732,8 +829,8 @@ export function mountReviewEditor(
       if (!range || typeof range.start !== "number" || typeof range.end !== "number") {
         return;
       }
-      const start = Math.max(0, Math.min(text.length, range.start));
-      const end = Math.max(start, Math.min(text.length, range.end));
+      const start = Math.max(from, range.start);
+      const end = Math.min(to, range.end);
       if (end <= start) {
         return;
       }
@@ -743,7 +840,7 @@ export function mountReviewEditor(
       return left.start - right.start || right.end - left.end;
     });
     const fragment = document.createDocumentFragment();
-    let cursor = 0;
+    let cursor = from;
     ranges.forEach(function (entry) {
       if (entry.start < cursor) {
         return;
@@ -759,8 +856,8 @@ export function mountReviewEditor(
       fragment.appendChild(mark);
       cursor = entry.end;
     });
-    if (cursor < text.length) {
-      fragment.appendChild(document.createTextNode(text.slice(cursor)));
+    if (cursor < to) {
+      fragment.appendChild(document.createTextNode(text.slice(cursor, to)));
     }
     return fragment;
   }
@@ -1590,9 +1687,17 @@ export function mountReviewEditor(
 
   // Offsets count the document text only: live captions are CSS, not text nodes.
   function docSelection() {
-    const container = el("doc");
+    const container = el("pages").hidden ? el("doc") : el("pages");
     const current = root.getSelection?.() ?? window.getSelection();
-    const range = current?.rangeCount ? current.getRangeAt(0) : null;
+    let range = current?.rangeCount ? current.getRangeAt(0) : null;
+    if (root.host && current?.getComposedRanges && !root.getSelection) {
+      const [composed] = current.getComposedRanges({ shadowRoots: [root] });
+      if (composed) {
+        range = document.createRange();
+        range.setStart(composed.startContainer, composed.startOffset);
+        range.setEnd(composed.endContainer, composed.endOffset);
+      }
+    }
     if (
       !range ||
       range.collapsed ||
@@ -1600,6 +1705,43 @@ export function mountReviewEditor(
       !container.contains(range.endContainer)
     ) {
       return null;
+    }
+    if (container === el("pages") || container.classList.contains("rich")) {
+      let start;
+      let end;
+      for (const span of container.querySelectorAll("[data-start]")) {
+        if (!range.intersectsNode(span)) {
+          continue;
+        }
+        const within = document.createRange();
+        within.selectNodeContents(span);
+        const length = span.textContent.length;
+        let left = 0,
+          right = length;
+        if (span.contains(range.startContainer)) {
+          within.setEnd(range.startContainer, range.startOffset);
+          left = within.toString().length;
+        }
+        if (span.contains(range.endContainer)) {
+          within.setEnd(range.endContainer, range.endOffset);
+          right = within.toString().length;
+        }
+        if (left >= right) {
+          continue;
+        }
+        const from = Number(span.dataset.start);
+        const to = Number(span.dataset.end);
+        if (to - from !== length && (left !== 0 || right !== length)) {
+          return null;
+        }
+        start ??= from + left;
+        end = right === length ? to : from + right;
+      }
+      if (start === undefined || end <= start) {
+        return null;
+      }
+      const quote = state.review.text.slice(start, end);
+      return quote.trim() ? { start, end, quote } : null;
     }
     const pre = document.createRange();
     pre.selectNodeContents(container);
@@ -1649,7 +1791,7 @@ export function mountReviewEditor(
       error.textContent = !paged
         ? "Select text in the document first."
         : state.review.text
-          ? "Switch to Text to select a passage for a remark."
+          ? "Select a passage on the page or switch to Text."
           : "This PDF has no selectable text, so a remark can't point at a passage.";
       el(paged ? "pages" : "doc").focus();
       return;
@@ -2162,16 +2304,18 @@ export function mountReviewEditor(
       });
     });
     let settle = null;
-    on(el("doc"), "pointerup", function () {
-      captureSelection();
-      followSelection(true);
-    });
-    // Keyboard selections settle before they move the target.
-    on(el("doc"), "keyup", function () {
-      captureSelection();
-      window.clearTimeout(settle);
-      settle = window.setTimeout(() => followSelection(false), 400);
-    });
+    for (const pane of [el("doc"), el("pages")]) {
+      on(pane, "pointerup", function () {
+        captureSelection();
+        followSelection(true);
+      });
+      // Keyboard selections settle before they move the target.
+      on(pane, "keyup", function () {
+        captureSelection();
+        window.clearTimeout(settle);
+        settle = window.setTimeout(() => followSelection(false), 400);
+      });
+    }
     on(el("live-toggle"), "click", function () {
       if (live.mode === "live") {
         stopSpeech();

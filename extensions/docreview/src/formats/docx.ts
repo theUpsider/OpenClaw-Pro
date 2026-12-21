@@ -216,7 +216,7 @@ function parseDocument(xml: string): ParsedDocument {
   return { xml, text, paragraphs, runs };
 }
 
-async function loadZip(bytes: Uint8Array): Promise<JSZip> {
+export async function loadZip(bytes: Uint8Array): Promise<JSZip> {
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(bytes);

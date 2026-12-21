@@ -41,8 +41,16 @@ import {
 } from "./domain/speech.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
-import { applyDocxAnnotations, DOCX_DOCUMENT_PART, extractDocxText } from "./formats/docx.js";
+import {
+  applyDocxAnnotations,
+  DOCX_DOCUMENT_PART,
+  extractDocxText,
+  extractFromXml,
+  loadZip,
+} from "./formats/docx.js";
+import { pdfLayer, type PdfSpan } from "./formats/pdf-layer.js";
 import { annotatePdf, readPdf, renderPdfPage, type PdfPageSize } from "./formats/pdf.js";
+import type { PreviewNode } from "./formats/preview.js";
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
@@ -453,7 +461,10 @@ export class DocReviewService {
     });
   }
 
-  async readDocument(documentId: string): Promise<{
+  async readDocument(
+    documentId: string,
+    preview = false,
+  ): Promise<{
     document: DocumentRecord;
     origin: ReturnType<typeof reviewOrigin>;
     currentRevision: RevisionRecord;
@@ -462,6 +473,7 @@ export class DocReviewService {
     sha256: string;
     text?: string;
     bytes: number;
+    preview?: PreviewNode[];
     /** PDF only: the pages the rendered view lays out. */
     pages?: PdfPageSize[];
     /** PDF only: why its pages and text can't be shown; the review stays available. */
@@ -498,14 +510,35 @@ export class DocReviewService {
     };
     if (document.format === "pdf") {
       try {
-        return { ...read, ...(await readPdf(bytes, document.originSha256)) };
+        const { text, pages } = await readPdf(bytes, document.originSha256);
+        return { ...read, text, pages };
       } catch (error) {
         return { ...read, previewError: docReviewErrorMessage(error) };
       }
     }
-    const text = TEXT_FORMATS.has(document.format)
-      ? decodeText(bytes)
-      : (await extractDocxText(bytes)).text;
+    if (document.format === "docx") {
+      if (!preview) {
+        return { ...read, text: (await extractDocxText(bytes)).text };
+      }
+      const zip = await loadZip(bytes);
+      const xml = await zip.file(DOCX_DOCUMENT_PART)!.async("string");
+      const { text } = extractFromXml(xml);
+      try {
+        const { docxPreview } = await import("./formats/docx-preview.js");
+        return { ...read, text, preview: await docxPreview(zip, xml, text) };
+      } catch {
+        return { ...read, text, previewError: "Word preview unavailable. Showing extracted text." };
+      }
+    }
+    const text = decodeText(bytes);
+    if (preview && document.format === "markdown") {
+      try {
+        const { markdownPreview } = await import("./formats/markdown-preview.js");
+        return { ...read, text, preview: markdownPreview(text) };
+      } catch {
+        return { ...read, text, previewError: "Markdown preview unavailable. Showing source." };
+      }
+    }
     return { ...read, text };
   }
 
@@ -602,6 +635,7 @@ export class DocReviewService {
   async renderPage(input: { documentId: string; page: number; width?: number }): Promise<{
     page: number;
     mimeType: "image/png";
+    spans: PdfSpan[];
     data: string;
   }> {
     if (!Number.isInteger(input.page) || input.page < 1) {
@@ -617,7 +651,15 @@ export class DocReviewService {
       input.page,
       Number.isFinite(input.width) ? input.width : undefined,
     );
-    return { page: input.page, mimeType: "image/png", data: Buffer.from(png).toString("base64") };
+    const spans = await readPdf(bytes, document.originSha256)
+      .then((content) => pdfLayer(bytes, input.page, content))
+      .catch(() => []);
+    return {
+      page: input.page,
+      spans,
+      mimeType: "image/png",
+      data: Buffer.from(png).toString("base64"),
+    };
   }
 
   async listAnnotations(documentId: string): Promise<Annotation[]> {
