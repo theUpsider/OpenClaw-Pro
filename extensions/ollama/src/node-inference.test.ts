@@ -69,7 +69,7 @@ async function withOllamaServer(
     onRequest?: (path: string) => void;
     showContextWindow?: number;
     chatContent?: string;
-    disconnect?: "before" | "after";
+    disconnect?: "before" | "after" | "stall";
     chatReply?: [number, string];
   },
 ): Promise<void> {
@@ -132,7 +132,9 @@ async function withOllamaServer(
       const body = (await readBody(request, bodyText)) as Record<string, unknown>;
       chatRequests.push(body);
       if (options?.disconnect) {
-        if (options.disconnect === "after") {
+        if (options.disconnect === "stall") {
+          response.write("ECHO_MARKER");
+        } else if (options.disconnect === "after") {
           response.write("ECHO_MARKER", () => setTimeout(() => response.destroy(), 100));
         } else {
           response.destroy();
@@ -261,6 +263,57 @@ describe("Ollama node host inference", () => {
       },
       { models: LOCAL_CATALOG, disconnect },
     );
+  });
+
+  it.each([
+    ["direct", "UND_ERR_BODY_TIMEOUT", "OLLAMA_TIMEOUT"],
+    ["wrapped", "UND_ERR_BODY_TIMEOUT", "OLLAMA_TIMEOUT"],
+    ["wrapped", "UND_ERR_SOCKET", "OLLAMA_TRANSPORT_BODY"],
+  ] as const)("classifies %s %s before the guard fires", async (shape, code, expected) => {
+    const cause = Object.assign(new Error("ECHO_MARKER"), { code });
+    const failure = shape === "wrapped" ? new TypeError("terminated", { cause }) : cause;
+    const reader = vi.spyOn(ReadableStreamDefaultReader.prototype, "read");
+    try {
+      await withOllamaServer(
+        async (baseUrl) => {
+          const result = chat(baseUrl, { model: "chat:small", prompt: "ECHO_MARKER" });
+          await expect(result).rejects.toMatchObject({ message: expected });
+          await expect(result).rejects.not.toHaveProperty("cause");
+        },
+        {
+          models: LOCAL_CATALOG,
+          onRequest(path) {
+            if (path === "/api/chat") {
+              reader.mockRejectedValueOnce(failure);
+            }
+          },
+        },
+      );
+    } finally {
+      reader.mockRestore();
+    }
+  });
+
+  it("recognizes a body timeout even when the deadline clock still has headroom", async () => {
+    // Only freeze the handler clock. Real fetch and dispatcher timers still run.
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      await withOllamaServer(
+        async (baseUrl, chats) => {
+          const result = chat(baseUrl, {
+            model: "chat:small",
+            prompt: "ECHO_MARKER",
+            timeoutMs: 800,
+          });
+          await expect(result).rejects.toThrow(/^OLLAMA_TIMEOUT$/);
+          expect(chats).toHaveLength(1);
+          await expect(result).rejects.not.toHaveProperty("cause");
+        },
+        { models: LOCAL_CATALOG, disconnect: "stall" },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not relay malformed request text", async () => {
