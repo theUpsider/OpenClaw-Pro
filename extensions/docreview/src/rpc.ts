@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { assertTextRange } from "./domain/anchors.js";
 import {
   ANNOTATION_ORIGINS,
   ANNOTATION_VIA,
@@ -59,6 +60,16 @@ function optionalStringParam(params: Record<string, unknown>, field: string): st
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
+function textRangeParam(value: unknown) {
+  const range = asRecord(value);
+  if (typeof range?.start !== "number" || typeof range.end !== "number") {
+    throw new DocReviewError("invalid-input", "range requires start and end");
+  }
+  const offsets = { start: range.start, end: range.end };
+  assertTextRange(offsets);
+  return offsets;
+}
+
 function annotationRequest(params: Record<string, unknown>): CreateAnnotationRequest {
   const request: CreateAnnotationRequest = {
     documentId: stringParam(params, "documentId"),
@@ -99,11 +110,7 @@ function annotationRequest(params: Record<string, unknown>): CreateAnnotationReq
     }
   }
   if (params.range !== undefined) {
-    const range = asRecord(params.range);
-    if (typeof range?.start !== "number" || typeof range.end !== "number") {
-      throw new Error("range requires start and end");
-    }
-    request.range = { start: range.start, end: range.end };
+    request.range = textRangeParam(params.range);
   }
   if (params.rect !== undefined) {
     const rect = asRecord(params.rect);
@@ -307,7 +314,6 @@ export function registerDocReviewMethods(
     if (via !== "dictation" && via !== "session-audio") {
       throw new Error("via must be one of dictation, session-audio");
     }
-    const range = asRecord(params.range);
     return service().dictate({
       documentId: stringParam(params, "documentId"),
       segmentId: stringParam(params, "segmentId"),
@@ -316,9 +322,7 @@ export function registerDocReviewMethods(
       ...(typeof params.annotationId === "string" ? { annotationId: params.annotationId } : {}),
       ...(params.general === true ? { general: true } : {}),
       ...(typeof params.quote === "string" ? { quote: params.quote } : {}),
-      ...(typeof range?.start === "number" && typeof range.end === "number"
-        ? { range: { start: range.start, end: range.end } }
-        : {}),
+      ...(params.range === undefined ? {} : { range: textRangeParam(params.range) }),
       ...(typeof params.part === "string" ? { part: params.part } : {}),
       ...(typeof params.start === "number" ? { start: params.start } : {}),
       ...(typeof params.end === "number" ? { end: params.end } : {}),

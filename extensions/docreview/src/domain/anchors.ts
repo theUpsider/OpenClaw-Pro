@@ -159,6 +159,18 @@ export function assertPdfRectAnchor(anchor: PdfRectAnchor): void {
   }
 }
 
+export function assertTextRange(range: TextRange): void {
+  if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0) {
+    throw new DocReviewError(
+      "invalid-input",
+      "text range offsets must be nonnegative safe integers",
+    );
+  }
+  if (range.end < range.start) {
+    throw new DocReviewError("invalid-input", "the recorded range ends before it starts");
+  }
+}
+
 export function assertTextQuoteAnchor(anchor: TextQuoteAnchor): void {
   if (anchor.quote.trim().length === 0) {
     throw new DocReviewError("invalid-input", "a quote annotation needs the quoted text");
@@ -169,8 +181,8 @@ export function assertTextQuoteAnchor(anchor: TextQuoteAnchor): void {
       "a quote annotation needs the document hash it was taken from",
     );
   }
-  if (anchor.range && anchor.range.end < anchor.range.start) {
-    throw new DocReviewError("invalid-input", "the recorded range ends before it starts");
+  if (anchor.range !== undefined) {
+    assertTextRange(anchor.range);
   }
 }
 

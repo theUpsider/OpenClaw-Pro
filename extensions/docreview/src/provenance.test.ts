@@ -39,7 +39,7 @@ it("registers the revision and ingestion tools in a context-bound factory", () =
   expect(factory(caller).map((tool: { name: string }) => tool.name)).toEqual(options.names);
 });
 
-async function request(method: string, params: Record<string, unknown>, internal = {}) {
+async function gatewayResponse(method: string, params: Record<string, unknown>, internal = {}) {
   const registerGatewayMethod = vi.fn();
   registerDocReviewMethods(
     createTestPluginApi({ id: "docreview", registerGatewayMethod }),
@@ -48,8 +48,14 @@ async function request(method: string, params: Record<string, unknown>, internal
   const handler = registerGatewayMethod.mock.calls.find(([name]) => name === method)?.[1];
   const respond = vi.fn();
   await handler({ params, client: { internal }, respond });
-  expect(respond.mock.calls[0]?.[0]).toBe(true);
-  return respond.mock.calls[0]?.[1];
+  expect(respond).toHaveBeenCalledTimes(1);
+  return respond.mock.calls[0]!;
+}
+
+async function request(method: string, params: Record<string, unknown>, internal = {}) {
+  const [ok, result] = await gatewayResponse(method, params, internal);
+  expect(ok).toBe(true);
+  return result;
 }
 
 it("takes the ingest tool origin from its session, not model input", async () => {
@@ -84,6 +90,41 @@ it("keeps the annotation anchor and proposal from a gateway request", async () =
     via: "ui",
   });
 });
+
+it.each(["create", "dictate"])(
+  "rejects malformed text offsets before %s persists an annotation",
+  async (action) => {
+    await request("docreview.document.ingest", { path: file });
+    const document = await storedDocument();
+    const method = `docreview.annotations.${action}`;
+    const input = {
+      documentId: document.id,
+      quote: "Synthetic",
+      ...(action === "create"
+        ? { tool: "comment", body: "Edit" }
+        : { via: "dictation", segmentId: "segment", text: "Edit" }),
+    };
+    for (const range of [
+      { start: Number.NaN, end: 9 },
+      { start: 0, end: Number.POSITIVE_INFINITY },
+      { start: 0.5, end: 9 },
+      { start: 0, end: 8.5 },
+      { start: -1, end: 9 },
+      { start: 9, end: 0 },
+      { start: 0 },
+    ]) {
+      const [ok, , error] = await gatewayResponse(method, { ...input, range });
+      expect(ok, String(range.start) + ":" + String(range.end)).toBe(false);
+      expect(error).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(/range/),
+      });
+    }
+    expect(await service.listAnnotations(document.id)).toEqual([]);
+    const range = { start: 0, end: 9 };
+    expect(await request(method, { ...input, range })).toMatchObject({ anchor: { range } });
+  },
+);
 
 it("uses the gateway caller without persisting its other runtime fields", async () => {
   await request(

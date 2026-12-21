@@ -425,6 +425,39 @@ describe("deny-only native tool delegation", () => {
     expect(select({ config: cfg, floor: prepareFloor(profile(cfg)) })?.deny).toEqual([]);
   });
 
+  it("delegates only the remaining local tools across a partial completion and a stored deny", () => {
+    const cfg = config();
+    const target = "agent:front:dashboard:wake";
+    const source = entry(["exec"]);
+    const resumed = completionProfile(cfg, child, target, "wake-id", {
+      [child]: {
+        ...source,
+        spawnedBy: target,
+        delegatedToolPolicy: {
+          ...source.delegatedToolPolicy,
+          requesterSessionKey: target,
+          deny: [],
+        },
+      },
+      [target]: {
+        sessionId: "wake-id",
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["edit"],
+      },
+    });
+    expect(resumed.policy.requesterPolicySource).toBe("completion-handoff");
+    const floor = prepareFloor(resumed);
+    expect(floor?.completionBlocksGrant).toBe(false);
+    const grant = select({ config: cfg, requesterSessionKey: target, floor });
+    expect(grant?.deny.toSorted()).toEqual(["edit", "exec"]);
+    const next = childProfile(cfg, {
+      preparedSessionCapabilityStore: {
+        [child]: { ...entry(), spawnedBy: target, delegatedToolPolicy: grant },
+      },
+    });
+    expect(project(next, ["read", "write", "exec", "edit"])).toEqual(["read", "write"]);
+  });
+
   it("keeps a stored nonlocal ceiling while a completion turn replays (S-566)", () => {
     const cfg = config();
     const target = "agent:front:dashboard:wake";
