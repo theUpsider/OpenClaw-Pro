@@ -240,6 +240,7 @@ export function createOllamaNodeHostCommands(options?: {
           }),
         };
         let httpResponse: Response;
+        let requestSignal: AbortSignal | undefined;
         let release: (() => Promise<void>) | undefined;
         try {
           const guarded = await fetchWithSsrFGuard({
@@ -252,6 +253,7 @@ export function createOllamaNodeHostCommands(options?: {
             auditContext: "ollama-node-inference/api/chat",
           });
           httpResponse = guarded.response;
+          requestSignal = guarded.signal;
           release = guarded.release;
         } catch {
           remainingTimeoutMs();
@@ -279,6 +281,15 @@ export function createOllamaNodeHostCommands(options?: {
             );
           } catch (error) {
             remainingTimeoutMs();
+            // The guard timer or Undici body timer can fire before the monotonic
+            // deadline check. safeChat gives caller cancellation precedence.
+            if (
+              (requestSignal?.aborted && requestSignal.reason?.name === "TimeoutError") ||
+              asNullableRecord(error)?.code === "UND_ERR_BODY_TIMEOUT" ||
+              asNullableRecord(asNullableRecord(error)?.cause)?.code === "UND_ERR_BODY_TIMEOUT"
+            ) {
+              throw new ChatFailure("OLLAMA_TIMEOUT");
+            }
             const malformed = error instanceof Error && error.message === "OLLAMA_INVALID_RESPONSE";
             throw new ChatFailure(malformed ? "OLLAMA_INVALID_RESPONSE" : "OLLAMA_TRANSPORT_BODY");
           }
