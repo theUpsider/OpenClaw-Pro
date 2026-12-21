@@ -55,6 +55,14 @@ export async function runCodexIsolatedCompletion(
     supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
     authRequirement = authorization.plan.modelRoute?.authRequirement;
+    if (
+      authorization.requireForwardedProfile &&
+      (homeScope !== "agent" ||
+        !authorization.plan.forwardedAuthProfileId ||
+        authRequirement !== "subscription")
+    ) {
+      throw new Error("A pinned subscription requires an agent-scoped Codex home and profile.");
+    }
     const handoff = await resolveCodexAppServerPreparedAuthHandoff({
       authRequirement,
       authProfileId: authorization.plan.forwardedAuthProfileId,

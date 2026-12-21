@@ -25,11 +25,13 @@ export type ActivitySummaryRefusal = {
 export function createActivitySummaryAuthority({
   agentId,
   getEntry,
+  purpose,
   getConfig,
   assertCurrent,
   session,
 }: {
   agentId: string;
+  purpose?: "session-observer";
   getEntry: () => Pick<SessionEntry, "owner" | "createdActor">;
   getConfig: () => OpenClawConfig;
   assertCurrent: () => void;
@@ -161,6 +163,7 @@ export function createActivitySummaryAuthority({
         return access;
       }
       const utility = resolveUtilityModelSelectionForAgent({
+        purpose,
         cfg,
         agentId,
         ...(sessionEntry && resolveSessionUtilityPrimary(cfg, agentId, sessionEntry)),

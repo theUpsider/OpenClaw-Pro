@@ -21,7 +21,50 @@ export type IsolatedHarnessAuth = {
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
 };
 
+export function observerSubscriptionError() {
+  return new IsolatedCompletionError(
+    "unsupported",
+    "The session observer requires the exact selected subscription profile and runtime.",
+  );
+}
+
+export async function prepareObserverSubscription(params: {
+  provider: string;
+  profileId?: string;
+  agentDir: string;
+  config: OpenClawConfig;
+}) {
+  const { provider, profileId, agentDir, config } = params;
+  if (
+    (provider !== "openai" && provider !== "anthropic") ||
+    !profileId?.startsWith(provider + ":") ||
+    !profileId.slice(provider.length + 1).trim()
+  ) {
+    throw observerSubscriptionError();
+  }
+  const store = await ensureAuthProfileStoreAsync(agentDir, {
+    profileId,
+    readOnly: true,
+    allowKeychainPrompt: false,
+    config,
+  });
+  const credential = store.profiles[profileId];
+  if (
+    credential?.provider !== provider ||
+    (credential.type !== "oauth" && credential.type !== "token")
+  ) {
+    throw observerSubscriptionError();
+  }
+  // Both authorization owners must plan against the same checked credential.
+  return {
+    profileId,
+    mode: credential.type,
+    store: { ...store, profiles: { [profileId]: credential } },
+  };
+}
+
 export async function prepareIsolatedHarnessAuth(params: {
+  subscription?: Awaited<ReturnType<typeof prepareObserverSubscription>>;
   harness: Pick<AgentHarness, "id" | "authBootstrap">;
   provider: string;
   request: { model: string; authProfileId?: string; abortSignal?: AbortSignal };
@@ -52,12 +95,14 @@ export async function prepareIsolatedHarnessAuth(params: {
   }
   const runtimeModel = resolution.model;
   assertCurrent();
-  const authProfileStore = await ensureAuthProfileStoreAsync(agentDir, {
-    profileId: request.authProfileId,
-    readOnly: true,
-    allowKeychainPrompt: false,
-    config,
-  });
+  const authProfileStore =
+    params.subscription?.store ??
+    (await ensureAuthProfileStoreAsync(agentDir, {
+      profileId: request.authProfileId,
+      readOnly: true,
+      allowKeychainPrompt: false,
+      config,
+    }));
   const catalog = readAdmittedPublishedModelCatalog(snapshot) ?? snapshot.modelCatalog;
   const variants =
     catalog &&
@@ -84,5 +129,21 @@ export async function prepareIsolatedHarnessAuth(params: {
   await reconcileAuthProfileQuotaBlocks(authParams);
   assertCurrent();
   const authAttempts = prepareAgentRuntimeAuth(authParams).attempts;
+  if (params.subscription) {
+    const { profileId, mode } = params.subscription;
+    const attempt = authAttempts.find(
+      (candidate) => candidate.kind === "profile" && candidate.profileId === profileId,
+    );
+    if (
+      !attempt ||
+      attempt.plan.selectedAuthMode !== mode ||
+      attempt.plan.harnessAuthProvider !== provider ||
+      attempt.plan.modelRoute?.authRequirement !== "subscription" ||
+      attempt.plan.modelRoute.provider !== provider
+    ) {
+      throw observerSubscriptionError();
+    }
+    return { model: runtimeModel, store: authProfileStore, attempts: [attempt] };
+  }
   return { model: runtimeModel, store: authProfileStore, attempts: authAttempts };
 }

@@ -180,6 +180,30 @@ describe("isolated completion account and daemon ownership", () => {
   );
 
   it.each(["user", "agent"] as const)(
+    "never substitutes a native account for a required profile in the %s home",
+    async (homeScope) => {
+      await withTempDir("codex-pinned-auth-", async (root) => {
+        const boundary = createNativeBoundary();
+        const params = createParams(root);
+        if (params.authorization.owner !== "harness") {
+          throw new Error("expected harness authorization");
+        }
+        params.authorization.requireForwardedProfile = true;
+        const pending = runCodexIsolatedCompletion(params, {
+          pluginConfig: createPluginConfig(root, homeScope, true),
+        });
+        if (homeScope === "user") {
+          await expect(pending).rejects.toThrow("agent-scoped");
+          expect(boundary.calls).toEqual([]);
+          return;
+        }
+        await pending;
+        expect(boundary.inferenceAccounts).toEqual([profileAccount]);
+      });
+    },
+  );
+
+  it.each(["user", "agent"] as const)(
     "retains the configured stdio proxy and its %s authentication contract",
     async (homeScope) => {
       await withTempDir("codex-isolated-proxy-", async (root) => {

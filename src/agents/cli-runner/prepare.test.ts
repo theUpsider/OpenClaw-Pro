@@ -948,6 +948,66 @@ describe("prepareCliRunContext", () => {
     },
   );
 
+  it.each(["changed", "missing descriptor", "forwarded"] as const)(
+    "enforces a strict observer subscription during Claude CLI preparation: %s",
+    async (outcome) => {
+      const agentDir = path.join(fixture.session.dir, "agents", "main", "agent");
+      const authProfileId = "anthropic:observer";
+      const credential = { type: "token" as const, provider: "anthropic", token: "synthetic" };
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: {
+            [authProfileId]:
+              outcome === "changed"
+                ? createApiKeyCredential("anthropic", "replacement")
+                : credential,
+          },
+        },
+        agentDir,
+      );
+      const prepareExecution = vi.fn(async () => ({
+        isolatedCompletionEnforced: true as const,
+        toolAvailabilityEnforced: true as const,
+        ...(outcome === "forwarded" && {
+          env: { CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3" },
+          secretInput: { fd: 3, fingerprint: "test", createData: () => Buffer.from("synthetic") },
+        }),
+      }));
+      setCliBackendForPrepareTest({ prepareExecution, authEpochMode: "profile-only" });
+      const preparation = fixture.prepare({
+        agentDir,
+        provider: "claude-cli",
+        model: "sonnet",
+        authProfileId,
+        isolatedCompletion: true,
+        executionMode: "side-question",
+        assertClaudeSubscription(id, current) {
+          if (
+            id !== authProfileId ||
+            current?.type !== "token" ||
+            current.token !== credential.token
+          ) {
+            throw new Error("Claude subscription changed");
+          }
+        },
+      });
+      if (outcome === "changed") {
+        await expect(preparation).rejects.toThrow("Claude subscription changed");
+        expect(prepareExecution).not.toHaveBeenCalled();
+      } else if (outcome === "missing descriptor") {
+        await expect(preparation).rejects.toThrow(
+          "did not prepare the selected subscription token",
+        );
+      } else {
+        await preparation;
+        expect(prepareExecution).toHaveBeenCalledWith(
+          expect.objectContaining({ authProfileId, authCredential: credential }),
+        );
+      }
+    },
+  );
+
   it("runs an imported Claude CLI OAuth login natively without forwarding a credential", async () => {
     const credential = {
       type: "oauth" as const,

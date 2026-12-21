@@ -46,6 +46,7 @@ export type AutomaticUtilityModelParams = {
 
 /** Selection inputs for one agent; see `resolveUtilityModelSelectionForAgent`. */
 export type UtilityModelSelectionParams = {
+  purpose?: "session-observer";
   cfg: OpenClawConfig;
   agentId: string;
   /** Pass when the caller already resolved the primary provider. */
@@ -280,7 +281,7 @@ function resolveUtilityRefs(params: {
 
 /** The selection decision behind `resolveUtilityModelSelectionForAgent`. */
 export function selectUtilityModel(params: UtilityModelSelectionParams): UtilityModelSelection {
-  const setting = readUtilityModelSetting(params.cfg, params.agentId);
+  const setting = readUtilityModelSetting(params.cfg, params.agentId, params.purpose);
   if (setting.kind === "disabled") {
     return { disabled: "config" };
   }
