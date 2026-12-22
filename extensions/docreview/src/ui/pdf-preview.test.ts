@@ -233,20 +233,43 @@ async function setup(
     ready: () =>
       vi.waitFor(() => expect(query('[data-region="review"]').dataset.state).toBe("ready")),
     /** Selects the given passage of the text view, like a drag in the pane. */
-    select(quote: string) {
-      const doc = query("#doc");
+    select(quote: string, selector = "#doc") {
+      const doc = query(selector);
       const node = doc.firstChild!;
       const start = node.textContent!.indexOf(quote);
       range = dom.window.document.createRange();
       range.setStart(node, start);
       range.setEnd(node, start + quote.length);
-      doc.dispatchEvent(new dom.window.Event("pointerup"));
+      doc.dispatchEvent(new dom.window.Event("pointerup", { bubbles: true }));
     },
   };
 }
 
 const images = (ui: Awaited<ReturnType<typeof setup>>) =>
   [...ui.shadow.querySelectorAll<HTMLImageElement>(".pdf-page img")].map((image) => image.src);
+
+async function expectPageImages(ui: Awaited<ReturnType<typeof setup>>, count: number) {
+  const pages = ui.query("#pages");
+  expect(pages.querySelectorAll(".pdf-page")).toHaveLength(count);
+  await new Promise<void>((resolve, reject) => {
+    function check() {
+      const error = pages.querySelector('.pdf-page[data-state="error"]');
+      if (!error && pages.querySelectorAll('.pdf-page[data-state="ready"]').length !== count) {
+        return;
+      }
+      observer.disconnect();
+      if (error) {
+        reject(new Error(error.textContent ?? "PDF page failed"));
+      } else {
+        resolve();
+      }
+    }
+    const observer = new ui.dom.window.MutationObserver(check);
+    observer.observe(pages, { subtree: true, attributeFilter: ["data-state"] });
+    check();
+  });
+  expect(images(ui)).toHaveLength(count);
+}
 
 it("renders every page of a stored PDF, a scanned page included, and remarks on its text", async () => {
   // An agent pre-annotation with a page rectangle, in PDF points from the bottom left.
@@ -266,7 +289,7 @@ it("renders every page of a stored PDF, a scanned page included, and remarks on 
   expect(ui.query('[data-slot="no-text"]').hidden).toBe(true);
   expect(ui.query("#doc").hidden).toBe(true);
   expect(ui.query("#pages").hidden).toBe(false);
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(3));
+  await expectPageImages(ui, 3);
   // Pages are requested at the width they are shown at (450 px, rounded up to 200s).
   expect(ui.pageCalls()).toEqual(
     [1, 2, 3].map((page) => ({ documentId: ui.ids.contract, page, width: 600 })),
@@ -316,7 +339,7 @@ it("shows a scanned PDF's pages and says it has no text to select", async () => 
   const ui = await setup();
   ui.update(ui.ids.scan);
   await ui.ready();
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(2));
+  await expectPageImages(ui, 2);
   const text = ui.query('[data-view="text"]');
   expect(text.disabled).toBe(true);
   expect(text.title).toContain("no selectable text");
@@ -359,7 +382,7 @@ it("never shows an earlier document's page after switching", async () => {
   await vi.waitFor(() => expect(ui.pageCalls().length).toBeGreaterThan(0));
   ui.update(ui.ids.scan);
   await ui.ready();
-  await vi.waitFor(() => expect(images(ui)).toHaveLength(2));
+  await expectPageImages(ui, 2);
   late.resolve();
   await vi.waitFor(() => expect(ui.settledPages()).toBe(ui.pageCalls().length));
   await new Promise<void>((resolve) => {
@@ -368,4 +391,25 @@ it("never shows an earlier document's page after switching", async () => {
   expect(images(ui)).toHaveLength(2);
   expect(ui.shadow.querySelectorAll(".pdf-page")).toHaveLength(2);
   expect(ui.blobs.size).toBe(2);
+});
+
+it("selects directly on a cropped page, retains its absolute text offset and leaves scans image-only", async () => {
+  const ui = await setup();
+  await ui.ready();
+  await expectPageImages(ui, 3);
+  const selector = '.pdf-page[data-page="2"] .pdf-layer > span';
+  const span = ui.query(selector);
+  expect(span.textContent).toBe("Page two names the parties.");
+  expect(Number.parseFloat(span.style.left)).toBeCloseTo(10);
+  expect(Number.parseFloat(span.style.top)).toBeCloseTo(10.35, 0);
+  expect(ui.shadow.querySelector('.pdf-page[data-page="3"] .pdf-layer')).toBeNull();
+  ui.select("the parties", selector);
+  ui.query("#annotate").click();
+  await vi.waitFor(() => expect(ui.query(selector + " mark").textContent).toBe("the parties"));
+  const start = "Page one says the term ends in May.\n\nPage two names ".length;
+  expect((await ui.service.listAnnotations(ui.ids.contract))[0]?.anchor).toMatchObject({
+    kind: "text-quote",
+    quote: "the parties",
+    range: { start, end: start + 11 },
+  });
 });

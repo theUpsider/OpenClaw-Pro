@@ -41,8 +41,16 @@ import {
 } from "./domain/speech.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
-import { applyDocxAnnotations, DOCX_DOCUMENT_PART, extractDocxText } from "./formats/docx.js";
+import {
+  applyDocxAnnotations,
+  DOCX_DOCUMENT_PART,
+  extractDocxText,
+  extractFromXml,
+  loadZip,
+} from "./formats/docx.js";
+import { pdfLayer, type PdfSpan } from "./formats/pdf-layer.js";
 import { annotatePdf, readPdf, renderPdfPage, type PdfPageSize } from "./formats/pdf.js";
+import type { PreviewNode } from "./formats/preview.js";
 import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
@@ -453,7 +461,10 @@ export class DocReviewService {
     });
   }
 
-  async readDocument(documentId: string): Promise<{
+  async readDocument(
+    documentId: string,
+    preview = false,
+  ): Promise<{
     document: DocumentRecord;
     origin: ReturnType<typeof reviewOrigin>;
     currentRevision: RevisionRecord;
@@ -462,6 +473,7 @@ export class DocReviewService {
     sha256: string;
     text?: string;
     bytes: number;
+    preview?: PreviewNode[];
     /** PDF only: the pages the rendered view lays out. */
     pages?: PdfPageSize[];
     /** PDF only: why its pages and text can't be shown; the review stays available. */
@@ -469,14 +481,12 @@ export class DocReviewService {
   }> {
     const document = await this.store.getDocument(documentId);
     const currentRevision = await this.currentRevision(document);
-    const bytes = TEXT_FORMATS.has(document.format)
-      ? await this.store.readRevisionPayload(document.id, currentRevision)
-      : await this.store.readOriginalBytes(document, document.originSha256);
+    const pdf = document.format === "pdf";
+    const bytes = pdf
+      ? await this.store.readOriginalBytes(document, document.originSha256)
+      : await this.store.readRevisionPayload(document.id, currentRevision);
     const sha256 = sha256Hex(bytes);
-    if (
-      sha256 !==
-      (TEXT_FORMATS.has(document.format) ? currentRevision.sha256 : document.originSha256)
-    ) {
+    if (sha256 !== (pdf ? document.originSha256 : currentRevision.sha256)) {
       throw new DocReviewError(
         "invalid-input",
         "Review payload no longer matches its recorded hash",
@@ -498,14 +508,35 @@ export class DocReviewService {
     };
     if (document.format === "pdf") {
       try {
-        return { ...read, ...(await readPdf(bytes, document.originSha256)) };
+        const { text, pages } = await readPdf(bytes, document.originSha256);
+        return { ...read, text, pages };
       } catch (error) {
         return { ...read, previewError: docReviewErrorMessage(error) };
       }
     }
-    const text = TEXT_FORMATS.has(document.format)
-      ? decodeText(bytes)
-      : (await extractDocxText(bytes)).text;
+    if (document.format === "docx") {
+      if (!preview) {
+        return { ...read, text: (await extractDocxText(bytes)).text };
+      }
+      const zip = await loadZip(bytes);
+      const xml = await zip.file(DOCX_DOCUMENT_PART)!.async("string");
+      const { text } = extractFromXml(xml);
+      try {
+        const { docxPreview } = await import("./formats/docx-preview.js");
+        return { ...read, text, preview: await docxPreview(zip, xml, text) };
+      } catch {
+        return { ...read, text, previewError: "Word preview unavailable. Showing extracted text." };
+      }
+    }
+    const text = decodeText(bytes);
+    if (preview && document.format === "markdown") {
+      try {
+        const { markdownPreview } = await import("./formats/markdown-preview.js");
+        return { ...read, text, preview: markdownPreview(text) };
+      } catch {
+        return { ...read, text, previewError: "Markdown preview unavailable. Showing source." };
+      }
+    }
     return { ...read, text };
   }
 
@@ -602,6 +633,7 @@ export class DocReviewService {
   async renderPage(input: { documentId: string; page: number; width?: number }): Promise<{
     page: number;
     mimeType: "image/png";
+    spans: PdfSpan[];
     data: string;
   }> {
     if (!Number.isInteger(input.page) || input.page < 1) {
@@ -617,7 +649,15 @@ export class DocReviewService {
       input.page,
       Number.isFinite(input.width) ? input.width : undefined,
     );
-    return { page: input.page, mimeType: "image/png", data: Buffer.from(png).toString("base64") };
+    const spans = await readPdf(bytes, document.originSha256)
+      .then((content) => pdfLayer(bytes, input.page, content))
+      .catch(() => []);
+    return {
+      page: input.page,
+      spans,
+      mimeType: "image/png",
+      data: Buffer.from(png).toString("base64"),
+    };
   }
 
   async listAnnotations(documentId: string): Promise<Annotation[]> {
@@ -1132,10 +1172,24 @@ export class DocReviewService {
     let skipped: { annotationId: string; reason: string }[];
     let diff: RevisionRecord["diff"];
     if (document.format === "docx") {
-      const result = await applyDocxAnnotations(payload, contributors, { author, date: at });
+      skipped = [];
+      const current = contributors.filter(({ id, revisionId, anchor }) => {
+        if (
+          anchor.kind === "office-range" &&
+          (revisionId !== base.id || anchor.fileSha256 !== base.sha256)
+        ) {
+          skipped.push({
+            annotationId: id,
+            reason: "the Word range belongs to an earlier revision",
+          });
+          return false;
+        }
+        return true;
+      });
+      const result = await applyDocxAnnotations(payload, current, { author, date: at });
       bytes = result.bytes;
       applied = result.applied;
-      skipped = result.skipped;
+      skipped.push(...result.skipped);
       if (applied.length > 0) {
         diff = {
           patch: "",
@@ -1283,10 +1337,11 @@ export class DocReviewService {
         id: document.id,
         name: document.name,
         format: document.format,
-        sha256: TEXT_FORMATS.has(document.format)
-          ? (revisions.find((r) => r.id === document.currentRevisionId)?.sha256 ??
-            document.originSha256)
-          : document.originSha256,
+        sha256:
+          document.format !== "pdf"
+            ? (revisions.find((r) => r.id === document.currentRevisionId)?.sha256 ??
+              document.originSha256)
+            : document.originSha256,
       },
       revisionId: document.currentRevisionId,
       annotations: stored.annotations,

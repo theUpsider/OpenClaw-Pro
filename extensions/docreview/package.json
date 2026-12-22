@@ -36,6 +36,11 @@
   "dependencies": {
     "clawpdf": "0.3.2",
     "jszip": "3.10.2",
-    "pdf-lib": "1.17.1"
+    "pdf-lib": "1.17.1",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm-table": "2.0.1",
+    "micromark-extension-gfm-table": "2.1.2",
+    "pdfjs-dist": "6.5.438",
+    "saxes": "6.0.0"
   }
 }
