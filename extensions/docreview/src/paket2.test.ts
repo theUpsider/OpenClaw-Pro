@@ -90,8 +90,8 @@ describe("one document in several formats", () => {
 
 describe("mail draft release", () => {
   it("detects recipients and subject at the top", () => {
-    expect(mailDraftOf("**An:** a@b.de, c@d.de\nBetreff: Termin\n\nHallo")).toEqual({
-      to: ["a@b.de", "c@d.de"],
+    expect(mailDraftOf("**An:** Team Nord, Team Sued\nBetreff: Termin\n\nHallo")).toEqual({
+      to: ["Team Nord", "Team Sued"],
       subject: "Termin",
     });
     expect(mailDraftOf("# Bericht\nText")).toBeUndefined();
@@ -103,12 +103,12 @@ describe("mail draft release", () => {
     await svc.init();
     const { document, revision } = await svc.ingestBytesIdempotent({
       name: "antwort.md",
-      bytes: encoder.encode("An: kunde@example.com\nBetreff: Angebot\n\nGuten Tag"),
+      bytes: encoder.encode("An: Kundin Beispiel\nBetreff: Angebot\n\nGuten Tag"),
       reference: "chat:mail",
       origin: { agentId: "writer", sessionKey: "agent:writer:chat" },
     });
     const rows = await svc.listDocuments();
-    expect(rows[0]?.mail).toEqual({ to: ["kunde@example.com"], subject: "Angebot" });
+    expect(rows[0]?.mail).toEqual({ to: ["Kundin Beispiel"], subject: "Angebot" });
     const released = await svc.release({ documentId: document.id });
     expect(released.status).toMatchObject({
       state: "released",
@@ -118,7 +118,7 @@ describe("mail draft release", () => {
     await svc.deliverFeedback();
     expect(wakes.map((wake) => wake.sessionKey)).toEqual(["agent:main:main"]);
     expect(wakes[0]?.text).toContain(revision.sha256);
-    expect(wakes[0]?.text).toContain("kunde@example.com");
+    expect(wakes[0]?.text).toContain("Kundin Beispiel");
     await expect(
       svc.confirmSent({ documentId: document.id, sha256: "0".repeat(64) }),
     ).rejects.toThrow(/no valid release/u);
@@ -131,13 +131,13 @@ describe("mail draft release", () => {
     await svc.init();
     const first = await svc.ingestBytesIdempotent({
       name: "antwort.md",
-      bytes: encoder.encode("An: kunde@example.com\nBetreff: Angebot\n\nGuten Tag"),
+      bytes: encoder.encode("An: Kundin Beispiel\nBetreff: Angebot\n\nGuten Tag"),
       reference: "chat:mail",
     });
     await svc.release({ documentId: first.document.id });
     const changed = await svc.ingestBytesIdempotent({
       name: "antwort.md",
-      bytes: encoder.encode("An: kunde@example.com\nBetreff: Angebot\n\nGuten Abend"),
+      bytes: encoder.encode("An: Kundin Beispiel\nBetreff: Angebot\n\nGuten Abend"),
       reference: "chat:mail",
     });
     expect((await svc.reviewStatus(first.document.id)).state).not.toBe("released");
