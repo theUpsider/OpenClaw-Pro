@@ -89,13 +89,12 @@ describe("ACP relay progress coalescing (S-87)", () => {
     expect(progressCalls.length).toBeGreaterThanOrEqual(2);
     // One progress key; each newer flush cancels the still-pending earlier occurrence.
     expect(new Set(progressCalls.map(([, options]) => options.contextKey)).size).toBe(1);
-    const firstReceipt = enqueueSessionEventMock.mock.results.find(
-      (_result, index) =>
-        String(
-          (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[
-            index
-          ]?.[1]?.contextKey,
-        ).endsWith(":progress"),
+    const firstReceipt = enqueueSessionEventMock.mock.results.find((_result, index) =>
+      String(
+        (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[
+          index
+        ]?.[1]?.contextKey,
+      ).endsWith(":progress"),
     )?.value as { cancel: ReturnType<typeof vi.fn> };
     expect(firstReceipt.cancel).toHaveBeenCalled();
     await relay.dispose();
@@ -112,11 +111,20 @@ describe("ACP relay progress coalescing (S-87)", () => {
       agentId: "codex",
     });
 
-    enqueueSessionEventMock.mockImplementation(() => ({
-      id: "occurrence",
-      cancel: vi.fn(() => true),
-      // A replaced occurrence settles as cancelled; that is routine, not a failure.
-      settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
+    // Only the pending first flush is cancelled. The second uses the successful default.
+    const pending = Promise.withResolvers<{
+      status: string;
+      executionStarted: boolean;
+      delivered: boolean;
+    }>();
+    const cancel = vi.fn(() => {
+      pending.resolve({ status: "cancelled", executionStarted: false, delivered: false });
+      return true;
+    });
+    enqueueSessionEventMock.mockImplementationOnce(() => ({
+      id: "pending-progress",
+      cancel,
+      settled: pending.promise,
     }));
     emitAgentEvent({
       runId: "run-supersede-warn",
@@ -133,9 +141,42 @@ describe("ACP relay progress coalescing (S-87)", () => {
     await Promise.resolve();
     await Promise.resolve();
 
+    expect(cancel).toHaveBeenCalledTimes(1);
     expect(logWarnMock).not.toHaveBeenCalledWith(
       "ACP parent relay follow-up failed",
       expect.anything(),
+    );
+    await relay.dispose();
+  });
+
+  it("warns for a failed progress delivery that was not superseded", async () => {
+    const relay = startAcpSpawnParentStreamRelay({
+      requesterAgentId: "main",
+      expectedTarget: { sessionId: "parent-original", generation: "generation-original" },
+      runId: "run-failed-progress",
+      parentSessionKey: "agent:main:main",
+      eventRouting: {},
+      childSessionKey: "agent:codex:acp:child-failed-progress",
+      agentId: "codex",
+    });
+
+    enqueueSessionEventMock.mockImplementationOnce(() => ({
+      id: "failed-progress",
+      cancel: vi.fn(() => false),
+      settled: Promise.resolve({ status: "failed", executionStarted: true, delivered: false }),
+    }));
+    emitAgentEvent({
+      runId: "run-failed-progress",
+      stream: "assistant",
+      data: { delta: "first" },
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(logWarnMock).toHaveBeenCalledWith(
+      "ACP parent relay follow-up failed",
+      expect.objectContaining({
+        contextKey: "acp-spawn:run-failed-progress:progress",
+        status: "failed",
+      }),
     );
     await relay.dispose();
   });
