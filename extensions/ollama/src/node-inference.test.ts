@@ -69,6 +69,8 @@ async function withOllamaServer(
     onRequest?: (path: string) => void;
     showContextWindow?: number;
     chatContent?: string;
+    disconnect?: "before" | "after" | "stall";
+    chatReply?: [number, string];
   },
 ): Promise<void> {
   const chatRequests: Record<string, unknown>[] = [];
@@ -129,6 +131,21 @@ async function withOllamaServer(
     if (request.url === "/api/chat") {
       const body = (await readBody(request, bodyText)) as Record<string, unknown>;
       chatRequests.push(body);
+      if (options?.disconnect) {
+        if (options.disconnect === "stall") {
+          response.write("ECHO_MARKER");
+        } else if (options.disconnect === "after") {
+          response.write("ECHO_MARKER", () => setTimeout(() => response.destroy(), 100));
+        } else {
+          response.destroy();
+        }
+        return;
+      }
+      if (options?.chatReply) {
+        response.statusCode = options.chatReply[0];
+        response.end(options.chatReply[1]);
+        return;
+      }
       return sendJson(response, {
         model: body.model,
         message: { content: options?.chatContent ?? "local answer" },
@@ -219,6 +236,92 @@ describe("Ollama node host inference", () => {
     });
   });
 
+  it.each([
+    [503, '{"error":"ECHO_MARKER"}', "OLLAMA_HTTP_503"],
+    [400, "ECHO_MARKER", "OLLAMA_HTTP_400"],
+    [200, "ECHO_MARKER", "OLLAMA_INVALID_RESPONSE"],
+    [200, '{"message":{"content":["ECHO_MARKER"]}}', "OLLAMA_INVALID_RESPONSE"],
+  ] as const)("redacts chat failures (%i, case %#)", async (status, body, code) => {
+    await withOllamaServer(
+      async (baseUrl) => {
+        const result = chat(baseUrl, { model: "chat:small", prompt: "ECHO_MARKER" });
+        await expect(result).rejects.toMatchObject({ message: code });
+        await expect(result).rejects.not.toHaveProperty("cause");
+      },
+      { models: LOCAL_CATALOG, chatReply: [status, body] },
+    );
+  });
+
+  it.each(["before", "after"] as const)("redacts disconnect %s headers", async (disconnect) => {
+    await withOllamaServer(
+      async (baseUrl) => {
+        const result = chat(baseUrl, { model: "chat:small", prompt: "ECHO_MARKER" });
+        await expect(result).rejects.toMatchObject({
+          message: disconnect === "after" ? "OLLAMA_TRANSPORT_BODY" : "OLLAMA_TRANSPORT",
+        });
+        await expect(result).rejects.not.toHaveProperty("cause");
+      },
+      { models: LOCAL_CATALOG, disconnect },
+    );
+  });
+
+  it.each([
+    ["direct", "UND_ERR_BODY_TIMEOUT", "OLLAMA_TIMEOUT"],
+    ["wrapped", "UND_ERR_BODY_TIMEOUT", "OLLAMA_TIMEOUT"],
+    ["wrapped", "UND_ERR_SOCKET", "OLLAMA_TRANSPORT_BODY"],
+  ] as const)("classifies %s %s before the guard fires", async (shape, code, expected) => {
+    const cause = Object.assign(new Error("ECHO_MARKER"), { code });
+    const failure = shape === "wrapped" ? new TypeError("terminated", { cause }) : cause;
+    const reader = vi.spyOn(ReadableStreamDefaultReader.prototype, "read");
+    try {
+      await withOllamaServer(
+        async (baseUrl) => {
+          const result = chat(baseUrl, { model: "chat:small", prompt: "ECHO_MARKER" });
+          await expect(result).rejects.toMatchObject({ message: expected });
+          await expect(result).rejects.not.toHaveProperty("cause");
+        },
+        {
+          models: LOCAL_CATALOG,
+          onRequest(path) {
+            if (path === "/api/chat") {
+              reader.mockRejectedValueOnce(failure);
+            }
+          },
+        },
+      );
+    } finally {
+      reader.mockRestore();
+    }
+  });
+
+  it("recognizes a body timeout even when the deadline clock still has headroom", async () => {
+    // Only freeze the handler clock. Real fetch and dispatcher timers still run.
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      await withOllamaServer(
+        async (baseUrl, chats) => {
+          const result = chat(baseUrl, {
+            model: "chat:small",
+            prompt: "ECHO_MARKER",
+            timeoutMs: 800,
+          });
+          await expect(result).rejects.toThrow(/^OLLAMA_TIMEOUT$/);
+          expect(chats).toHaveLength(1);
+          await expect(result).rejects.not.toHaveProperty("cause");
+        },
+        { models: LOCAL_CATALOG, disconnect: "stall" },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not relay malformed request text", async () => {
+    await expect(commandByName("http://127.0.0.1", CHAT).handle("ECHO_MARKER")).rejects.toThrow(
+      /^OLLAMA_INVALID_REQUEST$/,
+    );
+  });
+
   it("rejects remote and non-chat models before inference", async () => {
     await withOllamaServer(async (baseUrl, chatRequests) => {
       for (const model of [
@@ -229,7 +332,7 @@ describe("Ollama node host inference", () => {
         "embedding:latest",
       ]) {
         await expect(chat(baseUrl, { model, prompt: "hello" })).rejects.toThrow(
-          "is not a local chat model",
+          "OLLAMA_MODEL_UNAVAILABLE",
         );
       }
       expect(chatRequests).toHaveLength(0);
@@ -240,7 +343,7 @@ describe("Ollama node host inference", () => {
     await withOllamaServer(async (baseUrl) => {
       await expect(
         chat(baseUrl, { model: "chat:small", prompt: "long answer", maxTokens: 1 }),
-      ).rejects.toThrow("reaching maxTokens (1)");
+      ).rejects.toThrow("OLLAMA_TOKEN_LIMIT");
     });
   });
 
@@ -333,9 +436,12 @@ async function withAbortTestServer(
           ),
         }),
         cancel: async (inference, reason) => {
-          await vi.waitFor(() => expect(requests).toContain(stallPath));
+          await vi.waitFor(() => expect(requests).toContain(stallPath), { timeout: 5000 });
           controller.abort(new Error(reason));
-          await expect(inference).rejects.toThrow(reason);
+          await expect(inference).rejects.toThrow(
+            reason === "agent inference canceled" ? /^OLLAMA_ABORT$/ : reason,
+          );
+          await expect(inference).rejects.not.toHaveProperty("cause");
           await vi.waitFor(() => expect(canceled).toContain(stallPath));
         },
       });
@@ -436,7 +542,7 @@ describe("Ollama node inference deadline", () => {
             const startedAtMs = performance.now();
             const rejected = expect(
               chat(baseUrl, { model: CHAT_MODEL, prompt: "deadline", timeoutMs: timeout }),
-            ).rejects.toThrow(/timed out|unavailable/);
+            ).rejects.toThrow(/^OLLAMA_TIMEOUT$/);
             let elapsed = 0;
             for (let index = 0; index < phases; index++) {
               await arrivals[index]!.promise;

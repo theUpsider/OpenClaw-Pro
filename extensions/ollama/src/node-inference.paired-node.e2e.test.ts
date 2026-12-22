@@ -285,8 +285,17 @@ async function runInference(nodeOllama: FakeOllama, gatewayOllama: FakeOllama) {
       response: "PAIRED_NODE_OK",
       usage: { promptTokens: 8, completionTokens: 3 },
     });
+    const marker = `echo-${randomUUID()}`;
+    const failure = invoke("ollama.chat", { model: NODE_MODEL, prompt: marker });
+    await expect(failure).rejects.toThrow(/OLLAMA_HTTP_503/);
+    await expect(failure).rejects.not.toThrow(marker);
+    expect(logs.join("")).not.toContain(marker);
     expect(handlerErrors).toEqual([]);
-    expect(nodeOllama.chatRequests).toEqual([expect.objectContaining({ model: NODE_MODEL })]);
+    expect(nodeOllama.chatRequests).toHaveLength(2);
+    expect(nodeOllama.chatRequests[1]).toMatchObject({
+      model: NODE_MODEL,
+      messages: [{ role: "user", content: marker }],
+    });
     expect(gatewayOllama.chatRequests).toEqual([]);
   } catch (error) {
     throw new Error(`Ollama paired-node Gateway failed:\n${logs.join("")}`, { cause: error });
@@ -354,6 +363,10 @@ async function withOllama(owner: "node" | "gateway", run: (server: FakeOllama) =
         });
       }
       chatRequests.push(body);
+      if (chatRequests.length === 2) {
+        response.statusCode = 503;
+        return send(response, { error: JSON.stringify(body.messages) });
+      }
       return send(response, {
         model: body.model,
         message: { content: owner === "node" ? "PAIRED_NODE_OK" : "WRONG_GATEWAY_ENDPOINT" },

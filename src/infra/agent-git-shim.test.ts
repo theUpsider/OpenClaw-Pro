@@ -26,6 +26,35 @@ const nativeGitPath = () =>
   path.join(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "git");
 
 it.skipIf(process.platform === "win32")(
+  "keeps quiet HEAD probes silent only for an empty local repository",
+  () =>
+    withTempDir("agent-git-unborn-", async (root) => {
+      const git = nativeGitPath();
+      const bin = path.join(root, "bin");
+      await installAgentGitShim(bin, path.dirname(git));
+      expect(spawnSync(git, ["init", "-q", root]).status).toBe(0);
+      const run = (config: string[]) =>
+        spawnSync(
+          path.join(bin, "git"),
+          ["-C", root, ...config, "rev-parse", "--verify", "--quiet", "HEAD"],
+          { encoding: "utf8" },
+        );
+      // Older Git cannot prove the branch is absent; keep the offline advisory.
+      const supported =
+        spawnSync(git, ["-C", root, "show-ref", "--exists", "refs/heads/probe"]).status === 2;
+      for (const config of [[], ["-c", "gc.auto=0"]]) {
+        expect(run(config)).toMatchObject({
+          status: 1,
+          stdout: "",
+          stderr: supported ? "" : expect.stringContaining("Git probe ran offline"),
+        });
+      }
+      expect(spawnSync(git, ["-C", root, "remote", "add", "origin", "."]).status).toBe(0);
+      expect(run(["-c", "gc.auto=0"]).stderr).toContain("Git probe ran offline");
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
   "installs the host wrapper without running PATH or system utilities",
   () =>
     withTempDir("agent-git-install-", async (root) => {
