@@ -642,9 +642,12 @@ When authentication status is available, each provider heading in the chat model
 
 ## Suggested tasks
 
-Discuss follow-up work in Chat, then use **New session** when you want to start a
-separate conversation. The Control UI does not display agent-generated task cards.
-The TUI supports task suggestions separately.
+An agent can suggest a follow-up in the current chat. Nothing starts automatically.
+Choose **Review** to inspect the prompt and working folder. **Start session · Local** opens
+a separate local session without creating a worktree or selecting a cloud runner.
+Starting requires administrator access and a Gateway that supports explicit start
+modes. **Dismiss** removes the suggestion without starting work. Suggestions are
+temporary and do not survive a Gateway restart.
 
 ## Mobile composer
 

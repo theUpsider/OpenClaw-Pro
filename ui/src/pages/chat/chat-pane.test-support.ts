@@ -124,6 +124,12 @@ export type TestChatPane = HTMLElement &
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;
     addCurrentSessionSuggestion: () => Promise<void>;
     resetSessionSuggestions: () => void;
+    invalidateSessionSharing: ChatPaneRuntime["invalidateSessionSharing"];
+    taskTray: ChatPaneRuntime["taskTray"];
+    resolveTask: ChatPaneRuntime["resolveTask"];
+    resetTasks: ChatPaneRuntime["resetTasks"];
+    handleTaskEvent: ChatPaneRuntime["handleTaskEvent"];
+    refreshTasks: ChatPaneRuntime["refreshTasks"];
     sessionSuggestionsRefreshPromise: Promise<void> | undefined;
     sessionSuggestionTargetSignature: string;
     syncSessionSuggestionTarget: (agentId: string, session: GatewaySessionRow | undefined) => void;

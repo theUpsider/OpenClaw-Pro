@@ -285,6 +285,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         this.markSessionRead(selectedSession);
       }
     }
+    this.syncTaskTarget(selectedSession?.sessionId);
     this.syncSessionSuggestionTarget(
       resolveChatAgentId(state) ?? stateValue.agentId ?? "main",
       selectedSession,

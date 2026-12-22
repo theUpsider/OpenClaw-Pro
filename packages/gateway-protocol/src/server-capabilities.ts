@@ -4,6 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
+export const TASK_SUGGESTIONS_ACCEPT_MODES = "taskSuggestions.acceptModes";
 
 /** Stable feature names advertised in Gateway hello responses. */
 export const GATEWAY_SERVER_CAPS = {
@@ -66,7 +67,7 @@ export const GATEWAY_SERVER_CAPS = {
   SENDER_RESTRICTED_HIDDEN_HELPERS: "sender-restricted-hidden-helpers-v1",
   SYSTEM_AGENT_WIZARD_CANCEL,
   SYSTEM_AGENT_SETUP_MODEL_REF: "openclaw-setup-model-ref",
-  TASK_SUGGESTIONS_ACCEPT_MODES: "taskSuggestions.acceptModes",
+  TASK_SUGGESTIONS_ACCEPT_MODES,
   TALK_CHAT_SETTINGS: "talk-chat-settings",
   TALK_SESSION_CLOSE_DISPOSITION: "talk-session-close-disposition",
   UPDATE_RUN_CONSENT_IDENTITY: "update-run-consent-identity-v1",

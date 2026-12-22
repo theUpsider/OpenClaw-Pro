@@ -70,6 +70,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     runtime.repository,
     runtime.headerPresentation,
     runtime.collaboration,
+    runtime.tasks,
     runtime.companionIntents,
     runtime.presentation,
     runtime.resetConfirmation,

@@ -2,6 +2,7 @@ import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionSuggestionEvent,
   SessionTypingEvent,
+  TaskSuggestionEvent,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
@@ -376,6 +377,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (pageState.chatMetadataIsPresented?.()) {
         this.resumeTranscriptReads();
         void refreshChatMetadata(pageState);
+        void this.refreshTasks();
         const row = selectedChatSessionRow(pageState);
         if (!this.resumeDeferredSessionHydration()) {
           this.catchUpPresentedRun(pageState, row);
@@ -550,6 +552,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           handleQuestionPromptEvent(this.questionPromptState, event);
         }
         if (state && !parseCatalogSessionKey(state.sessionKey)) {
+          if (event.event === "task.suggestion" && event.payload) {
+            // SAFETY: The Gateway emits TaskSuggestionEvent for task.suggestion; only the scoped list admits cards.
+            this.handleTaskEvent(event.payload as TaskSuggestionEvent);
+          }
           if (event.event === "session.suggestion" && event.payload) {
             this.handleSessionSuggestionEvent(event.payload as SessionSuggestionEvent);
           }
@@ -654,6 +660,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       } else if (nextSessionKey) {
         // A retained pane owns one conversation for its lifetime. Only its
         // canonical spelling can change after Gateway defaults resolve.
+        if (this.state.sessionKey !== nextSessionKey) {
+          this.resetTasks();
+        }
         this.state.sessionKey = nextSessionKey;
         const initialRun = readAcknowledgedInitialRun(this.state);
         const nextAgentId = parseAgentSessionKey(nextSessionKey)?.agentId;
@@ -784,6 +793,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.retireHeaderSessionDrafts();
     this.retireDeferredSessionHydration();
     this.sessionDiscussionPanels.clear();
+    this.resetTasks();
     this.resetSessionSuggestions();
     this.resetSessionReactions();
     this.clearTypingActors();
