@@ -106,6 +106,12 @@ async function mount(text: string, options: Partial<Review> = {}) {
   }
   let speech!: LiveSpeechCallbacks<object>;
   let target!: object;
+  const start = vi.fn(async (next: object) => {
+    target = next;
+    return true;
+  });
+  const retarget = vi.fn();
+  const stop = vi.fn(async () => {});
   const editor = mountReviewEditor(root, {
     signal: new AbortController().signal,
     navigate: vi.fn(),
@@ -131,12 +137,9 @@ async function mount(text: string, options: Partial<Review> = {}) {
     speech(callbacks) {
       speech = callbacks;
       return {
-        start: async (next) => {
-          target = next;
-          return true;
-        },
-        retarget: vi.fn(),
-        stop: async () => {},
+        start,
+        retarget,
+        stop,
         dispose: vi.fn(),
       };
     },
@@ -169,6 +172,9 @@ async function mount(text: string, options: Partial<Review> = {}) {
     annotate,
     review,
     select,
+    start,
+    retarget,
+    stop,
     partial: () => speech.onPartial(target, "Speaking"),
     finish: () =>
       speech.onFinal(target, "Saved", { id: "s1", capturedAt: new Date().toISOString() }),
@@ -245,3 +251,194 @@ it.each(["markdown", "pdf"])(
     expect(ui.query("[data-caption]")).toBeNull();
   },
 );
+
+/** The events a phone sends: the system owns the selection, so no pointerup follows. */
+function touch(ui: Awaited<ReturnType<typeof mount>>, selector: string) {
+  const node = ui.query(selector);
+  const view = node.ownerDocument.defaultView!;
+  const send = (type: string, pointerType = "touch", target: Element = node) =>
+    target.dispatchEvent(
+      Object.assign(new view.Event(type, { bubbles: true, cancelable: true }), {
+        pointerType,
+        clientX: 0,
+        clientY: 0,
+      }),
+    );
+  const changed = () => node.ownerDocument.dispatchEvent(new view.Event("selectionchange"));
+  return {
+    send,
+    hold(end?: Element) {
+      const range = node.ownerDocument.createRange();
+      range.selectNodeContents(node);
+      if (end) {
+        range.setEnd(end, 0);
+      }
+      view.getSelection()!.removeAllRanges();
+      view.getSelection()!.addRange(range);
+      changed();
+    },
+    collapse() {
+      view.getSelection()!.removeAllRanges();
+      changed();
+    },
+  };
+}
+const settled = (ms = 200) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+it.each(["markdown", "pdf"])(
+  "takes a %s touch selection from selectionchange and keeps it through the tap on a control",
+  async (format) => {
+    const pdf = format === "pdf";
+    const ui = await mount(pdf ? "foobar" : "foo bar", {
+      pages: pdf ? [{ width: 300, height: 400, rotation: 0 }] : undefined,
+    });
+    const finger = touch(ui, pdf ? ".pdf-layer" : "#doc");
+    finger.send("pointerdown");
+    finger.hold();
+    finger.send("pointercancel");
+    await vi.waitFor(() => expect(ui.query('[data-slot="selection"]').hidden).toBe(false));
+    expect(ui.query("#touch-bar").hidden).toBe(false);
+
+    // The tap collapses the native selection before the click arrives.
+    finger.send("pointerdown", "touch", ui.query("#touch-comment"));
+    finger.collapse();
+    await settled();
+    ui.query("#touch-comment").click();
+    ui.query("#remark").closest("textarea")!.value = "Shorter";
+    ui.query("#annotate").click();
+    expect(ui.annotate).toHaveBeenCalledTimes(1);
+    expect(ui.annotate.mock.calls[0]![0]).toMatchObject({
+      tool: "comment",
+      body: "Shorter",
+      quote: pdf ? "foobar" : "foo bar",
+    });
+    await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(true));
+  },
+);
+
+it("leaves a long press to the native selection and ends it with a tap in the document", async () => {
+  const ui = await mount("foo bar");
+  const finger = touch(ui, "#doc");
+  finger.send("pointerdown");
+  finger.hold();
+  // dispatchEvent returns false once a handler suppressed the system's own long press.
+  expect(finger.send("contextmenu")).toBe(true);
+  await settled(650);
+  expect(ui.query("#ctx-menu").hidden).toBe(true);
+  expect(ui.query("#touch-bar").hidden).toBe(false);
+
+  finger.send("pointerdown");
+  finger.collapse();
+  await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(true));
+  expect(ui.query('[data-slot="selection"]').hidden).toBe(true);
+});
+
+it("keeps the passage when a handle is dragged past the end of the document", async () => {
+  const ui = await mount("foo bar");
+  const finger = touch(ui, "#doc");
+  finger.send("pointerdown");
+  finger.hold();
+  await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(false));
+  finger.hold(ui.query("#annotate"));
+  await settled();
+  expect(ui.query("#touch-bar").hidden).toBe(false);
+  ui.query("#touch-mark").click();
+  expect(ui.annotate.mock.calls[0]?.[0]).toMatchObject({ tool: "highlight", quote: "foo bar" });
+});
+
+it("dictates about the held passage and returns to general notes when it is let go", async () => {
+  const ui = await mount("foo bar");
+  const finger = touch(ui, "#doc");
+  finger.send("pointerdown");
+  finger.hold();
+  await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(false));
+  // The tap on the microphone collapses the native selection first.
+  finger.send("pointerdown", "touch", ui.query("#live-toggle"));
+  finger.collapse();
+  ui.query("#live-toggle").click();
+  expect(ui.start.mock.calls[0]?.[0]).toMatchObject({
+    kind: "passage",
+    anchor: { quote: "foo bar" },
+  });
+  await settled(900);
+  expect(ui.retarget).not.toHaveBeenCalled();
+
+  finger.send("pointerdown", "touch", ui.query("#touch-close"));
+  ui.query("#touch-close").click();
+  expect(ui.retarget.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "general" });
+});
+
+it("moves armed speech to the passage although a control collapses the selection", async () => {
+  const ui = await mount("foo bar");
+  ui.query("#mark-toggle").click();
+  const finger = touch(ui, "#doc");
+  finger.send("pointerdown");
+  finger.hold();
+  await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(false));
+  finger.send("pointerdown", "touch", ui.query("#touch-more"));
+  finger.collapse();
+  await vi.waitFor(() =>
+    expect(ui.start.mock.calls[0]?.[0]).toMatchObject({ anchor: { quote: "foo bar" } }),
+  );
+  ui.stop.mockClear();
+  ui.query("#touch-close").click();
+  expect(ui.stop).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an explicit choice of general notes over a selection that is still settling", async () => {
+  const ui = await mount("foo bar");
+  ui.query("#live-toggle").click();
+  const finger = touch(ui, "#doc");
+  finger.send("pointerdown");
+  finger.hold();
+  await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(false));
+  finger.send("pointerdown", "touch", ui.query("#live-general"));
+  finger.collapse();
+  ui.query("#live-general").click();
+  await settled(900);
+  expect(ui.start).toHaveBeenCalledTimes(1);
+  expect(ui.retarget.mock.calls.at(-1)?.[0]).toMatchObject({ kind: "general" });
+});
+
+it("lets the passage go when the view or the revision changes", async () => {
+  const ui = await mount("foo **bar**");
+  const finger = touch(ui, "#doc");
+  const choose = async () => {
+    finger.send("pointerdown");
+    finger.hold();
+    await vi.waitFor(() => expect(ui.query("#touch-bar").hidden).toBe(false));
+  };
+  await choose();
+  finger.send("pointerdown", "touch", ui.query('[data-view="text"]'));
+  finger.collapse();
+  ui.query('[data-view="text"]').click();
+  expect(ui.query("#touch-bar").hidden).toBe(true);
+
+  await choose();
+  const first = await ui.review.mock.results[0]!.value;
+  ui.review.mockResolvedValue({
+    ...first,
+    text: "New paragraph. foo **bar**",
+    revisionId: "rev2",
+  });
+  ui.query("#refresh-review").click();
+  await vi.waitFor(() => expect(ui.query("#doc").textContent).toContain("New paragraph."));
+  await settled();
+  expect(ui.query("#touch-bar").hidden).toBe(true);
+  expect(ui.query('[data-slot="selection"]').hidden).toBe(true);
+});
+
+it("keeps the mouse flow: selectionchange alone selects nothing and right click opens the menu", async () => {
+  const ui = await mount("foo bar");
+  const mouse = touch(ui, "#doc");
+  mouse.send("pointerdown", "mouse");
+  mouse.hold();
+  await settled();
+  expect(ui.query('[data-slot="selection"]').hidden).toBe(true);
+  expect(mouse.send("contextmenu", "mouse")).toBe(false);
+  expect(ui.query("#ctx-menu").hidden).toBe(false);
+  expect(ui.query("#touch-bar").hidden).toBe(true);
+});
