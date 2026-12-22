@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
   installSessionPlacementAdmissionProvider,
   withSessionPlacementTurnAdmission,
@@ -24,6 +25,10 @@ import {
   sessionTarget,
 } from "./worker-turn-launcher.test-support.js";
 import { WORKER_ATTACHMENT_DIRECTORY_PREFIX } from "./workspace-path-exclusions.js";
+
+// A remote-exec placement continues only a runtime that declares remote-exec
+// placement (#112); the built-in openclaw runtime is rejected there by design.
+const REMOTE_EXEC_RUNTIME = "remote-exec-reconciliation-test";
 
 describe("reconciliation continuation authority", () => {
   installLauncherTest();
@@ -75,8 +80,23 @@ describe("reconciliation continuation authority", () => {
           revoke();
         }
       };
+      if (mode === "remote-exec") {
+        registerAgentHarness({
+          id: REMOTE_EXEC_RUNTIME,
+          label: REMOTE_EXEC_RUNTIME,
+          cloudPlacement: {
+            mode: "remote-exec",
+            devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+          },
+          supports: () => ({ supported: true }),
+          async runAttempt() {
+            throw new Error("remote-exec test runtime runs through runLocal");
+          },
+        });
+      }
       const input = {
         ...authorityTurn.input,
+        ...(mode === "remote-exec" ? { agentHarnessRuntimeOverride: REMOTE_EXEC_RUNTIME } : {}),
         abortSignal: abort.signal,
         media: [{ path: saved.path, contentType: "text/plain" }],
       };
