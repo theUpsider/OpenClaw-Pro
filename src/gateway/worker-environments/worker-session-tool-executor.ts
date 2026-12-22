@@ -34,7 +34,7 @@ import type { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coo
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import {
   getWorkerTurnExecutionIdentityCapability,
-  getWorkerTurnSessionToolsSandboxed,
+  getWorkerTurnSessionToolsSandbox,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
 import type { WorkerPlacementDispatchContract } from "./service-contract.js";
@@ -544,11 +544,13 @@ export function createWorkerSessionToolExecutor(
             );
           }
           // The launched turn's own classification, as a Gateway run would use.
-          const sourceSandboxed = getWorkerTurnSessionToolsSandboxed(
-            params.placements,
-            source.turnClaim,
-          );
-          const classification = sourceSandboxed === undefined ? {} : { sourceSandboxed };
+          const launched = getWorkerTurnSessionToolsSandbox(params.placements, source.turnClaim);
+          const classification = {
+            ...(launched.sandboxed === undefined ? {} : { sourceSandboxed: launched.sandboxed }),
+            ...(launched.sendAllowed === undefined
+              ? {}
+              : { sourceSandboxSendAllowed: launched.sendAllowed }),
+          };
           try {
             return await executeWorkerSessionSend({
               ...classification,

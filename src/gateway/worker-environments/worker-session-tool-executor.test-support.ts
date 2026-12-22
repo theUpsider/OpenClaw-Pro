@@ -223,6 +223,8 @@ type WorkerSessionToolTestOptions = {
   delegatedToolPolicyActive?: boolean;
   /** Launched-turn sandbox classification; null leaves it unbound. Default false. */
   sessionToolsSandboxed?: boolean | null;
+  /** Whether the launched sandbox tool policy offered sessions_send. */
+  sessionToolsSandboxSendAllowed?: boolean;
 };
 
 export async function createWorkerSessionToolTestFixture(
@@ -440,6 +442,9 @@ export async function createWorkerSessionToolTestFixture(
     bindWorkerTurnCapabilities(placements, claim, {
       toolSurface: runtime,
       ...(options.sessionToolsSandboxed === null ? {} : { sessionToolsSandboxed }),
+      ...(options.sessionToolsSandboxSendAllowed === undefined
+        ? {}
+        : { sessionToolsSandboxSendAllowed: options.sessionToolsSandboxSendAllowed }),
     });
     toolRuntimes.push(runtime);
     return runtime;

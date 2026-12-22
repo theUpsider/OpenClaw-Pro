@@ -95,8 +95,10 @@ type BoundWorkerTurnOwner = {
     observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
-    /** Sandbox classification of the launched turn (its own sandbox policy key). */
+    /** Sandbox classification of the launched turn, including its run session's requirement. */
     sessionToolsSandboxed?: boolean;
+    /** Whether that turn's sandbox tool policy offered sessions_send at launch. */
+    sessionToolsSandboxSendAllowed?: boolean;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     githubGrant?: WorkerGitHubBindingGrant;
@@ -463,6 +465,7 @@ export function bindWorkerTurnCapabilities(
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
     sessionToolsSandboxed?: boolean;
+    sessionToolsSandboxSendAllowed?: boolean;
   },
 ): () => void {
   const owner = requireOwnedTurnOwner(
@@ -474,6 +477,7 @@ export function bindWorkerTurnCapabilities(
   Object.assign(owner.runtime, capabilities);
   // A rebind without a classification must not inherit the previous one.
   owner.runtime.sessionToolsSandboxed = capabilities.sessionToolsSandboxed;
+  owner.runtime.sessionToolsSandboxSendAllowed = capabilities.sessionToolsSandboxSendAllowed;
   owner.runtime.inputApproved = false;
   // Finalization retains this claim's decision after execution authority closes.
   return () => {
@@ -487,15 +491,18 @@ export function bindWorkerTurnCapabilities(
  * The launched turn's sandbox classification for session-tool policy, or
  * undefined when this claim's turn bound none (callers must not assume either).
  */
-export function getWorkerTurnSessionToolsSandboxed(
+export function getWorkerTurnSessionToolsSandbox(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
-): boolean | undefined {
+): { sandboxed?: boolean; sendAllowed?: boolean } {
   const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
   const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
   return owner && owner.claimKey === claimKey(claim) && owner.runtime.claimAuthority.isCurrent()
-    ? owner.runtime.sessionToolsSandboxed
-    : undefined;
+    ? {
+        sandboxed: owner.runtime.sessionToolsSandboxed,
+        sendAllowed: owner.runtime.sessionToolsSandboxSendAllowed,
+      }
+    : {};
 }
 
 export function captureWorkerReplyMedia(identity: WorkerConnectionIdentity) {

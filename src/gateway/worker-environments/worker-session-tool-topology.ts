@@ -134,6 +134,7 @@ async function assertWorkerSessionSendPolicy(params: {
   targetAgentId: string;
   targetSessionKey: string;
   sourceSandboxed?: boolean;
+  sourceSandboxSendAllowed?: boolean;
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<void> {
   const cfg = getRuntimeConfig();
@@ -153,10 +154,15 @@ async function assertWorkerSessionSendPolicy(params: {
       : [...new Set([params.sourceSandboxed, params.sourceSandboxed || storedSandboxed])];
   const targetKey = params.targetSessionKey.trim();
   for (const sandboxed of classifications) {
-    // A sandboxed Gateway run is offered sessions_send only under its sandbox tool policy.
+    // A sandboxed Gateway run is offered sessions_send only under its sandbox
+    // tool policy as launched; a later reload can narrow but never widen it.
     if (
       sandboxed &&
-      !isToolAllowed(resolveSandboxToolPolicyForAgent(cfg, params.source.agentId), "sessions_send")
+      (params.sourceSandboxSendAllowed === false ||
+        !isToolAllowed(
+          resolveSandboxToolPolicyForAgent(cfg, params.source.agentId),
+          "sessions_send",
+        ))
     ) {
       throw new WorkerSessionSendDeniedError(
         "The sandbox tool policy does not allow sessions_send for this session (tools.sandbox.tools).",
@@ -208,6 +214,8 @@ export async function resolveWorkerSessionToolTarget(params: {
   requestedSessionKey: string;
   /** The launched turn's sandbox classification; undefined when unbound. */
   sourceSandboxed?: boolean;
+  /** Whether the launched turn's sandbox tool policy offered sessions_send. */
+  sourceSandboxSendAllowed?: boolean;
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<WorkerSessionToolTarget> {
   const cfg = getRuntimeConfig();
@@ -264,6 +272,9 @@ export async function resolveWorkerSessionToolTarget(params: {
       targetAgentId: loaded.agentId,
       targetSessionKey: loaded.canonicalKey,
       ...(params.sourceSandboxed !== undefined ? { sourceSandboxed: params.sourceSandboxed } : {}),
+      ...(params.sourceSandboxSendAllowed !== undefined
+        ? { sourceSandboxSendAllowed: params.sourceSandboxSendAllowed }
+        : {}),
       ...(params.callGateway ? { callGateway: params.callGateway } : {}),
     });
     return {

@@ -300,6 +300,27 @@ describe.each([
   },
 );
 
+describe("worker session send whose launched sandbox tool policy withheld sessions_send", () => {
+  const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
+    sourceSession: NODE_SOURCE,
+    sessionToolsSandboxed: true,
+    sessionToolsSandboxSendAllowed: false,
+  });
+
+  it("stays denied after a reload allows sessions_send", async () => {
+    const { setEntry, send } = getFixture();
+    setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
+    setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
+    setRuntimeConfigSnapshot(crossAgentConfig({ sandboxSessionToolsVisibility: "all" }));
+
+    const result = await send("launch-tool-denied", { sessionKey: MAIN_TARGET.sessionKey });
+
+    expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+    expect(result.resultJson).toContain("tools.sandbox.tools");
+    expect(delivered).not.toHaveBeenCalled();
+  });
+});
+
 describe("worker session send from a sandboxed turn under the sandbox tool policy", () => {
   const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
     sourceSession: NODE_SOURCE,
