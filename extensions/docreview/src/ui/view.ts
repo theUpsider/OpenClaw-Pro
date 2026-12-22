@@ -36,6 +36,7 @@ const ICON_SPRITE = [
   '<symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6"/><path d="M11.8 4.2l-7.6 7.6"/></symbol>',
   '<symbol id="i-pencil" viewBox="0 0 16 16"><path d="M9.9 3.5a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L5.8 12.8 3.2 13.5l.7-2.6z"/></symbol>',
   '<symbol id="i-download" viewBox="0 0 16 16"><path d="M8 3v6.4"/><path d="M5.4 7 8 9.6 10.6 7"/><path d="M3.5 12.5h9"/></symbol>',
+  '<symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4.5 6.5 8 10l3.5-3.5"/></symbol>',
   '<symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2.5" width="4" height="7" rx="2"/><path d="M4 7.8a4 4 0 0 0 8 0"/><path d="M8 11.8v1.7"/></symbol>',
   "</svg>",
 ].join("");
@@ -312,6 +313,93 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .doc-item-meta { font-size: var(--text-xs); color: var(--muted); }
 .doc-item-meta.has-open { color: var(--warn); }
+.doc-sections { display: flex; flex-direction: column; gap: var(--space-3); }
+.doc-section > h3,
+.doc-section > summary {
+  margin: 0 0 4px;
+  padding: 2px 8px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted-strong);
+  cursor: default;
+}
+.doc-section > summary { cursor: pointer; list-style-position: inside; }
+.doc-section .count { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 500; }
+.doc-section-waiting > h3 { color: var(--text-strong); }
+.doc-done-all { margin: 0; padding: 6px 8px; font-size: var(--text-sm); color: var(--ok); }
+.doc-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+.doc-row:hover, .doc-row:focus-within { background: var(--hover-tint); }
+.doc-row .doc-item:hover { background: transparent; }
+.doc-check { width: 14px; height: 14px; margin: 0 2px 0 6px; accent-color: var(--accent); }
+.doc-quick { opacity: 0; font-size: var(--text-xs); padding: 2px 8px; margin-right: 4px; }
+.doc-row:hover .doc-quick, .doc-row:focus-within .doc-quick { opacity: 1; }
+@media (hover: none) { .doc-quick { opacity: 1; } }
+.doc-file { font-size: var(--text-xs); color: var(--muted); }
+.doc-row .doc-file { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 18px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.state-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.state-chip[data-tone="info"] { color: var(--info); background: var(--info-subtle); }
+.state-chip[data-tone="warn"] { color: var(--warn); background: var(--warn-subtle); }
+.state-chip[data-tone="accent"] { color: var(--accent-text); background: var(--accent-subtle); }
+.state-chip[data-tone="ok"] { color: var(--ok); background: var(--ok-subtle); }
+.state-chip[data-tone="danger"] { color: var(--danger); background: var(--danger-subtle); }
+.state-chip[data-tone="muted"] { color: var(--muted-strong); background: var(--hover-tint); }
+.doc-item-top { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.doc-item-top .doc-name { flex: 1; min-width: 0; }
+.doc-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 var(--space-2); padding: 4px 6px; background: var(--accent-subtle); border-radius: var(--radius-sm); }
+.doc-bulk-count { flex: 1; font-size: var(--text-sm); color: var(--text-strong); }
+.doc-bulk button { font-size: var(--text-xs); }
+.doc-state { display: flex; align-items: center; gap: 6px; margin: 0 0 2px; min-height: 18px; }
+.doc-state-why { font-size: var(--text-xs); color: var(--muted-strong); }
+.doc-context { margin: 2px 0 0; font-size: var(--text-sm); color: var(--muted-strong); }
+.doc-context a { color: var(--accent-text); }
+.doc-context q { color: var(--text); font-style: italic; }
+.decide { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; min-width: 0; }
+.decide-row { position: relative; display: flex; gap: 2px; }
+.decide-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+}
+.decide-menu button { display: block; width: 100%; min-height: 28px; padding: 4px 8px; text-align: left; border: 0; background: transparent; }
+.decide-menu button:hover, .decide-menu button:focus-visible { background: var(--hover-tint); }
+.decide-menu button[data-tone="danger"] { color: var(--danger); }
+.return-form { display: flex; gap: 4px; }
+.return-form input { min-width: 220px; font: inherit; font-size: var(--text-sm); padding: 4px 8px; color: var(--text-strong); background: var(--field-bg); border: 1px solid var(--control-border); border-radius: var(--radius-sm); }
+.feedback-line { margin: 0; font-size: var(--text-xs); color: var(--muted-strong); text-align: right; }
+.feedback-line[data-tone="danger"] { color: var(--danger); }
+.feedback-line button, .app-status button { margin-left: 6px; font-size: var(--text-xs); padding: 1px 8px; }
+.changes-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--muted-strong); }
+.doc-changes { overflow: auto; font: 400 var(--text-md)/1.6 var(--font-body); white-space: pre-wrap; }
+.change { margin: 6px 0; padding: 4px 6px; border-left: 3px solid var(--accent); background: var(--accent-subtle); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.change del { display: block; color: var(--danger); background: var(--danger-subtle); text-decoration: line-through; }
+.change ins { display: block; color: var(--text-strong); background: var(--ok-subtle); text-decoration: none; }
+.change[data-reverted="true"] ins { text-decoration: line-through; opacity: 0.6; }
+.change[data-reverted="true"] del { text-decoration: none; }
+.change-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 4px; }
+.change-actions button { font-size: var(--text-xs); padding: 1px 8px; }
+.same { color: var(--muted-strong); }
+.editor[data-comparing="true"] > :not(.doc-changes) { display: none !important; }
 .ingest {
   display: flex;
   gap: var(--space-1);
@@ -893,7 +981,16 @@ export function renderReviewBody(): string {
       <p class="region-note" data-slot="loading">Loading documents\u2026</p>
       <p class="region-note" data-slot="empty" hidden>No documents yet. Ingest a file to start a review.</p>
       <div class="region-error" data-slot="error" hidden><p class="error-text"></p><button type="button" data-action="documents-retry">Retry</button></div>
-      <div data-slot="ready" hidden><ul class="doc-list" id="documents"></ul></div>
+      <div data-slot="ready" hidden>
+        <div class="doc-bulk" id="doc-bulk" role="toolbar" aria-label="Selected documents" hidden>
+          <span class="doc-bulk-count" data-slot="bulk-count"></span>
+          <button type="button" data-bulk="accept"></button>
+          <button type="button" data-bulk="archive"></button>
+          <button type="button" data-bulk="reopen"></button>
+          <button type="button" class="icon-btn" data-bulk="clear">${icon("i-x")}</button>
+        </div>
+        <div class="doc-sections" id="documents"></div>
+      </div>
     </div>
   </aside>
   <main class="pane pane-editor">
@@ -904,12 +1001,28 @@ export function renderReviewBody(): string {
       <div class="review-body" data-slot="ready" hidden>
         <div class="doc-head">
           <div class="doc-identity">
+            <p class="doc-state"><span class="state-chip" data-slot="document-state" hidden></span><span class="doc-state-why" data-slot="document-state-why"></span></p>
             <h2 data-slot="document-name"></h2>
             <p class="doc-meta">
+              <span class="doc-file" data-slot="document-file"></span>
               <span data-slot="document-format"></span>
               <span aria-hidden="true">\u00b7</span>
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
+            <p class="doc-context" data-slot="doc-context" hidden></p>
+          </div>
+          <div class="decide" data-slot="decide" hidden>
+            <div class="decide-row">
+              <button type="button" id="decide-primary" class="btn-primary" data-lifecycle aria-keyshortcuts="Control+Enter Meta+Enter"></button>
+              <button type="button" id="decide-more" class="icon-btn decide-more" data-lifecycle aria-haspopup="menu" aria-expanded="false">${icon("i-chevron")}</button>
+              <div class="decide-menu" id="decide-menu" role="menu" hidden></div>
+            </div>
+            <form class="return-form" id="return-form" hidden>
+              <label class="visually-hidden" for="return-reason">Reason</label>
+              <input id="return-reason" type="text" maxlength="500" autocomplete="off" data-lifecycle/>
+              <button type="submit" id="return-submit" data-lifecycle></button>
+            </form>
+            <p class="feedback-line" data-slot="feedback-line" aria-live="polite"></p>
           </div>
           <div class="view-switch" role="group" aria-label="Document view" data-slot="view-switch" hidden>
             <button type="button" data-view="pages" aria-pressed="true">Pages</button>
@@ -927,7 +1040,15 @@ export function renderReviewBody(): string {
         </div>
         <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}<span class="toolbar-sep" aria-hidden="true"></span><span class="edit-tools" role="group" aria-label="Edit marks"><button type="button" class="tool" id="delete-selected" data-edit aria-keyshortcuts="Delete Backspace" disabled>${icon("i-trash")}<span>Delete</span></button><button type="button" class="tool icon-tool" id="undo" data-edit aria-keyshortcuts="Control+Z Meta+Z" aria-label="Undo" disabled>${icon("i-undo")}</button><button type="button" class="tool icon-tool" id="redo" data-edit aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" aria-label="Redo" disabled>${icon("i-redo")}</button></span></div>
         <p class="region-note" data-slot="preview-error" hidden></p>
+        <div class="changes-bar" data-slot="changes-bar" role="group" hidden>
+          <span class="changes-summary" data-slot="changes-summary"></span>
+          <span class="view-switch" role="group">
+            <button type="button" data-changes="changes" data-lifecycle aria-pressed="true"></button>
+            <button type="button" data-changes="clean" data-lifecycle aria-pressed="false"></button>
+          </span>
+        </div>
         <div class="editor">
+          <div class="doc-changes" id="changes" tabindex="0" hidden></div>
           <div class="doc-pages" id="pages" tabindex="0" aria-label="Document pages" hidden></div>
           <div class="doc-text" id="doc" tabindex="0" aria-label="Document text"></div>
           <p class="region-note" data-slot="no-text" hidden>No text preview for this file format. Remarks and the review record stay available.</p>
@@ -949,7 +1070,7 @@ export function renderReviewBody(): string {
         </div>
         <footer class="doc-actions">
           <div class="actions-row">
-            <button type="button" id="revise" class="btn-primary" aria-describedby="agent-note">Einarbeiten</button>
+            <button type="button" id="revise" class="btn-primary" aria-describedby="agent-note" hidden>Einarbeiten</button>
             <button type="button" id="refresh-review" data-action="refresh-review">Refresh</button>
             <button type="button" id="stop-waiting" data-action="stop-waiting" hidden>Stop auto-refresh</button>
             <button type="button" id="writeback">Write back revision</button>
@@ -988,7 +1109,7 @@ export function renderReviewBody(): string {
         <details class="queued" id="queued" hidden><summary data-slot="queued-summary"></summary><ul class="remark-list" id="queued-list"></ul></details>
       </div>
     </section>
-    <section class="region" data-region="verdict" data-state="empty" aria-labelledby="verdict-heading" aria-busy="false">
+    <section class="region" data-region="verdict" data-state="empty" aria-labelledby="verdict-heading" aria-busy="false" hidden>
       <div class="pane-head">
         <h2 id="verdict-heading">Verdict</h2>
         <button type="button" class="icon-btn" aria-label="About verdicts" data-info="verdict">${icon("i-info")}</button>
