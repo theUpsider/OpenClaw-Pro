@@ -547,6 +547,7 @@ export function createWorkerSessionToolExecutor(
             target: await exactAuthorizedTarget({
               source,
               requestedSessionKey: prepared.request.sessionKey,
+              callGateway: authority.callGateway,
             }),
             request: prepared.request,
             idempotencyKey: `worker-session-send:${operationKey(started.operationSeed, "target-send")}`,

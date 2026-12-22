@@ -1,5 +1,14 @@
 import { normalizeOptionalString as relationKey } from "@openclaw/normalization-core/string-coerce";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
+import {
+  createAgentToAgentPolicy,
+  formatSessionToolAccessDenial,
+  resolveEffectiveSessionToolsVisibility,
+  resolveSandboxedSessionToolContext,
+  resolveSessionToolAccess,
+} from "../../agents/tools/sessions-access.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -27,6 +36,14 @@ type WorkerSessionToolIdentity = Pick<
 
 export type WorkerSessionToolTarget = WorkerSessionToolIdentity & {
   topologyParent?: WorkerSessionToolIdentity;
+  /**
+   * `tree`: exact live parent, child, or sibling incarnation.
+   * `policy`: any other exact live session the Gateway session-tool rules let
+   * the source send to (visibility, agent-to-agent, send-only, sandbox).
+   */
+  authority: "tree" | "policy";
+  /** Source sandbox classification used for a `policy` decision. */
+  sourceSandboxed?: boolean;
 };
 
 export async function readWorkerSessionToolEntry(sessionKey: string, agentId?: string) {
@@ -91,9 +108,62 @@ export async function resolveWorkerSessionToolSource(params: {
   }
 }
 
+/**
+ * Decide a non-family target with the same session-tool access rules a Gateway
+ * session of the same agent uses. Reads the current runtime config on every
+ * call, so a revoked rule denies the next check before the message effect.
+ */
+async function assertWorkerSessionSendPolicy(params: {
+  source: WorkerSessionToolSource;
+  targetAgentId: string;
+  targetSessionKey: string;
+  callGateway?: AgentToolGatewayRequestCaller;
+}): Promise<{ sandboxed: boolean }> {
+  const cfg = getRuntimeConfig();
+  const sandboxed = resolvePreparedSandboxRuntimeStatus({
+    cfg,
+    agentId: params.source.agentId,
+    sessionKey: params.source.sessionKey,
+    preparedSessionEntry: params.source.entry,
+  }).sandboxed;
+  const scope = resolveSandboxedSessionToolContext({
+    cfg,
+    agentSessionKey: params.source.sessionKey,
+    requesterAgentId: params.source.agentId,
+    sandboxed,
+  });
+  const access = await resolveSessionToolAccess({
+    action: "send",
+    readConfig: () => cfg,
+    sandboxed,
+    requesterAgentId: params.source.agentId,
+    requesterSessionKey: params.source.sessionKey,
+    mainSessionKey: scope.mainSessionKey,
+    targetAgentId: params.targetAgentId,
+    targetSessionKey: params.targetSessionKey,
+    authorizationTargetSessionKey: parseAgentSessionKey(params.targetSessionKey)
+      ? params.targetSessionKey
+      : `agent:${params.targetAgentId}:${params.targetSessionKey}`,
+    requesterOwned: false,
+    visibility: resolveEffectiveSessionToolsVisibility({ cfg, sandboxed }),
+    a2aPolicy: createAgentToAgentPolicy(cfg, { sandboxed }),
+    ...(params.callGateway ? { callGateway: params.callGateway } : {}),
+  });
+  if (!access.allowed) {
+    throw new Error(
+      formatSessionToolAccessDenial(access, {
+        action: "send",
+        targetSessionKey: params.targetSessionKey,
+      }),
+    );
+  }
+  return { sandboxed };
+}
+
 export async function resolveWorkerSessionToolTarget(params: {
   source: WorkerSessionToolSource;
   requestedSessionKey: string;
+  callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<WorkerSessionToolTarget> {
   const cfg = getRuntimeConfig();
   const readRelatedEntry = (key: string) =>
@@ -142,7 +212,22 @@ export async function resolveWorkerSessionToolTarget(params: {
     parent.entry?.archivedAt === undefined,
   );
   if (!parentToChild && !childToParent && !siblingToSibling) {
-    throw new Error("Worker sessions_send target is outside the authorized session tree");
+    // Outside the exact family the ordinary Gateway rules decide, exactly as
+    // for a Gateway-hosted session of the same agent; placement grants nothing.
+    const { sandboxed } = await assertWorkerSessionSendPolicy({
+      source: params.source,
+      targetAgentId: loaded.agentId,
+      targetSessionKey: loaded.canonicalKey,
+      ...(params.callGateway ? { callGateway: params.callGateway } : {}),
+    });
+    return {
+      agentId: loaded.agentId,
+      sessionKey: loaded.canonicalKey,
+      sessionId: targetSessionId,
+      storePath: loaded.storePath,
+      authority: "policy",
+      sourceSandboxed: sandboxed,
+    };
   }
   // Session identity owns messaging authority. Target turn admission chooses
   // its execution placement, including Gateway-local or reclaimed workers.
@@ -151,6 +236,7 @@ export async function resolveWorkerSessionToolTarget(params: {
     sessionKey: loaded.canonicalKey,
     sessionId: targetSessionId,
     storePath: loaded.storePath,
+    authority: "tree",
     ...(siblingToSibling && parent && sourceParent && sourceParentId
       ? {
           topologyParent: {

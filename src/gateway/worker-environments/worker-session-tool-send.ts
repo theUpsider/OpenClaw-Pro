@@ -23,11 +23,15 @@ export async function executeWorkerSessionSend(operation: {
   const config = getRuntimeConfig();
   const executeFencedSend = async () => {
     const assertCurrentTarget = async () => {
+      // Re-decides family membership and, outside it, the current Gateway
+      // session-tool rules, so a rule revoked mid-send blocks the effect.
       const target = await exactAuthorizedTarget({
         source: operation.source,
         requestedSessionKey: operation.request.sessionKey,
+        callGateway: operation.callGateway,
       });
       if (
+        target.authority !== operation.target.authority ||
         target.sessionId !== operation.target.sessionId ||
         target.storePath !== operation.target.storePath ||
         target.topologyParent?.sessionKey !== operation.target.topologyParent?.sessionKey ||
@@ -47,6 +51,10 @@ export async function executeWorkerSessionSend(operation: {
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,
       expectedTargetStorePath: operation.target.storePath,
+      // A rules-admitted target gets the same sandbox clamp a Gateway run would.
+      ...(operation.target.authority === "policy" && operation.target.sourceSandboxed
+        ? { sandboxed: true }
+        : {}),
       completionOwner: "caller",
       idempotencyKey: operation.idempotencyKey,
       config,

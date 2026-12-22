@@ -87,6 +87,11 @@ list the ops agent's sessions first. Call `sessions_send` with:
   Requester-owned native/ACP child access is unchanged. Incognito restrictions
   and the sandbox spawned-session clamp still apply, including to sandboxed
   subagents; `send` cannot reach outside that clamp.
+- **Sessions on paired devices and workers:** a session of the same agent running
+  on a paired device or an OpenClaw worker gets the same send decision as on the
+  Gateway. It names the target by exact session key, for example
+  `{ "sessionKey": "agent:ops:main", "message": "..." }`; the `agentId` and
+  `label` forms are not available there.
 - **Changes before delivery:** the Gateway rechecks the current send policy after
   asynchronous preparation and immediately before accepting the target input.
   Withdrawing a destination blocks sends that have not been accepted; it does
