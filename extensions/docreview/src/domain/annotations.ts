@@ -2,6 +2,9 @@ import { DocReviewError } from "../errors.js";
 import { assertOfficeRangeAnchor, assertPdfRectAnchor, assertTextQuoteAnchor } from "./anchors.js";
 import { annotationId, replyId } from "./ids.js";
 import {
+  EDITABLE_TOOLS,
+  MARK_COLORS,
+  isDeleted,
   ANNOTATION_ORIGINS,
   ANNOTATION_SEVERITIES,
   ANNOTATION_TOOLS,
@@ -444,4 +447,241 @@ export function countByTriage(annotations: readonly Annotation[]): Record<Triage
     counts[annotation.triage] += 1;
   }
   return counts;
+}
+
+/** What a person may change on a remark in one step; every field is optional. */
+export type AnnotationPatch = {
+  body?: string;
+  tool?: AnnotationTool;
+  /** `null` removes the colour. */
+  color?: string | null;
+  triage?: TriageState;
+  /** true: accepted with one click, the mark leaves the document until incorporated. */
+  queued?: boolean;
+  /** true deletes (restorable), false restores. */
+  deleted?: boolean;
+};
+
+export type AnnotationExpectation = { historyLength?: number };
+
+/** Reads the optional precondition of a change: the history length the caller last saw. */
+export function parseExpectation(value: unknown): { expect?: { historyLength: number } } {
+  if (value === undefined || value === null) {
+    return {};
+  }
+  const length =
+    typeof value === "object" ? (value as Record<string, unknown>).historyLength : undefined;
+  if (!Number.isInteger(length) || (length as number) < 0) {
+    throw new DocReviewError("invalid-input", "expect.historyLength must be a whole number");
+  }
+  return { expect: { historyLength: length as number } };
+}
+
+const PATCH_FIELDS = ["body", "tool", "color", "triage", "queued", "deleted"] as const;
+
+function parseColor(value: unknown): string | null {
+  if (value === null) {
+    return null;
+  }
+  if (
+    typeof value === "string" &&
+    (/^#[0-9a-fA-F]{6}$/.test(value) || (MARK_COLORS as readonly string[]).includes(value))
+  ) {
+    return value;
+  }
+  throw new DocReviewError(
+    "invalid-input",
+    `unknown colour; expected #rrggbb or one of ${MARK_COLORS.join(", ")}`,
+  );
+}
+
+/** Reads an untrusted patch object; unknown fields are refused by name. */
+export function parsePatch(value: unknown): AnnotationPatch {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new DocReviewError("invalid-input", "a change needs a patch object");
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(PATCH_FIELDS as readonly string[]).includes(key)) {
+      throw new DocReviewError("invalid-input", `unknown change field ${key}`);
+    }
+  }
+  const patch: AnnotationPatch = {};
+  if (record.body !== undefined) {
+    if (typeof record.body !== "string") {
+      throw new DocReviewError("invalid-input", "body must be a string");
+    }
+    patch.body = record.body;
+  }
+  if (record.tool !== undefined) {
+    const tool = parseTool(record.tool);
+    if (!EDITABLE_TOOLS.includes(tool)) {
+      throw new DocReviewError(
+        "invalid-input",
+        `a remark can be switched to ${EDITABLE_TOOLS.join(", ")} only`,
+      );
+    }
+    patch.tool = tool;
+  }
+  if (record.color !== undefined) {
+    patch.color = parseColor(record.color);
+  }
+  if (record.triage !== undefined) {
+    patch.triage = parseTriageState(record.triage);
+  }
+  for (const flag of ["queued", "deleted"] as const) {
+    if (record[flag] !== undefined) {
+      if (typeof record[flag] !== "boolean") {
+        throw new DocReviewError("invalid-input", `${flag} must be true or false`);
+      }
+      patch[flag] = record[flag];
+    }
+  }
+  return patch;
+}
+
+/**
+ * Applies one person's change. A patch that changes nothing returns the same record
+ * without a history entry, so undo and redo can be repeated safely. A deleted remark
+ * accepts nothing but its restore; a stale expectation changes nothing.
+ */
+export function updateAnnotation(
+  annotation: Annotation,
+  patch: AnnotationPatch,
+  change: { by: string; origin: AnnotationOrigin; at?: string; expect?: AnnotationExpectation },
+): Annotation {
+  const by = requireNonEmpty(change.by, "author");
+  const origin = parseOrigin(change.origin);
+  const at = requireIsoTimestamp(change.at ?? new Date().toISOString(), "history timestamp");
+  const expected = change.expect?.historyLength;
+  if (expected !== undefined && expected !== annotation.history.length) {
+    throw new DocReviewError(
+      "invalid-input",
+      "this remark changed meanwhile; reload the review and try again",
+    );
+  }
+  const deleted = isDeleted(annotation);
+  const otherFields = PATCH_FIELDS.filter(
+    (field) => field !== "deleted" && patch[field] !== undefined,
+  );
+  if (deleted && patch.deleted !== false && otherFields.length > 0) {
+    throw new DocReviewError("invalid-input", "this remark was deleted; restore it first");
+  }
+  const next: Annotation = { ...annotation };
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  const record = (field: string, from: unknown, to: unknown) => {
+    before[field] = from ?? null;
+    after[field] = to ?? null;
+  };
+  if (patch.body !== undefined && patch.body !== annotation.body) {
+    record("body", annotation.body, patch.body);
+    next.body = patch.body;
+  }
+  if (patch.tool !== undefined && patch.tool !== annotation.tool) {
+    record("tool", annotation.tool, patch.tool);
+    next.tool = patch.tool;
+  }
+  if (patch.color !== undefined && patch.color !== (annotation.color ?? null)) {
+    record("color", annotation.color, patch.color);
+    if (patch.color === null) {
+      delete next.color;
+    } else {
+      next.color = patch.color;
+    }
+  }
+  if (patch.triage !== undefined && patch.triage !== annotation.triage) {
+    record("triage", annotation.triage, patch.triage);
+    next.triage = patch.triage;
+  }
+  if (patch.queued !== undefined && patch.queued !== (annotation.queuedAt !== undefined)) {
+    record("queued", annotation.queuedAt !== undefined, patch.queued);
+    if (patch.queued) {
+      next.queuedAt = at;
+    } else {
+      delete next.queuedAt;
+    }
+  }
+  let action: AnnotationHistoryEntry["action"] = "updated";
+  if (patch.deleted !== undefined && patch.deleted !== deleted) {
+    record("deleted", deleted, patch.deleted);
+    if (patch.deleted) {
+      next.deletedAt = at;
+      next.deletedBy = by;
+      action = "deleted";
+    } else {
+      delete next.deletedAt;
+      delete next.deletedBy;
+      action = "restored";
+    }
+  }
+  if (Object.keys(after).length === 0) {
+    return annotation;
+  }
+  if (!isDeleted(next) && TOOLS_REQUIRING_BODY.has(next.tool) && next.body.trim().length === 0) {
+    throw new DocReviewError("invalid-input", `a ${next.tool} annotation needs its remark text`);
+  }
+  return withHistory(next, historyEntry({ at, by, origin, action, before, after }));
+}
+
+/** The passage an anchor covers, normalised for comparison; undefined for general notes. */
+function anchorKey(anchor: AnnotationAnchor): string | undefined {
+  switch (anchor.kind) {
+    case "text-quote":
+      return anchor.range
+        ? `t:${anchor.range.start}:${anchor.range.end}`
+        : `q:${anchor.quote}:${anchor.prefix ?? ""}:${anchor.suffix ?? ""}`;
+    case "office-range":
+      return `o:${anchor.part}:${anchor.start}:${anchor.end}`;
+    case "pdf-rect": {
+      const r = anchor.rect;
+      const round = (n: number) => Math.round(n * 2) / 2;
+      return `p:${anchor.page}:${round(r.x)}:${round(r.y)}:${round(r.width)}:${round(r.height)}`;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** True when the anchor names no text at all (an empty or whitespace-only selection). */
+export function isEmptySpan(anchor: AnnotationAnchor): boolean {
+  switch (anchor.kind) {
+    case "text-quote":
+      return (
+        anchor.quote.trim().length === 0 ||
+        (anchor.range !== undefined && anchor.range.end <= anchor.range.start)
+      );
+    case "office-range":
+      return (
+        anchor.end <= anchor.start || (anchor.quote !== undefined && anchor.quote.trim() === "")
+      );
+    case "pdf-rect":
+      return anchor.rect.width <= 0 || anchor.rect.height <= 0;
+    default:
+      return false;
+  }
+}
+
+/**
+ * A live remark this new one would repeat exactly: same revision, tool, passage and text.
+ * Creating it again would only stack an identical mark on top of the first.
+ */
+export function findCongruent(
+  annotations: readonly Annotation[],
+  candidate: Pick<Annotation, "revisionId" | "tool" | "anchor" | "body">,
+): Annotation | undefined {
+  const key = anchorKey(candidate.anchor);
+  if (key === undefined) {
+    return undefined;
+  }
+  return annotations.find(
+    (annotation) =>
+      !isDeleted(annotation) &&
+      annotation.triage !== "rejected" &&
+      annotation.resolution === "open" &&
+      annotation.revisionId === candidate.revisionId &&
+      annotation.tool === candidate.tool &&
+      annotation.body.trim() === candidate.body.trim() &&
+      anchorKey(annotation.anchor) === key,
+  );
 }

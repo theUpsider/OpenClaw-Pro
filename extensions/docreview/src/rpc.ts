@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { parseExpectation as expectParam } from "./domain/annotations.js";
 import type { AnnotationOrigin, ResolutionState, TriageState } from "./domain/model.js";
 import {
   parseSpeechMode,
@@ -197,6 +198,32 @@ export function registerDocReviewMethods(
       ...(typeof params.body === "string" ? { body: params.body } : {}),
       ...(typeof params.baseBody === "string" ? { baseBody: params.baseBody } : {}),
       ...(typeof params.by === "string" ? { by: params.by } : {}),
+    }),
+  );
+  write("docreview.annotations.update", async (params) =>
+    service().updateAnnotation({
+      annotationId: stringParam(params, "annotationId"),
+      patch: params.patch,
+      ...expectParam(params.expect),
+      ...(typeof params.by === "string" ? { by: params.by } : {}),
+      origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
+    }),
+  );
+  write("docreview.annotations.bulk", async (params) =>
+    service().bulkUpdate({
+      documentId: stringParam(params, "documentId"),
+      changes: Array.isArray(params.changes)
+        ? params.changes.map((entry) => {
+            const change = asRecord(entry) ?? {};
+            return {
+              annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
+              patch: change.patch,
+              ...expectParam(change.expect),
+            };
+          })
+        : [],
+      ...(typeof params.by === "string" ? { by: params.by } : {}),
+      origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
     }),
   );
   write("docreview.annotations.dictate", async (params) => {

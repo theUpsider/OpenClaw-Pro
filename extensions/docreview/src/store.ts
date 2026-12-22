@@ -380,24 +380,53 @@ export class DocReviewStore {
   }
 
   async saveAnnotation(documentId: string, annotation: Annotation): Promise<void> {
+    await this.saveAnnotations(documentId, [annotation]);
+  }
+
+  /**
+   * Writes several remarks with one snapshot replacement, so a bulk change lands
+   * completely or not at all. Deletion and restore are logged as their own events.
+   */
+  async saveAnnotations(documentId: string, annotations: readonly Annotation[]): Promise<void> {
+    if (annotations.length === 0) {
+      return;
+    }
     const at = new Date().toISOString();
     const snapshot = await this.readSnapshot(documentId, at);
-    const index = snapshot.annotations.findIndex((candidate) => candidate.id === annotation.id);
-    if (index < 0) {
-      snapshot.annotations.push(annotation);
-    } else {
-      snapshot.annotations[index] = annotation;
+    const events: StoreEvent[] = [];
+    for (const annotation of annotations) {
+      const index = snapshot.annotations.findIndex((candidate) => candidate.id === annotation.id);
+      const previous = index < 0 ? undefined : snapshot.annotations[index];
+      if (index < 0) {
+        snapshot.annotations.push(annotation);
+      } else {
+        snapshot.annotations[index] = annotation;
+      }
+      const wasDeleted = Boolean(previous?.deletedAt);
+      const isDeletedNow = Boolean(annotation.deletedAt);
+      const type =
+        index < 0
+          ? "annotation.created"
+          : !wasDeleted && isDeletedNow
+            ? "annotation.deleted"
+            : wasDeleted && !isDeletedNow
+              ? "annotation.restored"
+              : "annotation.updated";
+      events.push({
+        type,
+        at,
+        annotationId: annotation.id,
+        triage: annotation.triage,
+        resolution: annotation.resolution,
+        history: annotation.history.length,
+        ...(annotation.queuedAt === undefined ? {} : { queued: true }),
+      });
     }
     snapshot.updatedAt = at;
     await this.writeSnapshot(documentId, snapshot);
-    await this.appendEvent(documentId, {
-      type: index < 0 ? "annotation.created" : "annotation.updated",
-      at,
-      annotationId: annotation.id,
-      triage: annotation.triage,
-      resolution: annotation.resolution,
-      history: annotation.history.length,
-    });
+    for (const event of events) {
+      await this.appendEvent(documentId, event);
+    }
   }
 
   async saveVerdict(documentId: string, verdict: Verdict): Promise<void> {

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseExpectation as expectParam } from "../domain/annotations.js";
 import { parseDecision } from "../domain/verdict.js";
 import { DocReviewError } from "../errors.js";
 import { REVIEW_UI_PATH, type CreateAnnotationRequest, type DocReviewService } from "../service.js";
@@ -230,6 +231,44 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       if (route === "/api/annotations" && method === "POST") {
         const body = await readJsonBody(req);
         sendJson(res, 200, await service().createAnnotation(annotationRequest(body)));
+        return;
+      }
+      if (route === "/api/annotations/update" && method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(
+          res,
+          200,
+          await service().updateAnnotation({
+            annotationId: str(body, "annotationId"),
+            patch: body.patch,
+            ...expectParam(body.expect),
+            origin: "human",
+          }),
+        );
+        return;
+      }
+      if (route === "/api/annotations/bulk" && method === "POST") {
+        const body = await readJsonBody(req);
+        const changes = Array.isArray(body.changes) ? body.changes : [];
+        sendJson(
+          res,
+          200,
+          await service().bulkUpdate({
+            documentId: str(body, "documentId"),
+            changes: changes.map((entry: unknown) => {
+              const change = (entry && typeof entry === "object" ? entry : {}) as Record<
+                string,
+                unknown
+              >;
+              return {
+                annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
+                patch: change.patch,
+                ...expectParam(change.expect),
+              };
+            }),
+            origin: "human",
+          }),
+        );
         return;
       }
       if (route === "/api/triage" && method === "POST") {
