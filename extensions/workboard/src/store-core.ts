@@ -900,17 +900,25 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     input: WorkboardCommentInput,
     scope?: WorkboardMutationScope,
+    /** In-process callers that replay a delivery name the comment so a retry finds it. */
+    options: { commentId?: string } = {},
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const body = normalizeBoundedString(input.body, undefined, 2000, "comment body");
     if (!body) {
       throw new Error("comment body is required.");
     }
-    const comment = { id: randomUUID(), body, createdAt: now };
+    const comment = { id: options.commentId ?? randomUUID(), body, createdAt: now };
     return await this.updateMetadata(
       id,
       (existing) => {
         assertCanMutateClaimedCard(existing, scope);
+        if (
+          options.commentId &&
+          existing.metadata?.comments?.some((entry) => entry.id === options.commentId)
+        ) {
+          return existing.metadata ?? {};
+        }
         return {
           ...existing.metadata,
           comments: [...(existing.metadata?.comments ?? []), comment].slice(-MAX_CARD_COMMENTS),

@@ -1,6 +1,7 @@
 import { DocReviewError } from "../errors.js";
 import { contributesToRevision, isOpen, type Annotation } from "./model.js";
 import type { SpeechAlignment } from "./speech.js";
+import type { DocumentStatus } from "./status.js";
 import type { Verdict } from "./verdict.js";
 
 export type ReviewSnapshot = {
@@ -21,6 +22,8 @@ export type ReviewSnapshot = {
     appliedAnnotationIds: readonly string[];
     skipped?: readonly { annotationId: string; reason: string }[];
   }[];
+  /** The derived review state (see status.ts). */
+  status?: DocumentStatus;
 };
 
 function line(value: string): string {

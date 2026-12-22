@@ -46,6 +46,12 @@ import {
   type SpeechMode,
   type SpeechSegment,
 } from "./domain/speech.js";
+import {
+  deriveStatus,
+  type DocumentStatus,
+  type LifecycleEntry,
+  type RevisionFacts,
+} from "./domain/status.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import {
@@ -62,6 +68,7 @@ import { applyTextEdits, unifiedDiff, type TextEdit } from "./formats/text.js";
 import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
 import { asNonEmptyString } from "./json.js";
+import { isTechnicalAttachment, type CardFacts, type CardFactsPort } from "./lifecycle.js";
 import {
   PreAnnotator,
   type PreAnnotationCompletion,
@@ -92,6 +99,29 @@ export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
   /** The plugin's background context; pre-review runs there, never in the triggering request. */
   background?: <T>(run: () => T) => T;
   log?: (message: string) => void;
+  /** Workboard facts of the cards documents came from; absent means "not technical". */
+  cards?: CardFactsPort;
+  /** Hours an accepted document stays under "Erledigt" before it is archived (tests only). */
+  autoArchiveHours?: number;
+  /** Seconds before the creator is told; until then the accept can be withdrawn (tests only). */
+  feedbackGraceSeconds?: number;
+};
+
+export const DEFAULT_AUTO_ARCHIVE_HOURS = 24;
+export const DEFAULT_FEEDBACK_GRACE_SECONDS = 60;
+
+/** One row of the document list: identity, counts and the derived review state. */
+export type DocumentListRow = {
+  id: string;
+  name: string;
+  format: DocumentFormat;
+  createdAt: string;
+  revisionId: string;
+  annotations: number;
+  openAnnotations: number;
+  verdicts: number;
+  review: DocumentStatus;
+  origin: { agentId: string; cardId?: string; fallback: boolean };
 };
 
 export type CreateAnnotationRequest = {
@@ -142,7 +172,12 @@ export type ReviewStatus = {
   openAnnotations: number;
   verdicts: number;
   preAnnotation: PreAnnotationState;
+  review: DocumentStatus;
 };
+
+/** An agent may wait this long on "Einarbeiten" before the review counts as open again. */
+const INCORPORATE_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+const CARD_FACTS_TTL_MS = 30_000;
 
 /**
  * The one path both the agent and the Control UI use. Every operation ends in the same
@@ -159,6 +194,10 @@ export class DocReviewService {
   private pdfLayerWarned = false;
   private writeQueue: Promise<unknown> = Promise.resolve();
   private readonly preAnnotator: PreAnnotator;
+  private readonly autoArchiveMs: number;
+  protected readonly feedbackGraceMs: number;
+  private readonly cards?: CardFactsPort;
+  private cardCache?: { at: number; key: string; facts: Map<string, CardFacts> };
 
   constructor(options: DocReviewServiceOptions & { now?: () => Date }) {
     this.store = new DocReviewStore(options.dataDir);
@@ -169,6 +208,11 @@ export class DocReviewService {
     this.preAnnotationRequired = options.preAnnotationRequired ?? true;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
+    this.autoArchiveMs = (options.autoArchiveHours ?? DEFAULT_AUTO_ARCHIVE_HOURS) * 3_600_000;
+    this.feedbackGraceMs = (options.feedbackGraceSeconds ?? DEFAULT_FEEDBACK_GRACE_SECONDS) * 1000;
+    if (options.cards) {
+      this.cards = options.cards;
+    }
     // The pre-review records suggestions through the agent tool itself: one annotation path.
     const annotateTool = createDocReviewTools(() => this).find(
       (tool) => tool.name === "docreview_annotate",
@@ -263,17 +307,130 @@ export class DocReviewService {
     return at ? new Date(Date.parse(at)).toISOString() : this.now().toISOString();
   }
 
-  async listDocuments(): Promise<
-    { id: string; name: string; format: DocumentFormat; createdAt: string; revisionId: string }[]
-  > {
+  /**
+   * Every document with its derived review state. A document whose files cannot be read
+   * stays in the list (state from what is readable) instead of breaking the whole list.
+   */
+  async listDocuments(): Promise<DocumentListRow[]> {
     const documents = await this.store.listDocuments();
-    return documents.map((document) => ({
+    const cards = await this.cardFactsFor(documents);
+    return Promise.all(documents.map((document) => this.listRow(document, cards)));
+  }
+
+  private async listRow(
+    document: DocumentRecord,
+    cards: Map<string, CardFacts>,
+  ): Promise<DocumentListRow> {
+    const stored = await this.store.readSnapshot(document.id, this.timestamp());
+    const live = liveAnnotations(stored.annotations);
+    const origin = reviewOrigin(document);
+    return {
       id: document.id,
       name: document.name,
       format: document.format,
       createdAt: document.createdAt,
       revisionId: document.currentRevisionId,
-    }));
+      annotations: live.length,
+      openAnnotations: live.filter(isOpen).length,
+      verdicts: stored.verdicts.length,
+      review: await this.statusFrom(document, stored, cards),
+      origin: {
+        agentId: origin.agentId,
+        ...(origin.cardId ? { cardId: origin.cardId } : {}),
+        fallback: origin.fallback,
+      },
+    };
+  }
+
+  /** Workboard facts for the cards of these documents, cached briefly; never throws. */
+  private async cardFactsFor(
+    documents: readonly DocumentRecord[],
+  ): Promise<Map<string, CardFacts>> {
+    if (!this.cards) {
+      return new Map();
+    }
+    const ids = [
+      ...new Set(
+        documents
+          .filter((document) => isTechnicalAttachment(document, undefined) !== false)
+          .map((document) => reviewOrigin(document).cardId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ].toSorted();
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const key = ids.join(",");
+    const cached = this.cardCache;
+    if (cached && cached.key === key && Date.now() - cached.at < CARD_FACTS_TTL_MS) {
+      return cached.facts;
+    }
+    try {
+      const facts = await this.cards(ids);
+      this.cardCache = { at: Date.now(), key, facts };
+      return facts;
+    } catch (error) {
+      this.log(`Workboard card facts unavailable: ${docReviewErrorMessage(error)}`);
+      return new Map();
+    }
+  }
+
+  private revisionFacts(
+    revision: RevisionRecord | undefined,
+    document: DocumentRecord,
+  ): RevisionFacts {
+    if (!revision) {
+      return {
+        id: document.currentRevisionId,
+        kind: "original",
+        createdAt: document.createdAt,
+        byReviewer: false,
+        applied: 0,
+        skipped: 0,
+      };
+    }
+    const byReviewer =
+      revision.via === "write-back" ||
+      (revision.via === undefined &&
+        revision.kind === "revision" &&
+        revision.author !== "ingest" &&
+        revision.author === this.defaultAuthor);
+    return {
+      id: revision.id,
+      kind: revision.kind,
+      createdAt: revision.createdAt,
+      byReviewer,
+      applied: revision.appliedAnnotationIds.length,
+      skipped: revision.skipped.length,
+    };
+  }
+
+  private async statusFrom(
+    document: DocumentRecord,
+    stored: { annotations: Annotation[]; verdicts: Verdict[]; lifecycle?: LifecycleEntry[] },
+    cards?: Map<string, CardFacts>,
+  ): Promise<DocumentStatus> {
+    const revision = await this.store.readRevision(document.id, document.currentRevisionId);
+    const cardId = reviewOrigin(document).cardId;
+    return deriveStatus({
+      documentCreatedAt: document.createdAt,
+      documentName: document.name,
+      current: this.revisionFacts(revision, document),
+      annotations: stored.annotations,
+      verdicts: stored.verdicts,
+      lifecycle: stored.lifecycle ?? [],
+      technical: isTechnicalAttachment(document, cardId ? cards?.get(cardId) : undefined) === true,
+      now: this.now(),
+      autoArchiveMs: this.autoArchiveMs,
+      incorporateTimeoutMs: INCORPORATE_TIMEOUT_MS,
+    });
+  }
+
+  /** The derived review state of one document (see domain/status.ts). */
+  async reviewStatus(documentId: string): Promise<DocumentStatus> {
+    const document = await this.store.getDocument(documentId);
+    const stored = await this.store.readSnapshot(document.id, this.timestamp());
+    return this.statusFrom(document, stored, await this.cardFactsFor([document]));
   }
 
   async ingestFromPath(input: {
@@ -356,6 +513,20 @@ export class DocReviewService {
     let trigger: "ingest" | "revision" | undefined;
     const result = await this.serialize(async () => {
       const existing = await this.store.findDocumentByReference(input.reference);
+      const revised = existing ? undefined : await this.findByRevisedContent(sha256);
+      if (revised) {
+        // The file is a revision OpenReview produced (for example the copy attached to the
+        // card with the feedback): it stays that document instead of a second review entry.
+        // The routing of the original source is kept; only the reference is recorded.
+        const document = await this.store.appendDocumentSource(revised.document.id, {
+          kind: input.kind,
+          reference: input.reference,
+          sha256,
+          at,
+          ...(input.origin?.cardId ? { cardId: input.origin.cardId } : {}),
+        });
+        return { document, revision: revised.revision, link: this.reviewLink(document.id) };
+      }
       if (!existing) {
         trigger = "ingest";
         const { document, revision } = await this.store.createDocument({
@@ -385,6 +556,7 @@ export class DocReviewService {
         payloadName: input.name,
         appliedAnnotationIds: [],
         skipped: [],
+        via: "ingest",
       };
       await this.store.saveRevision(existing.id, revision, input.bytes);
       await this.store.setCurrentRevision(existing.id, revision.id);
@@ -409,6 +581,21 @@ export class DocReviewService {
       this.afterIngest(result.document.id, trigger);
     }
     return result;
+  }
+
+  /** A document whose current revision (not its original) has exactly these bytes. */
+  private async findByRevisedContent(
+    sha256: string,
+  ): Promise<{ document: DocumentRecord; revision: RevisionRecord } | undefined> {
+    for (const document of await this.store.listDocuments()) {
+      const revision = await this.store
+        .readRevision(document.id, document.currentRevisionId)
+        .catch(() => undefined);
+      if (revision?.kind === "revision" && revision.sha256 === sha256) {
+        return { document, revision };
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -489,6 +676,8 @@ export class DocReviewService {
     pages?: PdfPageSize[];
     /** PDF only: why its pages and text can't be shown; the review stays available. */
     previewError?: string;
+    /** Derived review state; not part of the reviewToken. */
+    status: DocumentStatus;
   }> {
     const document = await this.store.getDocument(documentId);
     const currentRevision = await this.currentRevision(document);
@@ -516,6 +705,11 @@ export class DocReviewService {
       reviewToken,
       sha256,
       bytes: bytes.byteLength,
+      status: await this.statusFrom(
+        document,
+        await this.store.readSnapshot(document.id, this.timestamp()),
+        await this.cardFactsFor([document]),
+      ),
     };
     if (document.format === "pdf") {
       try {
@@ -605,6 +799,7 @@ export class DocReviewService {
         appliedAnnotationIds: applied,
         skipped,
         diff: unifiedDiff(text, input.text, { fromFile: base.id, toFile: document.name }),
+        via: "agent",
       };
       const snapshot = await this.store.readSnapshot(document.id, at);
       const done = new Set(applied);
@@ -1097,6 +1292,7 @@ export class DocReviewService {
           : { acknowledgedOpenAnnotations: input.acknowledgedOpenAnnotations }),
         ...(input.note === undefined ? {} : { note: input.note }),
         ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+        revisionId: document.currentRevisionId,
       });
       await this.store.saveVerdict(document.id, verdict);
       return verdict;
@@ -1204,6 +1400,7 @@ export class DocReviewService {
         ],
         diff,
         ...(input.note === undefined ? {} : { note: input.note }),
+        via: "write-back",
       };
       await this.store.saveRevision(document.id, revision, bytes);
       await this.store.setCurrentRevision(document.id, revision.id);
@@ -1349,6 +1546,7 @@ export class DocReviewService {
       skipped,
       ...(diff === undefined ? {} : { diff }),
       ...(input.note === undefined ? {} : { note: input.note }),
+      via: "write-back",
     };
     await this.store.saveRevision(document.id, revision, bytes);
     await this.store.setCurrentRevision(document.id, revision.id);
@@ -1475,6 +1673,7 @@ export class DocReviewService {
         appliedAnnotationIds: revision.appliedAnnotationIds,
         skipped: revision.skipped,
       })),
+      status: await this.statusFrom(document, stored, await this.cardFactsFor([document])),
     };
   }
 
@@ -1565,6 +1764,7 @@ export class DocReviewService {
       openAnnotations: live.filter(isOpen).length,
       verdicts: stored.verdicts.length,
       preAnnotation: await this.preAnnotator.status(document.id),
+      review: await this.statusFrom(document, stored, await this.cardFactsFor([document])),
     };
   }
 }
