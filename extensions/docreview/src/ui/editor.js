@@ -12,6 +12,13 @@ export function mountReviewEditor(
     node.addEventListener(type, listener, { signal: listeners.signal });
   let canWrite = initialWrite;
   let selection = null;
+  // On touch the system selects text (long press, handles) without a pointerup; the last
+  // passage stays usable until a tap beside the controls dismisses it.
+  const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  let touching = coarse;
+  let dismissing = false;
+  let settle = null;
+  let touchRead = null;
   let generation = 0;
   let waiting = null;
   let reviewRequest = 0;
@@ -190,6 +197,11 @@ export function mountReviewEditor(
       changeReverted: "Taken back (applied with the main button)",
       changesRevertApply: "Take back {count} and accept",
       nextDoc: "Next document",
+      touchComment: "Remark",
+      touchMore: "More",
+      touchClose: "Clear selection",
+      touchDeleted: "Deleted {count}.",
+      zoomPage: "Enlarge",
       stateReleased: "Released, being sent",
       whyReleased: "Released {when}; main checks and sends",
       decideRelease: "Release and send",
@@ -329,6 +341,11 @@ export function mountReviewEditor(
       changeReverted: "Zurückgenommen (wird mit dem Hauptknopf angewendet)",
       changesRevertApply: "{count} zurücknehmen und abnehmen",
       nextDoc: "Nächstes Dokument",
+      touchComment: "Vermerk",
+      touchMore: "Mehr",
+      touchClose: "Auswahl aufheben",
+      touchDeleted: "{count} gelöscht.",
+      zoomPage: "Vergrößern",
       stateReleased: "Freigegeben, wird gesendet",
       whyReleased: "Freigegeben {when}; main prüft und sendet",
       decideRelease: "Freigeben und senden",
@@ -1877,10 +1894,17 @@ export function mountReviewEditor(
     let start = null;
     on(node, "touchstart", function (event) {
       const touch = event.touches && event.touches[0];
+      // The outer edges belong to the system's back gesture.
       start =
-        touch && event.touches.length === 1
+        touch &&
+        event.touches.length === 1 &&
+        touch.clientX > 24 &&
+        touch.clientX < window.innerWidth - 24
           ? { x: touch.clientX, y: touch.clientY, at: Date.now() }
           : null;
+    });
+    on(node, "touchcancel", function () {
+      start = null;
     });
     on(node, "touchend", function (event) {
       const touch = event.changedTouches && event.changedTouches[0];
@@ -1892,7 +1916,14 @@ export function mountReviewEditor(
       const quick = Date.now() - start.at < 600;
       start = null;
       const text = window.getSelection && String(window.getSelection() || "");
-      if (quick && !text && Math.abs(dx) > 90 && Math.abs(dy) < 40) {
+      // Selecting text, panning an enlarged page or an unsaved remark never changes the document.
+      const busy =
+        text ||
+        selection ||
+        state.editingId ||
+        el("remark").value.trim() ||
+        node.classList.contains("zoomed");
+      if (quick && !busy && Math.abs(dx) > 90 && Math.abs(dy) < 40) {
         stepDocument(dx < 0 ? 1 : -1);
       }
     });
@@ -1980,8 +2011,12 @@ export function mountReviewEditor(
     el("pages").replaceChildren();
     state.verdictChoice = null;
     state.editingId = null;
-    selection = null;
+    dropSelection();
     changeView = null;
+    zoomPages(false);
+    if (touching) {
+      (root.querySelector(".openreview") || root).scrollTop = 0;
+    }
     renderChanges();
     setDocsCollapsed(Boolean(id));
     closeDecisionMenu();
@@ -2030,7 +2065,7 @@ export function mountReviewEditor(
     const previous = refresh && state.review ? state.review.annotations || [] : [];
     if (!refresh) {
       state.review = null;
-      selection = null;
+      dropSelection();
       updateControls();
       for (const name of ["review", "remarks", "verdict"]) {
         setRegion(name, "loading");
@@ -2065,7 +2100,7 @@ export function mountReviewEditor(
       if (state.review && state.review.revisionId !== review.revisionId) {
         // A new revision moves every anchor: old undo steps no longer apply.
         resetHistory();
-        selection = null;
+        dropSelection();
         stopSpeech();
         stopWaiting();
         state.verdictChoice = null;
@@ -2122,7 +2157,54 @@ export function mountReviewEditor(
     updateControls();
   }
 
+  // Redrawing replaces the text nodes; on touch that would end the selection under the handles.
   function renderDocText() {
+    const held = touching ? docSelection() : null;
+    dismissing = false;
+    drawDocText();
+    if (held) {
+      selectPassage(held);
+    }
+  }
+
+  function selectPassage(anchor) {
+    const container = el("pages").hidden ? el("doc") : el("pages");
+    const spans = [...container.querySelectorAll("[data-start]")];
+    const boundary = (offset, end) => {
+      const span = spans.find((node) =>
+        end
+          ? offset > Number(node.dataset.start) && offset <= Number(node.dataset.end)
+          : offset >= Number(node.dataset.start) && offset < Number(node.dataset.end),
+      );
+      if (spans.length && !span) {
+        return null;
+      }
+      let rest = span ? offset - Number(span.dataset.start) : offset;
+      const walker = document.createTreeWalker(span || container, 4);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (rest < node.length || (end && rest === node.length)) {
+          return [node, rest];
+        }
+        rest -= node.length;
+      }
+      return null;
+    };
+    const from = boundary(anchor.start, false);
+    const to = boundary(anchor.end, true);
+    if (from && to) {
+      window.getSelection()?.setBaseAndExtent(...from, ...to);
+    }
+  }
+
+  function zoomPages(zoomed) {
+    const pages = el("pages");
+    const top = pages.scrollHeight ? pages.scrollTop / pages.scrollHeight : 0;
+    pages.classList.toggle("zoomed", zoomed);
+    el("pdf-zoom").setAttribute("aria-pressed", zoomed ? "true" : "false");
+    pages.scrollTop = top * pages.scrollHeight;
+  }
+
+  function drawDocText() {
     const review = state.review;
     const host = el("doc");
     const scrollTop = host.scrollTop;
@@ -2146,6 +2228,7 @@ export function mountReviewEditor(
     textView.disabled = !text;
     textView.title = text ? "" : "This PDF has no selectable text (scanned pages).";
     show(el("pages"), pdf && state.view === "pages");
+    show(el("pdf-zoom"), pdf && state.view === "pages" && !review.previewError);
     if (pdf && state.view === "pages") {
       show(host, false);
       show(noText, false);
@@ -2318,7 +2401,9 @@ export function mountReviewEditor(
     // alike; the images scale with the pane.
     view.width ||= Math.min(
       1600,
-      Math.ceil(((figure.clientWidth || 800) * (window.devicePixelRatio || 1)) / 200) * 200,
+      Math.ceil(
+        ((figure.clientWidth || 800) * (window.devicePixelRatio || 1) * (touching ? 2 : 1)) / 200,
+      ) * 200,
     );
     try {
       const result = await client.page({ documentId: view.documentId, page, width: view.width });
@@ -3001,7 +3086,14 @@ export function mountReviewEditor(
     perform(
       present.map((annotationId) => ({ annotationId, patch: { deleted: true } })),
       t("actionDelete"),
-      () => status(t("deleted", { count: present.length })),
+      () => {
+        if (touching) {
+          const undo = () => stepHistory("undo");
+          statusWithAction(t("touchDeleted", { count: present.length }), t("undo"), undo);
+        } else {
+          status(t("deleted", { count: present.length }));
+        }
+      },
     );
   }
 
@@ -3074,6 +3166,7 @@ export function mountReviewEditor(
         count > 1 ? t("deleteSelected") + " (" + count + ")" : t("deleteSelected");
     }
     updateEditControls();
+    syncTouchBar();
   }
 
   function updateEditControls() {
@@ -3123,13 +3216,15 @@ export function mountReviewEditor(
     if (!state.review || event.button !== 0) {
       return;
     }
-    const picked = window.getSelection ? window.getSelection() : null;
-    if (picked && !picked.isCollapsed && String(picked).trim()) {
+    // The click that ends a mouse selection is no choice of a mark; a tap always is.
+    const range = touching ? null : currentRange();
+    if (range && !range.collapsed && range.toString().trim()) {
       return;
     }
     const ids = marksAt(event);
     if (!ids.length) {
-      if (state.tool === "select" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      const selecting = state.tool === "select" || touching;
+      if (selecting && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
         clearSelection();
       }
       return;
@@ -3146,7 +3241,8 @@ export function mountReviewEditor(
     }
     pickMarks([id], additive);
     const card = findCard(id);
-    if (card && card.scrollIntoView) {
+    // On touch the bar shows the remark; jumping to its card would leave the passage.
+    if (!touching && card && card.scrollIntoView) {
       card.scrollIntoView({ block: "nearest" });
     }
   }
@@ -3278,8 +3374,25 @@ export function mountReviewEditor(
       .join("");
   }
 
+  // A tap on a control may collapse the native selection first: the last passage counts.
+  function refreshSelection() {
+    if (!touching || docSelection()) {
+      captureSelection();
+    }
+  }
+
+  function commentOnSelection() {
+    refreshSelection();
+    chooseTool("comment");
+    el("remark").focus();
+    if (touching) {
+      // Focus alone may leave the field half below the edge, where the keyboard opens.
+      el("remark").closest(".composer").scrollIntoView?.({ block: "center" });
+    }
+  }
+
   function quickMark(tool) {
-    captureSelection();
+    refreshSelection();
     const anchor = selection;
     if (!anchor || !state.review || !canWrite) {
       return;
@@ -3302,7 +3415,7 @@ export function mountReviewEditor(
           });
           redoStack = [];
         }
-        selection = null;
+        dropSelection();
         afterChange();
       },
       (reason) => status(reason),
@@ -3452,15 +3565,7 @@ export function mountReviewEditor(
         disabled: !writable,
         hint: "S",
       }),
-      menuItem(
-        t("menuComment"),
-        () => {
-          captureSelection();
-          chooseTool("comment");
-          el("remark").focus();
-        },
-        { disabled: !writable, hint: "C" },
-      ),
+      menuItem(t("menuComment"), commentOnSelection, { disabled: !writable, hint: "C" }),
       menuSeparator(),
       menuItem(t("menuCopy"), () => copyText(text)),
     ];
@@ -3481,13 +3586,24 @@ export function mountReviewEditor(
   }
 
   function docSelectionText() {
-    const picked = window.getSelection ? window.getSelection() : null;
-    if (!picked || picked.isCollapsed) {
+    const range = currentRange();
+    if (!range || range.collapsed) {
       return "";
     }
-    const node = picked.anchorNode;
-    const inside = node && (el("doc").contains(node) || el("pages").contains(node));
-    return inside ? String(picked) : "";
+    const inside = [range.startContainer, range.endContainer].some(
+      (node) => el("doc").contains(node) || el("pages").contains(node),
+    );
+    return inside ? String(window.getSelection()) : "";
+  }
+
+  // Fixed boxes resolve against the viewport, or against the view where size containment
+  // still implies layout containment. Measure the origin instead of assuming one.
+  function placeFixed(node, left, top) {
+    node.style.left = "0px";
+    node.style.top = "0px";
+    const origin = node.getBoundingClientRect();
+    node.style.left = left - origin.left + "px";
+    node.style.top = top - origin.top + "px";
   }
 
   function openMenu(items, x, y) {
@@ -3495,13 +3611,11 @@ export function mountReviewEditor(
     menuReturn = root.activeElement || null;
     menu.replaceChildren(...items);
     menu.hidden = false;
-    const frame = root.host ? root.host.getBoundingClientRect() : { left: 0, top: 0 };
     const width = menu.offsetWidth || 220;
     const height = menu.offsetHeight || 300;
     const maxX = (window.innerWidth || 1024) - width - 8;
     const maxY = (window.innerHeight || 768) - height - 8;
-    menu.style.left = Math.max(8, Math.min(x, maxX)) - (frame.left || 0) + "px";
-    menu.style.top = Math.max(8, Math.min(y, maxY)) - (frame.top || 0) + "px";
+    placeFixed(menu, Math.max(8, Math.min(x, maxX)), Math.max(8, Math.min(y, maxY)));
     const first = menu.querySelector(".ctx-item:not(:disabled)");
     if (first) {
       first.focus();
@@ -3593,43 +3707,13 @@ export function mountReviewEditor(
   function bindMenu() {
     for (const pane of [el("doc"), el("pages")]) {
       on(pane, "contextmenu", (event) => {
-        if (!state.review) {
+        // A long press belongs to the system's text selection; the touch bar offers the actions.
+        if (!state.review || touching) {
           return;
         }
         event.preventDefault();
         menuFor(event.target, event.clientX, event.clientY);
       });
-      // Touch: a long press opens the same menu.
-      let press = null;
-      on(pane, "pointerdown", (event) => {
-        if (event.pointerType !== "touch") {
-          return;
-        }
-        const start = { x: event.clientX, y: event.clientY, target: event.target };
-        window.clearTimeout(press);
-        press = window.setTimeout(() => {
-          press = null;
-          menuFor(start.target, start.x, start.y);
-        }, 550);
-        pane.dataset.pressX = String(start.x);
-        pane.dataset.pressY = String(start.y);
-      });
-      const cancel = (event) => {
-        if (
-          press &&
-          (event.type !== "pointermove" ||
-            Math.hypot(
-              event.clientX - Number(pane.dataset.pressX),
-              event.clientY - Number(pane.dataset.pressY),
-            ) > 10)
-        ) {
-          window.clearTimeout(press);
-          press = null;
-        }
-      };
-      on(pane, "pointermove", cancel);
-      on(pane, "pointerup", cancel);
-      on(pane, "pointercancel", cancel);
     }
     on(root, "pointerdown", (event) => {
       const menu = el("ctx-menu");
@@ -4186,19 +4270,52 @@ export function mountReviewEditor(
     );
   }
 
-  // Offsets count the document text only: live captions are CSS, not text nodes.
-  function docSelection() {
-    const container = el("pages").hidden ? el("doc") : el("pages");
-    const current = root.getSelection?.() ?? window.getSelection();
+  // Safari reports a selection inside a shadow root as collapsed on its host; only the
+  // composed range names the real text.
+  function currentRange() {
+    const current = root.getSelection?.() ?? window.getSelection?.();
     let range = current?.rangeCount ? current.getRangeAt(0) : null;
     if (root.host && current?.getComposedRanges && !root.getSelection) {
-      const [composed] = current.getComposedRanges({ shadowRoots: [root] });
+      let composed;
+      try {
+        [composed] = current.getComposedRanges({ shadowRoots: [root] });
+      } catch {
+        // Safari 17 takes the roots as plain arguments.
+        [composed] = current.getComposedRanges(root);
+      }
       if (composed) {
         range = document.createRange();
         range.setStart(composed.startContainer, composed.startOffset);
         range.setEnd(composed.endContainer, composed.endOffset);
       }
     }
+    return range;
+  }
+
+  // A selection handle dragged past the document still means the text inside it.
+  function clampRange(range, container) {
+    if (!range || range.collapsed) {
+      return range;
+    }
+    const startsInside = container.contains(range.startContainer);
+    const endsInside = container.contains(range.endContainer);
+    if (startsInside === endsInside) {
+      return range;
+    }
+    const clamped = document.createRange();
+    clamped.selectNodeContents(container);
+    if (startsInside) {
+      clamped.setStart(range.startContainer, range.startOffset);
+    } else {
+      clamped.setEnd(range.endContainer, range.endOffset);
+    }
+    return clamped;
+  }
+
+  // Offsets count the document text only: live captions are CSS, not text nodes.
+  function docSelection() {
+    const container = el("pages").hidden ? el("doc") : el("pages");
+    const range = touching ? clampRange(currentRange(), container) : currentRange();
     if (
       !range ||
       range.collapsed ||
@@ -4272,10 +4389,115 @@ export function mountReviewEditor(
     selection = docSelection();
     if (!selection) {
       show(preview, false);
+      syncTouchBar();
       return;
     }
     preview.textContent = "Selected: “" + clip(selection.quote.replace(/\s+/gu, " "), 90) + "”";
     show(preview, true);
+    syncTouchBar();
+  }
+
+  // ---- Touch -------------------------------------------------------------
+  // A bar at the thumb carries what right click, hover and keys do elsewhere.
+
+  function syncTouchBar() {
+    const marks = selection
+      ? []
+      : [...state.selected].map(findAnnotation).filter((entry) => entry && isShown(entry));
+    const visible = touching && Boolean(state.review) && canWrite;
+    show(el("touch-bar"), visible && Boolean(selection || marks.length));
+    if (!visible) {
+      return;
+    }
+    // A refresh hides the preview although the passage still counts.
+    show(slot("selection"), Boolean(selection));
+    const quote = selection ? selection.quote : marks.length === 1 ? markText(marks[0].id) : "";
+    const body = marks.length === 1 ? String(marks[0].body || "").trim() : "";
+    slot("touch-text").textContent =
+      marks.length > 1
+        ? t("selected", { count: marks.length })
+        : body || (quote && "\u201e" + clip(quote.replace(/\s+/gu, " "), 160) + "\u201c");
+    for (const id of ["touch-mark", "touch-comment"]) {
+      show(el(id), Boolean(selection));
+    }
+    show(el("touch-edit"), marks.length === 1);
+    show(el("touch-delete"), marks.length > 0);
+    for (const id of ["touch-mark", "touch-comment", "touch-edit", "touch-delete"]) {
+      el(id).disabled = writing;
+    }
+  }
+
+  /** What the reviewer has chosen now; on touch it outlives the native selection. */
+  function currentPassage() {
+    return docSelection() || (touching ? selection : null);
+  }
+
+  function dropSelection() {
+    selection = null;
+    if (touching) {
+      window.getSelection()?.removeAllRanges();
+    }
+    syncTouchBar();
+  }
+
+  // Long press, handles and "Select all" report through selectionchange alone.
+  function readTouchSelection() {
+    if (!active() || !state.review) {
+      return;
+    }
+    const before = selection;
+    const next = docSelection();
+    if (!next && !(dismissing && before)) {
+      return;
+    }
+    captureSelection();
+    // Its own timer: the tap on a control that collapses the selection must not stop it.
+    window.clearTimeout(settle);
+    settle = window.setTimeout(() => followSelection(!next), 700);
+  }
+
+  function bindTouch() {
+    on(root, "pointerdown", (event) => {
+      touching = event.pointerType === "touch" || (coarse && event.pointerType === "pen");
+      const target = event.target;
+      const inDocument = el("doc").contains(target) || el("pages").contains(target);
+      dismissing =
+        inDocument ||
+        !target.closest?.(
+          "button, input, textarea, select, label, summary, a, .composer, .touch-bar, .ctx-menu",
+        );
+      if (touching && activeInfo && !activeInfo.contains(target)) {
+        closeInfo();
+      }
+      syncTouchBar();
+    });
+    on(document, "selectionchange", () => {
+      if (touching && state.review) {
+        window.clearTimeout(touchRead);
+        touchRead = window.setTimeout(readTouchSelection, 120);
+      }
+    });
+    on(el("touch-mark"), "click", () => quickMark("highlight"));
+    on(el("touch-comment"), "click", commentOnSelection);
+    on(el("touch-edit"), "click", () => openEditForm([...state.selected][0]));
+    on(el("touch-delete"), "click", () => deleteRemarks([...state.selected]));
+    on(el("touch-more"), "click", () => {
+      const box = el("touch-bar").getBoundingClientRect();
+      const items = selection ? selectionMenu(selection.quote) : markerMenu([...state.selected]);
+      openMenu(items, box.right, box.top);
+    });
+    on(el("touch-close"), "click", () => {
+      dropSelection();
+      clearSelection();
+      // Speech must not keep landing on the passage the reviewer just let go.
+      window.clearTimeout(settle);
+      if (live.mode === "mark" && live.target) {
+        void finishMarkCapture();
+      } else {
+        followSelection(true);
+      }
+    });
+    on(el("pdf-zoom"), "click", () => zoomPages(!el("pages").classList.contains("zoomed")));
   }
 
   function anchorPayload(anchor) {
@@ -4350,6 +4572,12 @@ export function mountReviewEditor(
         el("remark").value = "";
         el("replacement").value = "";
         status("Remark added.");
+        if (touching) {
+          // Close the keyboard and return to the passage.
+          dropSelection();
+          el("remark").blur();
+          el("doc").parentElement.scrollIntoView?.({ block: "nearest" });
+        }
         refreshReview();
       },
       (reason) => {
@@ -4742,7 +4970,7 @@ export function mountReviewEditor(
     live.mode = "live";
     live.error = "";
     live.general = null;
-    const anchor = docSelection();
+    const anchor = currentPassage();
     live.target = anchor ? passageTarget(anchor) : generalTarget();
     renderLive();
     decorateLive();
@@ -4803,7 +5031,7 @@ export function mountReviewEditor(
     if (live.mode === "manual" || !speech || !state.review || !active()) {
       return;
     }
-    const anchor = docSelection();
+    const anchor = currentPassage();
     if (!anchor) {
       if (pointer && live.mode === "live") {
         retargetGeneral();
@@ -4848,6 +5076,7 @@ export function mountReviewEditor(
       renderDecision();
     }
     renderBulk();
+    syncTouchBar();
   }
 
   let activeInfo = null;
@@ -4866,8 +5095,7 @@ export function mountReviewEditor(
     if (top + popover.offsetHeight > window.innerHeight - 8) {
       top = Math.max(8, rect.top - popover.offsetHeight - 6);
     }
-    popover.style.left = left + "px";
-    popover.style.top = top + "px";
+    placeFixed(popover, left, top);
     if (activeInfo && activeInfo !== button) {
       activeInfo.setAttribute("aria-expanded", "false");
     }
@@ -4885,8 +5113,11 @@ export function mountReviewEditor(
   function bindInfoButtons() {
     each(root.querySelectorAll("[data-info]"), function (button) {
       button.setAttribute("aria-expanded", "false");
+      // A tap sends enter, focus and click: only the click may toggle.
       on(button, "mouseenter", function () {
-        openInfo(button);
+        if (!touching) {
+          openInfo(button);
+        }
       });
       on(button, "mouseleave", function () {
         if (root.activeElement !== button) {
@@ -4894,7 +5125,9 @@ export function mountReviewEditor(
         }
       });
       on(button, "focus", function () {
-        openInfo(button);
+        if (!touching) {
+          openInfo(button);
+        }
       });
       on(button, "blur", function () {
         closeInfo();
@@ -4930,12 +5163,11 @@ export function mountReviewEditor(
           return;
         }
         state.view = button.dataset.view;
-        selection = null;
+        dropSelection();
         show(slot("selection"), false);
         renderDocText();
       });
     });
-    let settle = null;
     for (const pane of [el("doc"), el("pages")]) {
       on(pane, "pointerup", function () {
         captureSelection();
@@ -4962,7 +5194,11 @@ export function mountReviewEditor(
         armMark();
       }
     });
-    on(el("live-general"), "click", retargetGeneral);
+    on(el("live-general"), "click", () => {
+      // An explicit choice wins over a selection that is still settling.
+      window.clearTimeout(settle);
+      retargetGeneral();
+    });
     on(el("live-retry"), "click", () => void retryUnsaved());
     on(el("annotate"), "click", annotate);
     on(el("writeback"), "click", writeBack);
@@ -5042,6 +5278,18 @@ export function mountReviewEditor(
       }
     }
     el("ctx-menu").setAttribute("aria-label", t("menu"));
+    el("touch-bar").setAttribute("aria-label", t("menu"));
+    for (const [id, key] of [
+      ["touch-mark", "menuHighlight"],
+      ["touch-comment", "touchComment"],
+      ["touch-edit", "edit"],
+      ["touch-delete", "deleteOne"],
+      ["touch-more", "touchMore"],
+      ["pdf-zoom", "zoomPage"],
+    ]) {
+      el(id).textContent = t(key);
+    }
+    el("touch-close").setAttribute("aria-label", t("touchClose"));
     const remove = el("delete-selected");
     remove.querySelector("span").textContent = t("deleteSelected");
     remove.title = t("deleteTip");
@@ -5055,6 +5303,7 @@ export function mountReviewEditor(
   bindStaticHandlers();
   bindDecisionHandlers();
   bindMenu();
+  bindTouch();
   updateControls();
   void loadDocuments();
   return {
@@ -5070,6 +5319,8 @@ export function mountReviewEditor(
     },
     dispose() {
       window.clearTimeout(feedbackTimer);
+      window.clearTimeout(settle);
+      window.clearTimeout(touchRead);
       stopWaiting();
       stopPrePoll();
       speech?.dispose();

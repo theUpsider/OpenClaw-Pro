@@ -51,6 +51,7 @@ export const REVIEW_STYLES = [
   height: 100%;
   min-height: 0;
   overflow: auto;
+  position: relative;
   container-type: inline-size;
   --surface: var(--bg);
   --elevated: var(--bg-elevated);
@@ -515,13 +516,17 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: var(--elevated);
   border: 1px solid var(--border);
 }
-.pdf-page img { display: block; width: 100%; height: 100%; user-select: none; }
+.pdf-page img { display: block; width: 100%; height: 100%; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.doc-pages.zoomed { align-items: flex-start; }
+.doc-pages.zoomed .pdf-page { width: 220%; max-width: none; }
+.pdf-zoom { display: none; }
 .pdf-layer {
   position: absolute;
   inset: 0;
   container-type: inline-size;
   -webkit-text-fill-color: transparent;
   cursor: text;
+  -webkit-user-select: text;
   user-select: text;
 }
 .pdf-layer > span {
@@ -820,6 +825,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   min-width: 200px;
   max-width: min(280px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
   overflow: auto;
   padding: 4px;
   background: var(--card);
@@ -856,7 +862,6 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .ctx-swatch[data-color="blue"] { --mark-color: #60a5fa; }
 .ctx-swatch[data-color="pink"] { --mark-color: #f472b6; }
 .ctx-swatch[data-color="orange"] { --mark-color: #fb923c; }
-@media (pointer: coarse) { .ctx-item { min-height: 40px; } }
 .queued > summary { cursor: pointer; font-size: var(--text-sm); font-weight: 500; color: var(--muted-strong); padding: var(--space-1) 0; }
 .queued > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .queued .remark-list { margin-top: var(--space-2); }
@@ -915,6 +920,33 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .ack { display: flex; align-items: flex-start; gap: 8px; font-size: var(--text-sm); color: var(--text); }
 .ack input { flex: none; width: 14px; height: 14px; margin-top: 2px; accent-color: var(--accent); }
 #verdict-record { align-self: flex-start; }
+.touch-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--elevated);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, .25);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.touch-text {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  color: var(--muted-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.touch-actions { display: flex; gap: var(--space-2); }
+.touch-actions button { flex: 1; justify-content: center; min-width: 0; min-height: 44px; }
+.touch-actions .icon-btn { flex: none; width: 44px; height: 44px; }
 .info-popover {
   position: fixed;
   z-index: 40;
@@ -937,7 +969,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .pane-remarks > .region { flex: 1; min-width: 0; }
 }
 @container (max-width: 760px) {
-  .openreview { display: block; }
+  /* The page scrolls inside the view, so its bars keep their place at the bottom edge. */
+  .openreview { display: block; overflow: auto; }
   .app-shell { display: block; }
   .pane { overflow: visible; }
   .pane-docs { border-right: 0; }
@@ -946,13 +979,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .pane-remarks { border-top: 1px solid var(--border); }
   .doc-list { max-height: 220px; overflow: auto; }
   .doc-text,
-  .doc-pages { max-height: 55vh; }
+  .doc-pages { max-height: 55vh; max-height: 55dvh; }
   .pane-remarks { flex-direction: column; gap: var(--space-4); }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
   /* Mobile: the decision stays at the thumb, the list folds away above the document. */
   .openreview { padding-bottom: 72px; }
   .decide {
-    position: fixed;
+    position: absolute;
     left: 0;
     right: 0;
     bottom: 0;
@@ -963,13 +996,54 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
     border-top: 1px solid var(--border);
   }
   .decide-row { justify-content: flex-end; }
-  .decide-row #decide-primary { flex: 1; min-height: 44px; }
+  .decide-menu { top: auto; bottom: calc(100% + 4px); }
+  .return-form input { flex: 1; min-width: 0; }
+  .openreview:has(.touch-bar:not([hidden])) .decide { display: none; }
+  .decide-row #decide-primary { flex: 1; justify-content: center; min-height: 44px; }
   .decide-more { min-width: 44px; min-height: 44px; }
   .doc-head { display: flex; flex-direction: column; }
-  .docs-toggle { display: inline-flex; }
   .pane-docs[data-collapsed="true"] > :not(.pane-head) { display: none; }
 }
 .docs-toggle { display: none; font-size: var(--text-xs); }
+@container (max-width: 760px) {
+  .docs-toggle { display: inline-flex; }
+}
+@media (pointer: coarse) {
+  button, .tool, .view-switch button, .triage button, .decide-menu button, summary, #revision-history summary { min-height: 40px; }
+  summary { align-content: center; }
+  .icon-btn, .icon-tool { min-width: 40px; height: 40px; }
+  .doc-item { min-height: 44px; justify-content: center; }
+  .doc-check, .ack input { width: 22px; height: 22px; }
+  .ctx-item { min-height: 40px; }
+  .ctx-item kbd { display: none; }
+  .pdf-zoom { display: inline-flex; }
+  /* Below 16px iOS zooms the page into a focused field. */
+  .field input, .field textarea, .edit-form textarea, .return-form input, .ingest input { font-size: 16px; }
+}
+@media (pointer: coarse) {
+  @container (max-width: 760px) {
+    /* The document comes first; the tools sit with the remark they shape. */
+    .toolbar { order: 1; border-top: 1px solid var(--border); }
+    .composer { order: 2; }
+    .doc-actions { order: 3; }
+    /* Notes and their Undo stay in sight while the page is scrolled. */
+    .app-header { position: sticky; top: 0; z-index: 15; height: 0; padding: 0; border: 0; justify-content: center; }
+    .app-header h1 { display: none; }
+    .app-status:not(:empty) {
+      flex: none;
+      max-width: calc(100% - 16px);
+      margin-top: var(--space-2);
+      padding: var(--space-2) var(--space-3);
+      color: var(--text-strong);
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-md);
+    }
+    /* The keyboard leaves little room: the bars make way while a remark is typed. */
+    .openreview:has(.composer :is(input, textarea):focus, .edit-form textarea:focus) :is(.decide, .touch-bar) { display: none; }
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -996,6 +1070,17 @@ export function renderReviewBody(): string {
 </header>
 <noscript><p class="noscript">This page needs JavaScript. Open it in a browser window where scripts are allowed.</p></noscript>
 <div class="ctx-menu" id="ctx-menu" role="menu" hidden></div>
+<div class="touch-bar" id="touch-bar" role="toolbar" hidden>
+  <p class="touch-text" data-slot="touch-text" aria-live="polite"></p>
+  <div class="touch-actions">
+    <button type="button" id="touch-mark" class="btn-primary"></button>
+    <button type="button" id="touch-comment"></button>
+    <button type="button" id="touch-edit"></button>
+    <button type="button" id="touch-delete"></button>
+    <button type="button" id="touch-more" aria-haspopup="menu"></button>
+    <button type="button" id="touch-close" class="icon-btn">${icon("i-x")}</button>
+  </div>
+</div>
 <div class="app-shell">
   <aside class="pane pane-docs" aria-label="Documents">
     <div class="pane-head">
@@ -1060,6 +1145,7 @@ export function renderReviewBody(): string {
           <div class="view-switch" role="group" aria-label="Document view" data-slot="view-switch" hidden>
             <button type="button" data-view="pages" aria-pressed="true">Pages</button>
             <button type="button" data-view="text" aria-pressed="false">Text</button>
+            <button type="button" id="pdf-zoom" class="pdf-zoom" data-lifecycle aria-pressed="false" hidden></button>
           </div>
         </div>
         <div class="live-bar" id="live-bar" role="group" aria-label="Speech" data-mode="manual" data-phase="idle">

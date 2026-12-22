@@ -250,9 +250,13 @@ A mark and its remark are one record, so they always go together.
   reject and bulk actions. Text fields keep their own undo. A step whose remark changed
   meanwhile (speech, another tab) is refused instead of overwriting it. A new revision clears
   the history.
-- **Context menu**: right click, a long press on touch, or `Shift+F10`/the menu key. On a
-  mark: edit remark, type, colour, accept, reject, delete, copy text. On selected text:
-  highlight, underline, strikethrough, comment, copy. Elsewhere: undo, redo.
+- **Context menu**: right click or `Shift+F10`/the menu key. On a mark: edit remark, type,
+  colour, accept, reject, delete, copy text. On selected text: highlight, underline,
+  strikethrough, comment, copy. Elsewhere: undo, redo.
+- **Touch**: a long press selects text the way the phone does; dragging the handles extends
+  it. A bar at the bottom then offers **Markieren**, **Vermerk** and **Mehr** (the context
+  menu). A tap on a mark offers **Bearbeiten**, **Löschen** and **Mehr**. The passage stays
+  chosen until a tap in the document or the ✕ dismisses it. **Vergrößern** widens PDF pages.
 - **Shortcuts** `V`/`H`/`U`/`S`/`C` pick a tool; tooltips name them.
 - **Empty marks**: a repeated click or a replayed request returns the existing congruent
   mark instead of stacking a copy, and an empty selection is refused. While dictating, a
