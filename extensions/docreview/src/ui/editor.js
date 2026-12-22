@@ -2766,7 +2766,11 @@ export function mountReviewEditor(
           done();
         }
       },
-      (reason) => status(reason),
+      (reason) => {
+        // A conflict with another window: show the current stand instead of a stale mark.
+        status(reason);
+        refreshReview();
+      },
     );
   }
 
@@ -4217,6 +4221,9 @@ export function mountReviewEditor(
             ...target.payload,
           })
           .then((annotation) => {
+            // The server answers with an existing congruent mark instead of a new one:
+            // that mark belongs to the reviewer and is never discarded as silent.
+            target.created = !findAnnotation(annotation.id);
             target.annotationId = annotation.id;
             applyAnnotation(annotation);
             return annotation.id;
@@ -4239,6 +4246,9 @@ export function mountReviewEditor(
     if (!target || target.kind !== "passage" || target.known || target.discarded) {
       return;
     }
+    if (target.created === false) {
+      return;
+    }
     window.setTimeout(async () => {
       if (!active() || live.target === target) {
         return;
@@ -4256,11 +4266,17 @@ export function mountReviewEditor(
       }
       const entry = findAnnotation(annotationId);
       if (
+        target.created !== true ||
         !entry ||
         entry.deletedAt ||
+        !isSpoken(entry) ||
         String(entry.body || "").trim() ||
         (entry.history || []).length > 1 ||
-        entry.tool !== "highlight"
+        entry.tool !== "highlight" ||
+        entry.proposal ||
+        entry.color ||
+        entry.queuedAt ||
+        (entry.replies || []).length
       ) {
         return;
       }
@@ -4275,6 +4291,13 @@ export function mountReviewEditor(
         target.ready = Promise.resolve(null);
         if (active() && state.review && updated && updated.documentId === state.documentId) {
           mergeAnnotation(updated);
+          // Ctrl+Z brings the mark back, like any other deletion.
+          undoStack.push({
+            label: t("actionDelete"),
+            undo: [{ annotationId, patch: { deleted: false } }],
+            redo: [{ annotationId, patch: { deleted: true } }],
+          });
+          redoStack = [];
           afterChange();
         }
       } catch {

@@ -1554,6 +1554,7 @@ export class DocReviewService {
       };
       await this.store.saveRevision(document.id, revision, bytes);
       await this.store.setCurrentRevision(document.id, revision.id);
+      await this.markAppliedDone(document.id, revision, base.id, at);
       await this.store.appendEvent(document.id, {
         type: "revision.created",
         at,
@@ -1609,6 +1610,41 @@ export class DocReviewService {
       await this.store.saveSpeechSession(document.id, session);
       return session;
     });
+  }
+
+  /**
+   * Remarks a write-back applied are done, like after "Einarbeiten": they leave the
+   * "accepted, will be incorporated" queue and are not applied a second time. A failed
+   * snapshot write points the document back at its previous revision.
+   */
+  private async markAppliedDone(
+    documentId: string,
+    revision: RevisionRecord,
+    previousRevisionId: string,
+    at: string,
+  ): Promise<void> {
+    if (revision.appliedAnnotationIds.length === 0) {
+      return;
+    }
+    const snapshot = await this.store.readSnapshot(documentId, at);
+    const done = new Set(revision.appliedAnnotationIds);
+    const annotations = snapshot.annotations.map((annotation) =>
+      done.has(annotation.id) && annotation.resolution === "open"
+        ? setResolution(annotation, {
+            resolution: "done",
+            origin: "human",
+            by: revision.author,
+            at,
+            note: revision.id,
+          })
+        : annotation,
+    );
+    try {
+      await this.store.writeSnapshot(documentId, { ...snapshot, annotations, updatedAt: at });
+    } catch (error) {
+      await this.store.setCurrentRevision(documentId, previousRevisionId);
+      throw error;
+    }
   }
 
   /** Write-back for the binary formats: Word through OOXML, PDF as an annotated copy. */
@@ -1700,6 +1736,7 @@ export class DocReviewService {
     };
     await this.store.saveRevision(document.id, revision, bytes);
     await this.store.setCurrentRevision(document.id, revision.id);
+    await this.markAppliedDone(document.id, revision, base.id, at);
     await this.store.appendEvent(document.id, {
       type: "revision.created",
       at,
@@ -2309,6 +2346,12 @@ export class DocReviewService {
 
   async feedbackRecords(documentId: string): Promise<FeedbackRecord[]> {
     return this.outbox.forDocument(documentId);
+  }
+
+  /** Plugin stop: no background work, pre-review or timer outlives the service. */
+  async stop(): Promise<void> {
+    this.stopBackground();
+    await this.preAnnotator.stop();
   }
 
   /** Background work: the feedback outbox and the archive sweep. */

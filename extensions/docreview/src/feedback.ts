@@ -42,6 +42,7 @@ export type FeedbackSender = (record: FeedbackRecord, save: () => Promise<void>)
 
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000, 3_600_000];
 const MAX_ATTEMPTS = 8;
+const CLAIM_STALE_MS = 10 * 60_000;
 
 export function feedbackId(input: {
   documentId: string;
@@ -187,7 +188,18 @@ export class FeedbackOutbox {
       if (Date.parse(stored.nextAttemptAt) > now || Date.parse(stored.notBefore) > now) {
         continue;
       }
-      const record: FeedbackRecord = { ...stored, state: "sending", attempts: stored.attempts + 1 };
+      // Two service instances can overlap for a moment (plugin reload): the delivery is
+      // claimed with an exclusive file, and its record is read again under that claim.
+      const claim = await this.claim(stored.id);
+      if (!claim) {
+        continue;
+      }
+      const fresh = await this.read(stored.id);
+      if (!fresh || (fresh.state !== "pending" && fresh.state !== "sending")) {
+        await claim();
+        continue;
+      }
+      const record: FeedbackRecord = { ...fresh, state: "sending", attempts: fresh.attempts + 1 };
       await this.write(record);
       try {
         await sender(record, () => this.write(record));
@@ -207,7 +219,31 @@ export class FeedbackOutbox {
         this.log(`feedback ${record.id} for ${record.documentId} not delivered: ${message}`);
       }
       await this.write(record);
+      await claim();
     }
+  }
+
+  /** An exclusive claim on one delivery; a claim older than ten minutes is stale. */
+  private async claim(id: string): Promise<(() => Promise<void>) | undefined> {
+    const file = `${this.file(id)}.claim`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const handle = await fs.open(file, "wx", 0o600);
+        await handle.writeFile(`${process.pid}\n`);
+        await handle.close();
+        return () => fs.rm(file, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw error;
+        }
+        const stat = await fs.stat(file).catch(() => undefined);
+        if (!stat || Date.now() - stat.mtimeMs < CLAIM_STALE_MS) {
+          return undefined;
+        }
+        await fs.rm(file, { force: true });
+      }
+    }
+    return undefined;
   }
 
   start(

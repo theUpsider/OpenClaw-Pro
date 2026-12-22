@@ -327,9 +327,13 @@ export function classifyFailure(
  * per document is ever queued or running; a state left "running" by a restart is reported
  * as interrupted, never as still working.
  */
+const STOPPED_REASON = "Stopped with the plugin service; run it again with Generate suggestions.";
+
 export class PreAnnotator {
   private readonly active = new Map<string, PreAnnotationState>();
   private queue: Promise<unknown> = Promise.resolve();
+  /** Aborted when the plugin service stops: no model call or write outlives it. */
+  private readonly stopped = new AbortController();
   /** In-flight "should this ingest start a run?" checks; idle() waits for them too. */
   private intake: Promise<unknown> = Promise.resolve();
 
@@ -447,9 +451,32 @@ export class PreAnnotator {
     this.active.set(documentId, state);
     await this.options.port.writeState(state).catch(() => undefined);
     const background = this.options.background ?? ((work) => work());
-    const run = this.queue.then(() => background(() => this.run(state)));
+    const run = this.queue.then(() => {
+      if (this.stopped.signal.aborted) {
+        return this.finish(state, { status: "failed", reason: STOPPED_REASON });
+      }
+      // A background context that is already gone must not leave the run "queued" forever.
+      try {
+        return background(() => this.run(state));
+      } catch (error) {
+        return this.finish(state, {
+          status: "failed",
+          reason: `The pre-review could not start: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    });
     this.queue = run.catch(() => undefined);
     return { ...state };
+  }
+
+  /** Called when the plugin service stops: aborts the model call and settles queued runs. */
+  async stop(): Promise<void> {
+    this.stopped.abort();
+    for (const state of [...this.active.values()]) {
+      if (state.status === "queued") {
+        await this.finish(state, { status: "failed", reason: STOPPED_REASON });
+      }
+    }
   }
 
   /** Resolves when every scheduled check and queued run has settled. */
@@ -535,7 +562,10 @@ export class PreAnnotator {
       let usedModel: string | undefined;
       for (const [index, candidate] of candidates.entries()) {
         const modelLabel = candidate ?? "the configured agent model";
-        const signal = AbortSignal.timeout(config.timeoutSeconds * 1000);
+        const signal = AbortSignal.any([
+          AbortSignal.timeout(config.timeoutSeconds * 1000),
+          this.stopped.signal,
+        ]);
         state.model = candidate;
         try {
           answer = await this.options.complete({
@@ -549,6 +579,9 @@ export class PreAnnotator {
           usedModel = answer.model ?? candidate;
           break;
         } catch (error) {
+          if (this.stopped.signal.aborted) {
+            return await this.finish(state, { status: "failed", reason: STOPPED_REASON });
+          }
           const timedOut = signal.aborted;
           const failure = timedOut
             ? {
@@ -569,6 +602,9 @@ export class PreAnnotator {
       }
       if (!answer) {
         return await this.finish(state, { status: "failed", reason: attempts.join(" Then: ") });
+      }
+      if (this.stopped.signal.aborted) {
+        return await this.finish(state, { status: "failed", reason: STOPPED_REASON });
       }
       const suggestions = parseSuggestions(answer.text);
       // A remark recorded meanwhile (or by an earlier run) is never suggested twice.

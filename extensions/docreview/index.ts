@@ -73,8 +73,9 @@ export default definePluginEntry({
         next.startBackground((run) => runInService(run));
       },
       stop: async () => {
-        service?.stopBackground();
+        const stopping = service;
         service = undefined;
+        await stopping?.stop();
       },
     });
 
