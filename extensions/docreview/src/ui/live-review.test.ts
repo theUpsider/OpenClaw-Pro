@@ -943,11 +943,8 @@ it("keeps an open edit and its unsaved text when another remark is triaged", asy
   const editor = ui.query(`${card(first.id)} .edit-form textarea`) as HTMLTextAreaElement;
   editor.value = "Remark A, not saved yet";
   ui.click(`${card(second.id)} [data-triage="accepted"]`);
-  await vi.waitFor(() =>
-    expect(
-      ui.query(`${card(second.id)} [data-triage="accepted"]`).getAttribute("aria-pressed"),
-    ).toBe("true"),
-  );
+  // One-click accept moves the other remark to the queue "accepted, will be incorporated".
+  await vi.waitFor(() => expect(ui.query(`#queued-list ${card(second.id)}`)).toBeTruthy());
   expect(ui.query(`${card(first.id)} .edit-form textarea`)).toBe(editor);
   expect(editor.value).toBe("Remark A, not saved yet");
   ui.click(`${card(first.id)} .edit-form button[type="submit"]`);

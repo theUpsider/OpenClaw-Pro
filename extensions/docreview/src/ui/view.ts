@@ -1,4 +1,5 @@
 const TOOL_WAVE_ONE: readonly { id: string; label: string; icon: string }[] = [
+  { id: "select", label: "Select", icon: "i-select" },
   { id: "highlight", label: "Highlight", icon: "i-highlight" },
   { id: "underline", label: "Underline", icon: "i-underline" },
   { id: "strikethrough", label: "Strikethrough", icon: "i-strikethrough" },
@@ -27,6 +28,10 @@ const ICON_SPRITE = [
   '<symbol id="i-text-box" viewBox="0 0 16 16"><rect x="3" y="4" width="10" height="8" rx="1.5"/><path d="M6.3 6.6h3.4"/><path d="M8 6.6v3"/></symbol>',
   '<symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.2 3.2v2.6h-2.6"/></symbol>',
   '<symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.3v3.4"/><path d="M8 5.1h.01"/></symbol>',
+  '<symbol id="i-select" viewBox="0 0 16 16"><path d="M4 2.8 12 8.2l-3.6.7 2 3.9-1.6.8-2-3.9L4.2 12z"/></symbol>',
+  '<symbol id="i-trash" viewBox="0 0 16 16"><path d="M3.5 4.5h9"/><path d="M6.5 4.5V3.3h3v1.2"/><path d="M4.7 4.5l.6 8.2h5.4l.6-8.2"/></symbol>',
+  '<symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 4 3 6.5 5.5 9"/><path d="M3.3 6.5h6a3.2 3.2 0 0 1 0 6.4H7"/></symbol>',
+  '<symbol id="i-redo" viewBox="0 0 16 16"><path d="M10.5 4 13 6.5 10.5 9"/><path d="M12.7 6.5h-6a3.2 3.2 0 0 0 0 6.4H9"/></symbol>',
   '<symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.6 6.4 11.5 12.5 4.8"/></symbol>',
   '<symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6"/><path d="M11.8 4.2l-7.6 7.6"/></symbol>',
   '<symbol id="i-pencil" viewBox="0 0 16 16"><path d="M9.9 3.5a1.7 1.7 0 0 1 2.4 0l.2.2a1.7 1.7 0 0 1 0 2.4L5.8 12.8 3.2 13.5l.7-2.6z"/></symbol>',
@@ -334,7 +339,11 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   gap: var(--space-1);
   padding: var(--space-2) 0;
 }
-.tool { padding: 4px 8px; font-size: var(--text-sm); color: var(--text); }
+.tool { padding: 4px 8px; font-size: var(--text-sm); color: var(--text); min-height: 28px; }
+.toolbar-sep { width: 1px; align-self: stretch; margin: 2px var(--space-1); background: var(--border); }
+.edit-tools { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+.icon-tool { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; padding: 4px 6px; }
+.tool:disabled { opacity: .5; }
 .tool[aria-pressed="true"] {
   color: var(--accent-text);
   background: var(--accent-subtle);
@@ -452,6 +461,20 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .pdf-rect.mark-highlight { background: color-mix(in srgb, var(--warn) 32%, transparent); box-shadow: none; }
 .mark { border-radius: 2px; color: inherit; background: transparent; }
+.selecting .mark, .doc-text .mark, .pdf-rect { cursor: pointer; }
+.mark.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.pdf-rect.is-selected { box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
+.mark[data-color="yellow"] { --mark-color: #f5c518; }
+.mark[data-color="green"] { --mark-color: #22c55e; }
+.mark[data-color="blue"] { --mark-color: #60a5fa; }
+.mark[data-color="pink"] { --mark-color: #f472b6; }
+.mark[data-color="orange"] { --mark-color: #fb923c; }
+.mark-highlight[data-color] { background: color-mix(in srgb, var(--mark-color) 30%, transparent); }
+.mark-underline[data-color], .mark-strikethrough[data-color], .mark-comment[data-color] { text-decoration-color: var(--mark-color); }
 .mark-highlight { background: color-mix(in srgb, var(--warn) 24%, transparent); }
 .mark-underline { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-color: var(--info); }
 .mark-strikethrough { text-decoration: line-through; text-decoration-thickness: 2px; text-decoration-color: var(--danger); }
@@ -689,6 +712,57 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: var(--accent-subtle);
   border-radius: var(--radius-full);
 }
+.remark[data-selected="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
+.queued { margin-top: var(--space-3); }
+.remove-empty { align-self: flex-start; margin: 0 0 var(--space-2); padding: 3px 8px; font-size: var(--text-sm); color: var(--muted-strong); }
+.ctx-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+}
+.ctx-menu[hidden] { display: none; }
+.ctx-menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--border); }
+.ctx-heading { margin: 6px 8px 2px; font-size: var(--text-xs); font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+  text-align: left;
+  color: var(--text-strong);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.ctx-item:hover:not(:disabled), .ctx-item:focus-visible { background: var(--accent-subtle); color: var(--accent-text); outline: none; }
+.ctx-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.ctx-item:disabled { color: var(--muted); }
+.ctx-item[aria-checked="true"]::after { content: "\u2713"; margin-left: auto; color: var(--accent-text); }
+.ctx-item kbd { margin-left: auto; font: inherit; font-size: var(--text-xs); color: var(--muted); }
+.ctx-item[aria-checked="true"] kbd { display: none; }
+.ctx-swatch { width: 12px; height: 12px; border-radius: var(--radius-full); background: var(--mark-color); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+.ctx-swatch[data-color="yellow"] { --mark-color: #f5c518; }
+.ctx-swatch[data-color="green"] { --mark-color: #22c55e; }
+.ctx-swatch[data-color="blue"] { --mark-color: #60a5fa; }
+.ctx-swatch[data-color="pink"] { --mark-color: #f472b6; }
+.ctx-swatch[data-color="orange"] { --mark-color: #fb923c; }
+@media (pointer: coarse) { .ctx-item { min-height: 40px; } }
+.queued > summary { cursor: pointer; font-size: var(--text-sm); font-weight: 500; color: var(--muted-strong); padding: var(--space-1) 0; }
+.queued > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.queued .remark-list { margin-top: var(--space-2); }
+.remark-queued { border-style: dashed; }
+.remark-queued .remark-body { font-size: var(--text-sm); color: var(--muted-strong); }
 .remark[data-target="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .remark-quote {
   margin: 0;
@@ -802,6 +876,7 @@ export function renderReviewBody(): string {
   <p class="app-status" id="app-status" role="status" aria-live="polite"></p>
 </header>
 <noscript><p class="noscript">This page needs JavaScript. Open it in a browser window where scripts are allowed.</p></noscript>
+<div class="ctx-menu" id="ctx-menu" role="menu" hidden></div>
 <div class="app-shell">
   <aside class="pane pane-docs" aria-label="Documents">
     <div class="pane-head">
@@ -850,7 +925,7 @@ export function renderReviewBody(): string {
           <p class="live-interim" data-slot="live-interim" hidden></p>
           <div class="live-error" data-slot="live-error" hidden><p class="error-text" role="alert"></p><button type="button" id="live-retry" data-speech hidden>Retry saving</button></div>
         </div>
-        <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}</div>
+        <div class="toolbar" role="toolbar" aria-label="Annotation tools">${tools}<span class="toolbar-sep" aria-hidden="true"></span><span class="edit-tools" role="group" aria-label="Edit marks"><button type="button" class="tool" id="delete-selected" data-edit aria-keyshortcuts="Delete Backspace" disabled>${icon("i-trash")}<span>Delete</span></button><button type="button" class="tool icon-tool" id="undo" data-edit aria-keyshortcuts="Control+Z Meta+Z" aria-label="Undo" disabled>${icon("i-undo")}</button><button type="button" class="tool icon-tool" id="redo" data-edit aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z" aria-label="Redo" disabled>${icon("i-redo")}</button></span></div>
         <p class="region-note" data-slot="preview-error" hidden></p>
         <div class="editor">
           <div class="doc-pages" id="pages" tabindex="0" aria-label="Document pages" hidden></div>
@@ -901,6 +976,7 @@ export function renderReviewBody(): string {
         <h2 id="remarks-heading">Remarks</h2>
         <p class="pane-meta" data-slot="remarks-count"></p>
       </div>
+      <button type="button" class="remove-empty" id="remove-empty" hidden></button>
       <div class="preannotation" data-slot="preannotation" hidden>
         <p class="action-note" data-slot="preannotation-state" aria-live="polite"></p>
         <button type="button" id="preannotate">Vorschl\u00e4ge erzeugen</button>
@@ -908,7 +984,9 @@ export function renderReviewBody(): string {
       <p class="region-note" data-slot="empty">Select a document to review its remarks.</p>
       <p class="region-note" data-slot="loading" hidden>Loading remarks\u2026</p>
       <div class="region-error" data-slot="error" hidden><p class="error-text"></p><button type="button" data-action="remarks-retry">Retry</button></div>
-      <div data-slot="ready" hidden><ul class="remark-list" id="annotations"></ul></div>
+      <div data-slot="ready" hidden><ul class="remark-list" id="annotations"></ul>
+        <details class="queued" id="queued" hidden><summary data-slot="queued-summary"></summary><ul class="remark-list" id="queued-list"></ul></details>
+      </div>
     </section>
     <section class="region" data-region="verdict" data-state="empty" aria-labelledby="verdict-heading" aria-busy="false">
       <div class="pane-head">

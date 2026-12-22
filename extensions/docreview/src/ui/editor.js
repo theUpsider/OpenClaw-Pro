@@ -3,7 +3,7 @@
 // live speech exists only where the transport provides a recorder.
 export function mountReviewEditor(
   root,
-  { client, signal, href, navigate, canWrite: initialWrite, speech: createSpeech },
+  { client, signal, href, navigate, canWrite: initialWrite, speech: createSpeech, locale },
 ) {
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -42,7 +42,6 @@ export function mountReviewEditor(
     "text-box": "Text box",
   };
   const TOOLS_REQUIRING_BODY = { comment: true, note: true, "text-box": true };
-  const TRIAGE_LABELS = { accepted: "Accept", rejected: "Reject", edited: "Edit" };
   const DECISION_LABELS = { accept: "Accept", rework: "Rework", reject: "Reject", hold: "Hold" };
   const DECISION_TONES = {
     accept: "toned-ok",
@@ -58,12 +57,159 @@ export function mountReviewEditor(
     writeback:
       "Creates a new revision next to the untouched original. Remarks that cannot be placed safely are skipped with a reason. Word and PDF get an annotated copy.",
   };
+  // Texts of the editing controls (select, delete, accept queue, undo). English and German.
+  const MESSAGES = {
+    en: {
+      select: "Select",
+      selectTip:
+        "Select marks (V). Shift or Ctrl+click adds more, click again to switch between overlapping marks, Esc clears.",
+      undo: "Undo",
+      undoTip: "Undo (Ctrl+Z)",
+      redo: "Redo",
+      redoTip: "Redo (Ctrl+Shift+Z or Ctrl+Y)",
+      deleteSelected: "Delete",
+      deleteTip: "Delete the selected marks and their remarks (Del)",
+      deleteOne: "Delete",
+      deleteOneTip: "Delete this remark and its mark",
+      accept: "Accept",
+      acceptTip: "Accept: the mark leaves the document, the remark waits for Einarbeiten",
+      reject: "Reject",
+      rejectTip: "Reject: remove the mark and the remark",
+      edit: "Edit",
+      unqueue: "Take back",
+      unqueueTip: "Show the mark in the document again",
+      queued: "Accepted, will be incorporated ({count})",
+      queuedNone: "Nothing accepted yet.",
+      selected: "{count} selected",
+      selectedOne: "1 mark selected",
+      deleted: "Deleted {count}. Ctrl+Z restores.",
+      accepted: "Accepted. The remark waits for Einarbeiten.",
+      rejected: "Rejected.",
+      undone: "Undone: {label}",
+      redone: "Redone: {label}",
+      nothingToUndo: "Nothing to undo.",
+      nothingToRedo: "Nothing to redo.",
+      undoFailed: "Couldn't undo: {reason}",
+      actionDelete: "delete",
+      actionAccept: "accept",
+      actionReject: "reject",
+      actionCreate: "new remark",
+      actionEdit: "edit",
+      actionUnqueue: "take back",
+      actionChange: "change",
+      menu: "Actions",
+      menuEdit: "Edit remark",
+      menuType: "Type",
+      menuColor: "Colour",
+      menuNoColor: "No colour",
+      menuCopy: "Copy text",
+      menuHighlight: "Highlight",
+      menuUnderline: "Underline",
+      menuStrike: "Strikethrough",
+      menuComment: "Comment",
+      menuCommentNeedsText: "Add remark text first (Edit remark)",
+      copied: "Copied.",
+      colorYellow: "Yellow",
+      colorGreen: "Green",
+      colorBlue: "Blue",
+      colorPink: "Pink",
+      colorOrange: "Orange",
+      emptyMarks: "Remove empty marks ({count})",
+      emptyMarksTip: "Delete marks that carry no remark text; Ctrl+Z restores them",
+      toolTip: "{label} ({key})",
+    },
+    de: {
+      select: "Auswählen",
+      selectTip:
+        "Markierungen auswählen (V). Umschalt- oder Strg-Klick wählt weitere, erneuter Klick wechselt zwischen überlappenden Markierungen, Esc hebt auf.",
+      undo: "Rückgängig",
+      undoTip: "Rückgängig (Strg+Z)",
+      redo: "Wiederholen",
+      redoTip: "Wiederholen (Strg+Umschalt+Z oder Strg+Y)",
+      deleteSelected: "Löschen",
+      deleteTip: "Ausgewählte Markierungen samt Kommentar löschen (Entf)",
+      deleteOne: "Löschen",
+      deleteOneTip: "Diesen Kommentar samt Markierung löschen",
+      accept: "Annehmen",
+      acceptTip: "Annehmen: Die Markierung verschwindet, der Kommentar wartet auf „Einarbeiten“",
+      reject: "Ablehnen",
+      rejectTip: "Ablehnen: Markierung und Kommentar entfernen",
+      edit: "Bearbeiten",
+      unqueue: "Zurückholen",
+      unqueueTip: "Markierung wieder im Dokument zeigen",
+      queued: "Angenommen, wird eingearbeitet ({count})",
+      queuedNone: "Noch nichts angenommen.",
+      selected: "{count} ausgewählt",
+      selectedOne: "1 Markierung ausgewählt",
+      deleted: "{count} gelöscht. Strg+Z stellt wieder her.",
+      accepted: "Angenommen. Der Kommentar wartet auf „Einarbeiten“.",
+      rejected: "Abgelehnt.",
+      undone: "Rückgängig: {label}",
+      redone: "Wiederholt: {label}",
+      nothingToUndo: "Nichts rückgängig zu machen.",
+      nothingToRedo: "Nichts zu wiederholen.",
+      undoFailed: "Rückgängig nicht möglich: {reason}",
+      actionDelete: "Löschen",
+      actionAccept: "Annehmen",
+      actionReject: "Ablehnen",
+      actionCreate: "neuer Kommentar",
+      actionEdit: "Bearbeiten",
+      actionUnqueue: "Zurückholen",
+      actionChange: "Änderung",
+      menu: "Aktionen",
+      menuEdit: "Kommentar bearbeiten",
+      menuType: "Typ",
+      menuColor: "Farbe",
+      menuNoColor: "Keine Farbe",
+      menuCopy: "Text kopieren",
+      menuHighlight: "Markieren",
+      menuUnderline: "Unterstreichen",
+      menuStrike: "Durchstreichen",
+      menuComment: "Kommentieren",
+      menuCommentNeedsText: "Erst Kommentartext eingeben (Kommentar bearbeiten)",
+      copied: "Kopiert.",
+      colorYellow: "Gelb",
+      colorGreen: "Grün",
+      colorBlue: "Blau",
+      colorPink: "Rosa",
+      colorOrange: "Orange",
+      emptyMarks: "Leere Markierungen entfernen ({count})",
+      emptyMarksTip: "Markierungen ohne Kommentartext löschen; Strg+Z stellt sie wieder her",
+      toolTip: "{label} ({key})",
+    },
+  };
+  function uiLocale() {
+    const value =
+      locale ||
+      (document.documentElement && document.documentElement.lang) ||
+      (window.navigator && window.navigator.language) ||
+      "en";
+    return String(value).toLowerCase().startsWith("de") ? "de" : "en";
+  }
+  function t(key, params) {
+    const catalog = MESSAGES[uiLocale()] || MESSAGES.en;
+    const text = catalog[key] ?? MESSAGES.en[key] ?? key;
+    return params
+      ? text.replace(/\{(\w+)\}/gu, (match, name) =>
+          params[name] === undefined ? match : String(params[name]),
+        )
+      : text;
+  }
+  const IS_MAC = /Mac|iPhone|iPad/u.test((window.navigator && window.navigator.platform) || "");
+  function shortcutTip(text) {
+    return IS_MAC
+      ? text.replace(/Strg|Ctrl/gu, "\u2318").replace(/Umschalt|Shift/gu, "\u21e7")
+      : text;
+  }
   const ICONS = {
     check:
       '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg>',
     x: '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"></use></svg>',
     pencil:
       '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-pencil"></use></svg>',
+    trash:
+      '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"></use></svg>',
+    back: '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-undo"></use></svg>',
   };
   const state = {
     documentId: null,
@@ -76,7 +222,14 @@ export function mountReviewEditor(
     statusTimer: null,
     // Last pre-review state of the open document (docreview.preannotation.status).
     preannotation: null,
+    // Marks picked with the selection tool or by clicking a mark.
+    selected: new Set(),
+    // Where the last click landed and which of its overlapping marks it picked.
+    cycle: null,
   };
+  // Undo and redo steps of the open document: each holds the changes that revert it.
+  let undoStack = [];
+  let redoStack = [];
   // The rendered pages of the open PDF. Images load as pages scroll into view and
   // never outlive the document they were requested for.
   let pdfPages = null;
@@ -230,7 +383,26 @@ export function mountReviewEditor(
     return annotation.anchor && annotation.anchor.kind === "document";
   }
   function isOpen(annotation) {
-    return annotation.resolution === "open" && annotation.triage !== "rejected";
+    return (
+      !annotation.deletedAt && annotation.resolution === "open" && annotation.triage !== "rejected"
+    );
+  }
+  // Shown as a mark in the document: not deleted, not rejected, not accepted with one click.
+  function isShown(annotation) {
+    return !annotation.deletedAt && annotation.triage !== "rejected" && !isQueued(annotation);
+  }
+  function isQueued(annotation) {
+    return (
+      Boolean(annotation.queuedAt) &&
+      !annotation.deletedAt &&
+      annotation.resolution === "open" &&
+      (annotation.triage === "accepted" || annotation.triage === "edited")
+    );
+  }
+  function findAnnotation(annotationId) {
+    return ((state.review && state.review.annotations) || []).find(
+      (entry) => entry.id === annotationId,
+    );
   }
   function openCount() {
     return state.review && Array.isArray(state.review.annotations)
@@ -404,6 +576,7 @@ export function mountReviewEditor(
     state.verdictChoice = null;
     state.editingId = null;
     selection = null;
+    resetHistory();
     closeInfo();
     for (const field of ["remark", "replacement", "verdict-note"]) {
       el(field).value = "";
@@ -454,6 +627,11 @@ export function mountReviewEditor(
       const fresh = new Map((review.annotations || []).map((entry) => [entry.id, entry]));
       for (const entry of previous) {
         const known = fresh.get(entry.id);
+        // The server leaves deleted remarks out; a locally deleted one stays deleted.
+        if (!known && entry.deletedAt) {
+          fresh.set(entry.id, entry);
+          continue;
+        }
         if (!known || (entry.history || []).length > (known.history || []).length) {
           fresh.set(entry.id, entry);
         }
@@ -468,6 +646,8 @@ export function mountReviewEditor(
         state.editingId = null;
       }
       if (state.review && state.review.revisionId !== review.revisionId) {
+        // A new revision moves every anchor: old undo steps no longer apply.
+        resetHistory();
         selection = null;
         stopSpeech();
         stopWaiting();
@@ -798,7 +978,7 @@ export function mountReviewEditor(
       );
     });
     each(el("pages").querySelectorAll("mark.pdf-rect"), (mark) => mark.remove());
-    (state.review.annotations || []).forEach(function (annotation) {
+    (state.review.annotations || []).filter(isShown).forEach(function (annotation) {
       const placement = pagePlacement(annotation.anchor);
       const figure = placement && pdfPages.figures[annotation.anchor.page - 1];
       if (!figure) {
@@ -806,8 +986,7 @@ export function mountReviewEditor(
       }
       const mark = document.createElement("mark");
       mark.className = "mark mark-" + annotation.tool + " pdf-rect";
-      mark.dataset.annotationId = annotation.id;
-      mark.title = markTitle(annotation);
+      dressMark(mark, annotation);
       Object.assign(mark.style, placement);
       figure.appendChild(mark);
     });
@@ -822,7 +1001,7 @@ export function mountReviewEditor(
   ) {
     const ranges = [];
     annotations.forEach(function (annotation) {
-      if (annotation.revisionId !== state.review.revisionId) {
+      if (annotation.revisionId !== state.review.revisionId || !isShown(annotation)) {
         return;
       }
       const range = spanOf(annotation.anchor);
@@ -861,8 +1040,7 @@ export function mountReviewEditor(
         end = Math.min(end, entry.end);
         const mark = document.createElement("mark");
         mark.className = "mark mark-" + entry.annotation.tool;
-        mark.dataset.annotationId = entry.annotation.id;
-        mark.title = markTitle(entry.annotation);
+        dressMark(mark, entry.annotation);
         parent.appendChild(mark);
         parent = mark;
       }
@@ -874,6 +1052,20 @@ export function mountReviewEditor(
     return fragment;
   }
 
+  function dressMark(mark, annotation) {
+    mark.dataset.annotationId = annotation.id;
+    mark.title = markTitle(annotation);
+    if (annotation.color) {
+      mark.dataset.color = annotation.color;
+      if (annotation.color.startsWith("#")) {
+        mark.style.setProperty("--mark-color", annotation.color);
+      }
+    }
+    if (state.selected.has(annotation.id)) {
+      mark.classList.add("is-selected");
+    }
+  }
+
   function markTitle(annotation) {
     const origin = annotation.origin === "agent" ? "Agent" : "Human";
     const remark = annotation.body ? ": " + annotation.body : "";
@@ -882,7 +1074,14 @@ export function mountReviewEditor(
 
   // An open edit form survives updates: its card is moved, not rebuilt.
   function renderRemarks() {
-    const annotations = state.review.annotations || [];
+    const all = state.review.annotations || [];
+    // Deleted and rejected remarks leave the list; accepted ones wait in their own list.
+    const annotations = all.filter(
+      (entry) =>
+        isShown(entry) ||
+        (!entry.deletedAt && entry.resolution === "done" && entry.triage !== "rejected"),
+    );
+    const queued = all.filter(isQueued);
     const host = el("annotations");
     const editing = state.editingId ? findCard(state.editingId) : null;
     host.textContent = "";
@@ -899,11 +1098,19 @@ export function mountReviewEditor(
         editing && annotation.id === state.editingId ? editing : buildRemarkCard(annotation),
       );
     });
+    const queuedHost = el("queued-list");
+    queuedHost.textContent = "";
+    queued.forEach((annotation) => queuedHost.appendChild(buildQueuedCard(annotation)));
+    const queuedBox = el("queued");
+    queuedBox.hidden = queued.length === 0;
+    slot("queued-summary").textContent = t("queued", { count: queued.length });
     setRegion(
       "remarks",
-      annotations.length ? "ready" : "empty",
+      annotations.length || queued.length ? "ready" : "empty",
       "No remarks yet. Select text in the document and add one.",
     );
+    syncSelection();
+    updateEmptyMarks();
     decorateLive();
     // The first saved remark enables "Einarbeiten" at once, with no reload.
     updateRevisionControls();
@@ -914,6 +1121,13 @@ export function mountReviewEditor(
     card.className = "remark";
     card.dataset.annotationId = annotation.id;
     card.tabIndex = -1;
+    card.dataset.selected = state.selected.has(annotation.id) ? "true" : "false";
+    card.addEventListener("click", function (event) {
+      if (event.target.closest("button, textarea, input, a, form")) {
+        return;
+      }
+      pickMarks([annotation.id], event.shiftKey || event.ctrlKey || event.metaKey);
+    });
 
     const head = document.createElement("div");
     head.className = "remark-head";
@@ -1017,36 +1231,66 @@ export function mountReviewEditor(
     return card;
   }
 
+  // One click each: accept moves the remark to the queue, reject and delete remove the mark.
   function buildTriageRow(annotation) {
     const group = document.createElement("div");
     group.className = "triage";
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "Triage");
-    ["accepted", "rejected", "edited"].forEach(function (target) {
+    const actions = [
+      ["accepted", "check", t("accept"), t("acceptTip"), () => acceptRemarks([annotation.id])],
+      ["rejected", "x", t("reject"), t("rejectTip"), () => rejectRemarks([annotation.id])],
+      ["edited", "pencil", t("edit"), "Edit the remark text", () => openEditForm(annotation.id)],
+      ["deleted", "trash", t("deleteOne"), t("deleteOneTip"), () => deleteRemarks([annotation.id])],
+    ];
+    for (const [target, iconName, label, tip, run] of actions) {
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.triage = target;
-      const pressed = annotation.triage === target;
-      button.setAttribute("aria-pressed", pressed ? "true" : "false");
-
-      button.innerHTML =
-        ICONS[target === "accepted" ? "check" : target === "rejected" ? "x" : "pencil"] +
-        "<span>" +
-        TRIAGE_LABELS[target] +
-        "</span>";
-      if (target === "edited") {
-        button.title = "Edit the remark text";
-        button.addEventListener("click", function () {
-          openEditForm(annotation.id);
-        });
-      } else {
-        button.addEventListener("click", function () {
-          triage(annotation.id, target);
-        });
-      }
+      button.setAttribute("aria-pressed", "false");
+      button.innerHTML = ICONS[iconName] + "<span>" + label + "</span>";
+      button.title = tip;
+      button.addEventListener("click", run);
       group.appendChild(button);
-    });
+    }
     return group;
+  }
+
+  function buildQueuedCard(annotation) {
+    const card = document.createElement("li");
+    card.className = "remark remark-queued";
+    card.dataset.annotationId = annotation.id;
+    const quote = annotation.anchor && annotation.anchor.quote;
+    if (typeof quote === "string" && quote.trim()) {
+      const line = document.createElement("p");
+      line.className = "remark-quote";
+      line.textContent = "\u201c" + clip(quote.replace(/\s+/gu, " ").trim(), 100) + "\u201d";
+      card.appendChild(line);
+    }
+    const body = document.createElement("p");
+    body.className = "remark-body";
+    body.textContent = annotation.body || toolLabel(annotation.tool);
+    card.appendChild(body);
+    const row = document.createElement("div");
+    row.className = "triage";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.dataset.triage = "unqueue";
+    back.innerHTML = ICONS.back + "<span>" + t("unqueue") + "</span>";
+    back.title = t("unqueueTip");
+    back.addEventListener("click", () =>
+      perform([{ annotationId: annotation.id, patch: { queued: false } }], t("actionUnqueue")),
+    );
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.dataset.triage = "deleted";
+    remove.innerHTML = ICONS.trash + "<span>" + t("deleteOne") + "</span>";
+    remove.title = t("deleteOneTip");
+    remove.addEventListener("click", () => deleteRemarks([annotation.id]));
+    row.appendChild(back);
+    row.appendChild(remove);
+    card.appendChild(row);
+    return card;
   }
 
   // The edit carries the text it started from, so speech saved meanwhile is kept after it.
@@ -1146,9 +1390,24 @@ export function mountReviewEditor(
       Object.assign(input, { body, baseBody });
     }
     card.setAttribute("aria-busy", "true");
+    const previous = findAnnotation(annotationId);
     void write(
       () => client.triage(input),
-      () => {
+      (updated) => {
+        if (previous && updated && updated.id === annotationId) {
+          mergeAnnotation(updated);
+          undoStack.push({
+            label: t("actionEdit"),
+            undo: [
+              {
+                annotationId,
+                patch: { body: previous.body, triage: previous.triage },
+              },
+            ],
+            redo: [{ annotationId, patch: { body: updated.body, triage: updated.triage } }],
+          });
+          redoStack = [];
+        }
         if (state.editingId === annotationId) {
           state.editingId = null;
         }
@@ -1166,6 +1425,783 @@ export function mountReviewEditor(
         card.querySelector(".field-error").textContent = reason;
       },
     );
+  }
+
+  // ---- Selecting, deleting, accepting, undo --------------------------------
+
+  // The value a patch field has on a record, so a change can be reverted exactly.
+  function fieldValue(annotation, field) {
+    switch (field) {
+      case "queued":
+        return Boolean(annotation.queuedAt);
+      case "deleted":
+        return Boolean(annotation.deletedAt);
+      case "color":
+        return annotation.color ?? null;
+      default:
+        return annotation[field];
+    }
+  }
+
+  function mergeAnnotation(annotation) {
+    const list = state.review.annotations || (state.review.annotations = []);
+    const index = list.findIndex((entry) => entry.id === annotation.id);
+    if (index < 0) {
+      list.push(annotation);
+    } else {
+      list[index] = annotation;
+    }
+  }
+
+  // Sends changes as one step and returns the changes that revert it, built from the
+  // records as they were. Each change carries the history length it was based on,
+  // so a remark that changed meanwhile is refused instead of overwritten.
+  async function sendChanges(changes) {
+    const before = new Map();
+    const payload = changes.map((change) => {
+      const current = findAnnotation(change.annotationId);
+      if (current) {
+        before.set(current.id, current);
+      }
+      return {
+        annotationId: change.annotationId,
+        patch: change.patch,
+        ...(current ? { expect: { historyLength: (current.history || []).length } } : {}),
+      };
+    });
+    const { annotations } = await client.bulk({ documentId: state.documentId, changes: payload });
+    const inverse = [];
+    for (const change of changes) {
+      const previous = before.get(change.annotationId);
+      if (!previous) {
+        continue;
+      }
+      const patch = {};
+      for (const field of Object.keys(change.patch)) {
+        patch[field] = fieldValue(previous, field);
+      }
+      inverse.push({ annotationId: change.annotationId, patch });
+    }
+    return { annotations, inverse };
+  }
+
+  function perform(changes, label, done) {
+    if (!changes.length || !state.review || !canWrite) {
+      return;
+    }
+    const documentId = state.documentId;
+    void write(
+      () => sendChanges(changes),
+      ({ annotations, inverse }) => {
+        if (state.documentId !== documentId) {
+          return;
+        }
+        annotations.forEach(mergeAnnotation);
+        undoStack.push({ label, undo: inverse, redo: changes });
+        if (undoStack.length > 100) {
+          undoStack.shift();
+        }
+        redoStack = [];
+        afterChange();
+        if (done) {
+          done();
+        }
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function afterChange() {
+    for (const id of Array.from(state.selected)) {
+      const entry = findAnnotation(id);
+      if (!entry || !isShown(entry)) {
+        state.selected.delete(id);
+      }
+    }
+    renderDocText();
+    renderRemarks();
+    updateControls();
+  }
+
+  function stepHistory(direction) {
+    if (!state.review || !canWrite || writing) {
+      return;
+    }
+    const from = direction === "undo" ? undoStack : redoStack;
+    const entry = from.pop();
+    if (!entry) {
+      status(t(direction === "undo" ? "nothingToUndo" : "nothingToRedo"));
+      updateControls();
+      return;
+    }
+    const documentId = state.documentId;
+    void write(
+      () => sendChanges(direction === "undo" ? entry.undo : entry.redo),
+      ({ annotations }) => {
+        if (state.documentId !== documentId) {
+          return;
+        }
+        annotations.forEach(mergeAnnotation);
+        (direction === "undo" ? redoStack : undoStack).push(entry);
+        status(t(direction === "undo" ? "undone" : "redone", { label: entry.label }));
+        afterChange();
+      },
+      (reason) => {
+        // The remark changed meanwhile: the step is dropped, nothing is half applied.
+        status(t("undoFailed", { reason }));
+        refreshReview();
+      },
+    );
+  }
+
+  function resetHistory() {
+    undoStack = [];
+    redoStack = [];
+    state.selected.clear();
+    state.cycle = null;
+  }
+
+  function deleteRemarks(ids) {
+    const present = ids.filter((id) => {
+      const entry = findAnnotation(id);
+      return entry && !entry.deletedAt;
+    });
+    perform(
+      present.map((annotationId) => ({ annotationId, patch: { deleted: true } })),
+      t("actionDelete"),
+      () => status(t("deleted", { count: present.length })),
+    );
+  }
+
+  function acceptRemarks(ids) {
+    const changes = [];
+    for (const id of ids) {
+      const entry = findAnnotation(id);
+      if (!entry || entry.deletedAt) {
+        continue;
+      }
+      // Pending agent suggestions become accepted; a person's own or edited remark keeps its state.
+      const patch =
+        entry.triage === "accepted" || entry.triage === "edited"
+          ? { queued: true }
+          : { triage: "accepted", queued: true };
+      changes.push({ annotationId: id, patch });
+    }
+    perform(changes, t("actionAccept"), () => status(t("accepted")));
+  }
+
+  function rejectRemarks(ids) {
+    perform(
+      ids
+        .filter((id) => findAnnotation(id) && !findAnnotation(id).deletedAt)
+        .map((annotationId) => ({ annotationId, patch: { triage: "rejected" } })),
+      t("actionReject"),
+      () => status(t("rejected")),
+    );
+  }
+
+  function pickMarks(ids, additive) {
+    if (!additive) {
+      state.selected.clear();
+    }
+    for (const id of ids) {
+      if (additive && state.selected.has(id)) {
+        state.selected.delete(id);
+      } else {
+        state.selected.add(id);
+      }
+    }
+    syncSelection();
+    const count = state.selected.size;
+    if (count) {
+      status(count === 1 ? t("selectedOne") : t("selected", { count }));
+    }
+  }
+
+  function clearSelection() {
+    if (!state.selected.size) {
+      return false;
+    }
+    state.selected.clear();
+    state.cycle = null;
+    syncSelection();
+    return true;
+  }
+
+  function syncSelection() {
+    each(root.querySelectorAll("mark[data-annotation-id]"), (mark) => {
+      mark.classList.toggle("is-selected", state.selected.has(mark.dataset.annotationId));
+    });
+    each(root.querySelectorAll(".remark[data-annotation-id]"), (card) => {
+      card.dataset.selected = state.selected.has(card.dataset.annotationId) ? "true" : "false";
+    });
+    const count = state.selected.size;
+    const button = el("delete-selected");
+    if (button) {
+      button.querySelector("span").textContent =
+        count > 1 ? t("deleteSelected") + " (" + count + ")" : t("deleteSelected");
+    }
+    updateEditControls();
+  }
+
+  function updateEditControls() {
+    const disabled = !canWrite || writing || !state.review;
+    const remove = el("delete-selected");
+    if (remove) {
+      remove.disabled = disabled || state.selected.size === 0;
+    }
+    const undo = el("undo");
+    if (undo) {
+      undo.disabled = disabled || undoStack.length === 0;
+    }
+    const redo = el("redo");
+    if (redo) {
+      redo.disabled = disabled || redoStack.length === 0;
+    }
+  }
+
+  // The marks under a click, innermost first; overlapping marks nest or stack.
+  function marksAt(event) {
+    const ids = [];
+    const add = (node) => {
+      const id = node && node.dataset && node.dataset.annotationId;
+      if (id && !ids.includes(id)) {
+        ids.push(id);
+      }
+    };
+    let node =
+      event.target && event.target.closest
+        ? event.target.closest("mark[data-annotation-id]")
+        : null;
+    while (node) {
+      add(node);
+      node = node.parentElement ? node.parentElement.closest("mark[data-annotation-id]") : null;
+    }
+    if (typeof root.elementsFromPoint === "function") {
+      for (const hit of root.elementsFromPoint(event.clientX, event.clientY)) {
+        if (hit.matches && hit.matches("mark[data-annotation-id]")) {
+          add(hit);
+        }
+      }
+    }
+    return ids;
+  }
+
+  function clickMark(event) {
+    if (!state.review || event.button !== 0) {
+      return;
+    }
+    const picked = window.getSelection ? window.getSelection() : null;
+    if (picked && !picked.isCollapsed && String(picked).trim()) {
+      return;
+    }
+    const ids = marksAt(event);
+    if (!ids.length) {
+      if (state.tool === "select" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        clearSelection();
+      }
+      return;
+    }
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const key = ids.join(",");
+    let id = ids[0];
+    // Clicking the same spot again moves through the marks that overlap there.
+    if (!additive && state.cycle && state.cycle.key === key) {
+      state.cycle.index = (state.cycle.index + 1) % ids.length;
+      id = ids[state.cycle.index];
+    } else {
+      state.cycle = { key, index: 0 };
+    }
+    pickMarks([id], additive);
+    const card = findCard(id);
+    if (card && card.scrollIntoView) {
+      card.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function isTypingTarget(target) {
+    const node = target && target.closest ? target : null;
+    return Boolean(
+      node &&
+      (node.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") ||
+        node.isContentEditable),
+    );
+  }
+
+  function editKeys(event) {
+    if (menuKeys(event)) {
+      return;
+    }
+    if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
+      if (state.review && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        keyboardMenu();
+      }
+      return;
+    }
+    if (isTypingTarget(event.composedPath ? event.composedPath()[0] : event.target)) {
+      return;
+    }
+    const mod = event.ctrlKey || event.metaKey;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    if (mod && key === "z") {
+      event.preventDefault();
+      stepHistory(event.shiftKey ? "redo" : "undo");
+      return;
+    }
+    if (mod && key === "y") {
+      event.preventDefault();
+      stepHistory("redo");
+      return;
+    }
+    if ((event.key === "Delete" || event.key === "Backspace") && state.selected.size) {
+      event.preventDefault();
+      deleteRemarks([...state.selected]);
+      return;
+    }
+    if (!mod && !event.altKey && state.review) {
+      const tool = Object.keys(TOOL_KEYS).find((name) => TOOL_KEYS[name].toLowerCase() === key);
+      if (tool) {
+        chooseTool(tool);
+      }
+    }
+  }
+
+  function chooseTool(tool) {
+    state.tool = tool;
+    each(root.querySelectorAll("[data-tool]"), function (other) {
+      other.setAttribute("aria-pressed", other.dataset.tool === tool ? "true" : "false");
+    });
+    for (const pane of [el("doc"), el("pages")]) {
+      pane.classList.toggle("selecting", tool === "select");
+    }
+  }
+
+  // ---- Context menu (right click, long press, Shift+F10 / menu key) --------
+
+  const TOOL_KEYS = {
+    select: "V",
+    highlight: "H",
+    underline: "U",
+    strikethrough: "S",
+    comment: "C",
+  };
+  const COLORS = ["yellow", "green", "blue", "pink", "orange"];
+  let menuReturn = null;
+
+  function isEmptyMark(annotation) {
+    return (
+      isShown(annotation) &&
+      ["highlight", "underline", "strikethrough"].includes(annotation.tool) &&
+      !String(annotation.body || "").trim() &&
+      !annotation.proposal &&
+      !(annotation.replies || []).length
+    );
+  }
+
+  function removeEmptyMarks() {
+    const ids = ((state.review && state.review.annotations) || [])
+      .filter(isEmptyMark)
+      .map((entry) => entry.id);
+    deleteRemarks(ids);
+  }
+
+  function updateEmptyMarks() {
+    const button = el("remove-empty");
+    if (!button) {
+      return;
+    }
+    const count = ((state.review && state.review.annotations) || []).filter(isEmptyMark).length;
+    button.hidden = count === 0;
+    button.textContent = t("emptyMarks", { count });
+    button.title = shortcutTip(t("emptyMarksTip"));
+    button.disabled = !canWrite || writing || count === 0;
+  }
+
+  function copyText(text) {
+    if (!text) {
+      return;
+    }
+    const clipboard = window.navigator && window.navigator.clipboard;
+    const done = () => status(t("copied"));
+    if (clipboard && clipboard.writeText) {
+      clipboard.writeText(text).then(done, () => status(text));
+    } else {
+      done();
+    }
+  }
+
+  function markText(id) {
+    const entry = findAnnotation(id);
+    const quote = entry && entry.anchor && entry.anchor.quote;
+    if (typeof quote === "string" && quote) {
+      return quote;
+    }
+    return [...root.querySelectorAll('mark[data-annotation-id="' + id + '"]')]
+      .map((mark) => mark.textContent)
+      .join("");
+  }
+
+  function quickMark(tool) {
+    captureSelection();
+    const anchor = selection;
+    if (!anchor || !state.review || !canWrite) {
+      return;
+    }
+    const documentId = state.documentId;
+    void write(
+      () => client.annotate({ documentId, tool, body: "", ...anchorPayload(anchor) }),
+      (created) => {
+        if (
+          created &&
+          created.id &&
+          state.documentId === documentId &&
+          !findAnnotation(created.id)
+        ) {
+          mergeAnnotation(created);
+          undoStack.push({
+            label: t("actionCreate"),
+            undo: [{ annotationId: created.id, patch: { deleted: true } }],
+            redo: [{ annotationId: created.id, patch: { deleted: false } }],
+          });
+          redoStack = [];
+        }
+        selection = null;
+        afterChange();
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function menuItem(label, run, options = {}) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", options.role || "menuitem");
+    item.className = "ctx-item";
+    if (options.checked !== undefined) {
+      item.setAttribute("aria-checked", options.checked ? "true" : "false");
+    }
+    if (options.swatch) {
+      const dot = document.createElement("span");
+      dot.className = "ctx-swatch";
+      dot.dataset.color = options.swatch;
+      item.appendChild(dot);
+    }
+    const text = document.createElement("span");
+    text.textContent = label;
+    item.appendChild(text);
+    if (options.hint) {
+      const hint = document.createElement("kbd");
+      hint.textContent = options.hint;
+      item.appendChild(hint);
+    }
+    if (options.disabled) {
+      item.disabled = true;
+      item.setAttribute("aria-disabled", "true");
+    }
+    if (options.title) {
+      item.title = options.title;
+    }
+    item.addEventListener("click", () => {
+      closeMenu();
+      run();
+    });
+    return item;
+  }
+
+  function menuGroup(label) {
+    const heading = document.createElement("p");
+    heading.className = "ctx-heading";
+    heading.setAttribute("role", "presentation");
+    heading.textContent = label;
+    return heading;
+  }
+
+  function menuSeparator() {
+    const line = document.createElement("hr");
+    line.setAttribute("role", "separator");
+    return line;
+  }
+
+  function markerMenu(ids) {
+    const entries = ids.map(findAnnotation).filter(Boolean);
+    const first = entries[0];
+    const items = [];
+    const writable = canWrite && !writing;
+    if (entries.length === 1) {
+      items.push(menuItem(t("menuEdit"), () => openEditForm(first.id), { disabled: !writable }));
+    }
+    items.push(menuGroup(t("menuType")));
+    for (const [tool, key] of [
+      ["highlight", "menuHighlight"],
+      ["underline", "menuUnderline"],
+      ["strikethrough", "menuStrike"],
+      ["comment", "menuComment"],
+    ]) {
+      const needsText =
+        tool === "comment" && entries.some((entry) => !String(entry.body || "").trim());
+      items.push(
+        menuItem(
+          t(key),
+          () =>
+            perform(
+              entries
+                .filter((entry) => entry.tool !== tool)
+                .map((entry) => ({ annotationId: entry.id, patch: { tool } })),
+              t("actionChange"),
+            ),
+          {
+            role: "menuitemradio",
+            checked: entries.every((entry) => entry.tool === tool),
+            disabled: !writable || needsText,
+            ...(needsText ? { title: t("menuCommentNeedsText") } : {}),
+          },
+        ),
+      );
+    }
+    items.push(menuGroup(t("menuColor")));
+    const colorKeys = {
+      yellow: "colorYellow",
+      green: "colorGreen",
+      blue: "colorBlue",
+      pink: "colorPink",
+      orange: "colorOrange",
+    };
+    for (const color of [...COLORS, null]) {
+      items.push(
+        menuItem(
+          color ? t(colorKeys[color]) : t("menuNoColor"),
+          () =>
+            perform(
+              entries
+                .filter((entry) => (entry.color ?? null) !== color)
+                .map((entry) => ({ annotationId: entry.id, patch: { color } })),
+              t("actionChange"),
+            ),
+          {
+            role: "menuitemradio",
+            checked: entries.every((entry) => (entry.color ?? null) === color),
+            disabled: !writable,
+            ...(color ? { swatch: color } : {}),
+          },
+        ),
+      );
+    }
+    items.push(menuSeparator());
+    items.push(menuItem(t("accept"), () => acceptRemarks(ids), { disabled: !writable }));
+    items.push(menuItem(t("reject"), () => rejectRemarks(ids), { disabled: !writable }));
+    items.push(
+      menuItem(t("deleteOne"), () => deleteRemarks(ids), {
+        disabled: !writable,
+        hint: IS_MAC ? "\u232b" : uiLocale() === "de" ? "Entf" : "Del",
+      }),
+    );
+    items.push(menuSeparator());
+    items.push(menuItem(t("menuCopy"), () => copyText(ids.map(markText).join("\n"))));
+    return items;
+  }
+
+  function selectionMenu(text) {
+    const writable = canWrite && !writing;
+    return [
+      menuItem(t("menuHighlight"), () => quickMark("highlight"), {
+        disabled: !writable,
+        hint: "H",
+      }),
+      menuItem(t("menuUnderline"), () => quickMark("underline"), {
+        disabled: !writable,
+        hint: "U",
+      }),
+      menuItem(t("menuStrike"), () => quickMark("strikethrough"), {
+        disabled: !writable,
+        hint: "S",
+      }),
+      menuItem(
+        t("menuComment"),
+        () => {
+          captureSelection();
+          chooseTool("comment");
+          el("remark").focus();
+        },
+        { disabled: !writable, hint: "C" },
+      ),
+      menuSeparator(),
+      menuItem(t("menuCopy"), () => copyText(text)),
+    ];
+  }
+
+  function generalMenu() {
+    const writable = canWrite && !writing;
+    return [
+      menuItem(t("undo"), () => stepHistory("undo"), {
+        disabled: !writable || !undoStack.length,
+        hint: IS_MAC ? "\u2318Z" : "Ctrl+Z",
+      }),
+      menuItem(t("redo"), () => stepHistory("redo"), {
+        disabled: !writable || !redoStack.length,
+        hint: IS_MAC ? "\u21e7\u2318Z" : "Ctrl+Y",
+      }),
+    ];
+  }
+
+  function docSelectionText() {
+    const picked = window.getSelection ? window.getSelection() : null;
+    if (!picked || picked.isCollapsed) {
+      return "";
+    }
+    const node = picked.anchorNode;
+    const inside = node && (el("doc").contains(node) || el("pages").contains(node));
+    return inside ? String(picked) : "";
+  }
+
+  function openMenu(items, x, y) {
+    const menu = el("ctx-menu");
+    menuReturn = root.activeElement || null;
+    menu.replaceChildren(...items);
+    menu.hidden = false;
+    const frame = root.host ? root.host.getBoundingClientRect() : { left: 0, top: 0 };
+    const width = menu.offsetWidth || 220;
+    const height = menu.offsetHeight || 300;
+    const maxX = (window.innerWidth || 1024) - width - 8;
+    const maxY = (window.innerHeight || 768) - height - 8;
+    menu.style.left = Math.max(8, Math.min(x, maxX)) - (frame.left || 0) + "px";
+    menu.style.top = Math.max(8, Math.min(y, maxY)) - (frame.top || 0) + "px";
+    const first = menu.querySelector(".ctx-item:not(:disabled)");
+    if (first) {
+      first.focus();
+    }
+  }
+
+  function closeMenu() {
+    const menu = el("ctx-menu");
+    if (!menu || menu.hidden) {
+      return false;
+    }
+    menu.hidden = true;
+    menu.replaceChildren();
+    if (menuReturn && menuReturn.focus) {
+      menuReturn.focus();
+    }
+    menuReturn = null;
+    return true;
+  }
+
+  function menuFor(target, x, y) {
+    if (!state.review) {
+      return;
+    }
+    const mark = target && target.closest ? target.closest("mark[data-annotation-id]") : null;
+    const text = docSelectionText();
+    if (mark && !text) {
+      const id = mark.dataset.annotationId;
+      if (!state.selected.has(id)) {
+        pickMarks([id], false);
+      }
+      openMenu(markerMenu([...state.selected]), x, y);
+      return;
+    }
+    if (text) {
+      openMenu(selectionMenu(text), x, y);
+      return;
+    }
+    openMenu(generalMenu(), x, y);
+  }
+
+  function menuKeys(event) {
+    const menu = el("ctx-menu");
+    if (menu.hidden) {
+      return false;
+    }
+    const items = [...menu.querySelectorAll(".ctx-item:not(:disabled)")];
+    const index = items.indexOf(root.activeElement);
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      return true;
+    }
+    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (move) {
+      event.preventDefault();
+      const next = items[(index + move + items.length) % items.length];
+      if (next) {
+        next.focus();
+      }
+      return true;
+    }
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const next = event.key === "Home" ? items[0] : items[items.length - 1];
+      if (next) {
+        next.focus();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function keyboardMenu() {
+    const ids = [...state.selected];
+    if (ids.length) {
+      const mark = root.querySelector('mark[data-annotation-id="' + ids[0] + '"]');
+      const rect = mark && mark.getBoundingClientRect();
+      openMenu(markerMenu(ids), rect ? rect.left : 40, rect ? rect.bottom + 4 : 40);
+      return;
+    }
+    const text = docSelectionText();
+    const pane = el("doc").hidden ? el("pages") : el("doc");
+    const box = pane.getBoundingClientRect();
+    openMenu(text ? selectionMenu(text) : generalMenu(), box.left + 24, box.top + 24);
+  }
+
+  function bindMenu() {
+    for (const pane of [el("doc"), el("pages")]) {
+      on(pane, "contextmenu", (event) => {
+        if (!state.review) {
+          return;
+        }
+        event.preventDefault();
+        menuFor(event.target, event.clientX, event.clientY);
+      });
+      // Touch: a long press opens the same menu.
+      let press = null;
+      on(pane, "pointerdown", (event) => {
+        if (event.pointerType !== "touch") {
+          return;
+        }
+        const start = { x: event.clientX, y: event.clientY, target: event.target };
+        window.clearTimeout(press);
+        press = window.setTimeout(() => {
+          press = null;
+          menuFor(start.target, start.x, start.y);
+        }, 550);
+        pane.dataset.pressX = String(start.x);
+        pane.dataset.pressY = String(start.y);
+      });
+      const cancel = (event) => {
+        if (
+          press &&
+          (event.type !== "pointermove" ||
+            Math.hypot(
+              event.clientX - Number(pane.dataset.pressX),
+              event.clientY - Number(pane.dataset.pressY),
+            ) > 10)
+        ) {
+          window.clearTimeout(press);
+          press = null;
+        }
+      };
+      on(pane, "pointermove", cancel);
+      on(pane, "pointerup", cancel);
+      on(pane, "pointercancel", cancel);
+    }
+    on(root, "pointerdown", (event) => {
+      const menu = el("ctx-menu");
+      if (!menu.hidden && !menu.contains(event.target)) {
+        closeMenu();
+      }
+    });
+    on(el("remove-empty"), "click", removeEmptyMarks);
   }
 
   function restoreFocus(annotationId) {
@@ -1818,8 +2854,9 @@ export function mountReviewEditor(
       el(paged ? "pages" : "doc").focus();
       return;
     }
-    const tool = state.tool;
     const body = el("remark").value.trim();
+    // The selection tool marks nothing itself; a typed remark becomes a comment.
+    const tool = state.tool === "select" ? (body ? "comment" : "highlight") : state.tool;
     if (TOOLS_REQUIRING_BODY[tool] && body.length === 0) {
       error.textContent = "A " + toolLabel(tool).toLowerCase() + " needs its remark text.";
       el("remark").focus();
@@ -1839,9 +2876,23 @@ export function mountReviewEditor(
 
     button.textContent = "Adding\u2026";
 
+    const documentId = state.documentId;
     void write(
       () => client.annotate(payload),
-      () => {
+      (created) => {
+        if (created && created.id && state.documentId === documentId) {
+          const known = findAnnotation(created.id);
+          // A congruent mark already existed: nothing new to undo.
+          if (!known) {
+            mergeAnnotation(created);
+            undoStack.push({
+              label: t("actionCreate"),
+              undo: [{ annotationId: created.id, patch: { deleted: true } }],
+              redo: [{ annotationId: created.id, patch: { deleted: false } }],
+            });
+            redoStack = [];
+          }
+        }
         button.textContent = "Add remark";
         el("remark").value = "";
         el("replacement").value = "";
@@ -1879,7 +2930,9 @@ export function mountReviewEditor(
       queue: [],
       saving: Promise.resolve(),
     };
-    // The highlight is saved at once; what is said fills it in.
+    target.known = Boolean(known);
+    // The highlight is saved at once so the passage shows where speech goes; if nothing
+    // is said before the target moves on, discardIfSilent removes it again.
     target.ready = known
       ? Promise.resolve(known.id)
       : client
@@ -1903,6 +2956,58 @@ export function mountReviewEditor(
             return null;
           });
     return target;
+  }
+
+  // A passage selected while dictating but never spoken about must not leave an empty
+  // highlight behind (four of them within three seconds was the observed case). The check
+  // waits until late transcription results had their chance and keeps anything that got text.
+  const SILENT_TARGET_MS = 6000;
+  function discardIfSilent(target) {
+    if (!target || target.kind !== "passage" || target.known || target.discarded) {
+      return;
+    }
+    window.setTimeout(async () => {
+      if (!active() || live.target === target) {
+        return;
+      }
+      const annotationId = target.annotationId || (await target.ready);
+      if (
+        !annotationId ||
+        target.queue.length ||
+        target.interim ||
+        live.captions.has(target) ||
+        live.open.has(target) ||
+        live.blocked.has(target)
+      ) {
+        return;
+      }
+      const entry = findAnnotation(annotationId);
+      if (
+        !entry ||
+        entry.deletedAt ||
+        String(entry.body || "").trim() ||
+        (entry.history || []).length > 1 ||
+        entry.tool !== "highlight"
+      ) {
+        return;
+      }
+      try {
+        const updated = await client.update({
+          annotationId,
+          patch: { deleted: true },
+          expect: { historyLength: (entry.history || []).length },
+        });
+        target.discarded = true;
+        target.annotationId = null;
+        target.ready = Promise.resolve(null);
+        if (active() && state.review && updated && updated.documentId === state.documentId) {
+          mergeAnnotation(updated);
+          afterChange();
+        }
+      } catch {
+        // Speech reached the remark meanwhile: it stays.
+      }
+    }, SILENT_TARGET_MS);
   }
 
   function generalTarget() {
@@ -2186,7 +3291,9 @@ export function mountReviewEditor(
 
   // Mark & speak: the pause saved the remark; release the microphone and stay armed.
   async function finishMarkCapture() {
+    const previous = live.target;
     live.target = null;
+    discardIfSilent(previous);
     renderLive();
     decorateLive();
     await speech.stop();
@@ -2194,8 +3301,10 @@ export function mountReviewEditor(
 
   // Releases the microphone now; captured speech still saves to its own target.
   function stopSpeech() {
+    const previous = live.target;
     live.mode = "manual";
     live.target = null;
+    discardIfSilent(previous);
     live.general = null;
     live.interim = "";
     if (speech) {
@@ -2209,7 +3318,9 @@ export function mountReviewEditor(
     if (live.mode !== "live" || !speech) {
       return;
     }
+    const previous = live.target;
     live.target = generalTarget();
+    discardIfSilent(previous);
     speech.retarget(live.target);
     renderLive();
     decorateLive();
@@ -2237,6 +3348,7 @@ export function mountReviewEditor(
       return;
     }
     live.target = passageTarget(anchor);
+    discardIfSilent(current);
     renderLive();
     decorateLive();
     void speech.start(live.target);
@@ -2257,6 +3369,7 @@ export function mountReviewEditor(
           control.dataset.triage !== "edited" &&
           control.getAttribute("aria-pressed") === "true");
     }
+    updateEditControls();
     renderLive();
     renderPreannotation();
   }
@@ -2325,12 +3438,16 @@ export function mountReviewEditor(
   function bindStaticHandlers() {
     each(root.querySelectorAll("[data-tool]"), function (button) {
       on(button, "click", function () {
-        state.tool = button.dataset.tool;
-        each(root.querySelectorAll("[data-tool]"), function (other) {
-          other.setAttribute("aria-pressed", other === button ? "true" : "false");
-        });
+        chooseTool(button.dataset.tool);
       });
     });
+    for (const pane of [el("doc"), el("pages")]) {
+      on(pane, "click", clickMark);
+    }
+    on(el("delete-selected"), "click", () => deleteRemarks([...state.selected]));
+    on(el("undo"), "click", () => stepHistory("undo"));
+    on(el("redo"), "click", () => stepHistory("redo"));
+    on(root, "keydown", editKeys);
     each(root.querySelectorAll("[data-view]"), function (button) {
       on(button, "click", function () {
         if (!state.review || state.view === button.dataset.view) {
@@ -2423,13 +3540,44 @@ export function mountReviewEditor(
         closeInfo();
         return;
       }
+      if (closeMenu()) {
+        return;
+      }
       if (state.editingId) {
         closeEditForm(state.editingId);
+        return;
       }
+      clearSelection();
     });
   }
 
+  function localizeControls() {
+    const selectTool = root.querySelector('[data-tool="select"]');
+    if (selectTool) {
+      selectTool.querySelector("span").textContent = t("select");
+      selectTool.title = t("selectTip");
+      selectTool.setAttribute("aria-keyshortcuts", "V");
+    }
+    for (const [tool, key] of Object.entries(TOOL_KEYS)) {
+      const button = root.querySelector('[data-tool="' + tool + '"]');
+      if (button && tool !== "select") {
+        button.title = t("toolTip", { label: button.textContent.trim(), key });
+        button.setAttribute("aria-keyshortcuts", key);
+      }
+    }
+    el("ctx-menu").setAttribute("aria-label", t("menu"));
+    const remove = el("delete-selected");
+    remove.querySelector("span").textContent = t("deleteSelected");
+    remove.title = t("deleteTip");
+    el("undo").title = shortcutTip(t("undoTip"));
+    el("undo").setAttribute("aria-label", t("undo"));
+    el("redo").title = shortcutTip(t("redoTip"));
+    el("redo").setAttribute("aria-label", t("redo"));
+  }
+
+  localizeControls();
   bindStaticHandlers();
+  bindMenu();
   updateControls();
   void loadDocuments();
   return {

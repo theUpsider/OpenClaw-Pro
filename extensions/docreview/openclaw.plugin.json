@@ -87,7 +87,13 @@
           },
           "model": {
             "type": "string",
-            "description": "Provider/model ref for the pre-review. Empty uses the target agent's configured model (the operator sets this in the gateway config). The run never falls back to another model. When set, it needs plugins.entries.docreview.llm (allowModelOverride, allowedModels, allowedCompletionModels)."
+            "description": "Provider/model ref for the pre-review. Empty uses the target agent's configured model (the operator sets this in the gateway config). Fallbacks only come from fallbackModels. When set, it needs plugins.entries.docreview.llm (allowModelOverride, allowedModels, allowedCompletionModels)."
+          },
+          "fallbackModels": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 3 },
+            "default": [],
+            "description": "Models tried in order when the model is unavailable, times out or is rate limited (provider/model or provider/model@auth-profile). Each needs the same plugins.entries.docreview.llm allowlist as the model. The status names the model that answered."
           },
           "thinking": {
             "type": "string",

@@ -5,14 +5,21 @@ import {
   createAnnotation,
   dictateIntoAnnotation,
   editAnnotation,
+  findCongruent,
+  isEmptySpan,
+  parsePatch,
   replyToAnnotation,
   setResolution,
   triageAnnotation,
+  updateAnnotation,
+  type AnnotationExpectation,
 } from "./domain/annotations.js";
 import { newId } from "./domain/ids.js";
 import {
   contributesToRevision,
+  isDeleted,
   isOpen,
+  liveAnnotations,
   type Annotation,
   type AnnotationAnchor,
   type AnnotationOrigin,
@@ -82,6 +89,8 @@ export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
   controlUiBasePath?: string;
   /** The model call for automatic pre-review; absent means "unavailable", never a silent skip. */
   complete?: PreAnnotationCompletion;
+  /** The plugin's background context; pre-review runs there, never in the triggering request. */
+  background?: <T>(run: () => T) => T;
   log?: (message: string) => void;
 };
 
@@ -147,6 +156,7 @@ export class DocReviewService {
   private readonly preAnnotationRequired: boolean;
   private readonly now: () => Date;
   private readonly log: (message: string) => void;
+  private pdfLayerWarned = false;
   private writeQueue: Promise<unknown> = Promise.resolve();
   private readonly preAnnotator: PreAnnotator;
 
@@ -170,6 +180,7 @@ export class DocReviewService {
     this.preAnnotator = new PreAnnotator({
       config: options.preAnnotation ?? { ...DEFAULT_PRE_ANNOTATION },
       complete: options.complete,
+      ...(options.background ? { background: options.background } : {}),
       now: this.now,
       log: this.log,
       port: {
@@ -651,7 +662,14 @@ export class DocReviewService {
     );
     const spans = await readPdf(bytes, document.originSha256)
       .then((content) => pdfLayer(bytes, input.page, content))
-      .catch(() => []);
+      .catch((error: unknown) => {
+        // The page stays usable without a text layer, but a broken layer must be visible.
+        if (!this.pdfLayerWarned) {
+          this.pdfLayerWarned = true;
+          this.log(`PDF text layer unavailable: ${docReviewErrorMessage(error)}`);
+        }
+        return [] as PdfSpan[];
+      });
     return {
       page: input.page,
       spans,
@@ -665,7 +683,7 @@ export class DocReviewService {
     // like the write paths, so a crafted id cannot reach a snapshot outside the root.
     const document = await this.store.getDocument(documentId);
     const snapshot = await this.store.readSnapshot(document.id, this.timestamp());
-    return snapshot.annotations;
+    return liveAnnotations(snapshot.annotations);
   }
 
   private anchorFrom(request: CreateAnnotationRequest, sha256: string): AnnotationAnchor {
@@ -714,6 +732,15 @@ export class DocReviewService {
     return this.serialize(async () => {
       const document = await this.store.getDocument(request.documentId);
       const annotation = await this.buildAnnotation(document, request);
+      if (isEmptySpan(annotation.anchor)) {
+        throw new DocReviewError("invalid-input", "select some text before marking it");
+      }
+      // A repeated click or a replayed request must not stack an identical mark.
+      const { annotations } = await this.store.readSnapshot(document.id, this.timestamp());
+      const existing = findCongruent(annotations, annotation);
+      if (existing) {
+        return existing;
+      }
       await this.store.saveAnnotation(document.id, annotation);
       return annotation;
     });
@@ -757,7 +784,9 @@ export class DocReviewService {
         await this.store.saveAnnotation(document.id, annotation);
         return annotation;
       }
-      const target = annotations.find((annotation) => annotation.id === request.annotationId);
+      const target = annotations.find(
+        (annotation) => annotation.id === request.annotationId && !isDeleted(annotation),
+      );
       if (!target) {
         throw new DocReviewError(
           "not-found",
@@ -846,7 +875,7 @@ export class DocReviewService {
     proposal?: AnnotationProposal;
   }): Promise<Annotation> {
     return this.serialize(async () => {
-      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const { document, annotation } = await this.findLiveAnnotation(input.annotationId);
       const by = input.by ?? (input.origin === "agent" ? "agent" : this.defaultAuthor);
       let body = input.body;
       if (
@@ -894,7 +923,7 @@ export class DocReviewService {
     origin?: AnnotationOrigin;
   }): Promise<Annotation> {
     return this.serialize(async () => {
-      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const { document, annotation } = await this.findLiveAnnotation(input.annotationId);
       const at = this.timestamp();
       const snapshot = await this.store.readSnapshot(document.id, at);
       const offsetMs = snapshot.sessionStartedAt
@@ -920,7 +949,7 @@ export class DocReviewService {
     note?: string;
   }): Promise<Annotation> {
     return this.serialize(async () => {
-      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const { document, annotation } = await this.findLiveAnnotation(input.annotationId);
       const next = setResolution(annotation, {
         resolution: input.resolution,
         by: input.by ?? this.defaultAuthor,
@@ -941,6 +970,89 @@ export class DocReviewService {
       throw new DocReviewError("not-found", `${document.id} has no revision`);
     }
     return current ?? (fallback as RevisionRecord);
+  }
+
+  /** Like findAnnotation, but a deleted remark counts as absent. */
+  private async findLiveAnnotation(
+    annotationId: string,
+  ): Promise<{ document: DocumentRecord; annotation: Annotation }> {
+    const found = await this.findAnnotation(annotationId);
+    if (isDeleted(found.annotation)) {
+      throw new DocReviewError("not-found", `no annotation ${annotationId}`);
+    }
+    return found;
+  }
+
+  /**
+   * One person's change to one remark (text, tool, colour, triage, one-click accept,
+   * delete, restore). Deleting keeps the record so it can be restored.
+   */
+  async updateAnnotation(input: {
+    annotationId: string;
+    patch: unknown;
+    expect?: AnnotationExpectation;
+    by?: string;
+    origin?: AnnotationOrigin;
+  }): Promise<Annotation> {
+    const patch = parsePatch(input.patch);
+    return this.serialize(async () => {
+      const { document, annotation } = await this.findAnnotation(input.annotationId);
+      const next = updateAnnotation(annotation, patch, {
+        by: input.by ?? this.defaultAuthor,
+        origin: input.origin ?? "human",
+        at: this.timestamp(),
+        ...(input.expect === undefined ? {} : { expect: input.expect }),
+      });
+      if (next !== annotation) {
+        await this.store.saveAnnotation(document.id, next);
+      }
+      return next;
+    });
+  }
+
+  /** Several changes in one document, applied all together or not at all. */
+  async bulkUpdate(input: {
+    documentId: string;
+    changes: { annotationId: string; patch: unknown; expect?: AnnotationExpectation }[];
+    by?: string;
+    origin?: AnnotationOrigin;
+  }): Promise<{ annotations: Annotation[] }> {
+    if (!Array.isArray(input.changes) || input.changes.length === 0) {
+      throw new DocReviewError("invalid-input", "a bulk change needs at least one change");
+    }
+    const changes = input.changes.map((change) => ({
+      annotationId: asNonEmptyString(change?.annotationId),
+      patch: parsePatch(change?.patch),
+      expect: change?.expect,
+    }));
+    return this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      const at = this.timestamp();
+      const { annotations } = await this.store.readSnapshot(document.id, at);
+      const byId = new Map(annotations.map((annotation) => [annotation.id, annotation]));
+      const touched = new Map<string, Annotation>();
+      for (const change of changes) {
+        const current = change.annotationId
+          ? (touched.get(change.annotationId) ?? byId.get(change.annotationId))
+          : undefined;
+        if (!current) {
+          throw new DocReviewError(
+            "not-found",
+            `the remark ${String(change.annotationId)} is not in this review`,
+          );
+        }
+        const next = updateAnnotation(current, change.patch, {
+          by: input.by ?? this.defaultAuthor,
+          origin: input.origin ?? "human",
+          at,
+          ...(change.expect === undefined ? {} : { expect: change.expect }),
+        });
+        touched.set(current.id, next);
+      }
+      const changed = [...touched.values()].filter((next) => next !== byId.get(next.id));
+      await this.store.saveAnnotations(document.id, changed);
+      return { annotations: [...touched.values()] };
+    });
   }
 
   private async findAnnotation(
@@ -1344,7 +1456,7 @@ export class DocReviewService {
             : document.originSha256,
       },
       revisionId: document.currentRevisionId,
-      annotations: stored.annotations,
+      annotations: liveAnnotations(stored.annotations),
       ...(latestVerdict === undefined ? {} : { verdict: latestVerdict }),
       ...(latestSpeech === undefined
         ? {}
@@ -1406,7 +1518,7 @@ export class DocReviewService {
       text: buildFeedbackText({
         documentName: document.name,
         decision: verdict.decision,
-        annotations: stored.annotations,
+        annotations: liveAnnotations(stored.annotations),
         ...(input.note === undefined ? {} : { note: input.note }),
       }),
     };
@@ -1440,6 +1552,7 @@ export class DocReviewService {
     await this.writeQueue;
     const document = await this.store.getDocument(documentId);
     const stored = await this.store.readSnapshot(documentId, this.timestamp());
+    const live = liveAnnotations(stored.annotations);
     const preAnnotated = stored.annotations.some((annotation) => annotation.origin === "agent");
     return {
       documentId: document.id,
@@ -1447,9 +1560,9 @@ export class DocReviewService {
       revisionId: document.currentRevisionId,
       prepared: this.preAnnotationRequired ? preAnnotated : true,
       preAnnotated,
-      annotations: stored.annotations.length,
-      triage: countByTriage(stored.annotations),
-      openAnnotations: stored.annotations.filter(isOpen).length,
+      annotations: live.length,
+      triage: countByTriage(live),
+      openAnnotations: live.filter(isOpen).length,
       verdicts: stored.verdicts.length,
       preAnnotation: await this.preAnnotator.status(document.id),
     };

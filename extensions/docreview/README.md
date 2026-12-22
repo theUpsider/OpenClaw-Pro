@@ -60,18 +60,25 @@ triages; there is no second annotation store.
 
 - **Model.** Default `thinking: max`; `model` empty uses the target agent's configured
   model (the operator sets the house review model in the gateway config and can pin it
-  per plugin with `preAnnotation.model`). An explicit model
-  runs with **no fallback**, so a document is never routed to another provider. When a
-  model is pinned, the plugin needs the model override policy:
+  per plugin with `preAnnotation.model`). Fallbacks come only from
+  `preAnnotation.fallbackModels` (a list of `provider/model` or `provider/model@auth-profile`
+  refs), tried in order when the model is unreachable, not available, times out or is rate
+  limited; a bad answer is never retried on another model. The state names the model that
+  answered and why earlier ones were skipped. Each pinned model, fallbacks included, needs
+  the model override policy:
   `plugins.entries.docreview.llm = { allowModelOverride: true,
   allowedModels: ["<provider>/<model>"], allowedCompletionModels: ["<provider>/<model>"] }`.
   Without it the state is **unavailable** and names that config key instead of failing
   silently.
 - **Config** (`plugins.entries.docreview.config.preAnnotation`):
   `enabled` (default `true`; off switches automatic runs and the button off), `model`,
-  `thinking`, `maxChars` (default 200000; larger texts are **skipped** by name),
+  `fallbackModels` (default none), `thinking`, `maxChars` (default 200000; larger texts are **skipped** by name),
   `maxSuggestions` (default 40), `timeoutSeconds` (default 1200), `onRevision` (default
   `false`).
+- **Background run.** A run belongs to the plugin, not to the request that queued it: the
+  button (`docreview.preannotation.run`) and the ingest tool answer at once, and the run
+  continues in the plugin's background context (`api.lifecycle.runInBackgroundContext`).
+  A run that still lost its request is reported as such, not as a permission problem.
 - **State.** Visible for the open document in the remarks pane:
   `none` / `queued` / `running` / `done` with the recorded count (and how many returned
   suggestions were not placed) / `failed` with the reason / `unavailable` (model not
@@ -152,6 +159,42 @@ Rendered PDF view: a PDF opens on its pages, scanned pages included. See [PDF vi
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, drawing page rectangles
 on the rendered pages.
 
+## Editing marks and remarks
+
+A mark and its remark are one record, so they always go together.
+
+- **Select** (Auswählen, `V`): click a mark to select it, Shift/Ctrl/Cmd-click for more,
+  click the same spot again to switch between overlapping marks, `Esc` clears. Clicking a
+  remark card selects its mark too. Works on text, Markdown and Word previews and on PDF pages.
+- **Delete** (Löschen): `Del`/`Backspace` (outside text fields) or the button delete the
+  selection. Deleting is an event (`annotation.deleted`) on a kept record: the remark leaves
+  every view, `docreview_read`, the review token and `docreview_revise`, and can be restored.
+- **Accept / Reject** (Annehmen / Ablehnen), one click each. Reject removes mark and remark.
+  Accept removes the mark from the document; the remark waits in the collapsed list
+  **Angenommen, wird eingearbeitet** and is still applied by **Einarbeiten** and write-back,
+  after which it is done. **Zurückholen** shows the mark again.
+- **Undo / Redo** (Rückgängig / Wiederholen): `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y` (`Cmd` on a
+  Mac) and the two buttons, for creating, deleting, text, type and colour changes, accept,
+  reject and bulk actions. Text fields keep their own undo. A step whose remark changed
+  meanwhile (speech, another tab) is refused instead of overwriting it. A new revision clears
+  the history.
+- **Context menu**: right click, a long press on touch, or `Shift+F10`/the menu key. On a
+  mark: edit remark, type, colour, accept, reject, delete, copy text. On selected text:
+  highlight, underline, strikethrough, comment, copy. Elsewhere: undo, redo.
+- **Shortcuts** `V`/`H`/`U`/`S`/`C` pick a tool; tooltips name them.
+- **Empty marks**: a repeated click or a replayed request returns the existing congruent
+  mark instead of stacking a copy, and an empty selection is refused. While dictating, a
+  passage selected without speaking no longer leaves an empty highlight behind.
+  **Leere Markierungen entfernen** deletes all marks without remark text in one undoable step.
+
+Gateway methods (`operator.write`): `docreview.annotations.update` with `annotationId`,
+`patch` (`body`, `tool`, `color` (`#rrggbb`, a palette name or `null`), `triage`,
+`queued`, `deleted`) and an optional `expect.historyLength`; `docreview.annotations.bulk`
+with `documentId` and `changes` (all or nothing). The standalone page uses
+`POST <basePath>/api/annotations/update` and `/api/annotations/bulk`. Documents stored
+before these fields load unchanged. Older plugin versions ignore the new fields: after a
+downgrade, deleted remarks would show again; nothing is lost.
+
 ## Markdown and Word previews
 
 The native and standalone editors open Markdown and Word in **Preview**. Select a passage
@@ -181,7 +224,10 @@ or one whose visible box the two PDF readers don't agree on, the rectangle isn't
 remark says which page it belongs to.
 
 On **Pages**, select and copy text directly over the page image, or add a remark. PDF.js
-supplies positions for text runs that match the PDFium extraction. Use **Text** if a run
+supplies positions for text runs that match the PDFium extraction; a line-end hyphen that
+PDFium reports as U+FFFE or a soft hyphen counts as matching, and a run that does not match
+loses only its own selection, never the rest of the page. The plugin ships the PDF.js worker
+module itself, so bundled builds keep the text layer; a failing layer is logged once. Use **Text** if a run
 cannot be matched, or for a continuous text selection across pages. Both views work
 exactly like a text document; the remark keeps the quote and its offsets in that text. A scanned
 PDF has no text layer, so **Text** is unavailable and remarks can't point at a passage (OCR is

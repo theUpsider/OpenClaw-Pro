@@ -9,6 +9,8 @@ export function mountReviewEditor(
     href: (documentId: string) => string;
     navigate: (documentId: string) => void;
     canWrite: boolean;
+    /** UI language for the editing controls (BCP 47); defaults to the page language. */
+    locale?: string;
     /** Live speech recorder; absent where the transport has no transcription (standalone page). */
     speech?: (callbacks: LiveSpeechCallbacks<object>) => LiveSpeech<object>;
   },
