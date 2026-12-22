@@ -451,7 +451,8 @@ describe("needs-you face wiring", () => {
     // A sentence splitter truncates German mid-abbreviation: "bis 14. November" became "bis 14.".
     // The rule is the first LINE, capped, so an ordinal or an abbreviation cannot cut the text.
     const card = decisionCard({
-      notes: "Braucht von the operator: entscheide bis 14. November, ob wir das machen.\nStand: offen.",
+      notes:
+        "Braucht von the operator: entscheide bis 14. November, ob wir das machen.\nStand: offen.",
     });
     const { container } = faceView([card]);
 

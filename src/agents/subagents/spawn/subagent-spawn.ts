@@ -373,7 +373,7 @@ export async function spawnSubagentDirect(
       runTimeoutSeconds,
       lightContext: params.lightContext === true,
       messageToolEnabled: admission.childSessionPatch?.subagentMessageToolEnabled === true,
-        requesterOrigin,
+      requesterOrigin,
       currentMessagingTarget: ctx.currentMessagingTarget,
       currentChannelId: ctx.currentChannelId,
       currentMessageId: ctx.currentMessageId,

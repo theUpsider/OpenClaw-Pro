@@ -13,8 +13,8 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
-import { cancelSessionEffectHandoff as cancelHandoff } from "./session-controller.lifecycle-observation.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../process/gateway-work-admission.test-helpers.js";
+import { cancelSessionEffectHandoff as cancelHandoff } from "./session-controller.lifecycle-observation.js";
 import {
   beginSessionEffect as beginAdmission,
   consumeSessionEffectHandoff as consumeHandoff,

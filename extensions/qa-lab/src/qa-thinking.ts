@@ -1,7 +1,6 @@
 import type { CliBackendThinkingLevel } from "openclaw/plugin-sdk/cli-backend";
 
-export type QaThinkingLevel = CliBackendThinkingLevel
-  | "ultra";
+export type QaThinkingLevel = CliBackendThinkingLevel | "ultra";
 
 export function normalizeQaThinkingLevel(input: unknown): QaThinkingLevel | undefined {
   const value = typeof input === "string" ? input.trim().toLowerCase() : "";

@@ -20,7 +20,6 @@ import {
   type CodexUpstreamBaseline,
 } from "../session-upstream-marker.js";
 import { startCodexAttemptThread } from "./attempt-startup.js";
-import { createCanonicalForkNativeFixture } from "./canonical-fork-native.test-support.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
   resolveCodexComputerUseConfig,
@@ -43,6 +42,7 @@ import {
 } from "./shared-client.js";
 import { resetSharedCodexAppServerClientForTests } from "./shared-client.test-support.js";
 import { createCodexTestModel } from "./test-support.js";
+import { createCanonicalForkNativeFixture } from "./test-support/canonical-fork-native.test-support.js";
 import {
   codexTranscriptMirrorRuntime,
   createCodexAppServerUserMessagePersistenceNotifier,

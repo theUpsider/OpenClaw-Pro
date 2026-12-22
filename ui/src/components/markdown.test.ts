@@ -9,7 +9,8 @@ import {
 import {
   prewarmSanitizedMarkdown,
   toSanitizedMarkdownContent,
-  toSanitizedInlineMarkdownHtml, toSanitizedMarkdownHtml,
+  toSanitizedInlineMarkdownHtml,
+  toSanitizedMarkdownHtml,
 } from "./markdown.ts";
 
 function render(source: string, options?: MarkdownRenderOptions) {

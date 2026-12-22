@@ -110,11 +110,7 @@ describe("startAcpSpawnParentStreamRelay", () => {
       "codex run completed in 2s.",
     ]);
     expect(enqueueSessionEventMock.mock.calls.map(([, options]) => options)).toEqual(
-      [
-        "acp-spawn:run:start",
-        "acp-spawn:run:progress",
-        "acp-spawn:run:done",
-      ].map((contextKey) =>
+      ["acp-spawn:run:start", "acp-spawn:run:progress", "acp-spawn:run:done"].map((contextKey) =>
         expect.objectContaining({
           contextKey,
           sessionKey: "agent:main:main",

@@ -32,7 +32,6 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import { diffConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
@@ -48,6 +47,7 @@ import {
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
 import { isNoopGatewayReloadPlan, type GatewayReloadPlan } from "./config-reload-plan.js";
+import { createConfigPluginDrainTracker } from "./config-reload-plugin-drain.js";
 import { resolveGatewayReloadSettings } from "./config-reload-settings.js";
 import { refreshConfigReloadSkills } from "./config-reload-skills.js";
 import { appendExternalConfigReloadAudit } from "./config-reload-source-audit.js";

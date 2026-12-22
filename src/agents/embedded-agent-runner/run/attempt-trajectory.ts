@@ -1,16 +1,14 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type {
-  OwnedSessionTranscriptWriteContext,
-} from "../../../config/sessions/transcript-write-context-store.js";
+import type { OwnedSessionTranscriptWriteContext } from "../../../config/sessions/transcript-write-context-store.js";
 import type { SessionSystemPromptReport } from "../../../config/sessions/types.js";
 import { buildTrajectoryRunMetadata } from "../../../trajectory/metadata.js";
 import { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { resolveAttemptTrajectorySessionFile } from "./attempt-transcript-helpers.js";
 import { CODEX_HARNESS_ID, resolveAttemptTrajectoryAttribution } from "./runtime-resolution.js";
 import { projectTrajectorySessionTarget } from "./shared-run-context.js";
-import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export async function prepareEmbeddedAttemptTrajectory(input: {

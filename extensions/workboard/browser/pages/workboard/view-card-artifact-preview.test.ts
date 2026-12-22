@@ -100,9 +100,7 @@ it("hands the fetched file to the host markdown mount in document mode", async (
 });
 
 it("shows a plain message and no markdown for an unreachable path, without reading", async () => {
-  const view = mount((method) =>
-    method === "agents.files.list" ? { workspace: "/ws/a" } : {},
-  );
+  const view = mount((method) => (method === "agents.files.list" ? { workspace: "/ws/a" } : {}));
   await view.settle();
   expectDefined(view.preview("Out"), "preview").click();
   await view.settle();

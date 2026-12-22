@@ -1,6 +1,9 @@
 {
   "id": "example",
   "name": "Example Decisions",
+  "providerNames": {
+    "example": "Example Decisions"
+  },
   "description": "Typed decision provider for the loopback Example model.",
   "categories": [
     "developer-tools"
