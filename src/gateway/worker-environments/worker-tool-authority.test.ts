@@ -549,6 +549,9 @@ describe("launched session-tool sandbox facts", () => {
 
     expect(resolved.sessionToolsSandboxed).toBe(sandboxed);
     expect(resolved.sessionToolsSandboxSendAllowed).toBe(true);
+    expect(resolved.sessionToolsSandboxAgentId).toBe(
+      "sandboxAgentId" in overrides ? overrides.sandboxAgentId : "main",
+    );
   });
 
   it("records a launch sandbox tool policy that withholds sessions_send", async () => {

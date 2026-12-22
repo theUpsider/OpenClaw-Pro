@@ -99,6 +99,8 @@ type BoundWorkerTurnOwner = {
     sessionToolsSandboxed?: boolean;
     /** Whether that turn's sandbox tool policy offered sessions_send at launch. */
     sessionToolsSandboxSendAllowed?: boolean;
+    /** The agent whose sandbox tool policy governs that turn. */
+    sessionToolsSandboxAgentId?: string;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     githubGrant?: WorkerGitHubBindingGrant;
@@ -466,6 +468,7 @@ export function bindWorkerTurnCapabilities(
     toolAdmission?: WorkerToolAdmissionOwner;
     sessionToolsSandboxed?: boolean;
     sessionToolsSandboxSendAllowed?: boolean;
+    sessionToolsSandboxAgentId?: string;
   },
 ): () => void {
   const owner = requireOwnedTurnOwner(
@@ -478,6 +481,7 @@ export function bindWorkerTurnCapabilities(
   // A rebind without a classification must not inherit the previous one.
   owner.runtime.sessionToolsSandboxed = capabilities.sessionToolsSandboxed;
   owner.runtime.sessionToolsSandboxSendAllowed = capabilities.sessionToolsSandboxSendAllowed;
+  owner.runtime.sessionToolsSandboxAgentId = capabilities.sessionToolsSandboxAgentId;
   owner.runtime.inputApproved = false;
   // Finalization retains this claim's decision after execution authority closes.
   return () => {
@@ -494,13 +498,14 @@ export function bindWorkerTurnCapabilities(
 export function getWorkerTurnSessionToolsSandbox(
   store: WorkerTurnExecutionIdentityStore,
   claim: WorkerSessionTurnClaim,
-): { sandboxed?: boolean; sendAllowed?: boolean } {
+): { sandboxed?: boolean; sendAllowed?: boolean; sandboxAgentId?: string } {
   const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
   const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
   return owner && owner.claimKey === claimKey(claim) && owner.runtime.claimAuthority.isCurrent()
     ? {
         sandboxed: owner.runtime.sessionToolsSandboxed,
         sendAllowed: owner.runtime.sessionToolsSandboxSendAllowed,
+        sandboxAgentId: owner.runtime.sessionToolsSandboxAgentId,
       }
     : {};
 }

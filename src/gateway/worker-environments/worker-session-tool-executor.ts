@@ -550,6 +550,9 @@ export function createWorkerSessionToolExecutor(
             ...(launched.sendAllowed === undefined
               ? {}
               : { sourceSandboxSendAllowed: launched.sendAllowed }),
+            ...(launched.sandboxAgentId === undefined
+              ? {}
+              : { sourceSandboxAgentId: launched.sandboxAgentId }),
           };
           try {
             return await executeWorkerSessionSend({

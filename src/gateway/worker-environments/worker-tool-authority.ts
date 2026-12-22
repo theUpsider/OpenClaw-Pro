@@ -67,17 +67,14 @@ async function resolveLaunchedSessionToolsSandbox(
         async (status) => status,
       )
     : sandbox;
+  const sandboxAgentId = classification.classificationAgentId ?? turn.agentId;
   return {
     sessionToolsSandboxed: classification.sandboxed,
+    // The agent whose sandbox tool policy governs this turn, for later rechecks.
+    sessionToolsSandboxAgentId: sandboxAgentId,
     sessionToolsSandboxSendAllowed:
       !classification.sandboxed ||
-      isToolAllowed(
-        resolveSandboxToolPolicyForAgent(
-          turn.config,
-          classification.classificationAgentId ?? turn.agentId,
-        ),
-        "sessions_send",
-      ),
+      isToolAllowed(resolveSandboxToolPolicyForAgent(turn.config, sandboxAgentId), "sessions_send"),
   };
 }
 

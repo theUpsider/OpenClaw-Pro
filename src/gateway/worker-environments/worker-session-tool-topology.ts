@@ -135,6 +135,7 @@ async function assertWorkerSessionSendPolicy(params: {
   targetSessionKey: string;
   sourceSandboxed?: boolean;
   sourceSandboxSendAllowed?: boolean;
+  sourceSandboxAgentId?: string;
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<void> {
   const cfg = getRuntimeConfig();
@@ -163,7 +164,10 @@ async function assertWorkerSessionSendPolicy(params: {
       runSandboxed &&
       (params.sourceSandboxSendAllowed === false ||
         !isToolAllowed(
-          resolveSandboxToolPolicyForAgent(cfg, params.source.agentId),
+          resolveSandboxToolPolicyForAgent(
+            cfg,
+            params.sourceSandboxAgentId ?? params.source.agentId,
+          ),
           "sessions_send",
         ))
     ) {
@@ -219,6 +223,8 @@ export async function resolveWorkerSessionToolTarget(params: {
   sourceSandboxed?: boolean;
   /** Whether the launched turn's sandbox tool policy offered sessions_send. */
   sourceSandboxSendAllowed?: boolean;
+  /** The agent whose sandbox tool policy governs the launched turn. */
+  sourceSandboxAgentId?: string;
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<WorkerSessionToolTarget> {
   const cfg = getRuntimeConfig();
@@ -277,6 +283,9 @@ export async function resolveWorkerSessionToolTarget(params: {
       ...(params.sourceSandboxed !== undefined ? { sourceSandboxed: params.sourceSandboxed } : {}),
       ...(params.sourceSandboxSendAllowed !== undefined
         ? { sourceSandboxSendAllowed: params.sourceSandboxSendAllowed }
+        : {}),
+      ...(params.sourceSandboxAgentId !== undefined
+        ? { sourceSandboxAgentId: params.sourceSandboxAgentId }
         : {}),
       ...(params.callGateway ? { callGateway: params.callGateway } : {}),
     });

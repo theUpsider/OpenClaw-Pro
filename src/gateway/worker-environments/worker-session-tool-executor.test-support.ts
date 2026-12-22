@@ -225,6 +225,8 @@ type WorkerSessionToolTestOptions = {
   sessionToolsSandboxed?: boolean | null;
   /** Whether the launched sandbox tool policy offered sessions_send. */
   sessionToolsSandboxSendAllowed?: boolean;
+  /** The agent whose sandbox tool policy governs the launched turn. */
+  sessionToolsSandboxAgentId?: string;
 };
 
 export async function createWorkerSessionToolTestFixture(
@@ -445,6 +447,9 @@ export async function createWorkerSessionToolTestFixture(
       ...(options.sessionToolsSandboxSendAllowed === undefined
         ? {}
         : { sessionToolsSandboxSendAllowed: options.sessionToolsSandboxSendAllowed }),
+      ...(options.sessionToolsSandboxAgentId === undefined
+        ? {}
+        : { sessionToolsSandboxAgentId: options.sessionToolsSandboxAgentId }),
     });
     toolRuntimes.push(runtime);
     return runtime;

@@ -321,6 +321,55 @@ describe("worker session send whose launched sandbox tool policy withheld sessio
   });
 });
 
+describe.each([
+  { owner: "contained", deniedBy: "contained", delivered: false },
+  { owner: "contained", deniedBy: "specialist", delivered: true },
+] as const)(
+  "worker session send governed by sandbox owner $owner when $deniedBy denies sessions_send",
+  ({ owner, deniedBy, delivered: expectDelivered }) => {
+    const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
+      sourceSession: NODE_SOURCE,
+      sessionToolsSandboxed: true,
+      sessionToolsSandboxAgentId: owner,
+    });
+
+    it("rechecks the sandbox owner's current tool policy", async () => {
+      const { setEntry, send } = getFixture();
+      setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
+      setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
+      const config = crossAgentConfig({ sandboxSessionToolsVisibility: "all" });
+      const entries = config.agents!.entries! as Record<string, Record<string, unknown>>;
+      setRuntimeConfigSnapshot({
+        ...config,
+        agents: {
+          ...config.agents,
+          entries: {
+            ...entries,
+            contained: {},
+            [deniedBy]: {
+              ...entries[deniedBy],
+              tools: {
+                ...(entries[deniedBy]?.tools as object | undefined),
+                sandbox: { tools: { deny: ["sessions_send"] } },
+              },
+            },
+          },
+        },
+      } as OpenClawConfig);
+
+      const result = await send("sandbox-owner-policy", { sessionKey: MAIN_TARGET.sessionKey });
+
+      if (expectDelivered) {
+        expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "ok" } });
+      } else {
+        expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+        expect(result.resultJson).toContain("tools.sandbox.tools");
+        expect(delivered).not.toHaveBeenCalled();
+      }
+    });
+  },
+);
+
 describe("worker session send from a sandboxed turn under the sandbox tool policy", () => {
   const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
     sourceSession: NODE_SOURCE,

@@ -19,6 +19,8 @@ export async function executeWorkerSessionSend(operation: {
   sourceSandboxed?: boolean;
   /** Whether the launched turn's sandbox tool policy offered sessions_send. */
   sourceSandboxSendAllowed?: boolean;
+  /** The agent whose sandbox tool policy governs the launched turn. */
+  sourceSandboxAgentId?: string;
   idempotencyKey: string;
   assertSource: () => void;
   callGateway: AgentToolGatewayRequestCaller;
@@ -37,6 +39,9 @@ export async function executeWorkerSessionSend(operation: {
           : {}),
         ...(operation.sourceSandboxSendAllowed !== undefined
           ? { sourceSandboxSendAllowed: operation.sourceSandboxSendAllowed }
+          : {}),
+        ...(operation.sourceSandboxAgentId !== undefined
+          ? { sourceSandboxAgentId: operation.sourceSandboxAgentId }
           : {}),
         callGateway: operation.callGateway,
       });
