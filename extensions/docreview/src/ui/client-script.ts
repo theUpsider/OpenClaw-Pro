@@ -44,6 +44,18 @@ export const REVIEW_PAGE_SCRIPT = String.raw`
     bulk: input => request("/api/annotations/bulk", input),
     writeBack: input => request("/api/writeback", input),
     verdict: input => request("/api/verdict", input),
+    accept: (documentIds, revisionId) => request("/api/review/accept", revisionId ? {documentIds, revisionId} : {documentIds}),
+    returnDocument: (documentId, reason) => request("/api/review/return", {documentId, reason}),
+    reopen: documentIds => request("/api/review/reopen", {documentIds}),
+    withdraw: documentId => request("/api/review/withdraw", {documentId}),
+    release: input => request("/api/review/release", input),
+    incorporate: (documentId, accept) => request("/api/review/incorporate", {documentId, accept}),
+    retryFeedback: deliveryId => request("/api/feedback/retry", {deliveryId}),
+    archive: documentIds => request("/api/documents/archive", {documentIds}),
+    restore: documentId => request("/api/documents/restore", {documentId}),
+    archived: () => request("/api/documents/archived"),
+    changes: documentId => request("/api/changes?documentId=" + encodeURIComponent(documentId)),
+    revertChanges: input => request("/api/changes/revert", input),
     export: ({documentId, format}) => request("/api/export?documentId=" + encodeURIComponent(documentId) + "&format=" + format),
   };
   const href = id => "#/review/" + encodeURIComponent(id);

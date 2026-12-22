@@ -12,6 +12,13 @@ export function mountReviewEditor(
     node.addEventListener(type, listener, { signal: listeners.signal });
   let canWrite = initialWrite;
   let selection = null;
+  // On touch the system selects text (long press, handles) without a pointerup; the last
+  // passage stays usable until a tap beside the controls dismisses it.
+  const coarse = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  let touching = coarse;
+  let dismissing = false;
+  let settle = null;
+  let touchRead = null;
   let generation = 0;
   let waiting = null;
   let reviewRequest = 0;
@@ -116,6 +123,91 @@ export function mountReviewEditor(
       colorOrange: "Orange",
       emptyMarks: "Remove empty marks ({count})",
       emptyMarksTip: "Delete marks that carry no remark text; Ctrl+Z restores them",
+      stateNew: "New",
+      stateInReview: "In review",
+      stateIncorporating: "Being incorporated",
+      stateRevised: "Revised, please look",
+      stateAccepted: "Accepted",
+      stateReturned: "Returned",
+      whyNew: "Nothing done yet",
+      whyInReview: "{count} open remarks",
+      whyInReviewNone: "Looked at, no open remarks",
+      whyIncorporating: "{agent} is working on it",
+      whyIncorporatingStale: "Einarbeiten without a result so far",
+      whyRevised: "New version from {agent}",
+      whyRevisedSkipped: "New version: {applied} applied, {skipped} skipped",
+      whyAccepted: "Accepted {when}",
+      whyAcceptedAuto: "Accepted automatically {when}: every remark applied",
+      whyReturned: "Returned {when}",
+      sectionWaiting: "Waiting for you",
+      sectionWorking: "In progress",
+      sectionDone: "Done",
+      sectionTechnical: "Technical",
+      sectionArchive: "Archive",
+      allDone: "All done.",
+      archiveEmpty: "The archive is empty.",
+      archiveLoading: "Loading archive…",
+      archiveFailed: "The archive could not be loaded.",
+      retry: "Retry",
+      decideAccept: "Accept",
+      decideIncorporateAccept: "Incorporate and accept",
+      decideIncorporate: "Incorporate only",
+      decideReturn: "Return…",
+      decideReturnSubmit: "Return",
+      decideReturnReason: "Reason (optional), Enter returns",
+      decideReopen: "Reopen",
+      decideArchive: "Archive",
+      decideRestore: "Restore",
+      decideWorking: "Being incorporated…",
+      decideMore: "More actions",
+      decideTip: "{label} (Ctrl+Enter)",
+      quickAccept: "Accept",
+      quickReopen: "Reopen",
+      quickRestore: "Restore",
+      bulkCount: "{count} selected",
+      bulkClear: "Clear selection",
+      selectDoc: "Select {name}",
+      openCount: "{count} open",
+      byAgent: "From {agent}",
+      card: "card",
+      chat: "chat",
+      noOrigin: "No recorded creator; results go to main",
+      acceptedNote: "Accepted. The creator is told in {seconds} s.",
+      returnedNote: "Returned. The creator is told in {seconds} s.",
+      withdrawn: "Decision withdrawn. Nobody was told.",
+      tooLate: "The creator was already told. Use Reopen.",
+      reopened: "Reopened.",
+      archived: "Archived {count}.",
+      restored: "Restored.",
+      incorporateStarted: "{agent} incorporates the remarks.",
+      incorporateAcceptStarted:
+        "{agent} incorporates the remarks; accepted automatically when every remark is applied.",
+      feedbackPending: "Creator is told at {time} · Ctrl+Z undoes",
+      feedbackSending: "Telling the creator…",
+      feedbackDelivered: "Creator informed {time}",
+      feedbackDeliveredCard: "Card and creator informed {time}",
+      feedbackFailed: "Creator not reached: {reason}",
+      feedbackRetry: "Send again",
+      feedbackRetrying: "Will retry at {time}",
+      changesSummary: "{count} changes since your last look",
+      changesShow: "Changes",
+      changesClean: "Clean text",
+      changeKeep: "Keep",
+      changeRevert: "Take back",
+      changeReverted: "Taken back (applied with the main button)",
+      changesRevertApply: "Take back {count} and accept",
+      nextDoc: "Next document",
+      touchComment: "Remark",
+      touchMore: "More",
+      touchClose: "Clear selection",
+      touchDeleted: "Deleted {count}.",
+      zoomPage: "Enlarge",
+      stateReleased: "Released, being sent",
+      whyReleased: "Released {when}; main checks and sends",
+      decideRelease: "Release and send",
+      decideReleased: "Being sent…",
+      releasedNote: "Released for sending. main gets it in {seconds} s.",
+      mailTo: "To {to} · Subject: {subject}",
       toolTip: "{label} ({key})",
     },
     de: {
@@ -175,14 +267,101 @@ export function mountReviewEditor(
       colorOrange: "Orange",
       emptyMarks: "Leere Markierungen entfernen ({count})",
       emptyMarksTip: "Markierungen ohne Kommentartext löschen; Strg+Z stellt sie wieder her",
+      stateNew: "Neu",
+      stateInReview: "In Prüfung",
+      stateIncorporating: "Wird eingearbeitet",
+      stateRevised: "Überarbeitet, bitte ansehen",
+      stateAccepted: "Abgenommen",
+      stateReturned: "Zurückgegeben",
+      whyNew: "Noch nichts gemacht",
+      whyInReview: "{count} offene Anmerkungen",
+      whyInReviewNone: "Angesehen, keine offenen Anmerkungen",
+      whyIncorporating: "{agent} arbeitet daran",
+      whyIncorporatingStale: "Einarbeiten bisher ohne Ergebnis",
+      whyRevised: "Neue Fassung von {agent}",
+      whyRevisedSkipped: "Neue Fassung: {applied} umgesetzt, {skipped} übersprungen",
+      whyAccepted: "Abgenommen {when}",
+      whyAcceptedAuto: "Automatisch abgenommen {when}: alle Anmerkungen umgesetzt",
+      whyReturned: "Zurückgegeben {when}",
+      sectionWaiting: "Wartet auf dich",
+      sectionWorking: "In Arbeit",
+      sectionDone: "Erledigt",
+      sectionTechnical: "Technisch",
+      sectionArchive: "Archiv",
+      allDone: "Alles erledigt.",
+      archiveEmpty: "Das Archiv ist leer.",
+      archiveLoading: "Archiv wird geladen…",
+      archiveFailed: "Archiv konnte nicht geladen werden.",
+      retry: "Erneut versuchen",
+      decideAccept: "Abnehmen",
+      decideIncorporateAccept: "Einarbeiten und abnehmen",
+      decideIncorporate: "Nur einarbeiten",
+      decideReturn: "Zurückgeben…",
+      decideReturnSubmit: "Zurückgeben",
+      decideReturnReason: "Grund (optional), Enter gibt zurück",
+      decideReopen: "Wieder öffnen",
+      decideArchive: "Archivieren",
+      decideRestore: "Wiederherstellen",
+      decideWorking: "Wird eingearbeitet…",
+      decideMore: "Weitere Aktionen",
+      decideTip: "{label} (Strg+Enter)",
+      quickAccept: "Abnehmen",
+      quickReopen: "Wieder öffnen",
+      quickRestore: "Wiederherstellen",
+      bulkCount: "{count} ausgewählt",
+      bulkClear: "Auswahl aufheben",
+      selectDoc: "{name} auswählen",
+      openCount: "{count} offen",
+      byAgent: "Von {agent}",
+      card: "Karte",
+      chat: "Chat",
+      noOrigin: "Kein Ersteller erfasst; Rückmeldung geht an main",
+      acceptedNote: "Abgenommen. Der Ersteller wird in {seconds} s informiert.",
+      returnedNote: "Zurückgegeben. Der Ersteller wird in {seconds} s informiert.",
+      withdrawn: "Entscheidung zurückgenommen. Niemand wurde informiert.",
+      tooLate: "Der Ersteller ist schon informiert. Nutze „Wieder öffnen“.",
+      reopened: "Wieder geöffnet.",
+      archived: "{count} archiviert.",
+      restored: "Wiederhergestellt.",
+      incorporateStarted: "{agent} arbeitet die Anmerkungen ein.",
+      incorporateAcceptStarted:
+        "{agent} arbeitet die Anmerkungen ein; abgenommen wird automatisch, wenn alle umgesetzt sind.",
+      feedbackPending: "Ersteller wird um {time} informiert · Strg+Z nimmt zurück",
+      feedbackSending: "Ersteller wird informiert…",
+      feedbackDelivered: "Ersteller informiert {time}",
+      feedbackDeliveredCard: "Karte und Ersteller informiert {time}",
+      feedbackFailed: "Ersteller nicht erreicht: {reason}",
+      feedbackRetry: "Erneut senden",
+      feedbackRetrying: "Neuer Versuch um {time}",
+      changesSummary: "{count} Änderungen seit deinem letzten Blick",
+      changesShow: "Änderungen",
+      changesClean: "Reinfassung",
+      changeKeep: "Behalten",
+      changeRevert: "Zurücknehmen",
+      changeReverted: "Zurückgenommen (wird mit dem Hauptknopf angewendet)",
+      changesRevertApply: "{count} zurücknehmen und abnehmen",
+      nextDoc: "Nächstes Dokument",
+      touchComment: "Vermerk",
+      touchMore: "Mehr",
+      touchClose: "Auswahl aufheben",
+      touchDeleted: "{count} gelöscht.",
+      zoomPage: "Vergrößern",
+      stateReleased: "Freigegeben, wird gesendet",
+      whyReleased: "Freigegeben {when}; main prüft und sendet",
+      decideRelease: "Freigeben und senden",
+      decideReleased: "Wird gesendet…",
+      releasedNote: "Zum Senden freigegeben. main erhält es in {seconds} s.",
+      mailTo: "An {to} · Betreff: {subject}",
       toolTip: "{label} ({key})",
     },
   };
   function uiLocale() {
+    // The host's locale first; on the standalone page the browser language, since the
+    // page's own lang attribute is fixed.
     const value =
       locale ||
-      (document.documentElement && document.documentElement.lang) ||
       (window.navigator && window.navigator.language) ||
+      (document.documentElement && document.documentElement.lang) ||
       "en";
     return String(value).toLowerCase().startsWith("de") ? "de" : "en";
   }
@@ -290,17 +469,19 @@ export function mountReviewEditor(
       node.hidden = !visible;
     }
   }
-  function status(text) {
+  // `holdMs` keeps a note (with its Undo button) across the switch to the next document.
+  function status(text, holdMs) {
     const node = el("app-status");
     node.textContent = text;
     if (state.statusTimer) {
       window.clearTimeout(state.statusTimer);
     }
+    state.statusHoldUntil = holdMs ? Date.now() + holdMs : 0;
     state.statusTimer = window.setTimeout(function () {
       if (active()) {
         node.textContent = "";
       }
-    }, 6000);
+    }, holdMs || 6000);
   }
 
   function setRegion(name, mode, message) {
@@ -432,7 +613,9 @@ export function mountReviewEditor(
       }
       state.documents = rows;
       renderDocumentList();
-      setRegion("documents", rows.length ? "ready" : "empty");
+      // The list always shows its sections ("Alles erledigt", archive), even when empty.
+      setRegion("documents", rows.length || client.archived ? "ready" : "empty");
+      scheduleFeedbackRefresh(rows);
     } catch (error) {
       if (active()) {
         setRegion("documents", "error", errorMessage(error));
@@ -447,6 +630,35 @@ export function mountReviewEditor(
         }
       }
     }
+  }
+
+  // While a creator is about to be told, the line follows the outbox without a reload.
+  let feedbackTimer = null;
+  function scheduleFeedbackRefresh(rows) {
+    window.clearTimeout(feedbackTimer);
+    const pending = rows.some(
+      (entry) =>
+        entry.feedback &&
+        (entry.feedback.state === "pending" || entry.feedback.state === "sending"),
+    );
+    const incorporating = rows.some(
+      (entry) => entry.review && entry.review.state === "incorporating",
+    );
+    if (!pending && !incorporating) {
+      return;
+    }
+    feedbackTimer = window.setTimeout(
+      function () {
+        if (active() && !writing) {
+          void loadDocuments().then(() => {
+            if (state.documentId && state.review) {
+              refreshReview();
+            }
+          });
+        }
+      },
+      pending ? 15_000 : 30_000,
+    );
   }
 
   // A completion belongs to this selection, even if the user goes A -> B -> A.
@@ -506,54 +718,1278 @@ export function mountReviewEditor(
     );
   }
 
+  // ---- Review status: list sections, one main decision, feedback line, change view ----
+
+  const STATE_TONES = {
+    new: "info",
+    "in-review": "warn",
+    incorporating: "muted",
+    revised: "accent",
+    accepted: "ok",
+    returned: "danger",
+    released: "accent",
+  };
+  const STATE_KEYS = {
+    new: "stateNew",
+    "in-review": "stateInReview",
+    incorporating: "stateIncorporating",
+    revised: "stateRevised",
+    accepted: "stateAccepted",
+    returned: "stateReturned",
+    released: "stateReleased",
+  };
+  const SECTION_ORDER = ["waiting", "working", "done", "technical"];
+  const selectedDocs = new Set();
+  const archive = { open: false, rows: null, loading: false, error: "" };
+  let lastDecision = null;
+  let changeView = null;
+
+  // Rows from older servers carry no state: they count as open reviews.
+  function reviewOf(entry) {
+    if (entry && entry.review && entry.review.state) {
+      return entry.review;
+    }
+    const open = (entry && entry.openAnnotations) || 0;
+    return { state: open ? "in-review" : "new", group: "waiting", openAnnotations: open };
+  }
+  function titleOf(entry) {
+    return (entry && (entry.title || entry.name)) || "Untitled document";
+  }
+  function clock(iso) {
+    const at = new Date(iso);
+    return Number.isFinite(at.getTime())
+      ? at.toLocaleTimeString(uiLocale(), { hour: "2-digit", minute: "2-digit" })
+      : "";
+  }
+  function when(iso) {
+    const at = new Date(iso);
+    if (!Number.isFinite(at.getTime())) {
+      return "";
+    }
+    const today = new Date().toDateString() === at.toDateString();
+    return today
+      ? clock(iso)
+      : at.toLocaleDateString(uiLocale(), { day: "numeric", month: "short" }) + " " + clock(iso);
+  }
+  function stateChip(review) {
+    const chip = document.createElement("span");
+    chip.className = "state-chip";
+    chip.dataset.tone = STATE_TONES[review.state] || "muted";
+    chip.textContent = t(STATE_KEYS[review.state] || "stateNew");
+    return chip;
+  }
+  function agentName(entry) {
+    return (
+      (entry && entry.context && entry.context.agentId) ||
+      (entry && entry.origin && entry.origin.agentId) ||
+      "main"
+    );
+  }
+  // One line: why the document is in its state.
+  function whyLine(entry) {
+    const review = reviewOf(entry);
+    const agent = agentName(entry);
+    switch (review.state) {
+      case "in-review":
+        return review.openAnnotations
+          ? t("whyInReview", { count: review.openAnnotations })
+          : t("whyInReviewNone");
+      case "incorporating":
+        return t("whyIncorporating", { agent });
+      case "revised":
+        return review.skipped
+          ? t("whyRevisedSkipped", { applied: review.applied || 0, skipped: review.skipped })
+          : t("whyRevised", { agent });
+      case "accepted":
+        return t(review.verdict && review.verdict.auto ? "whyAcceptedAuto" : "whyAccepted", {
+          when: when(review.since),
+        });
+      case "released":
+        return t("whyReleased", { when: when(review.since) });
+      case "returned":
+        return (
+          t("whyReturned", { when: when(review.since) }) +
+          (review.verdict && review.verdict.note ? ": " + review.verdict.note : "")
+        );
+      default:
+        return review.incorporate && review.incorporate.stale
+          ? t("whyIncorporatingStale")
+          : t("whyNew");
+    }
+  }
+  function feedbackText(feedback) {
+    if (!feedback) {
+      return null;
+    }
+    switch (feedback.state) {
+      case "pending":
+        return feedback.attempts
+          ? {
+              text:
+                t("feedbackFailed", { reason: feedback.lastError || "?" }) +
+                " · " +
+                t("feedbackRetrying", { time: clock(feedback.notBefore) }),
+              tone: "danger",
+              retry: true,
+            }
+          : { text: t("feedbackPending", { time: clock(feedback.notBefore) }), undo: true };
+      case "sending":
+        return { text: t("feedbackSending") };
+      case "delivered":
+        return {
+          text: t(
+            feedback.target && feedback.target.kind === "card"
+              ? "feedbackDeliveredCard"
+              : "feedbackDelivered",
+            {
+              time: clock(feedback.deliveredAt),
+            },
+          ),
+        };
+      case "failed":
+        return {
+          text: t("feedbackFailed", { reason: feedback.lastError || "?" }),
+          tone: "danger",
+          retry: true,
+        };
+      default:
+        return null;
+    }
+  }
+
+  // Order the reviewer works through: waiting first (revised, in review, new), oldest first.
+  function sortedRows(rows) {
+    const rank = { revised: 0, "in-review": 1, new: 2, incorporating: 3, returned: 4, accepted: 5 };
+    return rows.toSorted(function (a, b) {
+      const ra = reviewOf(a);
+      const rb = reviewOf(b);
+      return (
+        (rank[ra.state] ?? 9) - (rank[rb.state] ?? 9) ||
+        String(ra.since || a.createdAt).localeCompare(String(rb.since || b.createdAt))
+      );
+    });
+  }
+  function sectionRows() {
+    const sections = { waiting: [], working: [], done: [], technical: [] };
+    for (const entry of state.documents) {
+      // The same document in another format is reached through its group's format switch.
+      if (entry.siblingOf) {
+        continue;
+      }
+      const group = reviewOf(entry).group;
+      (sections[group] || sections.waiting).push(entry);
+    }
+    for (const name of SECTION_ORDER) {
+      sections[name] = sortedRows(sections[name]);
+    }
+    return sections;
+  }
+  // The order J/K and "next" follow: the visible sections top to bottom.
+  function navigationOrder() {
+    const sections = sectionRows();
+    return [...sections.waiting, ...sections.working, ...sections.done, ...sections.technical];
+  }
+  function waitingIds(exceptId) {
+    const open = state.documents.find((entry) => entry.id === exceptId);
+    const skip = new Set([exceptId, open && open.siblingOf].filter(Boolean));
+    return sectionRows()
+      .waiting.map((entry) => entry.id)
+      .filter((id) => !skip.has(id));
+  }
+
   function renderDocumentList() {
     const host = el("documents");
-    host.textContent = "";
-    state.documents.forEach(function (entry) {
-      const item = document.createElement("li");
-      const button = document.createElement("a");
-      button.href = href(entry.id);
-      button.className = "doc-item";
-      button.dataset.id = entry.id;
-      const name = document.createElement("span");
-      name.className = "doc-name";
-      name.textContent = entry.name;
-      name.title = entry.name;
-      const meta = document.createElement("span");
-      meta.className = "doc-item-meta";
-      const parts = [formatLabel(entry.format)];
-      if (typeof entry.openAnnotations === "number" && entry.openAnnotations > 0) {
-        parts.push(entry.openAnnotations + " open");
-        meta.classList.add("has-open");
-      } else if (typeof entry.annotations === "number" && entry.annotations > 0) {
-        parts.push(entry.annotations + " remarks");
+    host.replaceChildren();
+    const sections = sectionRows();
+    for (const name of SECTION_ORDER) {
+      const rows = sections[name];
+      if (name !== "waiting" && rows.length === 0) {
+        continue;
       }
-      meta.textContent = parts.join(" \u00b7 ");
-      button.appendChild(name);
-      button.appendChild(meta);
-      button.addEventListener("click", (event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) {
-          return;
-        }
-        event.preventDefault();
-        if (active()) {
-          navigate(entry.id);
-        }
-      });
-      item.appendChild(button);
-      host.appendChild(item);
-    });
+      const collapsible = name === "done" || name === "technical";
+      const section = document.createElement(collapsible ? "details" : "section");
+      section.className = "doc-section doc-section-" + name;
+      section.dataset.section = name;
+      const heading = document.createElement(collapsible ? "summary" : "h3");
+      const label =
+        name === "waiting"
+          ? t("sectionWaiting")
+          : name === "working"
+            ? t("sectionWorking")
+            : name === "done"
+              ? t("sectionDone")
+              : t("sectionTechnical");
+      heading.append(label + " ");
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = "(" + rows.length + ")";
+      heading.appendChild(count);
+      section.appendChild(heading);
+      if (name === "waiting" && rows.length === 0) {
+        const done = document.createElement("p");
+        done.className = "doc-done-all";
+        done.textContent = t("allDone");
+        section.appendChild(done);
+      } else {
+        const list = document.createElement("ul");
+        list.className = "doc-list";
+        rows.forEach((entry) => list.appendChild(documentRow(entry)));
+        section.appendChild(list);
+      }
+      if (collapsible && rows.some((entry) => entry.id === state.documentId)) {
+        section.open = true;
+      }
+      host.appendChild(section);
+    }
+    host.appendChild(archiveSection());
+    renderBulk();
     markSelectedDocument();
+    syncDocsToggle();
+  }
+
+  function documentRow(entry) {
+    const review = reviewOf(entry);
+    const item = document.createElement("li");
+    item.className = "doc-row";
+    item.dataset.state = review.state;
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "doc-check";
+    check.checked = selectedDocs.has(entry.id);
+    check.setAttribute("aria-label", t("selectDoc", { name: titleOf(entry) }));
+    check.disabled = !canWrite;
+    check.addEventListener("change", function () {
+      if (check.checked) {
+        selectedDocs.add(entry.id);
+      } else {
+        selectedDocs.delete(entry.id);
+      }
+      renderBulk();
+    });
+    const button = document.createElement("a");
+    button.href = href(entry.id);
+    button.className = "doc-item";
+    button.dataset.id = entry.id;
+    const top = document.createElement("span");
+    top.className = "doc-item-top";
+    const name = document.createElement("span");
+    name.className = "doc-name";
+    name.textContent = titleOf(entry);
+    name.title =
+      titleOf(entry) + (entry.name && entry.name !== entry.title ? " \u2014 " + entry.name : "");
+    top.appendChild(name);
+    button.appendChild(top);
+    if (entry.title && entry.name && entry.title !== entry.name) {
+      const file = document.createElement("span");
+      file.className = "doc-file";
+      file.textContent = entry.name;
+      button.appendChild(file);
+    }
+    const meta = document.createElement("span");
+    meta.className = "doc-item-meta";
+    const parts = [whyLine(entry)];
+    const line = feedbackText(entry.feedback);
+    if (line && review.group !== "waiting") {
+      parts.push(line.text);
+      if (line.tone === "danger") {
+        meta.classList.add("has-open");
+      }
+    } else if (review.state === "in-review" && review.openAnnotations) {
+      meta.classList.add("has-open");
+    }
+    // Older rows: keep the open count visible.
+    if (!entry.review && typeof entry.openAnnotations === "number" && entry.openAnnotations > 0) {
+      parts.push(entry.openAnnotations + " open");
+    }
+    if (entry.formats && entry.formats.length > 1) {
+      parts.unshift(entry.formats.map((member) => formatLabel(member.format)).join(" + "));
+    }
+    meta.append(stateChip(review), " " + parts.filter(Boolean).join(" \u00b7 "));
+    button.appendChild(meta);
+    button.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) {
+        return;
+      }
+      event.preventDefault();
+      if (active()) {
+        navigate(entry.id);
+      }
+    });
+    item.appendChild(check);
+    item.appendChild(button);
+    const quick = quickAction(entry);
+    if (quick && canWrite) {
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "doc-quick";
+      action.textContent = quick.label;
+      action.title = quick.label + ": " + titleOf(entry);
+      action.addEventListener("click", function () {
+        quick.run();
+      });
+      item.appendChild(action);
+    }
+    return item;
+  }
+
+  function quickAction(entry) {
+    const review = reviewOf(entry);
+    if (review.group === "waiting" || review.group === "technical") {
+      return { label: t("quickAccept"), run: () => decideAccept([entry.id]) };
+    }
+    if (review.state === "accepted" || review.state === "returned") {
+      return { label: t("quickReopen"), run: () => decideReopen([entry.id]) };
+    }
+    return null;
+  }
+
+  function archiveSection() {
+    const section = document.createElement("details");
+    section.className = "doc-section doc-section-archive";
+    section.dataset.section = "archive";
+    section.open = archive.open;
+    const heading = document.createElement("summary");
+    heading.textContent =
+      t("sectionArchive") + (archive.rows ? " (" + archive.rows.length + ")" : "");
+    section.appendChild(heading);
+    section.addEventListener("toggle", function () {
+      archive.open = section.open;
+      if (section.open && !archive.rows && !archive.loading) {
+        void loadArchive();
+      }
+    });
+    if (archive.loading) {
+      const note = document.createElement("p");
+      note.className = "region-note";
+      note.textContent = t("archiveLoading");
+      section.appendChild(note);
+    } else if (archive.error) {
+      const box = document.createElement("div");
+      box.className = "region-error";
+      const text = document.createElement("p");
+      text.className = "error-text";
+      text.textContent = t("archiveFailed");
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = t("retry");
+      retry.addEventListener("click", () => void loadArchive());
+      box.append(text, retry);
+      section.appendChild(box);
+    } else if (archive.rows && archive.rows.length === 0) {
+      const note = document.createElement("p");
+      note.className = "region-note";
+      note.textContent = t("archiveEmpty");
+      section.appendChild(note);
+    } else if (archive.rows) {
+      const list = document.createElement("ul");
+      list.className = "doc-list";
+      for (const entry of archive.rows) {
+        const item = document.createElement("li");
+        item.className = "doc-row";
+        const label = document.createElement("span");
+        label.className = "doc-item";
+        const name = document.createElement("span");
+        name.className = "doc-name";
+        name.textContent = entry.name;
+        const meta = document.createElement("span");
+        meta.className = "doc-item-meta mono";
+        meta.textContent = when(entry.archivedAt);
+        label.append(name, meta);
+        item.append(document.createElement("span"), label);
+        if (canWrite && client.restore) {
+          const restore = document.createElement("button");
+          restore.type = "button";
+          restore.className = "doc-quick";
+          restore.textContent = t("quickRestore");
+          restore.addEventListener("click", () => decideRestore(entry.id));
+          item.appendChild(restore);
+        }
+        list.appendChild(item);
+      }
+      section.appendChild(list);
+    }
+    return section;
+  }
+
+  async function loadArchive() {
+    if (!client.archived) {
+      archive.rows = [];
+      renderDocumentList();
+      return;
+    }
+    archive.loading = true;
+    archive.error = "";
+    renderDocumentList();
+    try {
+      archive.rows = (await client.archived()).archived || [];
+    } catch (error) {
+      archive.error = errorMessage(error);
+    } finally {
+      archive.loading = false;
+      if (active()) {
+        renderDocumentList();
+      }
+    }
+  }
+
+  function renderBulk() {
+    const bar = el("doc-bulk");
+    if (!bar) {
+      return;
+    }
+    for (const id of Array.from(selectedDocs)) {
+      if (!state.documents.some((entry) => entry.id === id)) {
+        selectedDocs.delete(id);
+      }
+    }
+    show(bar, selectedDocs.size > 0 && canWrite);
+    slot("bulk-count").textContent = t("bulkCount", { count: selectedDocs.size });
+    const labels = {
+      accept: t("decideAccept"),
+      archive: t("decideArchive"),
+      reopen: t("decideReopen"),
+    };
+    each(bar.querySelectorAll("[data-bulk]"), function (button) {
+      const kind = button.dataset.bulk;
+      if (labels[kind]) {
+        button.textContent = labels[kind];
+      } else {
+        button.setAttribute("aria-label", t("bulkClear"));
+        button.title = t("bulkClear");
+      }
+      button.disabled = writing;
+    });
   }
 
   function markSelectedDocument() {
+    const open = state.documents.find((entry) => entry.id === state.documentId);
+    const shownId = (open && open.siblingOf) || state.documentId;
     each(root.querySelectorAll(".doc-item"), function (button) {
-      if (button.dataset.id === state.documentId) {
+      if (button.dataset.id && button.dataset.id === shownId) {
         button.setAttribute("aria-current", "true");
       } else {
         button.removeAttribute("aria-current");
       }
     });
+  }
+
+  // ---- The decision in the document head ----
+
+  function hasIncorporatable(review) {
+    return Boolean(
+      review &&
+      (review.annotations || []).some(
+        (entry) => isOpen(entry) && (entry.triage === "accepted" || entry.triage === "edited"),
+      ),
+    );
+  }
+  function canIncorporate(review) {
+    return Boolean(
+      canWrite &&
+      client.dockAvailable &&
+      review &&
+      review.origin &&
+      review.reviewToken &&
+      ["text", "markdown", "latex"].includes(review.document && review.document.format),
+    );
+  }
+  function currentRow() {
+    return state.documents.find((entry) => entry.id === state.documentId) || null;
+  }
+  // The one action that fits the state; everything else is in the menu.
+  function primaryDecision() {
+    const review = state.review;
+    const docState = (review && review.status) || reviewOf(currentRow());
+    const reverts = changeView && changeView.reverted.size;
+    if (docState.state === "incorporating") {
+      return { kind: "working", label: t("decideWorking"), disabled: true };
+    }
+    if (docState.state === "accepted") {
+      return { kind: "archive", label: t("decideArchive") };
+    }
+    if (docState.state === "returned") {
+      return { kind: "reopen", label: t("decideReopen") };
+    }
+    if (docState.state === "released") {
+      return { kind: "working", label: t("decideReleased"), disabled: true };
+    }
+    const mail = (review && review.mail) || (currentRow() && currentRow().mail);
+    if (mail && client.release && !reverts && !hasIncorporatable(review)) {
+      return { kind: "release", label: t("decideRelease") };
+    }
+    if (reverts) {
+      return { kind: "revert-accept", label: t("changesRevertApply", { count: reverts }) };
+    }
+    if (hasIncorporatable(review) && canIncorporate(review)) {
+      return { kind: "incorporate-accept", label: t("decideIncorporateAccept") };
+    }
+    return { kind: "accept", label: t("decideAccept") };
+  }
+  function menuDecisions(primary) {
+    const review = state.review;
+    const docState = (review && review.status) || reviewOf(currentRow());
+    const items = [];
+    const decided = docState.state === "accepted" || docState.state === "returned";
+    if (primary.kind !== "accept" && !decided) {
+      items.push({ kind: "accept", label: t("decideAccept") });
+    }
+    if (!decided && hasIncorporatable(review) && canIncorporate(review)) {
+      items.push({ kind: "incorporate", label: t("decideIncorporate") });
+    }
+    if (!decided) {
+      items.push({ kind: "return", label: t("decideReturn"), tone: "danger" });
+    }
+    if (decided && primary.kind !== "reopen") {
+      items.push({ kind: "reopen", label: t("decideReopen") });
+    }
+    if (primary.kind !== "archive") {
+      items.push({ kind: "archive", label: t("decideArchive") });
+    }
+    if (waitingIds(state.documentId).length) {
+      items.push({ kind: "next", label: t("nextDoc") + " (J)" });
+    }
+    return items;
+  }
+
+  function renderDecision() {
+    const review = state.review;
+    const box = slot("decide");
+    if (!box) {
+      return;
+    }
+    const row = currentRow();
+    const docState = (review && review.status) || reviewOf(row);
+    const chip = slot("document-state");
+    const fresh = stateChip(docState);
+    chip.dataset.tone = fresh.dataset.tone;
+    chip.textContent = fresh.textContent;
+    chip.hidden = false;
+    slot("document-state-why").textContent = whyLine({
+      ...row,
+      ...review,
+      review: docState,
+      context: review.context || (row && row.context),
+    });
+    renderContext(review.context || (row && row.context));
+    renderFormats(row);
+    show(box, Boolean(client.accept));
+    const primary = primaryDecision();
+    const button = el("decide-primary");
+    button.textContent = primary.label;
+    button.dataset.kind = primary.kind;
+    button.title = shortcutTip(t("decideTip", { label: primary.label }));
+    button.disabled = !canWrite || writing || Boolean(primary.disabled);
+    const more = el("decide-more");
+    more.setAttribute("aria-label", t("decideMore"));
+    more.title = t("decideMore");
+    more.disabled = !canWrite || writing;
+    const menu = el("decide-menu");
+    if (!menu.hidden) {
+      fillDecisionMenu(primary);
+    }
+    el("return-reason").placeholder = t("decideReturnReason");
+    el("return-submit").textContent = t("decideReturnSubmit");
+    renderFeedbackLine(review.feedback || (row && row.feedback));
+    const mail = review.mail || (row && row.mail);
+    if (mail && primary.kind === "release" && !slot("feedback-line").textContent) {
+      slot("feedback-line").textContent = t("mailTo", {
+        to: mail.to.join(", ") + (mail.cc ? " (Cc " + mail.cc.join(", ") + ")" : ""),
+        subject: mail.subject,
+      });
+    }
+  }
+
+  // One document in several formats: switch between them; a decision covers all.
+  function renderFormats(row) {
+    const node = slot("document-formats");
+    if (!node) {
+      return;
+    }
+    node.replaceChildren();
+    const formats = row && row.formats;
+    show(node, Boolean(formats && formats.length > 1));
+    if (!formats || formats.length < 2) {
+      return;
+    }
+    formats.forEach(function (member, index) {
+      if (index) {
+        node.append(" \u00b7 ");
+      }
+      if (member.id === state.documentId) {
+        const current = document.createElement("b");
+        current.textContent = formatLabel(member.format);
+        node.appendChild(current);
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = href(member.id);
+      link.textContent = formatLabel(member.format);
+      link.addEventListener("click", function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.button) {
+          return;
+        }
+        event.preventDefault();
+        navigate(member.id);
+      });
+      node.appendChild(link);
+    });
+  }
+
+  function renderContext(context) {
+    const line = slot("doc-context");
+    line.replaceChildren();
+    if (!context) {
+      show(line, false);
+      return;
+    }
+    line.append(context.fallback ? t("noOrigin") : t("byAgent", { agent: context.agentId }));
+    if (context.cardLink) {
+      line.append(" \u00b7 ");
+      const card = document.createElement("a");
+      card.href = context.cardLink;
+      card.textContent = context.cardTitle
+        ? t("card") + " \u201e" + clip(context.cardTitle, 70) + "\u201c"
+        : t("card");
+      line.appendChild(card);
+    }
+    if (context.chatLink) {
+      line.append(" \u00b7 ");
+      const chat = document.createElement("a");
+      chat.href = context.chatLink;
+      chat.textContent = t("chat");
+      line.appendChild(chat);
+    }
+    if (context.ask) {
+      line.append(" \u00b7 ");
+      const ask = document.createElement("q");
+      ask.textContent = clip(context.ask, 200);
+      line.appendChild(ask);
+    }
+    show(line, true);
+  }
+
+  function renderFeedbackLine(feedback) {
+    const node = slot("feedback-line");
+    node.replaceChildren();
+    node.removeAttribute("data-tone");
+    const line = feedbackText(feedback);
+    if (!line) {
+      return;
+    }
+    node.append(line.text);
+    if (line.tone) {
+      node.dataset.tone = line.tone;
+    }
+    if (line.retry && canWrite && client.retryFeedback) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = t("feedbackRetry");
+      retry.addEventListener("click", function () {
+        void write(
+          () => client.retryFeedback(feedback.id),
+          () => window.setTimeout(() => void refreshAll(), 1500),
+          (reason) => status(reason),
+        );
+      });
+      node.appendChild(retry);
+    }
+  }
+
+  function fillDecisionMenu(primary) {
+    const menu = el("decide-menu");
+    menu.replaceChildren();
+    for (const item of menuDecisions(primary)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.textContent = item.label;
+      if (item.tone) {
+        button.dataset.tone = item.tone;
+      }
+      button.addEventListener("click", function () {
+        closeDecisionMenu();
+        runDecision(item.kind);
+      });
+      menu.appendChild(button);
+    }
+  }
+  function openDecisionMenu() {
+    const menu = el("decide-menu");
+    fillDecisionMenu(primaryDecision());
+    show(menu, true);
+    el("decide-more").setAttribute("aria-expanded", "true");
+    const first = menu.querySelector("button");
+    if (first) {
+      first.focus();
+    }
+  }
+  function closeDecisionMenu() {
+    const menu = el("decide-menu");
+    if (!menu || menu.hidden) {
+      return false;
+    }
+    show(menu, false);
+    el("decide-more").setAttribute("aria-expanded", "false");
+    return true;
+  }
+
+  function runDecision(kind) {
+    const id = state.documentId;
+    if (!id || !canWrite) {
+      return;
+    }
+    switch (kind) {
+      case "accept":
+        decideAccept([id], true);
+        break;
+      case "incorporate-accept":
+        startRevision(true);
+        break;
+      case "incorporate":
+        startRevision(false);
+        break;
+      case "return":
+        show(el("return-form"), true);
+        el("return-reason").focus();
+        break;
+      case "reopen":
+        decideReopen([id]);
+        break;
+      case "archive":
+        decideArchive([id], true);
+        break;
+      case "revert-accept":
+        applyRevertsAndAccept();
+        break;
+      case "release":
+        decideRelease(id);
+        break;
+      case "next":
+        stepDocument(1);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // After a decision on the open document: on to the next one that waits.
+  function advance(fromId) {
+    const next = waitingIds(fromId)[0];
+    if (next) {
+      navigate(next);
+    } else if (state.documentId === fromId) {
+      setRegion("review", "empty", t("allDone"));
+    }
+  }
+  function stepDocument(direction) {
+    const order = navigationOrder();
+    if (!order.length) {
+      return;
+    }
+    const index = order.findIndex((entry) => entry.id === state.documentId);
+    const next = order[(index + direction + order.length) % order.length] || order[0];
+    if (next && next.id !== state.documentId) {
+      navigate(next.id);
+    }
+  }
+
+  function statusWithAction(text, label, run) {
+    status(text, 20_000);
+    if (!label) {
+      return;
+    }
+    const node = el("app-status");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", function () {
+      node.textContent = "";
+      run();
+    });
+    node.appendChild(button);
+  }
+
+  async function refreshAll() {
+    await loadDocuments();
+    if (state.documentId) {
+      refreshReview();
+    }
+  }
+
+  function decideAccept(ids, fromHead) {
+    if (!client.accept || !ids.length) {
+      return;
+    }
+    const openId = state.documentId;
+    void write(
+      () => client.accept(ids),
+      () => {
+        const grace = 60;
+        lastDecision = { documentIds: ids, at: Date.now(), graceMs: grace * 1000 };
+        statusWithAction(t("acceptedNote", { seconds: grace }), t("undo"), () => withdrawLast());
+        ids.forEach((id) => selectedDocs.delete(id));
+        void loadDocuments().then(() => {
+          if (fromHead || ids.includes(openId)) {
+            advance(openId);
+          }
+        });
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  // A mail draft: released for exactly this text; main checks, sends and confirms.
+  function decideRelease(id) {
+    void write(
+      () =>
+        client.release({
+          documentId: id,
+          revisionId: state.review.revisionId,
+          sha256: state.review.currentRevision
+            ? state.review.currentRevision.sha256
+            : state.review.document.sha256,
+        }),
+      () => {
+        lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
+        statusWithAction(t("releasedNote", { seconds: 60 }), t("undo"), () => withdrawLast());
+        void loadDocuments().then(() => advance(id));
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function submitReturn() {
+    const id = state.documentId;
+    if (!id || !client.returnDocument) {
+      return;
+    }
+    const reason = el("return-reason").value.trim();
+    void write(
+      () => client.returnDocument(id, reason),
+      () => {
+        el("return-reason").value = "";
+        show(el("return-form"), false);
+        lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
+        statusWithAction(t("returnedNote", { seconds: 60 }), t("undo"), () => withdrawLast());
+        void loadDocuments().then(() => advance(id));
+      },
+      (failure) => status(failure),
+    );
+  }
+
+  // Ctrl+Z right after a decision: withdrawn before anybody was told.
+  function withdrawLast() {
+    const decision = lastDecision;
+    if (!decision || !client.withdraw) {
+      return false;
+    }
+    lastDecision = null;
+    void write(
+      async () => {
+        for (const id of decision.documentIds) {
+          await client.withdraw(id);
+        }
+      },
+      () => {
+        status(t("withdrawn"), 8000);
+        const [first] = decision.documentIds;
+        void loadDocuments().then(() => {
+          if (first && decision.documentIds.length === 1) {
+            navigate(first);
+            refreshReview();
+          }
+        });
+      },
+      (reason) => status(/told/u.test(reason) ? t("tooLate") : reason),
+    );
+    return true;
+  }
+  function undoDecisionKey() {
+    return Boolean(
+      lastDecision &&
+      lastDecision.at > lastRemarkChangeAt &&
+      Date.now() - lastDecision.at < lastDecision.graceMs &&
+      withdrawLast(),
+    );
+  }
+
+  function decideReopen(ids) {
+    if (!client.reopen) {
+      return;
+    }
+    void write(
+      () => client.reopen(ids),
+      () => {
+        status(t("reopened"), 8000);
+        ids.forEach((id) => selectedDocs.delete(id));
+        void refreshAll();
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function decideArchive(ids, fromHead) {
+    if (!client.archive) {
+      return;
+    }
+    const openId = state.documentId;
+    void write(
+      () => client.archive(ids),
+      () => {
+        ids.forEach((id) => selectedDocs.delete(id));
+        archive.rows = null;
+        statusWithAction(
+          t("archived", { count: ids.length }),
+          ids.length === 1 ? t("decideRestore") : "",
+          () => decideRestore(ids[0]),
+        );
+        void loadDocuments().then(() => {
+          if (fromHead || ids.includes(openId)) {
+            advance(openId);
+          }
+        });
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function decideRestore(id) {
+    if (!client.restore) {
+      return;
+    }
+    void write(
+      () => client.restore(id),
+      () => {
+        status(t("restored"), 8000);
+        archive.rows = null;
+        if (archive.open) {
+          void loadArchive();
+        }
+        void loadDocuments().then(() => navigate(id));
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function runBulk(kind) {
+    const ids = Array.from(selectedDocs);
+    if (kind === "clear") {
+      selectedDocs.clear();
+      renderDocumentList();
+      return;
+    }
+    if (!ids.length) {
+      return;
+    }
+    if (kind === "accept") {
+      decideAccept(ids, false);
+    } else if (kind === "archive") {
+      decideArchive(ids, false);
+    } else if (kind === "reopen") {
+      decideReopen(ids);
+    }
+  }
+
+  // ---- What changed: shown first when an agent delivered a new version ----
+
+  async function loadChanges(review) {
+    changeView = null;
+    renderChanges();
+    const docState = review && review.status;
+    if (!client.changes || !docState || docState.state !== "revised") {
+      return;
+    }
+    const documentId = review.document.id;
+    try {
+      const result = await client.changes(documentId);
+      if (
+        !active() ||
+        !state.review ||
+        state.review.document.id !== documentId ||
+        result.revisionId !== state.review.revisionId ||
+        !result.blocks
+      ) {
+        return;
+      }
+      const count = result.blocks.filter((block) => block.kind === "change").length;
+      if (!count) {
+        return;
+      }
+      changeView = {
+        revisionId: result.revisionId,
+        blocks: result.blocks,
+        count,
+        mode: "changes",
+        reverted: new Set(),
+        kept: new Set(),
+      };
+      renderChanges();
+      renderDecision();
+    } catch {
+      // The clean text stays available; the comparison is a convenience.
+    }
+  }
+
+  function renderChanges() {
+    const bar = slot("changes-bar");
+    const pane = el("changes");
+    if (!bar || !pane) {
+      return;
+    }
+    const showing = Boolean(changeView);
+    show(bar, showing);
+    const comparing = showing && changeView.mode === "changes";
+    show(pane, comparing);
+    root.querySelector(".editor").dataset.comparing = comparing ? "true" : "false";
+    if (!showing) {
+      pane.replaceChildren();
+      return;
+    }
+    slot("changes-summary").textContent = t("changesSummary", { count: changeView.count });
+    each(bar.querySelectorAll("[data-changes]"), function (button) {
+      button.textContent = t(button.dataset.changes === "changes" ? "changesShow" : "changesClean");
+      button.setAttribute(
+        "aria-pressed",
+        button.dataset.changes === changeView.mode ? "true" : "false",
+      );
+    });
+    if (!comparing) {
+      return;
+    }
+    pane.replaceChildren();
+    for (const block of changeView.blocks) {
+      if (block.kind === "same") {
+        const same = document.createElement("div");
+        same.className = "same";
+        same.textContent = block.lines.join("\n");
+        pane.appendChild(same);
+        continue;
+      }
+      const change = document.createElement("div");
+      change.className = "change";
+      change.dataset.index = String(block.index);
+      change.dataset.reverted = changeView.reverted.has(block.index) ? "true" : "false";
+      if (block.removed.length) {
+        const removed = document.createElement("del");
+        removed.textContent = block.removed.join("\n");
+        change.appendChild(removed);
+      }
+      if (block.added.length) {
+        const added = document.createElement("ins");
+        added.textContent = block.added.join("\n");
+        change.appendChild(added);
+      }
+      const actions = document.createElement("div");
+      actions.className = "change-actions";
+      const reverted = changeView.reverted.has(block.index);
+      if (reverted) {
+        const note = document.createElement("span");
+        note.className = "action-note";
+        note.textContent = t("changeReverted");
+        actions.appendChild(note);
+      }
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = reverted ? t("changeKeep") : t("changeRevert");
+      toggle.disabled = !canWrite;
+      toggle.addEventListener("click", function () {
+        if (changeView.reverted.has(block.index)) {
+          changeView.reverted.delete(block.index);
+        } else {
+          changeView.reverted.add(block.index);
+        }
+        renderChanges();
+        renderDecision();
+      });
+      actions.appendChild(toggle);
+      change.appendChild(actions);
+      pane.appendChild(change);
+    }
+  }
+
+  function applyRevertsAndAccept() {
+    const view = changeView;
+    const id = state.documentId;
+    if (!view || !view.reverted.size || !client.revertChanges) {
+      return;
+    }
+    void write(
+      async () => {
+        // The accept is bound to the revision the take-back produced: a version that
+        // arrived in between is never accepted unseen.
+        const reverted = await client.revertChanges({
+          documentId: id,
+          revisionId: view.revisionId,
+          indexes: Array.from(view.reverted),
+        });
+        await client.accept(
+          [id],
+          reverted && reverted.status ? reverted.status.revisionId : undefined,
+        );
+      },
+      () => {
+        lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
+        statusWithAction(t("acceptedNote", { seconds: 60 }), t("undo"), () => withdrawLast());
+        changeView = null;
+        void loadDocuments().then(() => advance(id));
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function decisionKeys(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    const target = event.composedPath ? event.composedPath()[0] : event.target;
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key === "Enter" && state.review && canWrite) {
+      if (target && target.id === "return-reason") {
+        return;
+      }
+      if (isTypingTarget(target) && target.id !== "decide-primary") {
+        return;
+      }
+      event.preventDefault();
+      const button = el("decide-primary");
+      if (!button.disabled) {
+        runDecision(button.dataset.kind);
+      }
+      return;
+    }
+    if (mod || event.altKey || isTypingTarget(target)) {
+      return;
+    }
+    if (event.key === "j" || event.key === "J") {
+      event.preventDefault();
+      stepDocument(1);
+    } else if (event.key === "k" || event.key === "K") {
+      event.preventDefault();
+      stepDocument(-1);
+    }
+  }
+
+  // Mobile: the list folds away above an open document; a tap brings it back.
+  function syncDocsToggle() {
+    const pane = root.querySelector(".pane-docs");
+    const toggle = el("docs-toggle");
+    if (!pane || !toggle) {
+      return;
+    }
+    const collapsed = pane.dataset.collapsed === "true";
+    const waitingCount = sectionRows().waiting.length;
+    toggle.textContent =
+      (collapsed ? "\u25b8 " : "\u25be ") + t("sectionWaiting") + " (" + waitingCount + ")";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  function setDocsCollapsed(collapsed) {
+    const pane = root.querySelector(".pane-docs");
+    if (pane) {
+      pane.dataset.collapsed = collapsed ? "true" : "false";
+      syncDocsToggle();
+    }
+  }
+  // Swipe left/right on the document for the next/previous one.
+  function bindSwipe(node) {
+    let start = null;
+    on(node, "touchstart", function (event) {
+      const touch = event.touches && event.touches[0];
+      // The outer edges belong to the system's back gesture.
+      start =
+        touch &&
+        event.touches.length === 1 &&
+        touch.clientX > 24 &&
+        touch.clientX < window.innerWidth - 24
+          ? { x: touch.clientX, y: touch.clientY, at: Date.now() }
+          : null;
+    });
+    on(node, "touchcancel", function () {
+      start = null;
+    });
+    on(node, "touchend", function (event) {
+      const touch = event.changedTouches && event.changedTouches[0];
+      if (!start || !touch) {
+        return;
+      }
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const quick = Date.now() - start.at < 600;
+      start = null;
+      const text = window.getSelection && String(window.getSelection() || "");
+      // Selecting text, panning an enlarged page or an unsaved remark never changes the document.
+      const busy =
+        text ||
+        selection ||
+        state.editingId ||
+        el("remark").value.trim() ||
+        node.classList.contains("zoomed");
+      if (quick && !busy && Math.abs(dx) > 90 && Math.abs(dy) < 40) {
+        stepDocument(dx < 0 ? 1 : -1);
+      }
+    });
+  }
+
+  function bindDecisionHandlers() {
+    on(el("docs-toggle"), "click", function () {
+      setDocsCollapsed(root.querySelector(".pane-docs").dataset.collapsed !== "true");
+    });
+    bindSwipe(el("doc"));
+    bindSwipe(el("pages"));
+    bindSwipe(el("changes"));
+    on(el("decide-primary"), "click", function () {
+      runDecision(el("decide-primary").dataset.kind);
+    });
+    on(el("decide-more"), "click", function () {
+      if (!closeDecisionMenu()) {
+        openDecisionMenu();
+      }
+    });
+    on(el("decide-menu"), "keydown", function (event) {
+      const items = Array.from(el("decide-menu").querySelectorAll("button"));
+      const index = items.indexOf(event.target);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const next =
+          items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        if (next) {
+          next.focus();
+        }
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDecisionMenu();
+        el("decide-more").focus();
+      }
+    });
+    on(root, "click", function (event) {
+      const path = event.composedPath ? event.composedPath() : [];
+      if (!path.includes(el("decide-menu")) && !path.includes(el("decide-more"))) {
+        closeDecisionMenu();
+      }
+    });
+    on(el("return-form"), "submit", function (event) {
+      event.preventDefault();
+      submitReturn();
+    });
+    on(el("return-reason"), "keydown", function (event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        show(el("return-form"), false);
+      }
+    });
+    each(root.querySelectorAll("[data-bulk]"), function (button) {
+      on(button, "click", () => runBulk(button.dataset.bulk));
+    });
+    each(root.querySelectorAll("[data-changes]"), function (button) {
+      on(button, "click", function () {
+        if (changeView) {
+          changeView.mode = button.dataset.changes;
+          renderChanges();
+        }
+      });
+    });
+    on(root, "keydown", decisionKeys);
   }
 
   function select(documentId) {
@@ -575,7 +2011,21 @@ export function mountReviewEditor(
     el("pages").replaceChildren();
     state.verdictChoice = null;
     state.editingId = null;
-    selection = null;
+    dropSelection();
+    changeView = null;
+    zoomPages(false);
+    if (touching) {
+      (root.querySelector(".openreview") || root).scrollTop = 0;
+    }
+    renderChanges();
+    setDocsCollapsed(Boolean(id));
+    closeDecisionMenu();
+    show(el("return-form"), false);
+    show(slot("decide"), false);
+    show(slot("doc-context"), false);
+    slot("document-state").hidden = true;
+    slot("document-state-why").textContent = "";
+    slot("feedback-line").textContent = "";
     resetHistory();
     closeInfo();
     for (const field of ["remark", "replacement", "verdict-note"]) {
@@ -588,7 +2038,9 @@ export function mountReviewEditor(
     el("revision-history").open = false;
     el("annotations").replaceChildren();
     el("doc").replaceChildren();
-    el("app-status").textContent = "";
+    if (!state.statusHoldUntil || Date.now() > state.statusHoldUntil) {
+      el("app-status").textContent = "";
+    }
     slot("remarks-count").textContent = "";
     slot("verdict-error").textContent = "";
     markSelectedDocument();
@@ -613,7 +2065,7 @@ export function mountReviewEditor(
     const previous = refresh && state.review ? state.review.annotations || [] : [];
     if (!refresh) {
       state.review = null;
-      selection = null;
+      dropSelection();
       updateControls();
       for (const name of ["review", "remarks", "verdict"]) {
         setRegion(name, "loading");
@@ -648,7 +2100,7 @@ export function mountReviewEditor(
       if (state.review && state.review.revisionId !== review.revisionId) {
         // A new revision moves every anchor: old undo steps no longer apply.
         resetHistory();
-        selection = null;
+        dropSelection();
         stopSpeech();
         stopWaiting();
         state.verdictChoice = null;
@@ -682,7 +2134,11 @@ export function mountReviewEditor(
     const review = state.review;
     const entry = review.document || {};
 
-    slot("document-name").textContent = entry.name || "Untitled document";
+    const listed = currentRow();
+    const title = review.title || (listed && listed.title) || entry.name || "Untitled document";
+    slot("document-name").textContent = title;
+    slot("document-file").textContent =
+      entry.name && entry.name !== title ? entry.name + " \u00b7 " : "";
     slot("document-format").textContent = formatLabel(entry.format);
     const revision = slot("document-revision");
     revision.textContent = shortId(review.revisionId);
@@ -694,10 +2150,61 @@ export function mountReviewEditor(
     renderRemarks();
     renderVerdict();
     renderRevisionNote(review);
+    renderDecision();
+    if (!changeView || changeView.revisionId !== review.revisionId) {
+      void loadChanges(review);
+    }
     updateControls();
   }
 
+  // Redrawing replaces the text nodes; on touch that would end the selection under the handles.
   function renderDocText() {
+    const held = touching ? docSelection() : null;
+    dismissing = false;
+    drawDocText();
+    if (held) {
+      selectPassage(held);
+    }
+  }
+
+  function selectPassage(anchor) {
+    const container = el("pages").hidden ? el("doc") : el("pages");
+    const spans = [...container.querySelectorAll("[data-start]")];
+    const boundary = (offset, end) => {
+      const span = spans.find((node) =>
+        end
+          ? offset > Number(node.dataset.start) && offset <= Number(node.dataset.end)
+          : offset >= Number(node.dataset.start) && offset < Number(node.dataset.end),
+      );
+      if (spans.length && !span) {
+        return null;
+      }
+      let rest = span ? offset - Number(span.dataset.start) : offset;
+      const walker = document.createTreeWalker(span || container, 4);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (rest < node.length || (end && rest === node.length)) {
+          return [node, rest];
+        }
+        rest -= node.length;
+      }
+      return null;
+    };
+    const from = boundary(anchor.start, false);
+    const to = boundary(anchor.end, true);
+    if (from && to) {
+      window.getSelection()?.setBaseAndExtent(...from, ...to);
+    }
+  }
+
+  function zoomPages(zoomed) {
+    const pages = el("pages");
+    const top = pages.scrollHeight ? pages.scrollTop / pages.scrollHeight : 0;
+    pages.classList.toggle("zoomed", zoomed);
+    el("pdf-zoom").setAttribute("aria-pressed", zoomed ? "true" : "false");
+    pages.scrollTop = top * pages.scrollHeight;
+  }
+
+  function drawDocText() {
     const review = state.review;
     const host = el("doc");
     const scrollTop = host.scrollTop;
@@ -721,6 +2228,7 @@ export function mountReviewEditor(
     textView.disabled = !text;
     textView.title = text ? "" : "This PDF has no selectable text (scanned pages).";
     show(el("pages"), pdf && state.view === "pages");
+    show(el("pdf-zoom"), pdf && state.view === "pages" && !review.previewError);
     if (pdf && state.view === "pages") {
       show(host, false);
       show(noText, false);
@@ -893,7 +2401,9 @@ export function mountReviewEditor(
     // alike; the images scale with the pane.
     view.width ||= Math.min(
       1600,
-      Math.ceil(((figure.clientWidth || 800) * (window.devicePixelRatio || 1)) / 200) * 200,
+      Math.ceil(
+        ((figure.clientWidth || 800) * (window.devicePixelRatio || 1) * (touching ? 2 : 1)) / 200,
+      ) * 200,
     );
     try {
       const result = await client.page({ documentId: view.documentId, page, width: view.width });
@@ -1507,11 +3017,18 @@ export function mountReviewEditor(
           done();
         }
       },
-      (reason) => status(reason),
+      (reason) => {
+        // A conflict with another window: show the current stand instead of a stale mark.
+        status(reason);
+        refreshReview();
+      },
     );
   }
 
+  // When the last remark change happened; Ctrl+Z undoes whichever came last.
+  let lastRemarkChangeAt = 0;
   function afterChange() {
+    lastRemarkChangeAt = Date.now();
     for (const id of Array.from(state.selected)) {
       const entry = findAnnotation(id);
       if (!entry || !isShown(entry)) {
@@ -1569,7 +3086,14 @@ export function mountReviewEditor(
     perform(
       present.map((annotationId) => ({ annotationId, patch: { deleted: true } })),
       t("actionDelete"),
-      () => status(t("deleted", { count: present.length })),
+      () => {
+        if (touching) {
+          const undo = () => stepHistory("undo");
+          statusWithAction(t("touchDeleted", { count: present.length }), t("undo"), undo);
+        } else {
+          status(t("deleted", { count: present.length }));
+        }
+      },
     );
   }
 
@@ -1642,6 +3166,7 @@ export function mountReviewEditor(
         count > 1 ? t("deleteSelected") + " (" + count + ")" : t("deleteSelected");
     }
     updateEditControls();
+    syncTouchBar();
   }
 
   function updateEditControls() {
@@ -1691,13 +3216,15 @@ export function mountReviewEditor(
     if (!state.review || event.button !== 0) {
       return;
     }
-    const picked = window.getSelection ? window.getSelection() : null;
-    if (picked && !picked.isCollapsed && String(picked).trim()) {
+    // The click that ends a mouse selection is no choice of a mark; a tap always is.
+    const range = touching ? null : currentRange();
+    if (range && !range.collapsed && range.toString().trim()) {
       return;
     }
     const ids = marksAt(event);
     if (!ids.length) {
-      if (state.tool === "select" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      const selecting = state.tool === "select" || touching;
+      if (selecting && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
         clearSelection();
       }
       return;
@@ -1714,7 +3241,8 @@ export function mountReviewEditor(
     }
     pickMarks([id], additive);
     const card = findCard(id);
-    if (card && card.scrollIntoView) {
+    // On touch the bar shows the remark; jumping to its card would leave the passage.
+    if (!touching && card && card.scrollIntoView) {
       card.scrollIntoView({ block: "nearest" });
     }
   }
@@ -1746,6 +3274,10 @@ export function mountReviewEditor(
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (mod && key === "z") {
       event.preventDefault();
+      // Right after "Abnehmen"/"Zurückgeben" Ctrl+Z withdraws that decision first.
+      if (!event.shiftKey && undoDecisionKey()) {
+        return;
+      }
       stepHistory(event.shiftKey ? "redo" : "undo");
       return;
     }
@@ -1842,8 +3374,25 @@ export function mountReviewEditor(
       .join("");
   }
 
+  // A tap on a control may collapse the native selection first: the last passage counts.
+  function refreshSelection() {
+    if (!touching || docSelection()) {
+      captureSelection();
+    }
+  }
+
+  function commentOnSelection() {
+    refreshSelection();
+    chooseTool("comment");
+    el("remark").focus();
+    if (touching) {
+      // Focus alone may leave the field half below the edge, where the keyboard opens.
+      el("remark").closest(".composer").scrollIntoView?.({ block: "center" });
+    }
+  }
+
   function quickMark(tool) {
-    captureSelection();
+    refreshSelection();
     const anchor = selection;
     if (!anchor || !state.review || !canWrite) {
       return;
@@ -1866,7 +3415,7 @@ export function mountReviewEditor(
           });
           redoStack = [];
         }
-        selection = null;
+        dropSelection();
         afterChange();
       },
       (reason) => status(reason),
@@ -2016,15 +3565,7 @@ export function mountReviewEditor(
         disabled: !writable,
         hint: "S",
       }),
-      menuItem(
-        t("menuComment"),
-        () => {
-          captureSelection();
-          chooseTool("comment");
-          el("remark").focus();
-        },
-        { disabled: !writable, hint: "C" },
-      ),
+      menuItem(t("menuComment"), commentOnSelection, { disabled: !writable, hint: "C" }),
       menuSeparator(),
       menuItem(t("menuCopy"), () => copyText(text)),
     ];
@@ -2045,13 +3586,24 @@ export function mountReviewEditor(
   }
 
   function docSelectionText() {
-    const picked = window.getSelection ? window.getSelection() : null;
-    if (!picked || picked.isCollapsed) {
+    const range = currentRange();
+    if (!range || range.collapsed) {
       return "";
     }
-    const node = picked.anchorNode;
-    const inside = node && (el("doc").contains(node) || el("pages").contains(node));
-    return inside ? String(picked) : "";
+    const inside = [range.startContainer, range.endContainer].some(
+      (node) => el("doc").contains(node) || el("pages").contains(node),
+    );
+    return inside ? String(window.getSelection()) : "";
+  }
+
+  // Fixed boxes resolve against the viewport, or against the view where size containment
+  // still implies layout containment. Measure the origin instead of assuming one.
+  function placeFixed(node, left, top) {
+    node.style.left = "0px";
+    node.style.top = "0px";
+    const origin = node.getBoundingClientRect();
+    node.style.left = left - origin.left + "px";
+    node.style.top = top - origin.top + "px";
   }
 
   function openMenu(items, x, y) {
@@ -2059,13 +3611,11 @@ export function mountReviewEditor(
     menuReturn = root.activeElement || null;
     menu.replaceChildren(...items);
     menu.hidden = false;
-    const frame = root.host ? root.host.getBoundingClientRect() : { left: 0, top: 0 };
     const width = menu.offsetWidth || 220;
     const height = menu.offsetHeight || 300;
     const maxX = (window.innerWidth || 1024) - width - 8;
     const maxY = (window.innerHeight || 768) - height - 8;
-    menu.style.left = Math.max(8, Math.min(x, maxX)) - (frame.left || 0) + "px";
-    menu.style.top = Math.max(8, Math.min(y, maxY)) - (frame.top || 0) + "px";
+    placeFixed(menu, Math.max(8, Math.min(x, maxX)), Math.max(8, Math.min(y, maxY)));
     const first = menu.querySelector(".ctx-item:not(:disabled)");
     if (first) {
       first.focus();
@@ -2157,43 +3707,13 @@ export function mountReviewEditor(
   function bindMenu() {
     for (const pane of [el("doc"), el("pages")]) {
       on(pane, "contextmenu", (event) => {
-        if (!state.review) {
+        // A long press belongs to the system's text selection; the touch bar offers the actions.
+        if (!state.review || touching) {
           return;
         }
         event.preventDefault();
         menuFor(event.target, event.clientX, event.clientY);
       });
-      // Touch: a long press opens the same menu.
-      let press = null;
-      on(pane, "pointerdown", (event) => {
-        if (event.pointerType !== "touch") {
-          return;
-        }
-        const start = { x: event.clientX, y: event.clientY, target: event.target };
-        window.clearTimeout(press);
-        press = window.setTimeout(() => {
-          press = null;
-          menuFor(start.target, start.x, start.y);
-        }, 550);
-        pane.dataset.pressX = String(start.x);
-        pane.dataset.pressY = String(start.y);
-      });
-      const cancel = (event) => {
-        if (
-          press &&
-          (event.type !== "pointermove" ||
-            Math.hypot(
-              event.clientX - Number(pane.dataset.pressX),
-              event.clientY - Number(pane.dataset.pressY),
-            ) > 10)
-        ) {
-          window.clearTimeout(press);
-          press = null;
-        }
-      };
-      on(pane, "pointermove", cancel);
-      on(pane, "pointerup", cancel);
-      on(pane, "pointercancel", cancel);
     }
     on(root, "pointerdown", (event) => {
       const menu = el("ctx-menu");
@@ -2621,10 +4141,11 @@ export function mountReviewEditor(
     }
   }
 
-  function startRevision() {
+  function startRevision(acceptAfter) {
     if (el("revise").disabled) {
       return;
     }
+    const accept = acceptAfter === true;
     const review = state.review;
     const current = () => active() && state.review === review;
     const error = slot("writeback-error");
@@ -2650,13 +4171,29 @@ export function mountReviewEditor(
         ) {
           throw new Error("Review changed. Refresh before starting.");
         }
-        started = (await client.startRevision(snapshot, current)) === true;
+        // Recorded first: the list shows "Wird eingearbeitet" and the revision knows
+        // whether to accept on its own once every remark was applied.
+        if (client.incorporate) {
+          await client.incorporate(review.document.id, accept);
+        }
+        try {
+          started = (await client.startRevision(snapshot, current)) === true;
+        } finally {
+          // No agent got the request: the document must not wait as "Wird eingearbeitet".
+          if (!started && client.incorporate && client.reopen) {
+            await client.reopen([review.document.id]).catch(() => undefined);
+          }
+        }
         revising = "";
         updateRevisionControls();
       },
       () => {
         if (started && current()) {
           watchRevision(review);
+          const agent = (review.origin && review.origin.agentId) || "main";
+          status(t(accept ? "incorporateAcceptStarted" : "incorporateStarted", { agent }));
+          void loadDocuments();
+          refreshReview();
         }
       },
       (reason) => {
@@ -2733,19 +4270,52 @@ export function mountReviewEditor(
     );
   }
 
-  // Offsets count the document text only: live captions are CSS, not text nodes.
-  function docSelection() {
-    const container = el("pages").hidden ? el("doc") : el("pages");
-    const current = root.getSelection?.() ?? window.getSelection();
+  // Safari reports a selection inside a shadow root as collapsed on its host; only the
+  // composed range names the real text.
+  function currentRange() {
+    const current = root.getSelection?.() ?? window.getSelection?.();
     let range = current?.rangeCount ? current.getRangeAt(0) : null;
     if (root.host && current?.getComposedRanges && !root.getSelection) {
-      const [composed] = current.getComposedRanges({ shadowRoots: [root] });
+      let composed;
+      try {
+        [composed] = current.getComposedRanges({ shadowRoots: [root] });
+      } catch {
+        // Safari 17 takes the roots as plain arguments.
+        [composed] = current.getComposedRanges(root);
+      }
       if (composed) {
         range = document.createRange();
         range.setStart(composed.startContainer, composed.startOffset);
         range.setEnd(composed.endContainer, composed.endOffset);
       }
     }
+    return range;
+  }
+
+  // A selection handle dragged past the document still means the text inside it.
+  function clampRange(range, container) {
+    if (!range || range.collapsed) {
+      return range;
+    }
+    const startsInside = container.contains(range.startContainer);
+    const endsInside = container.contains(range.endContainer);
+    if (startsInside === endsInside) {
+      return range;
+    }
+    const clamped = document.createRange();
+    clamped.selectNodeContents(container);
+    if (startsInside) {
+      clamped.setStart(range.startContainer, range.startOffset);
+    } else {
+      clamped.setEnd(range.endContainer, range.endOffset);
+    }
+    return clamped;
+  }
+
+  // Offsets count the document text only: live captions are CSS, not text nodes.
+  function docSelection() {
+    const container = el("pages").hidden ? el("doc") : el("pages");
+    const range = touching ? clampRange(currentRange(), container) : currentRange();
     if (
       !range ||
       range.collapsed ||
@@ -2819,10 +4389,115 @@ export function mountReviewEditor(
     selection = docSelection();
     if (!selection) {
       show(preview, false);
+      syncTouchBar();
       return;
     }
     preview.textContent = "Selected: “" + clip(selection.quote.replace(/\s+/gu, " "), 90) + "”";
     show(preview, true);
+    syncTouchBar();
+  }
+
+  // ---- Touch -------------------------------------------------------------
+  // A bar at the thumb carries what right click, hover and keys do elsewhere.
+
+  function syncTouchBar() {
+    const marks = selection
+      ? []
+      : [...state.selected].map(findAnnotation).filter((entry) => entry && isShown(entry));
+    const visible = touching && Boolean(state.review) && canWrite;
+    show(el("touch-bar"), visible && Boolean(selection || marks.length));
+    if (!visible) {
+      return;
+    }
+    // A refresh hides the preview although the passage still counts.
+    show(slot("selection"), Boolean(selection));
+    const quote = selection ? selection.quote : marks.length === 1 ? markText(marks[0].id) : "";
+    const body = marks.length === 1 ? String(marks[0].body || "").trim() : "";
+    slot("touch-text").textContent =
+      marks.length > 1
+        ? t("selected", { count: marks.length })
+        : body || (quote && "\u201e" + clip(quote.replace(/\s+/gu, " "), 160) + "\u201c");
+    for (const id of ["touch-mark", "touch-comment"]) {
+      show(el(id), Boolean(selection));
+    }
+    show(el("touch-edit"), marks.length === 1);
+    show(el("touch-delete"), marks.length > 0);
+    for (const id of ["touch-mark", "touch-comment", "touch-edit", "touch-delete"]) {
+      el(id).disabled = writing;
+    }
+  }
+
+  /** What the reviewer has chosen now; on touch it outlives the native selection. */
+  function currentPassage() {
+    return docSelection() || (touching ? selection : null);
+  }
+
+  function dropSelection() {
+    selection = null;
+    if (touching) {
+      window.getSelection()?.removeAllRanges();
+    }
+    syncTouchBar();
+  }
+
+  // Long press, handles and "Select all" report through selectionchange alone.
+  function readTouchSelection() {
+    if (!active() || !state.review) {
+      return;
+    }
+    const before = selection;
+    const next = docSelection();
+    if (!next && !(dismissing && before)) {
+      return;
+    }
+    captureSelection();
+    // Its own timer: the tap on a control that collapses the selection must not stop it.
+    window.clearTimeout(settle);
+    settle = window.setTimeout(() => followSelection(!next), 700);
+  }
+
+  function bindTouch() {
+    on(root, "pointerdown", (event) => {
+      touching = event.pointerType === "touch" || (coarse && event.pointerType === "pen");
+      const target = event.target;
+      const inDocument = el("doc").contains(target) || el("pages").contains(target);
+      dismissing =
+        inDocument ||
+        !target.closest?.(
+          "button, input, textarea, select, label, summary, a, .composer, .touch-bar, .ctx-menu",
+        );
+      if (touching && activeInfo && !activeInfo.contains(target)) {
+        closeInfo();
+      }
+      syncTouchBar();
+    });
+    on(document, "selectionchange", () => {
+      if (touching && state.review) {
+        window.clearTimeout(touchRead);
+        touchRead = window.setTimeout(readTouchSelection, 120);
+      }
+    });
+    on(el("touch-mark"), "click", () => quickMark("highlight"));
+    on(el("touch-comment"), "click", commentOnSelection);
+    on(el("touch-edit"), "click", () => openEditForm([...state.selected][0]));
+    on(el("touch-delete"), "click", () => deleteRemarks([...state.selected]));
+    on(el("touch-more"), "click", () => {
+      const box = el("touch-bar").getBoundingClientRect();
+      const items = selection ? selectionMenu(selection.quote) : markerMenu([...state.selected]);
+      openMenu(items, box.right, box.top);
+    });
+    on(el("touch-close"), "click", () => {
+      dropSelection();
+      clearSelection();
+      // Speech must not keep landing on the passage the reviewer just let go.
+      window.clearTimeout(settle);
+      if (live.mode === "mark" && live.target) {
+        void finishMarkCapture();
+      } else {
+        followSelection(true);
+      }
+    });
+    on(el("pdf-zoom"), "click", () => zoomPages(!el("pages").classList.contains("zoomed")));
   }
 
   function anchorPayload(anchor) {
@@ -2897,6 +4572,12 @@ export function mountReviewEditor(
         el("remark").value = "";
         el("replacement").value = "";
         status("Remark added.");
+        if (touching) {
+          // Close the keyboard and return to the passage.
+          dropSelection();
+          el("remark").blur();
+          el("doc").parentElement.scrollIntoView?.({ block: "nearest" });
+        }
         refreshReview();
       },
       (reason) => {
@@ -2944,6 +4625,9 @@ export function mountReviewEditor(
             ...target.payload,
           })
           .then((annotation) => {
+            // The server answers with an existing congruent mark instead of a new one:
+            // that mark belongs to the reviewer and is never discarded as silent.
+            target.created = !findAnnotation(annotation.id);
             target.annotationId = annotation.id;
             applyAnnotation(annotation);
             return annotation.id;
@@ -2966,6 +4650,9 @@ export function mountReviewEditor(
     if (!target || target.kind !== "passage" || target.known || target.discarded) {
       return;
     }
+    if (target.created === false) {
+      return;
+    }
     window.setTimeout(async () => {
       if (!active() || live.target === target) {
         return;
@@ -2983,11 +4670,17 @@ export function mountReviewEditor(
       }
       const entry = findAnnotation(annotationId);
       if (
+        target.created !== true ||
         !entry ||
         entry.deletedAt ||
+        !isSpoken(entry) ||
         String(entry.body || "").trim() ||
         (entry.history || []).length > 1 ||
-        entry.tool !== "highlight"
+        entry.tool !== "highlight" ||
+        entry.proposal ||
+        entry.color ||
+        entry.queuedAt ||
+        (entry.replies || []).length
       ) {
         return;
       }
@@ -3002,6 +4695,13 @@ export function mountReviewEditor(
         target.ready = Promise.resolve(null);
         if (active() && state.review && updated && updated.documentId === state.documentId) {
           mergeAnnotation(updated);
+          // Ctrl+Z brings the mark back, like any other deletion.
+          undoStack.push({
+            label: t("actionDelete"),
+            undo: [{ annotationId, patch: { deleted: false } }],
+            redo: [{ annotationId, patch: { deleted: true } }],
+          });
+          redoStack = [];
           afterChange();
         }
       } catch {
@@ -3270,7 +4970,7 @@ export function mountReviewEditor(
     live.mode = "live";
     live.error = "";
     live.general = null;
-    const anchor = docSelection();
+    const anchor = currentPassage();
     live.target = anchor ? passageTarget(anchor) : generalTarget();
     renderLive();
     decorateLive();
@@ -3331,7 +5031,7 @@ export function mountReviewEditor(
     if (live.mode === "manual" || !speech || !state.review || !active()) {
       return;
     }
-    const anchor = docSelection();
+    const anchor = currentPassage();
     if (!anchor) {
       if (pointer && live.mode === "live") {
         retargetGeneral();
@@ -3359,7 +5059,7 @@ export function mountReviewEditor(
     el("ingest-submit").disabled = disabled;
     el("ingest-path").disabled = disabled;
     for (const control of root.querySelectorAll(
-      ".pane-editor button:not([data-info],[data-action],[data-speech],[data-view],[data-page-retry]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input, .pane-remarks input, textarea, select",
+      ".pane-editor button:not([data-info],[data-action],[data-speech],[data-view],[data-page-retry],[data-lifecycle]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input:not([data-lifecycle]), .pane-remarks input, textarea, select",
     )) {
       control.disabled =
         disabled ||
@@ -3372,6 +5072,11 @@ export function mountReviewEditor(
     updateEditControls();
     renderLive();
     renderPreannotation();
+    if (state.review) {
+      renderDecision();
+    }
+    renderBulk();
+    syncTouchBar();
   }
 
   let activeInfo = null;
@@ -3390,8 +5095,7 @@ export function mountReviewEditor(
     if (top + popover.offsetHeight > window.innerHeight - 8) {
       top = Math.max(8, rect.top - popover.offsetHeight - 6);
     }
-    popover.style.left = left + "px";
-    popover.style.top = top + "px";
+    placeFixed(popover, left, top);
     if (activeInfo && activeInfo !== button) {
       activeInfo.setAttribute("aria-expanded", "false");
     }
@@ -3409,8 +5113,11 @@ export function mountReviewEditor(
   function bindInfoButtons() {
     each(root.querySelectorAll("[data-info]"), function (button) {
       button.setAttribute("aria-expanded", "false");
+      // A tap sends enter, focus and click: only the click may toggle.
       on(button, "mouseenter", function () {
-        openInfo(button);
+        if (!touching) {
+          openInfo(button);
+        }
       });
       on(button, "mouseleave", function () {
         if (root.activeElement !== button) {
@@ -3418,7 +5125,9 @@ export function mountReviewEditor(
         }
       });
       on(button, "focus", function () {
-        openInfo(button);
+        if (!touching) {
+          openInfo(button);
+        }
       });
       on(button, "blur", function () {
         closeInfo();
@@ -3454,12 +5163,11 @@ export function mountReviewEditor(
           return;
         }
         state.view = button.dataset.view;
-        selection = null;
+        dropSelection();
         show(slot("selection"), false);
         renderDocText();
       });
     });
-    let settle = null;
     for (const pane of [el("doc"), el("pages")]) {
       on(pane, "pointerup", function () {
         captureSelection();
@@ -3486,11 +5194,15 @@ export function mountReviewEditor(
         armMark();
       }
     });
-    on(el("live-general"), "click", retargetGeneral);
+    on(el("live-general"), "click", () => {
+      // An explicit choice wins over a selection that is still settling.
+      window.clearTimeout(settle);
+      retargetGeneral();
+    });
     on(el("live-retry"), "click", () => void retryUnsaved());
     on(el("annotate"), "click", annotate);
     on(el("writeback"), "click", writeBack);
-    on(el("revise"), "click", startRevision);
+    on(el("revise"), "click", () => startRevision(false));
     on(el("preannotate"), "click", generateSuggestions);
     on(el("stop-waiting"), "click", () => {
       stopWaiting();
@@ -3540,7 +5252,7 @@ export function mountReviewEditor(
         closeInfo();
         return;
       }
-      if (closeMenu()) {
+      if (closeMenu() || closeDecisionMenu()) {
         return;
       }
       if (state.editingId) {
@@ -3566,6 +5278,18 @@ export function mountReviewEditor(
       }
     }
     el("ctx-menu").setAttribute("aria-label", t("menu"));
+    el("touch-bar").setAttribute("aria-label", t("menu"));
+    for (const [id, key] of [
+      ["touch-mark", "menuHighlight"],
+      ["touch-comment", "touchComment"],
+      ["touch-edit", "edit"],
+      ["touch-delete", "deleteOne"],
+      ["touch-more", "touchMore"],
+      ["pdf-zoom", "zoomPage"],
+    ]) {
+      el(id).textContent = t(key);
+    }
+    el("touch-close").setAttribute("aria-label", t("touchClose"));
     const remove = el("delete-selected");
     remove.querySelector("span").textContent = t("deleteSelected");
     remove.title = t("deleteTip");
@@ -3577,7 +5301,9 @@ export function mountReviewEditor(
 
   localizeControls();
   bindStaticHandlers();
+  bindDecisionHandlers();
   bindMenu();
+  bindTouch();
   updateControls();
   void loadDocuments();
   return {
@@ -3592,6 +5318,9 @@ export function mountReviewEditor(
       }
     },
     dispose() {
+      window.clearTimeout(feedbackTimer);
+      window.clearTimeout(settle);
+      window.clearTimeout(touchRead);
       stopWaiting();
       stopPrePoll();
       speech?.dispose();

@@ -47,6 +47,18 @@ function findNear(text: string, run: string, from: number, until: number): numbe
   return -1;
 }
 
+/**
+ * The single place of a run within the window after skipped text. Two candidates mean the
+ * run may belong inside the skipped text or after it: it is dropped instead of guessed.
+ */
+function findOnlyNear(text: string, run: string, from: number, until: number): number {
+  const first = findNear(text, run, from, until);
+  if (first < 0) {
+    return -1;
+  }
+  return findNear(text, run, first + 1, until) < 0 ? first : -1;
+}
+
 let worker: Promise<void> | undefined;
 
 /**
@@ -96,7 +108,9 @@ export async function pdfLayer(
       if (!("str" in item) || !item.str) {
         continue;
       }
-      let found = matchAt(text, item.str, cursor) ? cursor : -1;
+      // After a skipped run the cursor still points at that run's start; a match there or
+      // early in the skipped text would bind this run to text the skipped run covered.
+      let found = !slack && matchAt(text, item.str, cursor) ? cursor : -1;
       if (found < 0) {
         if (!item.str.trim()) {
           continue;
@@ -106,7 +120,7 @@ export async function pdfLayer(
           from++;
         }
         found = slack
-          ? findNear(text, item.str, from, from + slack + RESYNC_TOLERANCE)
+          ? findOnlyNear(text, item.str, from, from + slack + RESYNC_TOLERANCE)
           : matchAt(text, item.str, from)
             ? from
             : -1;

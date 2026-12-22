@@ -901,10 +901,9 @@ it("selects shifted Word text after write-back without replaying old tracked cha
   });
   expect(second.currentRevision.baseSha256).toBe(first.sha256);
   expect(second.currentRevision.appliedAnnotationIds).toEqual([current!.id]);
-  expect(second.currentRevision.skipped).toContainEqual({
-    annotationId: old!.id,
-    reason: expect.stringMatching(/earlier revision/u),
-  });
+  // The first write-back applied the old remark, so it is done and not offered again.
+  expect(old).toMatchObject({ resolution: "done" });
+  expect(second.currentRevision.skipped.map((entry) => entry.annotationId)).not.toContain(old!.id);
   const written = await fs.readFile(
     path.join(
       ui.base,
