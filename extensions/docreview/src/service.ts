@@ -154,6 +154,7 @@ export class DocReviewService {
   private readonly preAnnotationRequired: boolean;
   private readonly now: () => Date;
   private readonly log: (message: string) => void;
+  private pdfLayerWarned = false;
   private writeQueue: Promise<unknown> = Promise.resolve();
   private readonly preAnnotator: PreAnnotator;
 
@@ -658,7 +659,14 @@ export class DocReviewService {
     );
     const spans = await readPdf(bytes, document.originSha256)
       .then((content) => pdfLayer(bytes, input.page, content))
-      .catch(() => []);
+      .catch((error: unknown) => {
+        // The page stays usable without a text layer, but a broken layer must be visible.
+        if (!this.pdfLayerWarned) {
+          this.pdfLayerWarned = true;
+          this.log(`PDF text layer unavailable: ${docReviewErrorMessage(error)}`);
+        }
+        return [] as PdfSpan[];
+      });
     return {
       page: input.page,
       spans,

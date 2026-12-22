@@ -11,6 +11,22 @@ export type PdfSpan = {
   family: string;
 };
 
+let worker: Promise<void> | undefined;
+
+/**
+ * pdf.js runs its parser through a "fake worker" in Node and loads it from a file next to
+ * its own module. A bundled plugin has no such file, so every page came back without a
+ * text layer. Importing the worker module here makes the bundler ship it and hands it to
+ * pdf.js through the global it checks first.
+ */
+export function ensurePdfWorker(): Promise<void> {
+  worker ??= import("pdfjs-dist/legacy/build/pdf.worker.mjs").then((module) => {
+    const scope = globalThis as { pdfjsWorker?: unknown };
+    scope.pdfjsWorker ??= module;
+  });
+  return worker;
+}
+
 export async function pdfLayer(
   bytes: Uint8Array,
   number: number,
@@ -23,6 +39,7 @@ export async function pdfLayer(
     return [];
   }
   const { getDocument, Util } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  await ensurePdfWorker();
   const task = getDocument({
     data: new Uint8Array(bytes),
     useWorkerFetch: false,
