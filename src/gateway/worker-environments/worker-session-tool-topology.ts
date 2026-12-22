@@ -1,5 +1,6 @@
 import { normalizeOptionalString as relationKey } from "@openclaw/normalization-core/string-coerce";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
+import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import {
@@ -7,13 +8,19 @@ import {
   formatSessionToolAccessDenial,
   resolveEffectiveSessionToolsVisibility,
   resolveSandboxedSessionToolContext,
+  resolveSendAuthorizationTargetSessionKey,
   resolveSessionToolAccess,
 } from "../../agents/tools/sessions-access.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  classifySessionKeyShape,
+  isUnscopedSessionKeySentinel,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
@@ -108,6 +115,14 @@ export async function resolveWorkerSessionToolSource(params: {
   }
 }
 
+/** A session-tool rule denied a non-family send; reported as `forbidden`. */
+export class WorkerSessionSendDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkerSessionSendDeniedError";
+  }
+}
+
 /**
  * Decide a non-family target with the same session-tool access rules a Gateway
  * session of the same agent uses. Reads the current runtime config on every
@@ -120,37 +135,52 @@ async function assertWorkerSessionSendPolicy(params: {
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<{ sandboxed: boolean }> {
   const cfg = getRuntimeConfig();
-  const sandboxed = resolvePreparedSandboxRuntimeStatus({
-    cfg,
-    agentId: params.source.agentId,
-    sessionKey: params.source.sessionKey,
-    preparedSessionEntry: params.source.entry,
-  }).sandboxed;
+  // The Gateway clamps by the turn's own sandbox classification, which can use
+  // a policy key other than the stored session key (for example a direct
+  // message sharing a non-main session). This path cannot see that key, so any
+  // configured sandbox mode clamps like a sandboxed run: never wider than the
+  // Gateway, possibly narrower.
+  const sandboxed =
+    resolveSandboxConfigForAgent(cfg, params.source.agentId).mode !== "off" ||
+    resolvePreparedSandboxRuntimeStatus({
+      cfg,
+      agentId: params.source.agentId,
+      sessionKey: params.source.sessionKey,
+      preparedSessionEntry: params.source.entry,
+    }).sandboxed;
   const scope = resolveSandboxedSessionToolContext({
     cfg,
     agentSessionKey: params.source.sessionKey,
     requesterAgentId: params.source.agentId,
     sandboxed,
   });
+  const targetKey = params.targetSessionKey.trim();
   const access = await resolveSessionToolAccess({
     action: "send",
-    readConfig: () => cfg,
+    readConfig: createRuntimeConfigReader(cfg),
     sandboxed,
     requesterAgentId: params.source.agentId,
-    requesterSessionKey: params.source.sessionKey,
+    requesterSessionKey: scope.effectiveRequesterKey,
     mainSessionKey: scope.mainSessionKey,
     targetAgentId: params.targetAgentId,
     targetSessionKey: params.targetSessionKey,
-    authorizationTargetSessionKey: parseAgentSessionKey(params.targetSessionKey)
-      ? params.targetSessionKey
-      : `agent:${params.targetAgentId}:${params.targetSessionKey}`,
+    // Same derivation as the Gateway send path for a literal exact key.
+    authorizationTargetSessionKey: resolveSendAuthorizationTargetSessionKey({
+      literalUnscopedMainTarget:
+        classifySessionKeyShape(targetKey) === "legacy_or_alias" &&
+        (isUnscopedSessionKeySentinel(targetKey) || targetKey.toLowerCase() === scope.mainKey),
+      requesterAgentId: params.source.agentId,
+      requesterSessionKey: scope.effectiveRequesterKey,
+      targetAgentId: params.targetAgentId,
+      targetSessionKey: params.targetSessionKey,
+    }),
     requesterOwned: false,
     visibility: resolveEffectiveSessionToolsVisibility({ cfg, sandboxed }),
     a2aPolicy: createAgentToAgentPolicy(cfg, { sandboxed }),
     ...(params.callGateway ? { callGateway: params.callGateway } : {}),
   });
   if (!access.allowed) {
-    throw new Error(
+    throw new WorkerSessionSendDeniedError(
       formatSessionToolAccessDenial(access, {
         action: "send",
         targetSessionKey: params.targetSessionKey,

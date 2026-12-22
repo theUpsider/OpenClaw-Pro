@@ -28,6 +28,7 @@ import {
 import {
   isAcpSessionKey,
   isSubagentSessionKey,
+  normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
@@ -457,6 +458,29 @@ async function resolveSessionAccess(
     return finish(true);
   }
   return initial.allowed ? finish(false) : deny(initial);
+}
+
+/**
+ * The key a send is authorized against. A literal unscoped main target of the
+ * requester's own agent is the requester's main alias; raw keys of another
+ * owner are qualified so a grant cannot cross store owners.
+ */
+export function resolveSendAuthorizationTargetSessionKey(params: {
+  literalUnscopedMainTarget: boolean;
+  requesterAgentId: string;
+  requesterSessionKey: string;
+  targetAgentId: string;
+  targetSessionKey: string;
+}): string {
+  if (
+    params.literalUnscopedMainTarget &&
+    normalizeAgentId(params.targetAgentId) === params.requesterAgentId
+  ) {
+    return params.requesterSessionKey;
+  }
+  return parseAgentSessionKey(params.targetSessionKey)
+    ? params.targetSessionKey
+    : `agent:${params.targetAgentId}:${params.targetSessionKey}`;
 }
 
 export function resolveSandboxedSessionToolContext(params: {

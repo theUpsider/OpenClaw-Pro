@@ -28,7 +28,7 @@ function crossAgentConfig(
     allow?: string[];
     send?: string[];
     visibility?: "self" | "tree" | "agent" | "all";
-    sandbox?: boolean;
+    sandbox?: "all" | "non-main";
   } = {},
 ): OpenClawConfig {
   return {
@@ -40,7 +40,7 @@ function crossAgentConfig(
       sessions: { visibility: overrides.visibility ?? "all" },
     },
     agents: {
-      ...(overrides.sandbox ? { defaults: { sandbox: { mode: "all" } } } : {}),
+      ...(overrides.sandbox ? { defaults: { sandbox: { mode: overrides.sandbox } } } : {}),
       entries: {
         specialist: { tools: { agentToAgent: { send: overrides.send ?? ["main"] } } },
         main: {},
@@ -132,7 +132,7 @@ describe("worker session send outside the session family", () => {
     },
     {
       name: "sandbox spawned-session clamp",
-      config: crossAgentConfig({ sandbox: true }),
+      config: crossAgentConfig({ sandbox: "all" }),
       error: "Session send visibility is restricted",
     },
   ])("denies the send with the responsible rule: $name", async ({ config, error }) => {
@@ -140,7 +140,9 @@ describe("worker session send outside the session family", () => {
 
     const result = await sendToMain("denied-node-to-main");
 
-    expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "error" } });
+    expect(JSON.parse(result.resultJson)).toMatchObject({
+      details: { status: "forbidden", sessionKey: MAIN_TARGET.sessionKey },
+    });
     expect(result.resultJson).toContain(error);
     expect(delivered).not.toHaveBeenCalled();
   });
@@ -188,6 +190,37 @@ describe("worker session send outside the session family", () => {
     expect(result.resultJson).toContain("outcome is unknown");
     expect(delivered).toHaveBeenCalledOnce();
     expect(gatewayRequest).not.toHaveBeenCalledWith(expect.objectContaining({ method: "agent" }));
+  });
+});
+
+describe("worker session send from a main session under a non-main sandbox", () => {
+  // The stored key is the agent's main session, so its own classification is
+  // unsandboxed; the turn's sandbox key is not visible here, so it clamps.
+  const NODE_MAIN_SOURCE = { ...NODE_SOURCE, sessionKey: "agent:specialist:main" };
+  const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
+    sourceSession: NODE_MAIN_SOURCE,
+  });
+
+  it("applies the sandbox clamp fail-closed", async () => {
+    const { setEntry, send } = getFixture();
+    setEntry(NODE_MAIN_SOURCE.sessionKey, NODE_MAIN_SOURCE.sessionId);
+    setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
+    gatewayRequest.mockImplementation(async (request: { method: string }) => {
+      if (request.method === "sessions.resolve") {
+        return {};
+      }
+      throw new Error(`Unexpected gateway request: ${request.method}`);
+    });
+
+    setRuntimeConfigSnapshot(crossAgentConfig({ sandbox: "non-main" }));
+    const clamped = await send("main-source-non-main", { sessionKey: MAIN_TARGET.sessionKey });
+    expect(JSON.parse(clamped.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+    expect(clamped.resultJson).toContain("Session send visibility is restricted");
+
+    setRuntimeConfigSnapshot(crossAgentConfig());
+    const unsandboxed = await send("main-source-off", { sessionKey: MAIN_TARGET.sessionKey });
+    expect(JSON.parse(unsandboxed.resultJson)).toMatchObject({ details: { status: "ok" } });
+    expect(delivered).toHaveBeenCalledOnce();
   });
 });
 
