@@ -739,7 +739,9 @@ it("moves a provider to the destination of a native drag", async () => {
   const { open } = mountPicker();
   await open();
   const tabs = page.getByRole("tab");
-  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await page
+    .getByRole("tab", { name: "other" })
+    .dropTo(page.getByRole("tab", { name: "Example Decisions" }));
   await expect.element(tabs.first()).toHaveAccessibleName("other");
 });
 
@@ -784,7 +786,9 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
+      end === "drop"
+        ? ["Example Decisions", "third", "other"]
+        : ["Example Decisions", "other", "third"],
     );
   },
 );
