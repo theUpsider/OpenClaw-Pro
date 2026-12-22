@@ -15,6 +15,8 @@ export async function executeWorkerSessionSend(operation: {
   source: ExactSource;
   target: ExactTarget;
   request: PlacedSessionsSendArguments & { toolCallId: string };
+  /** The launched turn's sandbox classification; undefined when unbound. */
+  sourceSandboxed?: boolean;
   idempotencyKey: string;
   assertSource: () => void;
   callGateway: AgentToolGatewayRequestCaller;
@@ -28,6 +30,9 @@ export async function executeWorkerSessionSend(operation: {
       const target = await exactAuthorizedTarget({
         source: operation.source,
         requestedSessionKey: operation.request.sessionKey,
+        ...(operation.sourceSandboxed !== undefined
+          ? { sourceSandboxed: operation.sourceSandboxed }
+          : {}),
         callGateway: operation.callGateway,
       });
       if (
@@ -51,8 +56,9 @@ export async function executeWorkerSessionSend(operation: {
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,
       expectedTargetStorePath: operation.target.storePath,
-      // A rules-admitted target gets the same sandbox clamp a Gateway run would.
-      ...(operation.target.authority === "policy" && operation.target.sourceSandboxed
+      // A rules-admitted target gets the sandbox clamp a Gateway run would; an
+      // unknown classification keeps the clamp too (both outcomes were required).
+      ...(operation.target.authority === "policy" && operation.sourceSandboxed !== false
         ? { sandboxed: true }
         : {}),
       completionOwner: "caller",

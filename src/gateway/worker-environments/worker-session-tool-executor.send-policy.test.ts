@@ -29,6 +29,7 @@ function crossAgentConfig(
     send?: string[];
     visibility?: "self" | "tree" | "agent" | "all";
     sandbox?: "all" | "non-main";
+    sandboxSessionToolsVisibility?: "spawned" | "all";
   } = {},
 ): OpenClawConfig {
   return {
@@ -40,7 +41,18 @@ function crossAgentConfig(
       sessions: { visibility: overrides.visibility ?? "all" },
     },
     agents: {
-      ...(overrides.sandbox ? { defaults: { sandbox: { mode: overrides.sandbox } } } : {}),
+      ...(overrides.sandbox || overrides.sandboxSessionToolsVisibility
+        ? {
+            defaults: {
+              sandbox: {
+                ...(overrides.sandbox ? { mode: overrides.sandbox } : {}),
+                ...(overrides.sandboxSessionToolsVisibility
+                  ? { sessionToolsVisibility: overrides.sandboxSessionToolsVisibility }
+                  : {}),
+              },
+            },
+          }
+        : {}),
       entries: {
         specialist: { tools: { agentToAgent: { send: overrides.send ?? ["main"] } } },
         main: {},
@@ -193,17 +205,20 @@ describe("worker session send outside the session family", () => {
   });
 });
 
-describe("worker session send from a main session under a non-main sandbox", () => {
-  // The stored key is the agent's main session, so its own classification is
-  // unsandboxed; the turn's sandbox key is not visible here, so it clamps.
-  const NODE_MAIN_SOURCE = { ...NODE_SOURCE, sessionKey: "agent:specialist:main" };
+describe.each([
+  { name: "a sandboxed launched turn", sessionToolsSandboxed: true },
+  { name: "an unknown launched-turn classification", sessionToolsSandboxed: null },
+] as const)("worker session send from $name", ({ sessionToolsSandboxed }) => {
+  // The stored row is unsandboxed (mode off); only the turn's own classification
+  // can clamp. Unknown must satisfy both outcomes, so it clamps as well.
   const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
-    sourceSession: NODE_MAIN_SOURCE,
+    sourceSession: NODE_SOURCE,
+    sessionToolsSandboxed,
   });
 
-  it("applies the sandbox clamp fail-closed", async () => {
-    const { setEntry, send } = getFixture();
-    setEntry(NODE_MAIN_SOURCE.sessionKey, NODE_MAIN_SOURCE.sessionId);
+  beforeEach(() => {
+    const { setEntry } = getFixture();
+    setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
     setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
     gatewayRequest.mockImplementation(async (request: { method: string }) => {
       if (request.method === "sessions.resolve") {
@@ -211,16 +226,31 @@ describe("worker session send from a main session under a non-main sandbox", () 
       }
       throw new Error(`Unexpected gateway request: ${request.method}`);
     });
+  });
 
-    setRuntimeConfigSnapshot(crossAgentConfig({ sandbox: "non-main" }));
-    const clamped = await send("main-source-non-main", { sessionKey: MAIN_TARGET.sessionKey });
-    expect(JSON.parse(clamped.resultJson)).toMatchObject({ details: { status: "forbidden" } });
-    expect(clamped.resultJson).toContain("Session send visibility is restricted");
-
+  it("applies the sandbox spawned-session clamp", async () => {
     setRuntimeConfigSnapshot(crossAgentConfig());
-    const unsandboxed = await send("main-source-off", { sessionKey: MAIN_TARGET.sessionKey });
-    expect(JSON.parse(unsandboxed.resultJson)).toMatchObject({ details: { status: "ok" } });
-    expect(delivered).toHaveBeenCalledOnce();
+
+    const result = await getFixture().send("clamped-node-to-main", {
+      sessionKey: MAIN_TARGET.sessionKey,
+    });
+
+    expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+    expect(result.resultJson).toContain("Session send visibility is restricted");
+    expect(delivered).not.toHaveBeenCalled();
+  });
+
+  it("delivers when the sandbox session-tool visibility is all, keeping the clamp flag", async () => {
+    setRuntimeConfigSnapshot(crossAgentConfig({ sandboxSessionToolsVisibility: "all" }));
+
+    const result = await getFixture().send("unclamped-node-to-main", {
+      sessionKey: MAIN_TARGET.sessionKey,
+    });
+
+    expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "ok" } });
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ options: expect.objectContaining({ sandboxed: true }) }),
+    );
   });
 });
 

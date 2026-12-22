@@ -198,6 +198,8 @@ export async function resolveWorkerToolAuthority(params: {
         execUnavailable,
         presentation,
         installedSkills,
+        // The turn's own classification, for Gateway-side session-tool policy.
+        sessionToolsSandboxed: sandbox.sandboxed,
       };
     },
   );

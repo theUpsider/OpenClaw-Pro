@@ -103,27 +103,35 @@ it.each([false, true])(
   },
 );
 
-it("sends from a device session to another agent's main session under the real send rules", async () => {
-  const source = {
-    ...SOURCE,
-    agentId: "specialist",
-    sessionKey: "agent:specialist:dashboard:node",
-  };
-  const target = { agentId: "main", sessionKey: "agent:main:main", sessionId: "main-session" };
-  const mocks = workerSessionToolTestMocks();
-  const config = (send: string[]): OpenClawConfig => ({
-    agents: {
-      entries: { main: {}, specialist: { tools: { agentToAgent: { send } } } },
-    },
-    // A send-only grant under narrowed visibility, as for a Gateway session.
-    tools: {
-      sessions: { visibility: "agent" },
-      agentToAgent: { enabled: true, allow: ["specialist", "main"] },
-    },
-  });
+const deviceSource = {
+  ...SOURCE,
+  agentId: "specialist",
+  sessionKey: "agent:specialist:dashboard:node",
+};
+const mainTarget = { agentId: "main", sessionKey: "agent:main:main", sessionId: "main-session" };
+const deviceSendConfig = (send: string[]): OpenClawConfig => ({
+  agents: {
+    entries: { main: {}, specialist: { tools: { agentToAgent: { send } } } },
+  },
+  // A send-only grant under narrowed visibility, as for a Gateway session.
+  tools: {
+    sessions: { visibility: "agent" },
+    agentToAgent: { enabled: true, allow: ["specialist", "main"] },
+  },
+});
 
+async function withDeviceSendFixture(
+  run: (params: {
+    fixture: Awaited<ReturnType<typeof createWorkerSessionToolTestFixture>>;
+    delivered: Array<[string, string]>;
+    onDispatch: (hook: () => void) => void;
+  }) => Promise<void>,
+) {
+  const mocks = workerSessionToolTestMocks();
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const fixture = await createWorkerSessionToolTestFixture(mocks, { sourceSession: source });
+    const fixture = await createWorkerSessionToolTestFixture(mocks, {
+      sourceSession: deviceSource,
+    });
     const lookupSpy = vi
       .spyOn(lookup, "resolveGatewaySessionStoreTargetInWorker")
       .mockImplementation(realLookup.resolveGatewaySessionStoreTargetInWorker);
@@ -131,45 +139,67 @@ it("sends from a device session to another agent's main session under the real s
       .spyOn(sendTool, "createSessionsSendTool")
       .mockImplementation(realSendTool.createSessionsSendTool);
     try {
-      setRuntimeConfigSnapshot(config(["main"]));
-      fixture.setEntry(source.sessionKey, source.sessionId);
-      await replaceSessionEntry(
-        { agentId: source.agentId, sessionKey: source.sessionKey },
-        { sessionId: source.sessionId, updatedAt: 1 },
-      );
-      await replaceSessionEntry(
-        { agentId: target.agentId, sessionKey: target.sessionKey },
-        { sessionId: target.sessionId, updatedAt: 1 },
-      );
+      setRuntimeConfigSnapshot(deviceSendConfig(["main"]));
+      fixture.setEntry(deviceSource.sessionKey, deviceSource.sessionId);
+      for (const session of [{ ...deviceSource, agentId: deviceSource.agentId }, mainTarget]) {
+        await replaceSessionEntry(
+          { agentId: session.agentId, sessionKey: session.sessionKey },
+          { sessionId: session.sessionId, updatedAt: 1 },
+        );
+      }
       const delivered: Array<[string, string]> = [];
+      let beforeGuards: (() => void) | undefined;
       mocks.gatewayRequest.mockImplementation(async (request) => {
         if (request.method === "sessions.resolve") {
           return {};
         }
         if (request.method === "agent") {
+          beforeGuards?.();
+          // Both final admission guards the send tool can attach.
           request.sessionMutationCommitGuard?.();
+          request.assertDispatchCurrent?.();
           delivered.push([request.params.agentId, request.params.sessionKey]);
           return { runId: request.params.idempotencyKey, status: "accepted" };
         }
         throw new Error(`Unexpected Gateway method: ${request.method}`);
       });
-
-      const accepted = await fixture.send("node-to-main", { sessionKey: target.sessionKey });
-      expect(JSON.parse(accepted.resultJson), accepted.resultJson).toMatchObject({
-        details: { status: "accepted" },
-      });
-      expect(delivered).toEqual([[target.agentId, target.sessionKey]]);
-
-      // The same rules deny once the requester's send list drops the target.
-      setRuntimeConfigSnapshot(config([]));
-      const denied = await fixture.send("node-to-main-denied", { sessionKey: target.sessionKey });
-      expect(JSON.parse(denied.resultJson)).toMatchObject({ details: { status: "forbidden" } });
-      expect(denied.resultJson).toContain("tools.agentToAgent.send allowlist");
-      expect(delivered).toHaveLength(1);
+      await run({ fixture, delivered, onDispatch: (hook) => (beforeGuards = hook) });
     } finally {
       lookupSpy.mockRestore();
       sendSpy.mockRestore();
       await fixture.dispose();
     }
+  });
+}
+
+it("sends from a device session to another agent's main session under the real send rules", async () => {
+  await withDeviceSendFixture(async ({ fixture, delivered }) => {
+    const accepted = await fixture.send("node-to-main", { sessionKey: mainTarget.sessionKey });
+    expect(JSON.parse(accepted.resultJson), accepted.resultJson).toMatchObject({
+      details: { status: "accepted" },
+    });
+    expect(delivered).toEqual([[mainTarget.agentId, mainTarget.sessionKey]]);
+
+    // The same rules deny once the requester's send list drops the target.
+    setRuntimeConfigSnapshot(deviceSendConfig([]));
+    const denied = await fixture.send("node-to-main-denied", { sessionKey: mainTarget.sessionKey });
+    expect(JSON.parse(denied.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+    expect(denied.resultJson).toContain("tools.agentToAgent.send allowlist");
+    expect(delivered).toHaveLength(1);
+  });
+});
+
+it("does not deliver a device session send whose rule is withdrawn at dispatch", async () => {
+  await withDeviceSendFixture(async ({ fixture, delivered, onDispatch }) => {
+    onDispatch(() => setRuntimeConfigSnapshot(deviceSendConfig([])));
+
+    const result = await fixture.send("node-to-main-revoked", {
+      sessionKey: mainTarget.sessionKey,
+    });
+
+    expect(JSON.parse(result.resultJson), result.resultJson).not.toMatchObject({
+      details: { status: "accepted" },
+    });
+    expect(delivered).toEqual([]);
   });
 });

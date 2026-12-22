@@ -95,6 +95,8 @@ type BoundWorkerTurnOwner = {
     observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
+    /** Sandbox classification of the launched turn (its own sandbox policy key). */
+    sessionToolsSandboxed?: boolean;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     githubGrant?: WorkerGitHubBindingGrant;
@@ -460,6 +462,7 @@ export function bindWorkerTurnCapabilities(
     observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
+    sessionToolsSandboxed?: boolean;
   },
 ): () => void {
   const owner = requireOwnedTurnOwner(
@@ -476,6 +479,21 @@ export function bindWorkerTurnCapabilities(
       assertWorkerTurnInputApproval(owner.runtime);
     }
   };
+}
+
+/**
+ * The launched turn's sandbox classification for session-tool policy, or
+ * undefined when this claim's turn bound none (callers must not assume either).
+ */
+export function getWorkerTurnSessionToolsSandboxed(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+): boolean | undefined {
+  const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
+  const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
+  return owner && owner.claimKey === claimKey(claim) && owner.runtime.claimAuthority.isCurrent()
+    ? owner.runtime.sessionToolsSandboxed
+    : undefined;
 }
 
 export function captureWorkerReplyMedia(identity: WorkerConnectionIdentity) {

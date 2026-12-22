@@ -256,6 +256,7 @@ export async function executeWorkerTurn(
       execUnavailable,
       presentation,
       installedSkills,
+      sessionToolsSandboxed,
     } = await resolveWorkerToolAuthority({
       modelRef,
       model,
@@ -543,6 +544,7 @@ export async function executeWorkerTurn(
         observeModel,
         execApproval: prepareWorkerExecApproval({ exec, turn, signal, placement }),
         toolSurface: toolRuntime,
+        sessionToolsSandboxed,
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
         admitTurn: workerAdmission
