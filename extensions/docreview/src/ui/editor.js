@@ -97,6 +97,26 @@ export function mountReviewEditor(
       actionEdit: "edit",
       actionUnqueue: "take back",
       actionChange: "change",
+      menu: "Actions",
+      menuEdit: "Edit remark",
+      menuType: "Type",
+      menuColor: "Colour",
+      menuNoColor: "No colour",
+      menuCopy: "Copy text",
+      menuHighlight: "Highlight",
+      menuUnderline: "Underline",
+      menuStrike: "Strikethrough",
+      menuComment: "Comment",
+      menuCommentNeedsText: "Add remark text first (Edit remark)",
+      copied: "Copied.",
+      colorYellow: "Yellow",
+      colorGreen: "Green",
+      colorBlue: "Blue",
+      colorPink: "Pink",
+      colorOrange: "Orange",
+      emptyMarks: "Remove empty marks ({count})",
+      emptyMarksTip: "Delete marks that carry no remark text; Ctrl+Z restores them",
+      toolTip: "{label} ({key})",
     },
     de: {
       select: "Auswählen",
@@ -135,6 +155,26 @@ export function mountReviewEditor(
       actionEdit: "Bearbeiten",
       actionUnqueue: "Zurückholen",
       actionChange: "Änderung",
+      menu: "Aktionen",
+      menuEdit: "Kommentar bearbeiten",
+      menuType: "Typ",
+      menuColor: "Farbe",
+      menuNoColor: "Keine Farbe",
+      menuCopy: "Text kopieren",
+      menuHighlight: "Markieren",
+      menuUnderline: "Unterstreichen",
+      menuStrike: "Durchstreichen",
+      menuComment: "Kommentieren",
+      menuCommentNeedsText: "Erst Kommentartext eingeben (Kommentar bearbeiten)",
+      copied: "Kopiert.",
+      colorYellow: "Gelb",
+      colorGreen: "Grün",
+      colorBlue: "Blau",
+      colorPink: "Rosa",
+      colorOrange: "Orange",
+      emptyMarks: "Leere Markierungen entfernen ({count})",
+      emptyMarksTip: "Markierungen ohne Kommentartext löschen; Strg+Z stellt sie wieder her",
+      toolTip: "{label} ({key})",
     },
   };
   function uiLocale() {
@@ -1063,6 +1103,7 @@ export function mountReviewEditor(
       "No remarks yet. Select text in the document and add one.",
     );
     syncSelection();
+    updateEmptyMarks();
     decorateLive();
     // The first saved remark enables "Einarbeiten" at once, with no reload.
     updateRevisionControls();
@@ -1678,6 +1719,16 @@ export function mountReviewEditor(
   }
 
   function editKeys(event) {
+    if (menuKeys(event)) {
+      return;
+    }
+    if ((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu") {
+      if (state.review && !isTypingTarget(event.target)) {
+        event.preventDefault();
+        keyboardMenu();
+      }
+      return;
+    }
     if (isTypingTarget(event.composedPath ? event.composedPath()[0] : event.target)) {
       return;
     }
@@ -1698,8 +1749,11 @@ export function mountReviewEditor(
       deleteRemarks([...state.selected]);
       return;
     }
-    if (!mod && !event.altKey && key === "v" && state.review) {
-      chooseTool("select");
+    if (!mod && !event.altKey && state.review) {
+      const tool = Object.keys(TOOL_KEYS).find((name) => TOOL_KEYS[name].toLowerCase() === key);
+      if (tool) {
+        chooseTool(tool);
+      }
     }
   }
 
@@ -1711,6 +1765,402 @@ export function mountReviewEditor(
     for (const pane of [el("doc"), el("pages")]) {
       pane.classList.toggle("selecting", tool === "select");
     }
+  }
+
+  // ---- Context menu (right click, long press, Shift+F10 / menu key) --------
+
+  const TOOL_KEYS = { select: "V", highlight: "H", underline: "U", strikethrough: "S", comment: "C" };
+  const COLORS = ["yellow", "green", "blue", "pink", "orange"];
+  let menuReturn = null;
+
+  function isEmptyMark(annotation) {
+    return (
+      isShown(annotation) &&
+      ["highlight", "underline", "strikethrough"].includes(annotation.tool) &&
+      !String(annotation.body || "").trim() &&
+      !annotation.proposal &&
+      !(annotation.replies || []).length
+    );
+  }
+
+  function removeEmptyMarks() {
+    const ids = ((state.review && state.review.annotations) || [])
+      .filter(isEmptyMark)
+      .map((entry) => entry.id);
+    deleteRemarks(ids);
+  }
+
+  function updateEmptyMarks() {
+    const button = el("remove-empty");
+    if (!button) {
+      return;
+    }
+    const count = ((state.review && state.review.annotations) || []).filter(isEmptyMark).length;
+    button.hidden = count === 0;
+    button.textContent = t("emptyMarks", { count });
+    button.title = shortcutTip(t("emptyMarksTip"));
+    button.disabled = !canWrite || writing || count === 0;
+  }
+
+  function copyText(text) {
+    if (!text) {
+      return;
+    }
+    const clipboard = window.navigator && window.navigator.clipboard;
+    const done = () => status(t("copied"));
+    if (clipboard && clipboard.writeText) {
+      clipboard.writeText(text).then(done, () => status(text));
+    } else {
+      done();
+    }
+  }
+
+  function markText(id) {
+    const entry = findAnnotation(id);
+    const quote = entry && entry.anchor && entry.anchor.quote;
+    if (typeof quote === "string" && quote) {
+      return quote;
+    }
+    return [...root.querySelectorAll('mark[data-annotation-id="' + id + '"]')]
+      .map((mark) => mark.textContent)
+      .join("");
+  }
+
+  function quickMark(tool) {
+    captureSelection();
+    const anchor = selection;
+    if (!anchor || !state.review || !canWrite) {
+      return;
+    }
+    const documentId = state.documentId;
+    void write(
+      () =>
+        client.annotate({ documentId, tool, body: "", ...anchorPayload(anchor) }),
+      (created) => {
+        if (created && created.id && state.documentId === documentId && !findAnnotation(created.id)) {
+          mergeAnnotation(created);
+          undoStack.push({
+            label: t("actionCreate"),
+            undo: [{ annotationId: created.id, patch: { deleted: true } }],
+            redo: [{ annotationId: created.id, patch: { deleted: false } }],
+          });
+          redoStack = [];
+        }
+        selection = null;
+        afterChange();
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  function menuItem(label, run, options = {}) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", options.role || "menuitem");
+    item.className = "ctx-item";
+    if (options.checked !== undefined) {
+      item.setAttribute("aria-checked", options.checked ? "true" : "false");
+    }
+    if (options.swatch) {
+      const dot = document.createElement("span");
+      dot.className = "ctx-swatch";
+      dot.dataset.color = options.swatch;
+      item.appendChild(dot);
+    }
+    const text = document.createElement("span");
+    text.textContent = label;
+    item.appendChild(text);
+    if (options.hint) {
+      const hint = document.createElement("kbd");
+      hint.textContent = options.hint;
+      item.appendChild(hint);
+    }
+    if (options.disabled) {
+      item.disabled = true;
+      item.setAttribute("aria-disabled", "true");
+    }
+    if (options.title) {
+      item.title = options.title;
+    }
+    item.addEventListener("click", () => {
+      closeMenu();
+      run();
+    });
+    return item;
+  }
+
+  function menuGroup(label) {
+    const heading = document.createElement("p");
+    heading.className = "ctx-heading";
+    heading.setAttribute("role", "presentation");
+    heading.textContent = label;
+    return heading;
+  }
+
+  function menuSeparator() {
+    const line = document.createElement("hr");
+    line.setAttribute("role", "separator");
+    return line;
+  }
+
+  function markerMenu(ids) {
+    const entries = ids.map(findAnnotation).filter(Boolean);
+    const first = entries[0];
+    const items = [];
+    const writable = canWrite && !writing;
+    if (entries.length === 1) {
+      items.push(menuItem(t("menuEdit"), () => openEditForm(first.id), { disabled: !writable }));
+    }
+    items.push(menuGroup(t("menuType")));
+    for (const [tool, key] of [
+      ["highlight", "menuHighlight"],
+      ["underline", "menuUnderline"],
+      ["strikethrough", "menuStrike"],
+      ["comment", "menuComment"],
+    ]) {
+      const needsText = tool === "comment" && entries.some((entry) => !String(entry.body || "").trim());
+      items.push(
+        menuItem(
+          t(key),
+          () =>
+            perform(
+              entries
+                .filter((entry) => entry.tool !== tool)
+                .map((entry) => ({ annotationId: entry.id, patch: { tool } })),
+              t("actionChange"),
+            ),
+          {
+            role: "menuitemradio",
+            checked: entries.every((entry) => entry.tool === tool),
+            disabled: !writable || needsText,
+            ...(needsText ? { title: t("menuCommentNeedsText") } : {}),
+          },
+        ),
+      );
+    }
+    items.push(menuGroup(t("menuColor")));
+    const colorKeys = { yellow: "colorYellow", green: "colorGreen", blue: "colorBlue", pink: "colorPink", orange: "colorOrange" };
+    for (const color of [...COLORS, null]) {
+      items.push(
+        menuItem(
+          color ? t(colorKeys[color]) : t("menuNoColor"),
+          () =>
+            perform(
+              entries
+                .filter((entry) => (entry.color ?? null) !== color)
+                .map((entry) => ({ annotationId: entry.id, patch: { color } })),
+              t("actionChange"),
+            ),
+          {
+            role: "menuitemradio",
+            checked: entries.every((entry) => (entry.color ?? null) === color),
+            disabled: !writable,
+            ...(color ? { swatch: color } : {}),
+          },
+        ),
+      );
+    }
+    items.push(menuSeparator());
+    items.push(menuItem(t("accept"), () => acceptRemarks(ids), { disabled: !writable }));
+    items.push(menuItem(t("reject"), () => rejectRemarks(ids), { disabled: !writable }));
+    items.push(
+      menuItem(t("deleteOne"), () => deleteRemarks(ids), { disabled: !writable, hint: IS_MAC ? "\u232b" : uiLocale() === "de" ? "Entf" : "Del" }),
+    );
+    items.push(menuSeparator());
+    items.push(menuItem(t("menuCopy"), () => copyText(ids.map(markText).join("\n"))));
+    return items;
+  }
+
+  function selectionMenu(text) {
+    const writable = canWrite && !writing;
+    return [
+      menuItem(t("menuHighlight"), () => quickMark("highlight"), { disabled: !writable, hint: "H" }),
+      menuItem(t("menuUnderline"), () => quickMark("underline"), { disabled: !writable, hint: "U" }),
+      menuItem(t("menuStrike"), () => quickMark("strikethrough"), { disabled: !writable, hint: "S" }),
+      menuItem(
+        t("menuComment"),
+        () => {
+          captureSelection();
+          chooseTool("comment");
+          el("remark").focus();
+        },
+        { disabled: !writable, hint: "C" },
+      ),
+      menuSeparator(),
+      menuItem(t("menuCopy"), () => copyText(text)),
+    ];
+  }
+
+  function generalMenu() {
+    const writable = canWrite && !writing;
+    return [
+      menuItem(t("undo"), () => stepHistory("undo"), {
+        disabled: !writable || !undoStack.length,
+        hint: IS_MAC ? "\u2318Z" : "Ctrl+Z",
+      }),
+      menuItem(t("redo"), () => stepHistory("redo"), {
+        disabled: !writable || !redoStack.length,
+        hint: IS_MAC ? "\u21e7\u2318Z" : "Ctrl+Y",
+      }),
+    ];
+  }
+
+  function docSelectionText() {
+    const picked = window.getSelection ? window.getSelection() : null;
+    if (!picked || picked.isCollapsed) {
+      return "";
+    }
+    const node = picked.anchorNode;
+    const inside = node && (el("doc").contains(node) || el("pages").contains(node));
+    return inside ? String(picked) : "";
+  }
+
+  function openMenu(items, x, y) {
+    const menu = el("ctx-menu");
+    menuReturn = root.activeElement || null;
+    menu.replaceChildren(...items);
+    menu.hidden = false;
+    const frame = root.host ? root.host.getBoundingClientRect() : { left: 0, top: 0 };
+    const width = menu.offsetWidth || 220;
+    const height = menu.offsetHeight || 300;
+    const maxX = (window.innerWidth || 1024) - width - 8;
+    const maxY = (window.innerHeight || 768) - height - 8;
+    menu.style.left = Math.max(8, Math.min(x, maxX)) - (frame.left || 0) + "px";
+    menu.style.top = Math.max(8, Math.min(y, maxY)) - (frame.top || 0) + "px";
+    const first = menu.querySelector(".ctx-item:not(:disabled)");
+    if (first) {
+      first.focus();
+    }
+  }
+
+  function closeMenu() {
+    const menu = el("ctx-menu");
+    if (!menu || menu.hidden) {
+      return false;
+    }
+    menu.hidden = true;
+    menu.replaceChildren();
+    if (menuReturn && menuReturn.focus) {
+      menuReturn.focus();
+    }
+    menuReturn = null;
+    return true;
+  }
+
+  function menuFor(target, x, y) {
+    if (!state.review) {
+      return;
+    }
+    const mark = target && target.closest ? target.closest("mark[data-annotation-id]") : null;
+    const text = docSelectionText();
+    if (mark && !text) {
+      const id = mark.dataset.annotationId;
+      if (!state.selected.has(id)) {
+        pickMarks([id], false);
+      }
+      openMenu(markerMenu([...state.selected]), x, y);
+      return;
+    }
+    if (text) {
+      openMenu(selectionMenu(text), x, y);
+      return;
+    }
+    openMenu(generalMenu(), x, y);
+  }
+
+  function menuKeys(event) {
+    const menu = el("ctx-menu");
+    if (menu.hidden) {
+      return false;
+    }
+    const items = [...menu.querySelectorAll(".ctx-item:not(:disabled)")];
+    const index = items.indexOf(root.activeElement);
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      return true;
+    }
+    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (move) {
+      event.preventDefault();
+      const next = items[(index + move + items.length) % items.length];
+      if (next) {
+        next.focus();
+      }
+      return true;
+    }
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const next = event.key === "Home" ? items[0] : items[items.length - 1];
+      if (next) {
+        next.focus();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function keyboardMenu() {
+    const ids = [...state.selected];
+    let rect = null;
+    if (ids.length) {
+      const mark = root.querySelector('mark[data-annotation-id="' + ids[0] + '"]');
+      rect = mark && mark.getBoundingClientRect();
+      openMenu(markerMenu(ids), rect ? rect.left : 40, rect ? rect.bottom + 4 : 40);
+      return;
+    }
+    const text = docSelectionText();
+    const pane = el("doc").hidden ? el("pages") : el("doc");
+    rect = pane.getBoundingClientRect();
+    openMenu(text ? selectionMenu(text) : generalMenu(), rect.left + 24, rect.top + 24);
+  }
+
+  function bindMenu() {
+    for (const pane of [el("doc"), el("pages")]) {
+      on(pane, "contextmenu", (event) => {
+        if (!state.review) {
+          return;
+        }
+        event.preventDefault();
+        menuFor(event.target, event.clientX, event.clientY);
+      });
+      // Touch: a long press opens the same menu.
+      let press = null;
+      on(pane, "pointerdown", (event) => {
+        if (event.pointerType !== "touch") {
+          return;
+        }
+        const start = { x: event.clientX, y: event.clientY, target: event.target };
+        window.clearTimeout(press);
+        press = window.setTimeout(() => {
+          press = null;
+          menuFor(start.target, start.x, start.y);
+        }, 550);
+        pane.dataset.pressX = String(start.x);
+        pane.dataset.pressY = String(start.y);
+      });
+      const cancel = (event) => {
+        if (
+          press &&
+          (event.type !== "pointermove" ||
+            Math.hypot(event.clientX - Number(pane.dataset.pressX), event.clientY - Number(pane.dataset.pressY)) > 10)
+        ) {
+          window.clearTimeout(press);
+          press = null;
+        }
+      };
+      on(pane, "pointermove", cancel);
+      on(pane, "pointerup", cancel);
+      on(pane, "pointercancel", cancel);
+    }
+    on(root, "pointerdown", (event) => {
+      const menu = el("ctx-menu");
+      if (!menu.hidden && !menu.contains(event.target)) {
+        closeMenu();
+      }
+    });
+    on(el("remove-empty"), "click", removeEmptyMarks);
   }
 
   function restoreFocus(annotationId) {
@@ -2969,6 +3419,9 @@ export function mountReviewEditor(
         closeInfo();
         return;
       }
+      if (closeMenu()) {
+        return;
+      }
       if (state.editingId) {
         closeEditForm(state.editingId);
         return;
@@ -2984,6 +3437,14 @@ export function mountReviewEditor(
       selectTool.title = t("selectTip");
       selectTool.setAttribute("aria-keyshortcuts", "V");
     }
+    for (const [tool, key] of Object.entries(TOOL_KEYS)) {
+      const button = root.querySelector('[data-tool="' + tool + '"]');
+      if (button && tool !== "select") {
+        button.title = t("toolTip", { label: button.textContent.trim(), key });
+        button.setAttribute("aria-keyshortcuts", key);
+      }
+    }
+    el("ctx-menu").setAttribute("aria-label", t("menu"));
     const remove = el("delete-selected");
     remove.querySelector("span").textContent = t("deleteSelected");
     remove.title = t("deleteTip");
@@ -2995,6 +3456,7 @@ export function mountReviewEditor(
 
   localizeControls();
   bindStaticHandlers();
+  bindMenu();
   updateControls();
   void loadDocuments();
   return {

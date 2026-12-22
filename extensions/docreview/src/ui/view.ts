@@ -714,6 +714,50 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .remark[data-selected="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
 .queued { margin-top: var(--space-3); }
+.remove-empty { align-self: flex-start; margin: 0 0 var(--space-2); padding: 3px 8px; font-size: var(--text-sm); color: var(--muted-strong); }
+.ctx-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+}
+.ctx-menu[hidden] { display: none; }
+.ctx-menu hr { margin: 4px 2px; border: 0; border-top: 1px solid var(--border); }
+.ctx-heading { margin: 6px 8px 2px; font-size: var(--text-xs); font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: var(--text-sm);
+  text-align: left;
+  color: var(--text-strong);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+.ctx-item:hover:not(:disabled), .ctx-item:focus-visible { background: var(--accent-subtle); color: var(--accent-text); outline: none; }
+.ctx-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.ctx-item:disabled { color: var(--muted); }
+.ctx-item[aria-checked="true"]::after { content: "\u2713"; margin-left: auto; color: var(--accent-text); }
+.ctx-item kbd { margin-left: auto; font: inherit; font-size: var(--text-xs); color: var(--muted); }
+.ctx-item[aria-checked="true"] kbd { display: none; }
+.ctx-swatch { width: 12px; height: 12px; border-radius: var(--radius-full); background: var(--mark-color); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+.ctx-swatch[data-color="yellow"] { --mark-color: #f5c518; }
+.ctx-swatch[data-color="green"] { --mark-color: #22c55e; }
+.ctx-swatch[data-color="blue"] { --mark-color: #60a5fa; }
+.ctx-swatch[data-color="pink"] { --mark-color: #f472b6; }
+.ctx-swatch[data-color="orange"] { --mark-color: #fb923c; }
+@media (pointer: coarse) { .ctx-item { min-height: 40px; } }
 .queued > summary { cursor: pointer; font-size: var(--text-sm); font-weight: 500; color: var(--muted-strong); padding: var(--space-1) 0; }
 .queued > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .queued .remark-list { margin-top: var(--space-2); }
@@ -832,6 +876,7 @@ export function renderReviewBody(): string {
   <p class="app-status" id="app-status" role="status" aria-live="polite"></p>
 </header>
 <noscript><p class="noscript">This page needs JavaScript. Open it in a browser window where scripts are allowed.</p></noscript>
+<div class="ctx-menu" id="ctx-menu" role="menu" hidden></div>
 <div class="app-shell">
   <aside class="pane pane-docs" aria-label="Documents">
     <div class="pane-head">
@@ -931,6 +976,7 @@ export function renderReviewBody(): string {
         <h2 id="remarks-heading">Remarks</h2>
         <p class="pane-meta" data-slot="remarks-count"></p>
       </div>
+      <button type="button" class="remove-empty" id="remove-empty" hidden></button>
       <div class="preannotation" data-slot="preannotation" hidden>
         <p class="action-note" data-slot="preannotation-state" aria-live="polite"></p>
         <button type="button" id="preannotate">Vorschl\u00e4ge erzeugen</button>

@@ -271,3 +271,87 @@ it("labels the editing controls in German", async () => {
     ),
   );
 });
+
+it("opens the marker menu on right click and changes type and colour as one undoable step each", async () => {
+  const ui = mount();
+  await ui.ready();
+  await vi.waitFor(() => expect(ui.$('mark[data-annotation-id="a1"]')).not.toBeNull());
+  const mark = ui.$('mark[data-annotation-id="a1"]')!;
+  mark.dispatchEvent(
+    new (mark.ownerDocument.defaultView!.MouseEvent)("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 20,
+      clientY: 20,
+    }),
+  );
+  const menu = ui.$("#ctx-menu")!;
+  expect(menu.hidden).toBe(false);
+  expect(menu.getAttribute("role")).toBe("menu");
+  const labels = [...menu.querySelectorAll(".ctx-item")].map((item) => item.textContent);
+  expect(labels).toEqual(
+    expect.arrayContaining(["Edit remark", "Underline", "Yellow", "Accept", "Reject", "Delete", "Copy text"]),
+  );
+  // Comment needs remark text first; the empty highlight cannot switch to it.
+  const comment = [...menu.querySelectorAll<HTMLButtonElement>(".ctx-item")].find(
+    (item) => item.textContent === "Comment",
+  )!;
+  expect(comment.disabled).toBe(true);
+  // Arrow keys move focus, Escape closes.
+  const first = ui.root.activeElement;
+  ui.key({ key: "ArrowDown" }, menu);
+  expect(ui.root.activeElement).not.toBe(first);
+  [...menu.querySelectorAll<HTMLButtonElement>(".ctx-item")]
+    .find((item) => item.textContent === "Underline")!
+    .click();
+  expect(menu.hidden).toBe(true);
+  await vi.waitFor(() =>
+    expect(ui.bulkCalls().at(-1)).toMatchObject({
+      changes: [{ annotationId: "a1", patch: { tool: "underline" } }],
+    }),
+  );
+  await vi.waitFor(() => expect(ui.$('mark.mark-underline[data-annotation-id="a1"]')).not.toBeNull());
+  ui.key({ key: "z", ctrlKey: true });
+  await vi.waitFor(() =>
+    expect(ui.bulkCalls().at(-1)).toMatchObject({
+      changes: [{ annotationId: "a1", patch: { tool: "highlight" } }],
+    }),
+  );
+});
+
+it("opens the menu from the keyboard and offers undo where no mark is selected", async () => {
+  const ui = mount();
+  await ui.ready();
+  ui.key({ key: "F10", shiftKey: true });
+  const menu = ui.$("#ctx-menu")!;
+  expect(menu.hidden).toBe(false);
+  expect([...menu.querySelectorAll(".ctx-item")].map((item) => item.textContent)).toEqual([
+    "UndoCtrl+Z",
+    "RedoCtrl+Y",
+  ]);
+  ui.key({ key: "Escape" }, menu);
+  expect(menu.hidden).toBe(true);
+});
+
+it("removes empty marks in one step and restores them with one undo", async () => {
+  const ui = mount({
+    annotations: [
+      remark("e1", 0, 3),
+      remark("e2", 4, 8),
+      remark("c1", 9, 13, { tool: "comment", body: "keep" }),
+    ],
+  });
+  await ui.ready();
+  const button = ui.$<HTMLButtonElement>("#remove-empty")!;
+  await vi.waitFor(() => expect(button.hidden).toBe(false));
+  expect(button.textContent).toBe("Remove empty marks (2)");
+  ui.click(button);
+  await vi.waitFor(() => expect(ui.bulkCalls()).toHaveLength(1));
+  expect(
+    (ui.bulkCalls()[0] as { changes: { annotationId: string }[] }).changes.map((c) => c.annotationId),
+  ).toEqual(["e1", "e2"]);
+  await vi.waitFor(() => expect(button.hidden).toBe(true));
+  ui.key({ key: "z", ctrlKey: true });
+  await vi.waitFor(() => expect(ui.$('mark[data-annotation-id="e2"]')).not.toBeNull());
+  expect(ui.$('mark[data-annotation-id="e1"]')).not.toBeNull();
+});
