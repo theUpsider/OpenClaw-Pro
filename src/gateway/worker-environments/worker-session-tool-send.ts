@@ -15,6 +15,12 @@ export async function executeWorkerSessionSend(operation: {
   source: ExactSource;
   target: ExactTarget;
   request: PlacedSessionsSendArguments & { toolCallId: string };
+  /** The launched turn's sandbox classification; undefined when unbound. */
+  sourceSandboxed?: boolean;
+  /** Whether the launched turn's sandbox tool policy offered sessions_send. */
+  sourceSandboxSendAllowed?: boolean;
+  /** The agent whose sandbox tool policy governs the launched turn. */
+  sourceSandboxAgentId?: string;
   idempotencyKey: string;
   assertSource: () => void;
   callGateway: AgentToolGatewayRequestCaller;
@@ -23,11 +29,24 @@ export async function executeWorkerSessionSend(operation: {
   const config = getRuntimeConfig();
   const executeFencedSend = async () => {
     const assertCurrentTarget = async () => {
+      // Re-decides family membership and, outside it, the current Gateway
+      // session-tool rules, so a rule revoked mid-send blocks the effect.
       const target = await exactAuthorizedTarget({
         source: operation.source,
         requestedSessionKey: operation.request.sessionKey,
+        ...(operation.sourceSandboxed !== undefined
+          ? { sourceSandboxed: operation.sourceSandboxed }
+          : {}),
+        ...(operation.sourceSandboxSendAllowed !== undefined
+          ? { sourceSandboxSendAllowed: operation.sourceSandboxSendAllowed }
+          : {}),
+        ...(operation.sourceSandboxAgentId !== undefined
+          ? { sourceSandboxAgentId: operation.sourceSandboxAgentId }
+          : {}),
+        callGateway: operation.callGateway,
       });
       if (
+        target.authority !== operation.target.authority ||
         target.sessionId !== operation.target.sessionId ||
         target.storePath !== operation.target.storePath ||
         target.topologyParent?.sessionKey !== operation.target.topologyParent?.sessionKey ||
@@ -47,6 +66,11 @@ export async function executeWorkerSessionSend(operation: {
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,
       expectedTargetStorePath: operation.target.storePath,
+      // A rules-admitted target gets the sandbox clamp a Gateway run would; an
+      // unknown classification keeps the clamp too (both outcomes were required).
+      ...(operation.target.authority === "policy" && operation.sourceSandboxed !== false
+        ? { sandboxed: true }
+        : {}),
       completionOwner: "caller",
       idempotencyKey: operation.idempotencyKey,
       config,

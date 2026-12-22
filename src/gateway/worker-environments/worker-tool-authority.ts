@@ -9,8 +9,14 @@ import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runti
 import { resolveExecToolConfig, resolveModelExecCeilings } from "../../agents/lazy-exec-tool.js";
 import { supportsModelTools } from "../../agents/model-tool-support.js";
 import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
-import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-status.js";
-import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
+import {
+  resolveRunSessionSandboxGrant,
+  withSandboxRuntimeStatusInWorker,
+} from "../../agents/sandbox/runtime-status.js";
+import {
+  isToolAllowed,
+  resolveSandboxToolPolicyForAgent,
+} from "../../agents/sandbox/tool-policy.js";
 import { projectEffectiveExecPolicy } from "../../agents/session-permission-exec-mode.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { prepareAgentToolSurfacePresentation } from "../../agents/tool-surface-model-plan.js";
@@ -22,6 +28,55 @@ import { logWarn } from "../../logger.js";
 import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
+
+/**
+ * The launched turn's sandbox facts for Gateway-side session-tool policy, fixed
+ * as a Gateway run fixes them (workspace-sandbox): an independent policy key
+ * keeps its own sandbox owner and folds in the run session's own requirement.
+ * Also records whether that sandbox tool policy offered sessions_send.
+ */
+async function resolveLaunchedSessionToolsSandbox(
+  turn: SessionPlacementTurnParams,
+  sandboxSessionKey: string | undefined,
+  sandbox: { sandboxed: boolean; classificationAgentId?: string },
+  params: { assertCurrent(this: void): void },
+) {
+  const runSessionKey = turn.sessionKey?.trim();
+  const source = { env: process.env, cwd: process.cwd(), assertCurrent: params.assertCurrent };
+  const independent =
+    turn.sandboxAgentId !== undefined ||
+    (sandboxSessionKey !== undefined && sandboxSessionKey !== runSessionKey);
+  const classification = independent
+    ? await withSandboxRuntimeStatusInWorker(
+        {
+          cfg: turn.config,
+          agentId:
+            turn.sandboxAgentId ?? (sandboxSessionKey === runSessionKey ? turn.agentId : undefined),
+          sessionKey: sandboxSessionKey,
+          grant: await resolveRunSessionSandboxGrant(
+            {
+              cfg: turn.config,
+              agentId: turn.agentId,
+              sessionKey: runSessionKey,
+              classificationSessionKey: sandboxSessionKey,
+            },
+            source,
+          ),
+        },
+        source,
+        async (status) => status,
+      )
+    : sandbox;
+  const sandboxAgentId = classification.classificationAgentId ?? turn.agentId;
+  return {
+    sessionToolsSandboxed: classification.sandboxed,
+    // The agent whose sandbox tool policy governs this turn, for later rechecks.
+    sessionToolsSandboxAgentId: sandboxAgentId,
+    sessionToolsSandboxSendAllowed:
+      !classification.sandboxed ||
+      isToolAllowed(resolveSandboxToolPolicyForAgent(turn.config, sandboxAgentId), "sessions_send"),
+  };
+}
 
 export async function resolveWorkerToolAuthority(params: {
   modelRef: { provider: string; model: string };
@@ -198,6 +253,7 @@ export async function resolveWorkerToolAuthority(params: {
         execUnavailable,
         presentation,
         installedSkills,
+        ...(await resolveLaunchedSessionToolsSandbox(turn, sandboxSessionKey, sandbox, params)),
       };
     },
   );
