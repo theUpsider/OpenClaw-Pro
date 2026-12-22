@@ -156,14 +156,14 @@ describe("sessions_send to a busy session through the in-process operator dispat
           const instance = createOperationalRunInstanceRef("operator-source-run");
           const authority = claimAgentRunDelegatedAuthority(instance);
           // Resolution is read-only; the steer goes through the real in-process dispatch.
-          const callGateway = vi.fn(
-            async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
+          const callGateway = vi
+            .fn()
+            .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
               if (request.method !== "sessions.resolve") {
                 throw new Error(`Unexpected Gateway dispatch: ${request.method}`);
               }
               return { key: target.sessionKey, agentId: target.agentId };
-            },
-          );
+            });
           const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
           const message = `operator-guidance-${relation}`;
           const tool = createSessionsSendTool({
