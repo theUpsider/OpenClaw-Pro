@@ -97,13 +97,13 @@ export abstract class ChatPaneTaskSuggestions extends ChatPaneSharing {
 
   protected taskTray(): TaskTray | undefined {
     if (!this.taskAllowed("list")) {
-      return;
+      return undefined;
     }
     const suggestions = this.tasks.suggestions.filter((item) =>
       this.suggestionMatchesCurrentSession(item),
     );
     if (!suggestions.length && !this.tasks.notice) {
-      return;
+      return undefined;
     }
     return {
       suggestions,
