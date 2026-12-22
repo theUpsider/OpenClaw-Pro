@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Annotation } from "./domain/model.js";
 import type { SpeechAlignment, SpeechMarkRef, SpeechMode, SpeechSegment } from "./domain/speech.js";
+import type { LifecycleEntry } from "./domain/status.js";
 import type { Verdict } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
 import { sha256Hex } from "./hash.js";
@@ -70,6 +71,8 @@ export type RevisionRecord = {
   skipped: { annotationId: string; reason: string }[];
   diff?: { patch: string; added: number; removed: number; hunks: number; coarse?: string };
   note?: string;
+  /** Who produced it; older revisions are told apart by `author`. */
+  via?: "ingest" | "agent" | "write-back";
 };
 
 export type SpeechSessionRecord = {
@@ -96,6 +99,8 @@ export type DocumentSnapshot = {
   annotations: Annotation[];
   verdicts: Verdict[];
   speech: SpeechSessionRecord[];
+  /** Reviewer actions that are not verdicts (incorporate, reopen, withdrawn accept). */
+  lifecycle?: LifecycleEntry[];
 };
 
 export type StoreEvent = Record<string, unknown> & { type: string; at: string };
@@ -370,6 +375,25 @@ export class DocReviewStore {
     return revisions;
   }
 
+  /** One revision manifest, without reading the others. */
+  async readRevision(documentId: string, revisionId: string): Promise<RevisionRecord | undefined> {
+    if (!/^[A-Za-z0-9_-]+$/u.test(revisionId)) {
+      return undefined;
+    }
+    return readJson<RevisionRecord>(
+      path.join(this.revisionDir(documentId, revisionId), "manifest.json"),
+    );
+  }
+
+  /** Where a revision's file lies on disk; handed to the creator with the feedback. */
+  revisionPayloadPath(documentId: string, revision: RevisionRecord): string {
+    return path.join(
+      this.revisionDir(documentId, revision.id),
+      "payload",
+      path.basename(revision.payloadName),
+    );
+  }
+
   async readRevisionPayload(documentId: string, revision: RevisionRecord): Promise<Uint8Array> {
     const file = path.join(
       this.revisionDir(documentId, revision.id),
@@ -442,6 +466,15 @@ export class DocReviewStore {
       decidedBy: verdict.decidedBy,
       unresolved: verdict.unresolvedAnnotationIds.length,
     });
+  }
+
+  /** Appends one reviewer action; the status is derived from it, never stored. */
+  async appendLifecycle(documentId: string, entry: LifecycleEntry): Promise<void> {
+    const snapshot = await this.readSnapshot(documentId, entry.at);
+    snapshot.lifecycle = [...(snapshot.lifecycle ?? []), entry];
+    snapshot.updatedAt = entry.at;
+    await this.writeSnapshot(documentId, snapshot);
+    await this.appendEvent(documentId, { ...entry, type: `review.${entry.type}` });
   }
 
   async saveSpeechSession(documentId: string, session: SpeechSessionRecord): Promise<void> {

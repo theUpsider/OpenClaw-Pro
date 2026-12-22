@@ -5,6 +5,7 @@ import {
   EDITABLE_TOOLS,
   MARK_COLORS,
   isDeleted,
+  isQueued,
   ANNOTATION_ORIGINS,
   ANNOTATION_SEVERITIES,
   ANNOTATION_TOOLS,
@@ -677,6 +678,8 @@ export function findCongruent(
   return annotations.find(
     (annotation) =>
       !isDeleted(annotation) &&
+      // An accepted, hidden mark waits for its revision; a new mark there is meant anew.
+      !isQueued(annotation) &&
       annotation.triage !== "rejected" &&
       annotation.resolution === "open" &&
       annotation.revisionId === candidate.revisionId &&

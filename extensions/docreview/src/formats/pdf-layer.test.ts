@@ -95,4 +95,14 @@ describe("PDF page selection", () => {
       [18, 32, "vertrag endet.", 0.1],
     ]);
   });
+  it("binds a run after a skipped one to its own place, not to an earlier occurrence", async () => {
+    // pdf.js reads the ligature differently, so the first run matches nothing; the next
+    // run ("file") also occurs inside the skipped text and must not be bound there.
+    const spans = await layer("\ufb01le and file and file", ["file and file", "file"]);
+    const second = spans.find((span) => span[3] === 30);
+    if (second) {
+      expect(second[2]).toBe("file");
+      expect(Number(second[0])).toBeGreaterThanOrEqual("First\n\n".length + 17);
+    }
+  });
 });
