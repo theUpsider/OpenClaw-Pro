@@ -190,6 +190,12 @@ export function mountReviewEditor(
       changeReverted: "Taken back (applied with the main button)",
       changesRevertApply: "Take back {count} and accept",
       nextDoc: "Next document",
+      stateReleased: "Released, being sent",
+      whyReleased: "Released {when}; main checks and sends",
+      decideRelease: "Release and send",
+      decideReleased: "Being sent…",
+      releasedNote: "Released for sending. main gets it in {seconds} s.",
+      mailTo: "To {to} · Subject: {subject}",
       toolTip: "{label} ({key})",
     },
     de: {
@@ -323,6 +329,12 @@ export function mountReviewEditor(
       changeReverted: "Zurückgenommen (wird mit dem Hauptknopf angewendet)",
       changesRevertApply: "{count} zurücknehmen und abnehmen",
       nextDoc: "Nächstes Dokument",
+      stateReleased: "Freigegeben, wird gesendet",
+      whyReleased: "Freigegeben {when}; main prüft und sendet",
+      decideRelease: "Freigeben und senden",
+      decideReleased: "Wird gesendet…",
+      releasedNote: "Zum Senden freigegeben. main erhält es in {seconds} s.",
+      mailTo: "An {to} · Betreff: {subject}",
       toolTip: "{label} ({key})",
     },
   };
@@ -698,6 +710,7 @@ export function mountReviewEditor(
     revised: "accent",
     accepted: "ok",
     returned: "danger",
+    released: "accent",
   };
   const STATE_KEYS = {
     new: "stateNew",
@@ -706,6 +719,7 @@ export function mountReviewEditor(
     revised: "stateRevised",
     accepted: "stateAccepted",
     returned: "stateReturned",
+    released: "stateReleased",
   };
   const SECTION_ORDER = ["waiting", "working", "done", "technical"];
   const selectedDocs = new Set();
@@ -773,6 +787,8 @@ export function mountReviewEditor(
         return t(review.verdict && review.verdict.auto ? "whyAcceptedAuto" : "whyAccepted", {
           when: when(review.since),
         });
+      case "released":
+        return t("whyReleased", { when: when(review.since) });
       case "returned":
         return (
           t("whyReturned", { when: when(review.since) }) +
@@ -839,6 +855,10 @@ export function mountReviewEditor(
   function sectionRows() {
     const sections = { waiting: [], working: [], done: [], technical: [] };
     for (const entry of state.documents) {
+      // The same document in another format is reached through its group's format switch.
+      if (entry.siblingOf) {
+        continue;
+      }
       const group = reviewOf(entry).group;
       (sections[group] || sections.waiting).push(entry);
     }
@@ -853,9 +873,11 @@ export function mountReviewEditor(
     return [...sections.waiting, ...sections.working, ...sections.done, ...sections.technical];
   }
   function waitingIds(exceptId) {
+    const open = state.documents.find((entry) => entry.id === exceptId);
+    const skip = new Set([exceptId, open && open.siblingOf].filter(Boolean));
     return sectionRows()
       .waiting.map((entry) => entry.id)
-      .filter((id) => id !== exceptId);
+      .filter((id) => !skip.has(id));
   }
 
   function renderDocumentList() {
@@ -905,6 +927,7 @@ export function mountReviewEditor(
     host.appendChild(archiveSection());
     renderBulk();
     markSelectedDocument();
+    syncDocsToggle();
   }
 
   function documentRow(entry) {
@@ -960,6 +983,9 @@ export function mountReviewEditor(
     // Older rows: keep the open count visible.
     if (!entry.review && typeof entry.openAnnotations === "number" && entry.openAnnotations > 0) {
       parts.push(entry.openAnnotations + " open");
+    }
+    if (entry.formats && entry.formats.length > 1) {
+      parts.unshift(entry.formats.map((member) => formatLabel(member.format)).join(" + "));
     }
     meta.append(stateChip(review), " " + parts.filter(Boolean).join(" \u00b7 "));
     button.appendChild(meta);
@@ -1119,8 +1145,10 @@ export function mountReviewEditor(
   }
 
   function markSelectedDocument() {
+    const open = state.documents.find((entry) => entry.id === state.documentId);
+    const shownId = (open && open.siblingOf) || state.documentId;
     each(root.querySelectorAll(".doc-item"), function (button) {
-      if (button.dataset.id && button.dataset.id === state.documentId) {
+      if (button.dataset.id && button.dataset.id === shownId) {
         button.setAttribute("aria-current", "true");
       } else {
         button.removeAttribute("aria-current");
@@ -1164,6 +1192,13 @@ export function mountReviewEditor(
     }
     if (docState.state === "returned") {
       return { kind: "reopen", label: t("decideReopen") };
+    }
+    if (docState.state === "released") {
+      return { kind: "working", label: t("decideReleased"), disabled: true };
+    }
+    const mail = (review && review.mail) || (currentRow() && currentRow().mail);
+    if (mail && client.release && !reverts && !hasIncorporatable(review)) {
+      return { kind: "release", label: t("decideRelease") };
     }
     if (reverts) {
       return { kind: "revert-accept", label: t("changesRevertApply", { count: reverts }) };
@@ -1219,6 +1254,7 @@ export function mountReviewEditor(
       context: review.context || (row && row.context),
     });
     renderContext(review.context || (row && row.context));
+    renderFormats(row);
     show(box, Boolean(client.accept));
     const primary = primaryDecision();
     const button = el("decide-primary");
@@ -1237,6 +1273,49 @@ export function mountReviewEditor(
     el("return-reason").placeholder = t("decideReturnReason");
     el("return-submit").textContent = t("decideReturnSubmit");
     renderFeedbackLine(review.feedback || (row && row.feedback));
+    const mail = review.mail || (row && row.mail);
+    if (mail && primary.kind === "release" && !slot("feedback-line").textContent) {
+      slot("feedback-line").textContent = t("mailTo", {
+        to: mail.to.join(", ") + (mail.cc ? " (Cc " + mail.cc.join(", ") + ")" : ""),
+        subject: mail.subject,
+      });
+    }
+  }
+
+  // One document in several formats: switch between them; a decision covers all.
+  function renderFormats(row) {
+    const node = slot("document-formats");
+    if (!node) {
+      return;
+    }
+    node.replaceChildren();
+    const formats = row && row.formats;
+    show(node, Boolean(formats && formats.length > 1));
+    if (!formats || formats.length < 2) {
+      return;
+    }
+    formats.forEach(function (member, index) {
+      if (index) {
+        node.append(" \u00b7 ");
+      }
+      if (member.id === state.documentId) {
+        const current = document.createElement("b");
+        current.textContent = formatLabel(member.format);
+        node.appendChild(current);
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = href(member.id);
+      link.textContent = formatLabel(member.format);
+      link.addEventListener("click", function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.button) {
+          return;
+        }
+        event.preventDefault();
+        navigate(member.id);
+      });
+      node.appendChild(link);
+    });
   }
 
   function renderContext(context) {
@@ -1365,6 +1444,9 @@ export function mountReviewEditor(
       case "revert-accept":
         applyRevertsAndAccept();
         break;
+      case "release":
+        decideRelease(id);
+        break;
       case "next":
         stepDocument(1);
         break;
@@ -1434,6 +1516,26 @@ export function mountReviewEditor(
             advance(openId);
           }
         });
+      },
+      (reason) => status(reason),
+    );
+  }
+
+  // A mail draft: released for exactly this text; main checks, sends and confirms.
+  function decideRelease(id) {
+    void write(
+      () =>
+        client.release({
+          documentId: id,
+          revisionId: state.review.revisionId,
+          sha256: state.review.currentRevision
+            ? state.review.currentRevision.sha256
+            : state.review.document.sha256,
+        }),
+      () => {
+        lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
+        statusWithAction(t("releasedNote", { seconds: 60 }), t("undo"), () => withdrawLast());
+        void loadDocuments().then(() => advance(id));
       },
       (reason) => status(reason),
     );
@@ -1696,12 +1798,17 @@ export function mountReviewEditor(
     }
     void write(
       async () => {
-        await client.revertChanges({
+        // The accept is bound to the revision the take-back produced: a version that
+        // arrived in between is never accepted unseen.
+        const reverted = await client.revertChanges({
           documentId: id,
           revisionId: view.revisionId,
           indexes: Array.from(view.reverted),
         });
-        await client.accept([id]);
+        await client.accept(
+          [id],
+          reverted && reverted.status ? reverted.status.revisionId : undefined,
+        );
       },
       () => {
         lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
@@ -1745,7 +1852,59 @@ export function mountReviewEditor(
     }
   }
 
+  // Mobile: the list folds away above an open document; a tap brings it back.
+  function syncDocsToggle() {
+    const pane = root.querySelector(".pane-docs");
+    const toggle = el("docs-toggle");
+    if (!pane || !toggle) {
+      return;
+    }
+    const collapsed = pane.dataset.collapsed === "true";
+    const waitingCount = sectionRows().waiting.length;
+    toggle.textContent =
+      (collapsed ? "\u25b8 " : "\u25be ") + t("sectionWaiting") + " (" + waitingCount + ")";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  function setDocsCollapsed(collapsed) {
+    const pane = root.querySelector(".pane-docs");
+    if (pane) {
+      pane.dataset.collapsed = collapsed ? "true" : "false";
+      syncDocsToggle();
+    }
+  }
+  // Swipe left/right on the document for the next/previous one.
+  function bindSwipe(node) {
+    let start = null;
+    on(node, "touchstart", function (event) {
+      const touch = event.touches && event.touches[0];
+      start =
+        touch && event.touches.length === 1
+          ? { x: touch.clientX, y: touch.clientY, at: Date.now() }
+          : null;
+    });
+    on(node, "touchend", function (event) {
+      const touch = event.changedTouches && event.changedTouches[0];
+      if (!start || !touch) {
+        return;
+      }
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const quick = Date.now() - start.at < 600;
+      start = null;
+      const text = window.getSelection && String(window.getSelection() || "");
+      if (quick && !text && Math.abs(dx) > 90 && Math.abs(dy) < 40) {
+        stepDocument(dx < 0 ? 1 : -1);
+      }
+    });
+  }
+
   function bindDecisionHandlers() {
+    on(el("docs-toggle"), "click", function () {
+      setDocsCollapsed(root.querySelector(".pane-docs").dataset.collapsed !== "true");
+    });
+    bindSwipe(el("doc"));
+    bindSwipe(el("pages"));
+    bindSwipe(el("changes"));
     on(el("decide-primary"), "click", function () {
       runDecision(el("decide-primary").dataset.kind);
     });
@@ -1824,6 +1983,7 @@ export function mountReviewEditor(
     selection = null;
     changeView = null;
     renderChanges();
+    setDocsCollapsed(Boolean(id));
     closeDecisionMenu();
     show(el("return-form"), false);
     show(slot("decide"), false);
@@ -3932,7 +4092,14 @@ export function mountReviewEditor(
         if (client.incorporate) {
           await client.incorporate(review.document.id, accept);
         }
-        started = (await client.startRevision(snapshot, current)) === true;
+        try {
+          started = (await client.startRevision(snapshot, current)) === true;
+        } finally {
+          // No agent got the request: the document must not wait as "Wird eingearbeitet".
+          if (!started && client.incorporate && client.reopen) {
+            await client.reopen([review.document.id]).catch(() => undefined);
+          }
+        }
         revising = "";
         updateRevisionControls();
       },

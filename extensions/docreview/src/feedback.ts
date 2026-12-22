@@ -9,7 +9,7 @@ import path from "node:path";
 import { docReviewErrorMessage } from "./errors.js";
 import { sha256Hex } from "./hash.js";
 
-export const FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened"] as const;
+export const FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened", "release"] as const;
 export type FeedbackOutcome = (typeof FEEDBACK_OUTCOMES)[number];
 
 export type FeedbackState = "pending" | "sending" | "delivered" | "failed" | "cancelled";
@@ -32,6 +32,8 @@ export type FeedbackRecord = {
   deliveredAt?: string;
   /** Steps already done, so a retry skips them. */
   steps: { card?: boolean; wake?: boolean };
+  /** Set by the sender when the event is no longer current: nothing was sent. */
+  superseded?: string;
   /** Where it went, for the UI line "Ersteller informiert". */
   target?: { kind: "card" | "session"; cardId?: string; sessionKey?: string; agentId?: string };
   detail?: string;
@@ -203,8 +205,12 @@ export class FeedbackOutbox {
       await this.write(record);
       try {
         await sender(record, () => this.write(record));
-        record.state = "delivered";
-        record.deliveredAt = this.now().toISOString();
+        if (record.superseded) {
+          record.state = "cancelled";
+        } else {
+          record.state = "delivered";
+          record.deliveredAt = this.now().toISOString();
+        }
         delete record.lastError;
       } catch (error) {
         const message = docReviewErrorMessage(error);

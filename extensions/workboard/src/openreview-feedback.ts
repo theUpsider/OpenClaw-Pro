@@ -84,6 +84,8 @@ export type OpenReviewFeedbackInput = {
   body: string;
   attachment?: { fileName: string; mimeType?: string; contentBase64: string };
   link?: string;
+  /** The same document in other formats, decided together: their requests settle too. */
+  alsoDocumentIds?: string[];
 };
 
 export type OpenReviewFeedbackResult = {
@@ -144,6 +146,15 @@ export function readOpenReviewFeedbackInput(
         }
       : {}),
     ...(link ? { link } : {}),
+    ...(Array.isArray(input.alsoDocumentIds)
+      ? {
+          alsoDocumentIds: input.alsoDocumentIds
+            .filter(
+              (id): id is string => typeof id === "string" && id.length > 0 && id.length <= 160,
+            )
+            .slice(0, 10),
+        }
+      : {}),
   };
 }
 
@@ -240,17 +251,25 @@ export async function applyOpenReviewFeedback(
     comment = "created";
   }
   let reviewRequest: OpenReviewFeedbackResult["reviewRequest"] = "none";
-  if (card.metadata?.reviewRequests?.some((entry) => entry.documentId === input.documentId)) {
-    const status = input.outcome === "reopened" ? "open" : "done";
-    const resolved = await store.resolveReviewRequest(card.id, {
-      documentId: input.documentId,
-      status,
-    });
+  const status = input.outcome === "reopened" ? "open" : "done";
+  for (const documentId of [input.documentId, ...(input.alsoDocumentIds ?? [])]) {
+    if (!card.metadata?.reviewRequests?.some((entry) => entry.documentId === documentId)) {
+      continue;
+    }
+    const resolved = await store.resolveReviewRequest(card.id, { documentId, status });
     card = resolved.card;
-    reviewRequest = resolved.changed ? status : "unchanged";
+    if (documentId === input.documentId) {
+      reviewRequest = resolved.changed ? status : "unchanged";
+    }
   }
   let moved: OpenReviewFeedbackResult["moved"];
-  if (input.outcome !== "reopened" && (await waitsOnlyForReview(store, card))) {
+  // Only a card that asked for this review is unblocked; a blocker without a matching
+  // review request is somebody else's question.
+  if (
+    input.outcome !== "reopened" &&
+    reviewRequest !== "none" &&
+    (await waitsOnlyForReview(store, card))
+  ) {
     const from = card.status;
     card = await store.move(card.id, "ready", undefined, undefined, FEEDBACK_MOVER);
     moved = { from, to: card.status };

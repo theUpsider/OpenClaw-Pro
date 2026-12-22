@@ -373,6 +373,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .doc-bulk button { font-size: var(--text-xs); }
 .doc-state { display: flex; align-items: center; gap: 6px; margin: 0 0 2px; min-height: 18px; }
 .doc-state-why { font-size: var(--text-xs); color: var(--muted-strong); }
+.doc-formats { margin: 2px 0 0; font-size: var(--text-sm); color: var(--muted-strong); }
+.doc-formats a { color: var(--accent-text); }
 .doc-context { margin: 2px 0 0; font-size: var(--text-sm); color: var(--muted-strong); }
 .doc-context a { color: var(--accent-text); }
 .doc-context q { color: var(--text); font-style: italic; }
@@ -947,7 +949,27 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .doc-pages { max-height: 55vh; }
   .pane-remarks { flex-direction: column; gap: var(--space-4); }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
+  /* Mobile: the decision stays at the thumb, the list folds away above the document. */
+  .openreview { padding-bottom: 72px; }
+  .decide {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    align-items: stretch;
+    padding: var(--space-2);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .decide-row { justify-content: flex-end; }
+  .decide-row #decide-primary { flex: 1; min-height: 44px; }
+  .decide-more { min-width: 44px; min-height: 44px; }
+  .doc-head { display: flex; flex-direction: column; }
+  .docs-toggle { display: inline-flex; }
+  .pane-docs[data-collapsed="true"] > :not(.pane-head) { display: none; }
 }
+.docs-toggle { display: none; font-size: var(--text-xs); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -978,6 +1000,7 @@ export function renderReviewBody(): string {
   <aside class="pane pane-docs" aria-label="Documents">
     <div class="pane-head">
       <h2 id="documents-heading">Documents</h2>
+      <button type="button" id="docs-toggle" class="docs-toggle" aria-expanded="true" data-lifecycle></button>
       <button type="button" id="documents-refresh" class="icon-btn" aria-label="Refresh documents" title="Refresh documents">${icon("i-refresh")}</button>
     </div>
     <form class="ingest" id="ingest-form">
@@ -1018,6 +1041,7 @@ export function renderReviewBody(): string {
               <span aria-hidden="true">\u00b7</span>
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
+            <p class="doc-formats" data-slot="document-formats" hidden></p>
             <p class="doc-context" data-slot="doc-context" hidden></p>
           </div>
           <div class="decide" data-slot="decide" hidden>

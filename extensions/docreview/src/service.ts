@@ -1,6 +1,9 @@
+import fsp from "node:fs/promises";
+import nodePath from "node:path";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { validateOutcomes, type AgentRevision } from "./agent-revision.js";
 import {
+  archivedDocumentDir,
   archiveDocuments,
   findArchivedRecord,
   listArchived,
@@ -94,12 +97,16 @@ import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
 import { asNonEmptyString } from "./json.js";
 import {
+  cleanFileName,
+  mailDraftOf,
+  type MailDraft,
   displayTitle,
   feedbackCardText,
   feedbackWakeText,
   isTechnicalAttachment,
   type CardFacts,
   type CardFactsPort,
+  type CardFeedbackInput,
   type FeedbackPorts,
 } from "./lifecycle.js";
 import {
@@ -161,6 +168,11 @@ export type DocumentListRow = {
   title: string;
   context: ReviewContext;
   feedback?: FeedbackSummary;
+  /** The same document in several formats: every member, and the row that stands for them. */
+  formats?: { id: string; format: DocumentFormat }[];
+  siblingOf?: string;
+  /** Recipients and subject of a mail draft: shown next to "Freigeben und senden". */
+  mail?: MailDraft;
 };
 
 /** Where a document comes from and why: shown in one line above it. */
@@ -261,6 +273,7 @@ export class DocReviewService {
   private readonly feedbackPorts: FeedbackPorts;
   private readonly outbox: FeedbackOutbox;
   private readonly titles = new Map<string, string>();
+  private readonly heads = new Map<string, string | undefined>();
   private archiveTimer?: ReturnType<typeof setInterval>;
 
   constructor(options: DocReviewServiceOptions & { now?: () => Date }) {
@@ -386,7 +399,16 @@ export class DocReviewService {
     for (const record of await this.outbox.all()) {
       feedback.set(record.documentId, [...(feedback.get(record.documentId) ?? []), record]);
     }
-    return Promise.all(documents.map((document) => this.listRow(document, cards, feedback)));
+    // One unreadable document never takes the whole list down: it stays listed as new.
+    const rows = await Promise.all(
+      documents.map((document) =>
+        this.listRow(document, cards, feedback).catch((error: unknown) => {
+          this.log(`list row ${document.id}: ${docReviewErrorMessage(error)}`);
+          return this.fallbackRow(document);
+        }),
+      ),
+    );
+    return this.groupFormats(documents, rows);
   }
 
   private async listRow(
@@ -415,7 +437,64 @@ export class DocReviewService {
       title: await this.titleOf(document, origin.cardId ? cards.get(origin.cardId) : undefined),
       context: this.contextOf(document, origin.cardId ? cards.get(origin.cardId) : undefined),
       ...this.withFeedback(feedback.get(document.id)),
+      ...(await this.mailOf(document).then((mail) => (mail ? { mail } : {}))),
     };
+  }
+
+  private fallbackRow(document: DocumentRecord): DocumentListRow {
+    const origin = reviewOrigin(document);
+    return {
+      id: document.id,
+      name: document.name,
+      format: document.format,
+      createdAt: document.createdAt,
+      revisionId: document.currentRevisionId,
+      annotations: 0,
+      openAnnotations: 0,
+      verdicts: 0,
+      review: {
+        state: "new",
+        group: "waiting",
+        since: document.createdAt,
+        revisionId: document.currentRevisionId,
+        openAnnotations: 0,
+      },
+      origin: {
+        agentId: origin.agentId,
+        ...(origin.cardId ? { cardId: origin.cardId } : {}),
+        fallback: origin.fallback,
+      },
+      title: cleanFileName(document.name),
+      context: { agentId: origin.agentId, fallback: origin.fallback },
+    };
+  }
+
+  /** Rows of one document in several formats: the editable one stands for the group. */
+  private groupFormats(documents: DocumentRecord[], rows: DocumentListRow[]): DocumentListRow[] {
+    const rank: Record<string, number> = { docx: 0, markdown: 1, text: 2, latex: 3, pdf: 4 };
+    const groups = new Map<string, DocumentListRow[]>();
+    documents.forEach((document, index) => {
+      const key = this.siblingKey(document);
+      groups.set(key, [...(groups.get(key) ?? []), rows[index]!]);
+    });
+    for (const members of groups.values()) {
+      if (new Set(members.map((row) => row.format)).size < 2) {
+        continue;
+      }
+      const ordered = members.toSorted(
+        (a, b) =>
+          (rank[a.format] ?? 9) - (rank[b.format] ?? 9) || a.createdAt.localeCompare(b.createdAt),
+      );
+      const formats = ordered.map((row) => ({ id: row.id, format: row.format }));
+      const primary = ordered[0]!;
+      for (const row of ordered) {
+        row.formats = formats;
+        if (row !== primary) {
+          row.siblingOf = primary.id;
+        }
+      }
+    }
+    return rows;
   }
 
   private withFeedback(records: FeedbackRecord[] | undefined): { feedback?: FeedbackSummary } {
@@ -429,16 +508,7 @@ export class DocReviewService {
     if (cached !== undefined) {
       return cached;
     }
-    let head: string | undefined;
-    if (TEXT_FORMATS.has(document.format)) {
-      const revision = await this.store.readRevision(document.id, document.currentRevisionId);
-      if (revision) {
-        const bytes = await this.store
-          .readRevisionPayload(document.id, revision)
-          .catch(() => undefined);
-        head = bytes ? decodeText(bytes.slice(0, 8192)) : undefined;
-      }
-    }
+    const head = await this.headOf(document);
     const title = displayTitle({
       name: document.name,
       format: document.format,
@@ -447,6 +517,30 @@ export class DocReviewService {
     });
     this.titles.set(key, title);
     return title;
+  }
+
+  /** The first 8 KB of the current text (text formats), cached per revision. */
+  private async headOf(document: DocumentRecord): Promise<string | undefined> {
+    if (!TEXT_FORMATS.has(document.format)) {
+      return undefined;
+    }
+    const key = `${document.id}:${document.currentRevisionId}`;
+    if (this.heads.has(key)) {
+      return this.heads.get(key);
+    }
+    const revision = await this.store.readRevision(document.id, document.currentRevisionId);
+    const bytes = revision
+      ? await this.store.readRevisionPayload(document.id, revision).catch(() => undefined)
+      : undefined;
+    // A prefix can end inside a character: decode leniently, the head is only for titles.
+    const head = bytes ? new TextDecoder("utf-8").decode(bytes.slice(0, 8192)) : undefined;
+    this.heads.set(key, head);
+    return head;
+  }
+
+  /** A mail draft (recipients and subject at the top) gets "Freigeben und senden". */
+  private async mailOf(document: DocumentRecord): Promise<MailDraft | undefined> {
+    return mailDraftOf(await this.headOf(document));
   }
 
   private contextOf(document: DocumentRecord, card: CardFacts | undefined): ReviewContext {
@@ -494,7 +588,13 @@ export class DocReviewService {
       return cached.facts;
     }
     try {
-      const facts = await this.cards(ids);
+      // The Workboard answers at most 200 cards per call.
+      const facts = new Map<string, CardFacts>();
+      for (let start = 0; start < ids.length; start += 200) {
+        for (const [id, fact] of await this.cards(ids.slice(start, start + 200))) {
+          facts.set(id, fact);
+        }
+      }
       this.cardCache = { at: Date.now(), key, facts };
       return facts;
     } catch (error) {
@@ -647,6 +747,18 @@ export class DocReviewService {
         const archived = await findArchivedRecord(this.store.root, (record) =>
           record.sources.some((source) => source.reference === input.reference),
         );
+        const unchanged =
+          archived &&
+          (archived.sources.at(-1)?.sha256 === sha256 ||
+            (await this.revisionAnywhere(archived.id, archived.currentRevisionId))?.sha256 ===
+              sha256);
+        if (archived && unchanged) {
+          // The same content again: it stays archived, the caller gets its record and link.
+          const revision = await this.revisionAnywhere(archived.id, archived.currentRevisionId);
+          if (revision) {
+            return { document: archived, revision, link: this.reviewLink(archived.id) };
+          }
+        }
         if (archived) {
           await withHygieneLock(
             this.store.root,
@@ -656,7 +768,7 @@ export class DocReviewService {
           existing = await this.store.getDocument(archived.id);
         }
       }
-      const revised = existing ? undefined : await this.findByRevisedContent(sha256);
+      const revised = existing ? undefined : await this.findByRevisedContent(sha256, input.origin);
       if (revised) {
         // The file is a revision OpenReview produced (for example the copy attached to the
         // card with the feedback): it stays that document instead of a second review entry.
@@ -729,8 +841,21 @@ export class DocReviewService {
   /** A document whose current revision (not its original) has exactly these bytes. */
   private async findByRevisedContent(
     sha256: string,
+    origin: IngestOrigin | undefined,
   ): Promise<{ document: DocumentRecord; revision: RevisionRecord } | undefined> {
     for (const document of await this.store.listDocuments()) {
+      // Only the document's own card or creator may hand its revision back; an unrelated
+      // upload of the same bytes stays a document of its own (never re-routes feedback).
+      const owner = reviewOrigin(document);
+      const sameCard = Boolean(origin?.cardId) && origin?.cardId === owner.cardId;
+      const sameCreator =
+        !origin?.cardId &&
+        Boolean(origin?.agentId) &&
+        !owner.fallback &&
+        origin?.agentId === owner.agentId;
+      if (!sameCard && !sameCreator) {
+        continue;
+      }
       const revision = await this.store
         .readRevision(document.id, document.currentRevisionId)
         .catch(() => undefined);
@@ -824,6 +949,7 @@ export class DocReviewService {
     title: string;
     context: ReviewContext;
     feedback?: FeedbackSummary;
+    mail?: MailDraft;
   }> {
     const document = await this.store.getDocument(documentId);
     const currentRevision = await this.currentRevision(document);
@@ -975,10 +1101,17 @@ export class DocReviewService {
         skipped: skipped.length,
       });
       // "Einarbeiten und abnehmen": accepted on its own once every remark was applied.
-      const asked = (snapshot.lifecycle ?? []).findLast(
+      const lifecycle = snapshot.lifecycle ?? [];
+      const asked = lifecycle.findLast(
         (entry) => entry.type === "incorporate" && entry.baseRevisionId === base.id,
       );
-      if (asked?.type === "incorporate" && asked.accept && skipped.length === 0) {
+      // Only a request that still counts: not followed by a reopen or a decision, not expired.
+      const overtaken =
+        !asked ||
+        lifecycle.some((entry) => entry.type === "reopened" && entry.at > asked.at) ||
+        snapshot.verdicts.some((verdict) => verdict.decidedAt > asked.at) ||
+        Date.parse(at) - Date.parse(asked.at) > INCORPORATE_TIMEOUT_MS;
+      if (asked?.type === "incorporate" && asked.accept && !overtaken && skipped.length === 0) {
         await this.acceptLocked(document.id, { by: asked.by, auto: true });
       }
       return revision;
@@ -1828,7 +1961,7 @@ export class DocReviewService {
     const stored = await this.store.readSnapshot(documentId, this.timestamp());
     const revisions = await this.store.listRevisions(documentId);
     const latestSpeech = stored.speech[stored.speech.length - 1];
-    const latestVerdict = stored.verdicts[stored.verdicts.length - 1];
+    const latestVerdict = effectiveVerdict(stored.verdicts, stored.lifecycle ?? []);
     return {
       document: {
         id: document.id,
@@ -1895,7 +2028,7 @@ export class DocReviewService {
   }): Promise<{ text: string; decision: Verdict["decision"] }> {
     const document = await this.store.getDocument(input.documentId);
     const stored = await this.store.readSnapshot(input.documentId, this.timestamp());
-    const verdict = stored.verdicts[stored.verdicts.length - 1];
+    const verdict = effectiveVerdict(stored.verdicts, stored.lifecycle ?? []);
     if (!verdict) {
       throw new DocReviewError("invalid-input", "the feedback text needs a recorded verdict first");
     }
@@ -2056,6 +2189,7 @@ export class DocReviewService {
     title: string;
     context: ReviewContext;
     feedback?: FeedbackSummary;
+    mail?: MailDraft;
   }> {
     const stored = await this.store.readSnapshot(document.id, this.timestamp());
     const cards = await this.cardFactsFor([document]);
@@ -2066,6 +2200,7 @@ export class DocReviewService {
       title: await this.titleOf(document, card),
       context: this.contextOf(document, card),
       ...this.withFeedback(await this.outbox.forDocument(document.id)),
+      ...(await this.mailOf(document).then((mail) => (mail ? { mail } : {}))),
     };
   }
 
@@ -2078,7 +2213,7 @@ export class DocReviewService {
   /** Records an accept on the current revision; callers hold the write queue. */
   private async acceptLocked(
     documentId: string,
-    input: { by?: string; auto?: boolean; note?: string },
+    input: { by?: string; auto?: boolean; note?: string; quiet?: boolean },
   ): Promise<Verdict> {
     const document = await this.store.getDocument(documentId);
     const annotations = await this.listAnnotations(document.id);
@@ -2099,9 +2234,30 @@ export class DocReviewService {
       ...(input.note ? { note: input.note } : {}),
       ...(input.auto ? { origin: "auto" as const } : {}),
     });
+    // Delivery intent first: a crash after it leaves a delivery whose verdict is missing,
+    // which the sender drops; a crash before it leaves neither. Never a silent verdict.
+    if (!input.quiet) {
+      await this.queueFeedback(document, "accepted", verdict.decidedAt, verdict.decidedAt);
+    }
     await this.store.saveVerdict(document.id, verdict);
-    await this.queueFeedback(document, "accepted", verdict.decidedAt, verdict.decidedAt);
     return verdict;
+  }
+
+  /** Grouping key: the same file in another format from the same origin. */
+  private siblingKey(document: DocumentRecord): string {
+    const origin = reviewOrigin(document);
+    return `${cleanFileName(document.name).toLowerCase()}|${origin.cardId ?? origin.sessionKey ?? ""}`;
+  }
+
+  /** The same document in other formats (01-Mietvertrag.pdf next to .docx): decided together. */
+  private async siblingsOf(document: DocumentRecord): Promise<DocumentRecord[]> {
+    const key = this.siblingKey(document);
+    return (await this.store.listDocuments()).filter(
+      (candidate) =>
+        candidate.id !== document.id &&
+        candidate.format !== document.format &&
+        this.siblingKey(candidate) === key,
+    );
   }
 
   private async queueFeedback(
@@ -2129,8 +2285,25 @@ export class DocReviewService {
   }
 
   /** "Abnehmen": one click, no form. Open remarks stay open and are named in the verdict. */
-  async accept(input: { documentId: string; by?: string }): Promise<ReviewActionResult> {
-    await this.serialize(() => this.acceptLocked(input.documentId, { by: input.by }));
+  async accept(input: {
+    documentId: string;
+    by?: string;
+    /** When given, the accept applies only to this revision (take back + accept). */
+    revisionId?: string;
+  }): Promise<ReviewActionResult> {
+    await this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
+        throw new DocReviewError(
+          "invalid-input",
+          "a newer version arrived meanwhile; review it before accepting",
+        );
+      }
+      await this.acceptLocked(document.id, { by: input.by });
+      for (const sibling of await this.siblingsOf(document)) {
+        await this.acceptLocked(sibling.id, { by: input.by, quiet: true });
+      }
+    });
     return this.actionResult(input.documentId);
   }
 
@@ -2143,13 +2316,25 @@ export class DocReviewService {
     const reason = input.reason?.trim().slice(0, 500) || undefined;
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
-      const verdict = await this.recordVerdictLocked(document, {
-        decision: "rework",
-        decidedBy: input.by ?? this.defaultAuthor,
-        acknowledgedOpenAnnotations: true,
-        ...(reason ? { note: reason } : {}),
-      });
-      await this.queueFeedback(document, "returned", verdict.decidedAt, verdict.decidedAt, reason);
+      await this.recordVerdictLocked(
+        document,
+        {
+          decision: "rework",
+          decidedBy: input.by ?? this.defaultAuthor,
+          acknowledgedOpenAnnotations: true,
+          ...(reason ? { note: reason } : {}),
+        },
+        (verdict) =>
+          this.queueFeedback(document, "returned", verdict.decidedAt, verdict.decidedAt, reason),
+      );
+      for (const sibling of await this.siblingsOf(document)) {
+        await this.recordVerdictLocked(sibling, {
+          decision: "rework",
+          decidedBy: input.by ?? this.defaultAuthor,
+          acknowledgedOpenAnnotations: true,
+          ...(reason ? { note: reason } : {}),
+        });
+      }
     });
     return this.actionResult(input.documentId);
   }
@@ -2162,6 +2347,7 @@ export class DocReviewService {
       acknowledgedOpenAnnotations?: boolean;
       note?: string;
     },
+    beforeSave?: (verdict: Verdict) => Promise<void>,
   ): Promise<Verdict> {
     const annotations = await this.listAnnotations(document.id);
     const revision = await this.store.readRevision(document.id, document.currentRevisionId);
@@ -2179,6 +2365,7 @@ export class DocReviewService {
       ...(input.acknowledgedOpenAnnotations ? { acknowledgedOpenAnnotations: true } : {}),
       ...(input.note ? { note: input.note } : {}),
     });
+    await beforeSave?.(verdict);
     await this.store.saveVerdict(document.id, verdict);
     return verdict;
   }
@@ -2188,7 +2375,13 @@ export class DocReviewService {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
       const at = this.timestamp();
-      const records = await this.outbox.forDocument(document.id);
+      // A decision on a format group may have been reported through any of its members.
+      const group = [document, ...(await this.siblingsOf(document))];
+      const records: FeedbackRecord[] = [];
+      for (const member of group) {
+        records.push(...(await this.outbox.forDocument(member.id)));
+      }
+      records.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       let told = false;
       for (const record of records) {
         if (record.outcome === "reopened") {
@@ -2198,11 +2391,13 @@ export class DocReviewService {
           told = true;
         }
       }
-      await this.store.appendLifecycle(document.id, {
-        type: "reopened",
-        at,
-        by: input.by ?? this.defaultAuthor,
-      });
+      for (const target of group) {
+        await this.store.appendLifecycle(target.id, {
+          type: "reopened",
+          at,
+          by: input.by ?? this.defaultAuthor,
+        });
+      }
       const last = records.findLast((record) => record.outcome !== "reopened");
       if (
         told &&
@@ -2211,7 +2406,8 @@ export class DocReviewService {
           (record) => record.outcome === "reopened" && record.createdAt > last.createdAt,
         )
       ) {
-        await this.queueFeedback(document, "reopened", at);
+        const reported = group.find((member) => member.id === last.documentId) ?? document;
+        await this.queueFeedback(reported, "reopened", at);
       }
     });
     return this.actionResult(input.documentId);
@@ -2225,6 +2421,31 @@ export class DocReviewService {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
       const stored = await this.store.readSnapshot(document.id, this.timestamp());
+      const current = await this.statusFrom(document, stored);
+      if (current.state === "released") {
+        // A release not yet handed over is taken back like an accept.
+        const records = await this.outbox.forDocument(document.id);
+        let handedOver = false;
+        for (const record of records) {
+          if (record.outcome === "release" && record.state !== "cancelled") {
+            if (!(await this.outbox.cancel(record.id)) && record.state !== "pending") {
+              handedOver = true;
+            }
+          }
+        }
+        if (handedOver) {
+          throw new DocReviewError(
+            "invalid-input",
+            "the release was already handed over; ask main to stop it",
+          );
+        }
+        await this.store.appendLifecycle(document.id, {
+          type: "reopened",
+          at: this.timestamp(),
+          by: input.by ?? this.defaultAuthor,
+        });
+        return;
+      }
       const verdict = effectiveVerdict(stored.verdicts, stored.lifecycle ?? []);
       if (!verdict) {
         throw new DocReviewError("invalid-input", "there is no decision to undo");
@@ -2243,6 +2464,19 @@ export class DocReviewService {
         by: input.by ?? this.defaultAuthor,
         verdictAt: verdict.decidedAt,
       });
+      // The other formats were decided in the same click; they are taken back with it.
+      for (const sibling of await this.siblingsOf(document)) {
+        const theirs = await this.store.readSnapshot(sibling.id, this.timestamp());
+        const own = effectiveVerdict(theirs.verdicts, theirs.lifecycle ?? []);
+        if (own && own.decision === verdict.decision) {
+          await this.store.appendLifecycle(sibling.id, {
+            type: "verdict-withdrawn",
+            at: this.timestamp(),
+            by: input.by ?? this.defaultAuthor,
+            verdictAt: own.decidedAt,
+          });
+        }
+      }
     });
     return this.actionResult(input.documentId);
   }
@@ -2266,6 +2500,77 @@ export class DocReviewService {
     return this.actionResult(input.documentId);
   }
 
+  /**
+   * "Freigeben und senden" for a mail draft: OpenReview never sends. It hands the release,
+   * bound to exactly this text (sha256), to main, who checks, sends and confirms with
+   * `confirmSent`. Any later change of the text makes the release void.
+   */
+  async release(input: {
+    documentId: string;
+    revisionId: string;
+    sha256: string;
+    by?: string;
+  }): Promise<ReviewActionResult> {
+    await this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      if (!(await this.mailOf(document))) {
+        throw new DocReviewError(
+          "invalid-input",
+          "only a mail draft (To/Subject at the top) can be released for sending",
+        );
+      }
+      const revision = await this.currentRevision(document);
+      // Only the version the reviewer looked at may be released.
+      if (revision.id !== input.revisionId || revision.sha256 !== input.sha256) {
+        throw new DocReviewError(
+          "invalid-input",
+          "the draft changed since you opened it; reload it and release again",
+        );
+      }
+      const stored = await this.store.readSnapshot(document.id, this.timestamp());
+      const current = await this.statusFrom(document, stored);
+      if (current.state === "released" && current.release?.sha256 === revision.sha256) {
+        return;
+      }
+      const at = this.timestamp();
+      await this.store.appendLifecycle(document.id, {
+        type: "release",
+        at,
+        by: input.by ?? this.defaultAuthor,
+        revisionId: revision.id,
+        sha256: revision.sha256,
+      });
+      await this.queueFeedback(document, "release", at);
+    });
+    return this.actionResult(input.documentId);
+  }
+
+  /** main confirms the sending of a released draft; refused when the text changed since. */
+  async confirmSent(input: {
+    documentId: string;
+    sha256: string;
+    by?: string;
+  }): Promise<ReviewActionResult> {
+    await this.serialize(async () => {
+      const document = await this.store.getDocument(input.documentId);
+      const stored = await this.store.readSnapshot(document.id, this.timestamp());
+      const current = await this.statusFrom(document, stored);
+      const revision = await this.currentRevision(document);
+      if (
+        current.state !== "released" ||
+        current.release?.sha256 !== input.sha256 ||
+        revision.sha256 !== input.sha256
+      ) {
+        throw new DocReviewError(
+          "invalid-input",
+          "no valid release for this text: it changed after the release or was not released",
+        );
+      }
+      await this.acceptLocked(document.id, { by: input.by ?? "main", note: "Gesendet" });
+    });
+    return this.actionResult(input.documentId);
+  }
+
   /** "Erneut senden" for a failed or waiting delivery. */
   async retryFeedback(input: { deliveryId: string }): Promise<FeedbackSummary | undefined> {
     const record = await this.outbox.retry(input.deliveryId);
@@ -2276,10 +2581,15 @@ export class DocReviewService {
   async archive(input: {
     documentIds: string[];
     reason?: string;
+    /** The automatic sweep archives exactly the documents it found due. */
+    exactly?: boolean;
   }): Promise<{ archived: ArchivedDocument[] }> {
-    const ids = [...new Set(input.documentIds)];
-    for (const id of ids) {
-      await this.store.getDocument(id);
+    const named = [...new Set(input.documentIds)];
+    const ids = new Set(named);
+    for (const id of input.exactly ? [] : named) {
+      for (const sibling of await this.siblingsOf(await this.store.getDocument(id))) {
+        ids.add(sibling.id);
+      }
     }
     return this.serialize(() =>
       withHygieneLock(
@@ -2287,7 +2597,7 @@ export class DocReviewService {
         () =>
           archiveDocuments(
             this.store.root,
-            ids.map((id) => ({ id, reason: input.reason ?? "owner-ui" })),
+            [...ids].map((id) => ({ id, reason: input.reason ?? "owner-ui" })),
             this.now(),
           ),
         { log: this.log },
@@ -2323,7 +2633,10 @@ export class DocReviewService {
     for (const row of await this.listDocuments()) {
       const archiveAt = row.review.archiveAt;
       const sending =
-        row.feedback && (row.feedback.state === "pending" || row.feedback.state === "sending");
+        row.feedback &&
+        (row.feedback.state === "pending" ||
+          row.feedback.state === "sending" ||
+          row.feedback.state === "failed");
       if (
         row.review.state === "accepted" &&
         archiveAt &&
@@ -2334,9 +2647,30 @@ export class DocReviewService {
       }
     }
     if (due.length > 0) {
-      await this.archive({ documentIds: due, reason: "accepted-24h" });
+      await this.archive({ documentIds: due, reason: "accepted-24h", exactly: true });
     }
     return due;
+  }
+
+  /** What the navigation shows: how many documents wait, which revisions are ready. */
+  async attention(): Promise<{ waiting: number; revised: { id: string; title: string }[] }> {
+    const rows = await this.listDocuments();
+    // A format group counts once, the same way the list shows it.
+    const groups = new Map<string, DocumentListRow[]>();
+    for (const row of rows) {
+      const key = row.siblingOf ?? row.id;
+      groups.set(key, [...(groups.get(key) ?? []), row]);
+    }
+    const waitingGroups = [...groups.values()].filter((members) =>
+      members.some((row) => row.review.group === "waiting"),
+    );
+    const waiting = rows.filter((row) => row.review.group === "waiting");
+    return {
+      waiting: waitingGroups.length,
+      revised: waiting
+        .filter((row) => row.review.state === "revised")
+        .map((row) => ({ id: row.id, title: row.title })),
+    };
   }
 
   /** Sends every due delivery now (also what the background timer calls). */
@@ -2387,6 +2721,43 @@ export class DocReviewService {
     return findArchivedRecord(this.store.root, (record) => record.id === documentId);
   }
 
+  /** The document's directory, in the store or (archived meanwhile) in the archive. */
+  private async documentDirAnywhere(documentId: string): Promise<string | undefined> {
+    const active = await this.store.getDocument(documentId).then(
+      () => true,
+      () => false,
+    );
+    return active
+      ? this.store.documentDir(documentId)
+      : archivedDocumentDir(this.store.root, documentId);
+  }
+
+  private async revisionAnywhere(
+    documentId: string,
+    revisionId: string,
+  ): Promise<RevisionRecord | undefined> {
+    const directory = await this.documentDirAnywhere(documentId);
+    if (!directory || !/^[A-Za-z0-9_-]+$/u.test(revisionId)) {
+      return undefined;
+    }
+    const raw = await fsp
+      .readFile(nodePath.join(directory, "revisions", revisionId, "manifest.json"), "utf8")
+      .catch(() => undefined);
+    return raw ? (JSON.parse(raw) as RevisionRecord) : undefined;
+  }
+
+  private async snapshotAnywhere(
+    documentId: string,
+  ): Promise<{ verdicts: Verdict[]; lifecycle?: LifecycleEntry[] } | undefined> {
+    const directory = await this.documentDirAnywhere(documentId);
+    const raw = directory
+      ? await fsp.readFile(nodePath.join(directory, "snapshot.json"), "utf8").catch(() => undefined)
+      : undefined;
+    return raw
+      ? (JSON.parse(raw) as { verdicts: Verdict[]; lifecycle?: LifecycleEntry[] })
+      : undefined;
+  }
+
   /** Books one delivery: card comment/request/move, then one wake of the creator. */
   private async sendFeedback(record: FeedbackRecord, save: () => Promise<void>): Promise<void> {
     const document = await this.recordAnywhere(record.documentId);
@@ -2398,12 +2769,21 @@ export class DocReviewService {
       () => true,
       () => false,
     );
-    const revision = active
-      ? await this.store.readRevision(document.id, record.revisionId)
-      : undefined;
+    const revision = await this.revisionAnywhere(document.id, record.revisionId);
     const revised = revision?.kind === "revision" ? revision : undefined;
-    const revisionPath = revised ? this.store.revisionPayloadPath(document.id, revised) : undefined;
+    const directory = await this.documentDirAnywhere(document.id);
+    const revisionPath =
+      revised && directory
+        ? nodePath.join(
+            directory,
+            "revisions",
+            revised.id,
+            "payload",
+            nodePath.basename(revised.payloadName),
+          )
+        : undefined;
     const title = await this.titleOf(document, undefined).catch(() => document.name);
+    const siblings = active ? await this.siblingsOf(document) : [];
     const facts = {
       type: "docreview.feedback",
       outcome: record.outcome,
@@ -2417,20 +2797,89 @@ export class DocReviewService {
       ...(revisionPath ? { newVersionPath: revisionPath } : {}),
       ...(record.reason ? { reason: record.reason } : {}),
       ...(origin.cardId ? { cardId: origin.cardId } : {}),
+      ...(siblings.length ? { alsoFiles: siblings.map((sibling) => sibling.name) } : {}),
       link: this.reviewLink(document.id),
     };
+    if (record.outcome === "release") {
+      // A release goes to main (check and send), never to the creator or the card.
+      if (!this.feedbackPorts.wake || record.steps.wake) {
+        return;
+      }
+      // The release must still be the current one for exactly this text; a changed or
+      // withdrawn draft ends the delivery without a word to main.
+      const current = active
+        ? await this.store.readRevision(document.id, record.revisionId)
+        : undefined;
+      const status = active
+        ? await this.statusFrom(
+            document,
+            await this.store.readSnapshot(document.id, this.timestamp()),
+          )
+        : undefined;
+      if (
+        !current ||
+        document.currentRevisionId !== record.revisionId ||
+        status?.state !== "released" ||
+        status.release?.sha256 !== current.sha256
+      ) {
+        record.superseded = "the release is no longer current";
+        return;
+      }
+      const payload = await this.store.readRevisionPayload(document.id, current);
+      const mail = mailDraftOf(new TextDecoder().decode(payload.slice(0, 8192)));
+      await this.feedbackPorts.wake({
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        idempotencyKey: `docreview:feedback:${record.id}`,
+        text: feedbackWakeText(record, {
+          ...facts,
+          type: "docreview.release",
+          ...(current
+            ? {
+                sha256: current.sha256,
+                newVersionPath: this.store.revisionPayloadPath(document.id, current),
+              }
+            : {}),
+          ...(mail
+            ? { to: mail.to, ...(mail.cc ? { cc: mail.cc } : {}), subject: mail.subject }
+            : {}),
+        }),
+      });
+      record.steps.wake = true;
+      record.target = { kind: "session", sessionKey: "agent:main:main", agentId: "main" };
+      await save();
+      return;
+    }
+    if ((record.outcome === "accepted" || record.outcome === "returned") && record.verdictAt) {
+      // Only a decision that still counts is reported (not withdrawn, not reopened, saved).
+      const stored = await this.snapshotAnywhere(document.id);
+      const verdict = stored
+        ? effectiveVerdict(stored.verdicts, stored.lifecycle ?? [])
+        : undefined;
+      if (!record.steps.card && !record.steps.wake && verdict?.decidedAt !== record.verdictAt) {
+        record.superseded = "the decision is no longer current";
+        return;
+      }
+    }
     if (origin.cardId && this.feedbackPorts.cardFeedback && !record.steps.card) {
-      const payload =
-        revised && revisionPath
-          ? await this.store.readRevisionPayload(document.id, revised)
-          : undefined;
+      const payload = revisionPath
+        ? new Uint8Array(await fsp.readFile(revisionPath).catch(() => new Uint8Array()))
+        : undefined;
       try {
         const result = await this.feedbackPorts.cardFeedback({
           cardId: origin.cardId,
           documentId: document.id,
           deliveryId: record.id.replace(/^fb_/u, ""),
-          outcome: record.outcome,
-          body: feedbackCardText(record, title, revised),
+          outcome: record.outcome as CardFeedbackInput["outcome"],
+          body:
+            feedbackCardText(
+              record as FeedbackRecord & { outcome: CardFeedbackInput["outcome"] },
+              title,
+              revised,
+            ) +
+            (siblings.length
+              ? `\nGilt auch für: ${siblings.map((sibling) => sibling.name).join(", ")}`
+              : ""),
           ...(payload && revised
             ? {
                 attachment: {
@@ -2440,6 +2889,7 @@ export class DocReviewService {
               }
             : {}),
           link: this.reviewLink(document.id),
+          ...(siblings.length ? { alsoDocumentIds: siblings.map((sibling) => sibling.id) } : {}),
         });
         record.target = {
           kind: "card",
