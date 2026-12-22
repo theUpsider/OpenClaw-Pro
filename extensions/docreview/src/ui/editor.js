@@ -167,7 +167,6 @@ export function mountReviewEditor(
       noOrigin: "No recorded creator; results go to main",
       acceptedNote: "Accepted. The creator is told in {seconds} s.",
       returnedNote: "Returned. The creator is told in {seconds} s.",
-      undo: "Undo",
       withdrawn: "Decision withdrawn. Nobody was told.",
       tooLate: "The creator was already told. Use Reopen.",
       reopened: "Reopened.",
@@ -301,7 +300,6 @@ export function mountReviewEditor(
       noOrigin: "Kein Ersteller erfasst; Rückmeldung geht an main",
       acceptedNote: "Abgenommen. Der Ersteller wird in {seconds} s informiert.",
       returnedNote: "Zurückgegeben. Der Ersteller wird in {seconds} s informiert.",
-      undo: "Rückgängig",
       withdrawn: "Entscheidung zurückgenommen. Niemand wurde informiert.",
       tooLate: "Der Ersteller ist schon informiert. Nutze „Wieder öffnen“.",
       reopened: "Wieder geöffnet.",
@@ -329,10 +327,12 @@ export function mountReviewEditor(
     },
   };
   function uiLocale() {
+    // The host's locale first; on the standalone page the browser language, since the
+    // page's own lang attribute is fixed.
     const value =
       locale ||
-      (document.documentElement && document.documentElement.lang) ||
       (window.navigator && window.navigator.language) ||
+      (document.documentElement && document.documentElement.lang) ||
       "en";
     return String(value).toLowerCase().startsWith("de") ? "de" : "en";
   }
@@ -440,17 +440,19 @@ export function mountReviewEditor(
       node.hidden = !visible;
     }
   }
-  function status(text) {
+  // `holdMs` keeps a note (with its Undo button) across the switch to the next document.
+  function status(text, holdMs) {
     const node = el("app-status");
     node.textContent = text;
     if (state.statusTimer) {
       window.clearTimeout(state.statusTimer);
     }
+    state.statusHoldUntil = holdMs ? Date.now() + holdMs : 0;
     state.statusTimer = window.setTimeout(function () {
       if (active()) {
         node.textContent = "";
       }
-    }, 6000);
+    }, holdMs || 6000);
   }
 
   function setRegion(name, mode, message) {
@@ -936,7 +938,6 @@ export function mountReviewEditor(
     name.title =
       titleOf(entry) + (entry.name && entry.name !== entry.title ? " \u2014 " + entry.name : "");
     top.appendChild(name);
-    top.appendChild(stateChip(review));
     button.appendChild(top);
     if (entry.title && entry.name && entry.title !== entry.name) {
       const file = document.createElement("span");
@@ -960,7 +961,7 @@ export function mountReviewEditor(
     if (!entry.review && typeof entry.openAnnotations === "number" && entry.openAnnotations > 0) {
       parts.push(entry.openAnnotations + " open");
     }
-    meta.textContent = parts.filter(Boolean).join(" \u00b7 ");
+    meta.append(stateChip(review), " " + parts.filter(Boolean).join(" \u00b7 "));
     button.appendChild(meta);
     button.addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) {
@@ -1153,15 +1154,15 @@ export function mountReviewEditor(
   // The one action that fits the state; everything else is in the menu.
   function primaryDecision() {
     const review = state.review;
-    const status = (review && review.status) || reviewOf(currentRow());
+    const docState = (review && review.status) || reviewOf(currentRow());
     const reverts = changeView && changeView.reverted.size;
-    if (status.state === "incorporating") {
+    if (docState.state === "incorporating") {
       return { kind: "working", label: t("decideWorking"), disabled: true };
     }
-    if (status.state === "accepted") {
+    if (docState.state === "accepted") {
       return { kind: "archive", label: t("decideArchive") };
     }
-    if (status.state === "returned") {
+    if (docState.state === "returned") {
       return { kind: "reopen", label: t("decideReopen") };
     }
     if (reverts) {
@@ -1174,9 +1175,9 @@ export function mountReviewEditor(
   }
   function menuDecisions(primary) {
     const review = state.review;
-    const status = (review && review.status) || reviewOf(currentRow());
+    const docState = (review && review.status) || reviewOf(currentRow());
     const items = [];
-    const decided = status.state === "accepted" || status.state === "returned";
+    const decided = docState.state === "accepted" || docState.state === "returned";
     if (primary.kind !== "accept" && !decided) {
       items.push({ kind: "accept", label: t("decideAccept") });
     }
@@ -1205,16 +1206,16 @@ export function mountReviewEditor(
       return;
     }
     const row = currentRow();
-    const status = (review && review.status) || reviewOf(row);
+    const docState = (review && review.status) || reviewOf(row);
     const chip = slot("document-state");
-    const fresh = stateChip(status);
+    const fresh = stateChip(docState);
     chip.dataset.tone = fresh.dataset.tone;
     chip.textContent = fresh.textContent;
     chip.hidden = false;
     slot("document-state-why").textContent = whyLine({
-      ...(row || {}),
+      ...row,
       ...review,
-      review: status,
+      review: docState,
       context: review.context || (row && row.context),
     });
     renderContext(review.context || (row && row.context));
@@ -1394,7 +1395,7 @@ export function mountReviewEditor(
   }
 
   function statusWithAction(text, label, run) {
-    status(text);
+    status(text, 20_000);
     if (!label) {
       return;
     }
@@ -1471,7 +1472,7 @@ export function mountReviewEditor(
         }
       },
       () => {
-        status(t("withdrawn"));
+        status(t("withdrawn"), 8000);
         const [first] = decision.documentIds;
         void loadDocuments().then(() => {
           if (first && decision.documentIds.length === 1) {
@@ -1486,7 +1487,10 @@ export function mountReviewEditor(
   }
   function undoDecisionKey() {
     return Boolean(
-      lastDecision && Date.now() - lastDecision.at < lastDecision.graceMs && withdrawLast(),
+      lastDecision &&
+      lastDecision.at > lastRemarkChangeAt &&
+      Date.now() - lastDecision.at < lastDecision.graceMs &&
+      withdrawLast(),
     );
   }
 
@@ -1497,7 +1501,7 @@ export function mountReviewEditor(
     void write(
       () => client.reopen(ids),
       () => {
-        status(t("reopened"));
+        status(t("reopened"), 8000);
         ids.forEach((id) => selectedDocs.delete(id));
         void refreshAll();
       },
@@ -1537,7 +1541,7 @@ export function mountReviewEditor(
     void write(
       () => client.restore(id),
       () => {
-        status(t("restored"));
+        status(t("restored"), 8000);
         archive.rows = null;
         if (archive.open) {
           void loadArchive();
@@ -1572,8 +1576,8 @@ export function mountReviewEditor(
   async function loadChanges(review) {
     changeView = null;
     renderChanges();
-    const status = review && review.status;
-    if (!client.changes || !status || status.state !== "revised") {
+    const docState = review && review.status;
+    if (!client.changes || !docState || docState.state !== "revised") {
       return;
     }
     const documentId = review.document.id;
@@ -1839,7 +1843,9 @@ export function mountReviewEditor(
     el("revision-history").open = false;
     el("annotations").replaceChildren();
     el("doc").replaceChildren();
-    el("app-status").textContent = "";
+    if (!state.statusHoldUntil || Date.now() > state.statusHoldUntil) {
+      el("app-status").textContent = "";
+    }
     slot("remarks-count").textContent = "";
     slot("verdict-error").textContent = "";
     markSelectedDocument();
@@ -2774,7 +2780,10 @@ export function mountReviewEditor(
     );
   }
 
+  // When the last remark change happened; Ctrl+Z undoes whichever came last.
+  let lastRemarkChangeAt = 0;
   function afterChange() {
+    lastRemarkChangeAt = Date.now();
     for (const id of Array.from(state.selected)) {
       const entry = findAnnotation(id);
       if (!entry || !isShown(entry)) {

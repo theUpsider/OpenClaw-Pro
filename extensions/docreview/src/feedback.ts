@@ -281,7 +281,7 @@ export type FeedbackSummary = {
 };
 
 export function summarizeFeedback(records: readonly FeedbackRecord[]): FeedbackSummary | undefined {
-  const latest = records.filter((record) => record.state !== "cancelled").at(-1);
+  const latest = records.findLast((record) => record.state !== "cancelled");
   if (!latest) {
     return undefined;
   }

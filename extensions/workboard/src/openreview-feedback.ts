@@ -39,11 +39,16 @@ export function openReviewCardContext(card: WorkboardCard): OpenReviewCardContex
     ...(ask ? { ask } : {}),
     archived: card.metadata?.archivedAt !== undefined,
     asks: asksOperator(card),
-    reviewRequests: (card.metadata?.reviewRequests ?? []).map((request) => ({
-      documentId: request.documentId,
-      status: request.status,
-      ...(request.requestedBy ? { requestedBy: request.requestedBy } : {}),
-    })),
+    reviewRequests: (card.metadata?.reviewRequests ?? []).map((request) => {
+      const entry: OpenReviewCardContext["reviewRequests"][number] = {
+        documentId: request.documentId,
+        status: request.status,
+      };
+      if (request.requestedBy) {
+        entry.requestedBy = request.requestedBy;
+      }
+      return entry;
+    }),
   };
 }
 

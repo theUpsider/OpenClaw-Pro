@@ -472,7 +472,7 @@ export class PreAnnotator {
   /** Called when the plugin service stops: aborts the model call and settles queued runs. */
   async stop(): Promise<void> {
     this.stopped.abort();
-    for (const state of [...this.active.values()]) {
+    for (const state of Array.from(this.active.values())) {
       if (state.status === "queued") {
         await this.finish(state, { status: "failed", reason: STOPPED_REASON });
       }

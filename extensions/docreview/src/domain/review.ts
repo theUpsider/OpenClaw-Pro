@@ -1,5 +1,5 @@
 import { DocReviewError } from "../errors.js";
-import { contributesToRevision, isOpen, type Annotation } from "./model.js";
+import { isOpen, type Annotation } from "./model.js";
 import type { SpeechAlignment } from "./speech.js";
 import type { DocumentStatus } from "./status.js";
 import type { Verdict } from "./verdict.js";
@@ -25,6 +25,16 @@ export type ReviewSnapshot = {
   /** The derived review state (see status.ts). */
   status?: DocumentStatus;
 };
+
+/**
+ * Accepted or edited remarks count as taken over, whether a revision already applied them
+ * (done) or they still wait for one (open).
+ */
+function isTakenOver(annotation: Annotation): boolean {
+  return (
+    !annotation.deletedAt && (annotation.triage === "accepted" || annotation.triage === "edited")
+  );
+}
 
 function line(value: string): string {
   return value.length === 0 ? "" : value;
@@ -139,7 +149,7 @@ export function renderReviewMarkdown(snapshot: ReviewSnapshot): string {
     );
   }
   lines.push("");
-  const changes = snapshot.annotations.filter(contributesToRevision);
+  const changes = snapshot.annotations.filter(isTakenOver);
   const rejected = snapshot.annotations.filter((annotation) => annotation.triage === "rejected");
   const pending = snapshot.annotations.filter((annotation) => annotation.triage === "pending");
   lines.push("## Uebernommene Aenderungen");
@@ -184,7 +194,7 @@ export function buildFeedbackText(input: {
   annotations: readonly Annotation[];
   note?: string;
 }): string {
-  const changes = input.annotations.filter(contributesToRevision);
+  const changes = input.annotations.filter(isTakenOver);
   const rejected = input.annotations.filter((annotation) => annotation.triage === "rejected");
   // "Still open" means "no triage decision yet"; a decided remark counts as handled even
   // while its resolution flag is untouched.

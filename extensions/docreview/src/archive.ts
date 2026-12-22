@@ -231,14 +231,21 @@ export async function listArchived(root: string): Promise<ArchivedDocument[]> {
   const active = new Set((index.documents ?? []).map((document) => document.id));
   return [...latest.values()]
     .filter((entry) => !entry.restoredAt && !active.has(entry.id))
-    .map((entry) => ({
-      id: entry.id,
-      name: entry.name ?? entry.record?.name ?? entry.id,
-      ...(entry.record?.format ? { format: entry.record.format } : {}),
-      ...(entry.createdAt ? { createdAt: entry.createdAt } : {}),
-      archivedAt: entry.archivedAt,
-      reason: entry.reason,
-    }))
+    .map((entry) => {
+      const row: ArchivedDocument = {
+        id: entry.id,
+        name: entry.name ?? entry.record?.name ?? entry.id,
+        archivedAt: entry.archivedAt,
+        reason: entry.reason,
+      };
+      if (entry.record?.format) {
+        row.format = entry.record.format;
+      }
+      if (entry.createdAt) {
+        row.createdAt = entry.createdAt;
+      }
+      return row;
+    })
     .toSorted((a, b) => b.archivedAt.localeCompare(a.archivedAt));
 }
 

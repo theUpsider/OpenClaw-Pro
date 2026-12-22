@@ -406,7 +406,9 @@ describe("archive in the cleanup script's layout", () => {
       "-c",
       "echo held; sleep 3",
     ]);
-    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    await new Promise((resolve) => {
+      holder.stdout.once("data", resolve);
+    });
     const run = vi.fn(async () => "done");
     await expect(withHygieneLock(root, run, { timeoutSeconds: 1 })).rejects.toThrow(/busy/u);
     expect(run).not.toHaveBeenCalled();

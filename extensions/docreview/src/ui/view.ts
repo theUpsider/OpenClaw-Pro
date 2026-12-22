@@ -358,7 +358,16 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .state-chip[data-tone="danger"] { color: var(--danger); background: var(--danger-subtle); }
 .state-chip[data-tone="muted"] { color: var(--muted-strong); background: var(--hover-tint); }
 .doc-item-top { display: flex; align-items: center; gap: 6px; max-width: 100%; }
-.doc-item-top .doc-name { flex: 1; min-width: 0; }
+.doc-row .doc-name {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.doc-row .doc-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .doc-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 var(--space-2); padding: 4px 6px; background: var(--accent-subtle); border-radius: var(--radius-sm); }
 .doc-bulk-count { flex: 1; font-size: var(--text-sm); color: var(--text-strong); }
 .doc-bulk button { font-size: var(--text-xs); }
