@@ -444,7 +444,11 @@ describe("minimax provider hooks", () => {
               });
         const selectedThinkingLevel =
           thinkingLevel ?? profile?.requestedDefaultLevel ?? profile?.defaultLevel ?? undefined;
-        if (selectedThinkingLevel === "ultra" || selectedThinkingLevel === "persistent") {
+        if (
+          selectedThinkingLevel === "ultra" ||
+          selectedThinkingLevel === "persistent" ||
+          selectedThinkingLevel === "hyper"
+        ) {
           throw new Error(`MiniMax does not expose ${selectedThinkingLevel} mode`);
         }
         const expectedEffort =

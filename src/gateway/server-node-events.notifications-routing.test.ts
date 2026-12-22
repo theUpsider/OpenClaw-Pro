@@ -47,8 +47,13 @@ describe("node notification routing", () => {
     await notify();
 
     expect(enqueue).toHaveBeenCalledWith(
-      "Notification posted (node=node-42 key=notif)",
-      expect.objectContaining({ sessionKey: "agent:ops:node-node-42" }),
+      expect.stringMatching(
+        /^Notification posted \(node=node-42\):\n[\s\S]*<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\nkey="notif"\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
+      ),
+      expect.objectContaining({
+        sessionKey: "agent:ops:node-node-42",
+        dedupeText: 'Notification posted (node=node-42): key="notif"',
+      }),
     );
     expect(handoff).toHaveBeenCalledWith(
       expect.any(String),
@@ -69,8 +74,13 @@ describe("node notification routing", () => {
     await notify();
 
     expect(enqueue).toHaveBeenCalledWith(
-      "Notification posted (node=node-7 key=notif)",
-      expect.objectContaining({ sessionKey: "agent:ops:main" }),
+      expect.stringMatching(
+        /^Notification posted \(node=node-7\):\n[\s\S]*<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\nkey="notif"\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
+      ),
+      expect.objectContaining({
+        sessionKey: "agent:ops:main",
+        dedupeText: 'Notification posted (node=node-7): key="notif"',
+      }),
     );
     expect(handoff).toHaveBeenCalledWith(
       expect.any(String),

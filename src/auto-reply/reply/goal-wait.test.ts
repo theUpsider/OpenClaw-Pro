@@ -316,7 +316,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: false,
       now: now + 5_000,
-      wake: (input) => woken.push(input),
+      wake: (input) => {
+        woken.push(input);
+      },
     });
     expect(outcome).toBe("inert");
     expect(woken).toEqual([]);
@@ -356,7 +358,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 1_000,
-      wake: (input) => woken.push(input),
+      wake: (input) => {
+        woken.push(input);
+      },
     });
     expect(outcome).toBe("waiting");
     expect(woken).toEqual([]);
@@ -373,7 +377,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 5_000,
-      wake: (input) => woken.push({ reason: input.wait.reason }),
+      wake: (input) => {
+        woken.push({ reason: input.wait.reason });
+      },
     });
     expect(first).toBe("woke");
     expect(woken).toEqual([{ reason: "waiting for CI" }]);
@@ -384,7 +390,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 6_000,
-      wake: (input) => woken.push({ reason: input.wait.reason }),
+      wake: (input) => {
+        woken.push({ reason: input.wait.reason });
+      },
     });
     expect(second).toBe("none");
     expect(woken).toHaveLength(1);
@@ -400,7 +408,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 2_000,
-      wake: (input) => woken.push(input),
+      wake: (input) => {
+        woken.push(input);
+      },
     });
     expect(outcome).toBe("none");
     expect(woken).toEqual([]);
@@ -1078,7 +1088,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 1_000,
-      wake: (input) => woken.push(input),
+      wake: (input) => {
+        woken.push(input);
+      },
     });
     expect(outcome).toBe("inactive");
     expect(woken).toEqual([]);
@@ -1111,7 +1123,9 @@ describe("goal wait reconciliation", () => {
       storePath: fixture.storePath(),
       enabled: true,
       now: now + 1_000,
-      wake: (input) => woken.push(input),
+      wake: (input) => {
+        woken.push(input);
+      },
     });
     expect(outcome).toBe("inactive");
     expect(woken).toEqual([]);

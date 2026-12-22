@@ -577,17 +577,26 @@ describe("generic plugin-owned live session registry", () => {
     const cleanup = vi.fn(async () => {
       throw failure;
     });
-    const original = await createOwner({ cleanup });
+    const original = await createOwner({
+      cleanup,
+      capture: { token: "original-token", key: "original-key" },
+    });
     original.register();
     original.capability.remove(original.session);
     original.exited.resolve();
-    const successor = await createOwner({ sessionId: original.sessionId });
+    const successor = await createOwner({
+      sessionId: original.sessionId,
+      capture: { token: "successor-token", key: "successor-key" },
+    });
 
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
     // The failed retirement is terminal: the same owner retries in-process.
     await vi.waitFor(() => expect(() => successor.register()).not.toThrow());
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
-    expect(getCliLiveSessionApprovalGrants(successor.context)?.size).toBe(0);
+    expect(original.grant?.revokeProcessToken).toHaveBeenCalledOnce();
+    expect(successor.grant?.adoptProcessToken).not.toHaveBeenCalled();
+    expect(successor.grant?.revokeProcessToken).not.toHaveBeenCalled();
+    expect(successor.session.generation).not.toBe(original.session.generation);
     expect(successor.capability.current()).toBe(successor.session);
   });
 

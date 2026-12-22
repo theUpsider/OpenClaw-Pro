@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
   DEFAULT_WORKBOARD_OWNER_SLOT_LIMIT,
@@ -117,14 +117,14 @@ describe("Workboard parallelizable owner slots", () => {
     });
 
     // The ceiling, not maxStarts, is what stops the fourth card.
-    expect(result.started.map((entry) => entry.cardId)).toEqual([
-      cards[0].id,
-      cards[1].id,
-      cards[2].id,
-    ]);
+    const extra = cards[3];
+    assert.isDefined(extra);
+    expect(result.started.map((entry) => entry.cardId)).toEqual(
+      cards.slice(0, 3).map((card) => card.id),
+    );
     expect(run).toHaveBeenCalledTimes(3);
     expect(result.startFailures).toEqual([]);
-    await expect(store.get(cards[3].id)).resolves.toMatchObject({ status: "ready" });
+    await expect(store.get(extra.id)).resolves.toMatchObject({ status: "ready" });
   });
 
   it("does not over-admit when an owner is already partly full", async () => {

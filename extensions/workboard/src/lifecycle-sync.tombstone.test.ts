@@ -14,8 +14,16 @@ type SweepSession = {
   restartRecoveryStatus?: "tombstoned";
 };
 
-async function runSessionSweep(store: WorkboardStore, sessions: SweepSession[]) {
-  const readSessions = vi.fn().mockResolvedValue({ sessions, complete: true });
+async function runSessionSweep(
+  store: WorkboardStore,
+  sessions: SweepSession[],
+  expectedKeys: string[],
+) {
+  const readSessions = vi.fn(async (_options: { sessionKey: string; sweep?: object }) => ({
+    sessions,
+    complete: true,
+    authoritative: true,
+  }));
   const onMatched = vi.fn();
   const service = createWorkboardLifecycleService({ store, readSessions, onMatched });
   const runOperation = vi.spyOn(store, "runOperation");
@@ -23,8 +31,11 @@ async function runSessionSweep(store: WorkboardStore, sessions: SweepSession[]) 
     await service.start({ logger: { warn: vi.fn() } } as never);
     service.onGatewayStart();
     await runOperation.mock.results[0]?.value;
-    // One snapshot read; absent linked sessions add exact reads of their own key.
-    expect(readSessions.mock.calls.filter(([options]) => !options.sessionKey)).toHaveLength(1);
+    // One snapshot per active link. A second, exact absence check has no sweep.
+    const keys = readSessions.mock.calls
+      .filter(([options]) => options.sweep !== undefined)
+      .map(([options]) => options.sessionKey);
+    expect(keys.toSorted()).toEqual(expectedKeys.toSorted());
   } finally {
     service.onGatewayStop();
     await service.stop?.({ logger: { warn: vi.fn() } } as never);
@@ -71,7 +82,7 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
       { key: healthyKey, status: "done", hasActiveRun: false, updatedAt: Date.now() + 1_000 },
     ];
 
-    const first = await runSessionSweep(store, sessions);
+    const first = await runSessionSweep(store, sessions, [tombstonedKey, healthyKey]);
 
     const blocked = await store.get(lost.id);
     const reason = `${WORKBOARD_RESTART_TOMBSTONE_REASON} Session: ${tombstonedKey}`;
@@ -99,7 +110,8 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
       execution: { status: "review" },
     });
 
-    const second = await runSessionSweep(store, sessions);
+    // The healthy link remains eligible; the tombstoned one must not be revisited.
+    const second = await runSessionSweep(store, sessions, [healthyKey]);
 
     expect(await store.get(lost.id)).toEqual(blocked);
     expect(second.onMatched).not.toHaveBeenCalled();
@@ -107,15 +119,20 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
 
   it("leaves a card alone when its tombstoned session is not the one it links", async () => {
     const store = createWorkboardSqliteTestStore();
-    const card = await createRunningCard(store, "agent:main:subagent:workboard-default-current");
+    const sessionKey = "agent:main:subagent:workboard-default-current";
+    const card = await createRunningCard(store, sessionKey);
 
-    await runSessionSweep(store, [
-      {
-        key: "agent:main:subagent:workboard-default-older",
-        status: "running",
-        restartRecoveryStatus: "tombstoned",
-      },
-    ]);
+    await runSessionSweep(
+      store,
+      [
+        {
+          key: "agent:main:subagent:workboard-default-older",
+          status: "running",
+          restartRecoveryStatus: "tombstoned",
+        },
+      ],
+      [sessionKey],
+    );
 
     await expect(store.get(card.id)).resolves.toMatchObject({ status: "running" });
   });
@@ -124,9 +141,11 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
     const store = createWorkboardSqliteTestStore();
     const sessionKey = "agent:main:subagent:workboard-default-retry";
     const card = await createRunningCard(store, sessionKey);
-    await runSessionSweep(store, [
-      { key: sessionKey, status: "running", restartRecoveryStatus: "tombstoned" },
-    ]);
+    await runSessionSweep(
+      store,
+      [{ key: sessionKey, status: "running", restartRecoveryStatus: "tombstoned" }],
+      [sessionKey],
+    );
 
     await expect(store.get(card.id)).resolves.toMatchObject({
       status: "blocked",
@@ -148,11 +167,13 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
       );
     const gateway = { isAvailable: async () => true, request };
 
-    await expect(readWorkboardLifecycleSessions(gateway)).resolves.toMatchObject({
+    await expect(
+      readWorkboardLifecycleSessions(gateway, { sessionKey: "lost" }),
+    ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });
     await expect(
-      readWorkboardLifecycleSessions(gateway, { includeUnknown: false, sessionKey: row.key }),
+      readWorkboardLifecycleSessions(gateway, { sessionKey: row.key }),
     ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });

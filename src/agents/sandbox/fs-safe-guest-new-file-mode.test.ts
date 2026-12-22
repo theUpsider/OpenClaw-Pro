@@ -13,13 +13,14 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function runGuest(args: string[], input: string, setup?: string) {
-  const source = setup === undefined
-    ? GUEST_FILESYSTEM_PYTHON
-    : [
-        "import base64, errno, os, sys",
-        setup,
-        `exec(compile(base64.b64decode('${Buffer.from(GUEST_FILESYSTEM_PYTHON).toString("base64")}'), '<fs-safe-guest>', 'exec'))`,
-      ].join("\n");
+  const source =
+    setup === undefined
+      ? GUEST_FILESYSTEM_PYTHON
+      : [
+          "import base64, errno, os, sys",
+          setup,
+          `exec(compile(base64.b64decode('${Buffer.from(GUEST_FILESYSTEM_PYTHON).toString("base64")}'), '<fs-safe-guest>', 'exec'))`,
+        ].join("\n");
   return spawnSync("python3", ["-c", source, ...args], {
     input,
     encoding: "utf8",
@@ -37,7 +38,11 @@ describe.skipIf(process.platform !== "linux")("sandbox guest write new-file mode
     "creates a new file with 0o666 masked by the process umask (%s)",
     async (umask) => {
       const root = tempDirs.make("openclaw-guest-new-mode-");
-      const result = runGuest(["write", root, "", "fresh.txt", "0"], "payload", `os.umask(${umask})`);
+      const result = runGuest(
+        ["write", root, "", "fresh.txt", "0"],
+        "payload",
+        `os.umask(${umask})`,
+      );
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
 
@@ -91,11 +96,15 @@ describe.skipIf(process.platform !== "linux")("sandbox guest write new-file mode
 
       // Reference: the mode an ordinary create receives in the same directory.
       const reference = path.join(root, "reference.txt");
-      const ref = spawnSync("python3", [
-        "-c",
-        "import os, sys; os.umask(0o77); fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666); os.close(fd)",
-        reference,
-      ]);
+      const ref = spawnSync(
+        "python3",
+        [
+          "-c",
+          "import os, sys; os.umask(0o77); fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666); os.close(fd)",
+          reference,
+        ],
+        { encoding: "utf8" },
+      );
       expect(ref.status, ref.stderr).toBe(0);
       const referenceMode = (await fs.stat(reference)).mode & 0o777;
 

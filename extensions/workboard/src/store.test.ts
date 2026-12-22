@@ -2982,7 +2982,7 @@ describe("Workboard dependency and scheduled promotion", () => {
     const input = { tenant: "release", idempotencyKey: "fanout:1" };
     const card = await createCard(store, "Tenant work", input);
     expect((await createCard(store, "Duplicate", input)).id).toBe(card.id);
-    await store.update(parent.id, { status: "done" });
+    await store.update(card.id, { status: "done" });
     const ids = [card.id];
     for (const tenant of ["qa", undefined]) {
       const distinct = await createCard(store, "Other tenant", { ...input, tenant });

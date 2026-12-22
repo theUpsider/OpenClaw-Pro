@@ -1,9 +1,8 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import { DEFAULT_LOCALE,
-  loadLazyLocaleConfigHints, SUPPORTED_LOCALES } from "../../../../src/shared/control-ui-locale.ts";
-import { loadLazyLocaleTranslation } from "./registry.ts";
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "../../../../src/shared/control-ui-locale.ts";
+import { loadLazyLocaleConfigHints, loadLazyLocaleTranslation } from "./registry.ts";
 
 describe("lazy locale registry", () => {
   it("keeps English as the default and materializes every registered foreign catalog", async () => {

@@ -6,9 +6,14 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../index.js";
+import { createLobsterRegistry, type DecisionEvaluator } from "./decision-bridge.js";
+import * as lobsterRunner from "./lobster-runner.js";
 import { createLobsterTool } from "./lobster-tool.js";
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const requireRecord = createRequireRecord("record", "expected-label-record");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -26,7 +31,7 @@ describe("lobster plugin tool", () => {
   let tool: ReturnType<typeof createLobsterTool>;
   let dir: string;
   beforeEach(() => {
-    tool = createLobsterTool();
+    tool = createLobsterTool(createTestPluginApi());
     dir = tempDirs.make("openclaw-lobster-tool-");
     vi.stubEnv("LOBSTER_STATE_DIR", dir);
   });
@@ -91,7 +96,7 @@ describe("lobster plugin tool", () => {
       requiresInput: { prompt: "Which label?" },
     });
     // A new tool instance proves continuation comes from saved state, not the runner's memory.
-    const continued = createLobsterTool();
+    const continued = createLobsterTool(createTestPluginApi());
     expect(continued.parameters).toBe(tool.parameters);
     const finished = await continued.execute("finish", {
       action: "resume",
@@ -133,9 +138,9 @@ describe("lobster plugin tool", () => {
       }),
     };
 
-    vi.mocked(createEmbeddedLobsterRunner).mockReturnValueOnce(runner);
-    const tool = createLobsterTool(fakeApi());
-    await tool.execute("call-string-limits", {
+    vi.spyOn(lobsterRunner, "createEmbeddedLobsterRunner").mockReturnValueOnce(runner);
+    const limitedTool = createLobsterTool(createTestPluginApi());
+    await limitedTool.execute("call-string-limits", {
       action: "run",
       pipeline: "noop",
       argsJson: '{"since_hours":1}',
@@ -154,57 +159,55 @@ describe("lobster plugin tool", () => {
   });
 
   it("hands the wrapped registry to the runner and rebuilds it per run", async () => {
-    const runner = {
-      run: vi
-        .fn()
-        .mockResolvedValue({ ok: true, status: "ok", output: [], requiresApproval: null }),
-    };
-    vi.mocked(createEmbeddedLobsterRunner).mockReturnValueOnce(runner);
-    const tool = createLobsterTool(fakeApi(), fakeCtx({ agentId: "main" }));
-    await tool.execute("call", { action: "run", pipeline: "noop" });
-
-    const options = vi.mocked(createEmbeddedLobsterRunner).mock.calls.at(-1)?.[0];
-    expect(typeof options?.createRegistry).toBe("function");
-    // The provider defers to the loaded core, so it is callable more than once.
-    expect(options?.createRegistry?.constructor).toBe(Function);
+    const createRunner = vi.spyOn(lobsterRunner, "createEmbeddedLobsterRunner");
+    const agentTool = createLobsterTool(createTestPluginApi(), { agentId: "main" });
+    await agentTool.execute("call", { action: "run", pipeline: "commands.list" });
+    const createRegistry = createRunner.mock.calls.at(-1)?.[0]?.createRegistry;
+    expect(createRegistry).toBeInstanceOf(Function);
+    if (!createRegistry) {
+      throw new Error("expected a registry provider");
+    }
+    const first = createRegistry(vi.fn());
+    const second = createRegistry(vi.fn());
+    expect(first?.get("decision.evaluate")?.run).toBeTypeOf("function");
+    expect(second?.get("decision.evaluate")?.run).toBeTypeOf("function");
+    expect(first).not.toBe(second);
   });
 
   it("fails closed in the bridged command when the tool context carries no agent id", async () => {
-    // Load the real core so the tool's registry provider can build a real command, then
-    // prove the empty agent id reaches the bridge and refuses to evaluate.
-    const { loadedLobsterCore } =
-      await vi.importActual<typeof import("./lobster-runner.js")>("./lobster-runner.js");
-    await createEmbeddedLobsterRunner().run({ action: "run", pipeline: "commands.list" });
-    const core = loadedLobsterCore();
+    await run("commands.list");
+    const core = lobsterRunner.loadedLobsterCore();
     expect(typeof core.createDefaultRegistry).toBe("function");
-
-    const evaluate = vi.fn(async () => ({
-      status: "ok" as const,
-      result: { model: "m", answers: {} },
-      provenance: { providerId: "p", rubricVersion: "r", runtimeGeneration: "g" },
-    }));
-    const { createLobsterRegistry } =
-      await vi.importActual<typeof import("./decision-bridge.js")>("./decision-bridge.js");
+    if (!core.createDefaultRegistry) {
+      throw new Error("missing default registry");
+    }
+    const evaluate = vi.fn<DecisionEvaluator>();
     const registry = createLobsterRegistry(core.createDefaultRegistry(), {
-      evaluate: evaluate as never,
+      evaluate,
       agentId: "",
       purpose: "test",
     });
     const command = registry.get("decision.evaluate");
     // The refusal is a terminal halt, not a throw: a step-level on_error could otherwise
     // recover a route that was never resolved.
-    const result = await command!.run({
+    if (!command) {
+      throw new Error("expected decision.evaluate");
+    }
+    const result = await command.run({
       input: (async function* () {})(),
       args: {
         "questions-json": JSON.stringify({ route: { type: "boolean" } }),
         "state-json": "{}",
         "min-probability": "0.9",
       },
-      ctx: { signal: new AbortController().signal, stderr: { write: () => true } } as never,
+      ctx: { signal: new AbortController().signal, stderr: { write: () => true } },
     });
     expect(result?.halt).toBe(true);
     const items: unknown[] = [];
-    for await (const item of result!.output as AsyncIterable<unknown>) {
+    if (!result?.output) {
+      throw new Error("expected rejected output");
+    }
+    for await (const item of result.output) {
       items.push(item);
     }
     expect(items[0]).toMatchObject({ status: "rejected" });
@@ -213,12 +216,10 @@ describe("lobster plugin tool", () => {
   });
 
   it("requires action", async () => {
-    const tool = createLobsterTool(fakeApi());
     await expect(tool.execute("call-action-missing", {})).rejects.toThrow(/action required/);
   });
 
   it("rejects unknown action", async () => {
-    const tool = createLobsterTool(fakeApi());
     await expect(
       tool.execute("call-action-unknown", {
         action: "explode",
@@ -227,7 +228,6 @@ describe("lobster plugin tool", () => {
   });
 
   it("rejects absolute cwd", async () => {
-    const tool = createLobsterTool(fakeApi());
     await expect(
       tool.execute("call-absolute-cwd", {
         action: "run",
@@ -238,7 +238,6 @@ describe("lobster plugin tool", () => {
   });
 
   it("rejects cwd that escapes the gateway working directory", async () => {
-    const tool = createLobsterTool(fakeApi());
     await expect(
       tool.execute("call-escape-cwd", {
         action: "run",
