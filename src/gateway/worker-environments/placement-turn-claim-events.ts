@@ -472,6 +472,8 @@ export function bindWorkerTurnCapabilities(
   );
   owner.runtime.toolSurface?.abort();
   Object.assign(owner.runtime, capabilities);
+  // A rebind without a classification must not inherit the previous one.
+  owner.runtime.sessionToolsSandboxed = capabilities.sessionToolsSandboxed;
   owner.runtime.inputApproved = false;
   // Finalization retains this claim's decision after execution authority closes.
   return () => {

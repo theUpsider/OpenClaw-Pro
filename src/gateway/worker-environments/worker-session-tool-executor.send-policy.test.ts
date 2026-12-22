@@ -254,6 +254,76 @@ describe.each([
   });
 });
 
+describe.each([
+  { name: "unknown", sessionToolsSandboxed: null, delivered: false },
+  { name: "sandboxed", sessionToolsSandboxed: true, delivered: true },
+] as const)(
+  "worker session send to an owned non-family session with a $name classification",
+  ({ sessionToolsSandboxed, delivered: expectDelivered }) => {
+    // Unsandboxed `self` denies; the sandbox clamp's `tree` admits an owned row.
+    // Unknown must satisfy both, so it denies; a known sandboxed turn delivers.
+    const OWNED = { sessionKey: "agent:specialist:dashboard:owned", sessionId: "owned-session" };
+    const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
+      sourceSession: NODE_SOURCE,
+      sessionToolsSandboxed,
+    });
+
+    it("decides by every possible classification", async () => {
+      const { setEntry, send } = getFixture();
+      setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
+      setEntry(OWNED.sessionKey, OWNED.sessionId, {
+        sessionKey: "agent:specialist:dashboard:elsewhere",
+        sessionId: "elsewhere-session",
+      });
+      gatewayRequest.mockImplementation(async (request: { method: string }) => {
+        if (request.method === "sessions.resolve") {
+          return { key: OWNED.sessionKey, agentId: NODE_SOURCE.agentId };
+        }
+        throw new Error(`Unexpected gateway request: ${request.method}`);
+      });
+      setRuntimeConfigSnapshot({
+        ...crossAgentConfig(),
+        tools: { sessions: { visibility: "self" } },
+      } as OpenClawConfig);
+
+      const result = await send("owned-non-family", { sessionKey: OWNED.sessionKey });
+
+      if (expectDelivered) {
+        expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "ok" } });
+        expect(delivered).toHaveBeenCalledOnce();
+      } else {
+        expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+        expect(result.resultJson).toContain("tools.sessions.visibility=self");
+        expect(delivered).not.toHaveBeenCalled();
+      }
+    });
+  },
+);
+
+describe("worker session send from a sandboxed turn under the sandbox tool policy", () => {
+  const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
+    sourceSession: NODE_SOURCE,
+    sessionToolsSandboxed: true,
+  });
+
+  it("denies when the sandbox tool policy excludes sessions_send", async () => {
+    const { setEntry, send } = getFixture();
+    setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
+    setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
+    const config = crossAgentConfig({ sandboxSessionToolsVisibility: "all" });
+    setRuntimeConfigSnapshot({
+      ...config,
+      tools: { ...config.tools, sandbox: { tools: { deny: ["sessions_send"] } } },
+    } as OpenClawConfig);
+
+    const result = await send("sandbox-tool-denied", { sessionKey: MAIN_TARGET.sessionKey });
+
+    expect(JSON.parse(result.resultJson)).toMatchObject({ details: { status: "forbidden" } });
+    expect(result.resultJson).toContain("tools.sandbox.tools");
+    expect(delivered).not.toHaveBeenCalled();
+  });
+});
+
 describe("worker session send to another tree of the same agent", () => {
   const getFixture = installWorkerSessionToolTestFixture(fixtureMocks);
 

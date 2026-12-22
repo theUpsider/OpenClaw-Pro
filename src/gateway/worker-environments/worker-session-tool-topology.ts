@@ -1,6 +1,10 @@
 import { normalizeOptionalString as relationKey } from "@openclaw/normalization-core/string-coerce";
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import {
+  isToolAllowed,
+  resolveSandboxToolPolicyForAgent,
+} from "../../agents/sandbox/tool-policy.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import {
   createAgentToAgentPolicy,
@@ -149,6 +153,15 @@ async function assertWorkerSessionSendPolicy(params: {
       : [...new Set([params.sourceSandboxed, params.sourceSandboxed || storedSandboxed])];
   const targetKey = params.targetSessionKey.trim();
   for (const sandboxed of classifications) {
+    // A sandboxed Gateway run is offered sessions_send only under its sandbox tool policy.
+    if (
+      sandboxed &&
+      !isToolAllowed(resolveSandboxToolPolicyForAgent(cfg, params.source.agentId), "sessions_send")
+    ) {
+      throw new WorkerSessionSendDeniedError(
+        "The sandbox tool policy does not allow sessions_send for this session (tools.sandbox.tools).",
+      );
+    }
     const scope = resolveSandboxedSessionToolContext({
       cfg,
       agentSessionKey: params.source.sessionKey,
