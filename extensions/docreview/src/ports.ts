@@ -49,6 +49,9 @@ export function createWorkboardPorts(api: Api): {
           expectedTarget,
           contextKey: `docreview:feedback:${sessionKey}`,
           idempotencyKey,
+          // Internal only: the agent's answer to this wake stays in the session and is never
+          // delivered to a chat channel the session happens to be bound to.
+          deliveryContext: { channel: "webchat" },
         });
         const accepted = await receipt.accepted;
         if (!accepted.ok) {

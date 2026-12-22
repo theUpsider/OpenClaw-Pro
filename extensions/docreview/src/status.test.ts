@@ -516,7 +516,7 @@ describe("readable titles and technical attachments", () => {
   it("keeps an OpenReview revision handed back as an attachment in its own document", async () => {
     const svc = service({ cards: [], wakes: [] });
     await svc.init();
-    const { document } = await ingest(svc, "Alpha", { agentId: "writer" });
+    const { document } = await ingest(svc, "Alpha", { agentId: "writer", cardId: "card-x" });
     const remark = await svc.createAnnotation({
       documentId: document.id,
       tool: "note",
@@ -545,5 +545,38 @@ describe("readable titles and technical attachments", () => {
     expect(await svc.listDocuments()).toHaveLength(1);
     // Routing stays with the original creator.
     expect((await svc.readDocument(document.id)).origin.agentId).toBe("writer");
+    // The same bytes from an unrelated card stay a document of their own (review P1).
+    const stranger = await ingest(
+      svc,
+      "Alpha 2",
+      { cardId: "card-other" },
+      "workboard-attachment:card-other:zzz",
+    );
+    expect(stranger.document.id).not.toBe(document.id);
+    expect((await svc.readDocument(document.id)).origin.cardId).toBe("card-x");
+  });
+
+  it("keeps the list alive when a text prefix ends inside a character (review P1)", async () => {
+    const svc = service({ cards: [], wakes: [] });
+    await svc.init();
+    await ingest(svc, "a".repeat(8191) + "\u00fc und mehr");
+    const rows = await svc.listDocuments();
+    expect(rows).toHaveLength(1);
+  });
+
+  it("drops a delivery whose decision was withdrawn before it was saved (review P1)", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent);
+    await svc.init();
+    const { document } = await ingest(svc, "Text", {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+    });
+    await svc.accept({ documentId: document.id });
+    // Simulate a reopen written by another instance after the outbox claimed nothing yet.
+    await svc.reopen({ documentId: document.id });
+    clock = new Date(clock.getTime() + 61_000);
+    await svc.deliverFeedback();
+    expect(sent.wakes).toHaveLength(0);
   });
 });

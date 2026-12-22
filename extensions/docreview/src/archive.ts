@@ -35,9 +35,18 @@ export type ArchivedDocument = {
 const LOCK_TIMEOUT_SECONDS = 30;
 let flockMissingWarned = false;
 
+/** Absent is undefined; any other read error stops the operation before it writes. */
 async function readJson<T>(file: string): Promise<T | undefined> {
-  const raw = await fs.readFile(file, "utf8").catch(() => undefined);
-  return raw === undefined ? undefined : (JSON.parse(raw) as T);
+  let raw: string;
+  try {
+    raw = await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+  return JSON.parse(raw) as T;
 }
 
 /** Same shape as the script's atomic_write_json: two-space indent and a trailing newline. */
@@ -293,10 +302,14 @@ export async function restoreDocument(
     .toSorted()
     .toReversed();
   const source = candidates[0] ? path.join(day, "documents", candidates[0]) : undefined;
-  if (source) {
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.rename(source, target);
+  if (!source) {
+    throw new DocReviewError(
+      "not-found",
+      `the archived files of ${documentId} are missing; nothing was restored`,
+    );
   }
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.rename(source, target);
   const restoredAt = at.toISOString();
   const record = { ...entry.record };
   const next = [...documents, record].toSorted(
@@ -327,4 +340,33 @@ export async function findArchivedRecord(
     }
   }
   return best?.record;
+}
+
+/** Where the files of an archived (not restored) document lie now. */
+export async function archivedDocumentDir(
+  root: string,
+  documentId: string,
+): Promise<string | undefined> {
+  let best: { dir: string; at: string } | undefined;
+  for (const file of await manifestFiles(root)) {
+    const manifest = await readJson<{ archived?: ArchiveManifestEntry[] }>(file).catch(
+      () => undefined,
+    );
+    for (const entry of manifest?.archived ?? []) {
+      if (entry.id !== documentId || entry.restoredAt) {
+        continue;
+      }
+      if (!best || entry.archivedAt >= best.at) {
+        const day = path.join(path.dirname(file), "documents");
+        const names = (await fs.readdir(day).catch(() => [] as string[]))
+          .filter((name) => name === documentId || name.startsWith(`${documentId}-`))
+          .toSorted()
+          .toReversed();
+        if (names[0]) {
+          best = { dir: path.join(day, names[0]), at: entry.archivedAt };
+        }
+      }
+    }
+  }
+  return best?.dir;
 }

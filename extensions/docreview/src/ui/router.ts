@@ -198,7 +198,12 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       }
       const lifecycle: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
         "/api/review/accept": async (body) => ({
-          results: await eachDocument(body, (documentId) => service().accept({ documentId })),
+          results: await eachDocument(body, (documentId) =>
+            service().accept({
+              documentId,
+              ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
+            }),
+          ),
         }),
         "/api/review/return": async (body) => ({
           results: await eachDocument(body, (documentId) =>
@@ -212,7 +217,11 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
           results: await eachDocument(body, (documentId) => service().reopen({ documentId })),
         }),
         "/api/review/release": async (body) =>
-          service().release({ documentId: str(body, "documentId") }),
+          service().release({
+            documentId: str(body, "documentId"),
+            revisionId: str(body, "revisionId"),
+            sha256: str(body, "sha256"),
+          }),
         "/api/review/withdraw": async (body) => ({
           results: await eachDocument(body, (documentId) => service().withdraw({ documentId })),
         }),

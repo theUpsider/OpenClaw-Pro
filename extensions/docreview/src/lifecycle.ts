@@ -61,6 +61,8 @@ export type CardFeedbackInput = {
   body: string;
   attachment?: { fileName: string; mimeType?: string; contentBase64: string };
   link?: string;
+  /** The same document in other formats, decided with it: their requests settle too. */
+  alsoDocumentIds?: string[];
 };
 
 export type CardFeedbackResult = { wakeSessionKey?: string; agentId?: string; status?: string };
@@ -202,7 +204,8 @@ export function mailDraftOf(head: string | undefined): MailDraft | undefined {
       const key = match[1]!.toLowerCase();
       const name =
         key === "an" ? "to" : key === "kopie" ? "cc" : key === "betreff" ? "subject" : key;
-      fields[name] ??= match[2]!.replace(/[*_`]+/gu, "").trim();
+      // Only Markdown around the value goes; addresses (jane_doe@...) stay verbatim.
+      fields[name] ??= match[2]!.replace(/^[*`\s]+|[*`\s]+$/gu, "").trim();
     }
   }
   if (!fields.to || !fields.subject) {

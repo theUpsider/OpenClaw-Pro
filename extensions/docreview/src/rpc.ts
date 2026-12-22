@@ -347,7 +347,12 @@ export function registerDocReviewMethods(
     return { results };
   };
   write("docreview.review.accept", async (params) =>
-    each(params, (documentId) => service().accept({ documentId })),
+    each(params, (documentId) =>
+      service().accept({
+        documentId,
+        ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+      }),
+    ),
   );
   write("docreview.review.return", async (params) =>
     each(params, (documentId) =>
@@ -361,7 +366,11 @@ export function registerDocReviewMethods(
     each(params, (documentId) => service().reopen({ documentId })),
   );
   write("docreview.review.release", async (params) =>
-    service().release({ documentId: stringParam(params, "documentId") }),
+    service().release({
+      documentId: stringParam(params, "documentId"),
+      revisionId: stringParam(params, "revisionId"),
+      sha256: stringParam(params, "sha256"),
+    }),
   );
   write("docreview.review.withdraw", async (params) =>
     each(params, (documentId) => service().withdraw({ documentId })),

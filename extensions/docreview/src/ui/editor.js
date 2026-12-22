@@ -1524,7 +1524,14 @@ export function mountReviewEditor(
   // A mail draft: released for exactly this text; main checks, sends and confirms.
   function decideRelease(id) {
     void write(
-      () => client.release(id),
+      () =>
+        client.release({
+          documentId: id,
+          revisionId: state.review.revisionId,
+          sha256: state.review.currentRevision
+            ? state.review.currentRevision.sha256
+            : state.review.document.sha256,
+        }),
       () => {
         lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
         statusWithAction(t("releasedNote", { seconds: 60 }), t("undo"), () => withdrawLast());
@@ -1791,12 +1798,17 @@ export function mountReviewEditor(
     }
     void write(
       async () => {
-        await client.revertChanges({
+        // The accept is bound to the revision the take-back produced: a version that
+        // arrived in between is never accepted unseen.
+        const reverted = await client.revertChanges({
           documentId: id,
           revisionId: view.revisionId,
           indexes: Array.from(view.reverted),
         });
-        await client.accept([id]);
+        await client.accept(
+          [id],
+          reverted && reverted.status ? reverted.status.revisionId : undefined,
+        );
       },
       () => {
         lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
@@ -4080,7 +4092,14 @@ export function mountReviewEditor(
         if (client.incorporate) {
           await client.incorporate(review.document.id, accept);
         }
-        started = (await client.startRevision(snapshot, current)) === true;
+        try {
+          started = (await client.startRevision(snapshot, current)) === true;
+        } finally {
+          // No agent got the request: the document must not wait as "Wird eingearbeitet".
+          if (!started && client.incorporate && client.reopen) {
+            await client.reopen([review.document.id]).catch(() => undefined);
+          }
+        }
         revising = "";
         updateRevisionControls();
       },

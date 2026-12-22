@@ -94,6 +94,8 @@ describe("mail draft release", () => {
       to: ["Team Nord", "Team Sued"],
       subject: "Termin",
     });
+    // Underscores in a recipient stay exactly as written (review P1).
+    expect(mailDraftOf("An: team_nord_ost\nBetreff: x")?.to).toEqual(["team_nord_ost"]);
     expect(mailDraftOf("# Bericht\nText")).toBeUndefined();
   });
 
@@ -109,7 +111,20 @@ describe("mail draft release", () => {
     });
     const rows = await svc.listDocuments();
     expect(rows[0]?.mail).toEqual({ to: ["Kundin Beispiel"], subject: "Angebot" });
-    const released = await svc.release({ documentId: document.id });
+    await expect(
+      svc.release({ documentId: document.id, revisionId: revision.id, sha256: "0".repeat(64) }),
+    ).rejects.toThrow(/changed since you opened it/u);
+    const released = await svc.release({
+      documentId: document.id,
+      revisionId: revision.id,
+      sha256: revision.sha256,
+    });
+    // Releasing again is a no-op: one instruction to main, not two (review P1).
+    await svc.release({
+      documentId: document.id,
+      revisionId: revision.id,
+      sha256: revision.sha256,
+    });
     expect(released.status).toMatchObject({
       state: "released",
       release: { sha256: revision.sha256 },
@@ -127,14 +142,19 @@ describe("mail draft release", () => {
   });
 
   it("voids the release when the text changes afterwards", async () => {
-    const svc = setup();
+    const wakes: { sessionKey: string; text: string }[] = [];
+    const svc = setup(wakes);
     await svc.init();
     const first = await svc.ingestBytesIdempotent({
       name: "antwort.md",
       bytes: encoder.encode("An: Kundin Beispiel\nBetreff: Angebot\n\nGuten Tag"),
       reference: "chat:mail",
     });
-    await svc.release({ documentId: first.document.id });
+    await svc.release({
+      documentId: first.document.id,
+      revisionId: first.revision.id,
+      sha256: first.revision.sha256,
+    });
     const changed = await svc.ingestBytesIdempotent({
       name: "antwort.md",
       bytes: encoder.encode("An: Kundin Beispiel\nBetreff: Angebot\n\nGuten Abend"),
@@ -145,5 +165,9 @@ describe("mail draft release", () => {
       svc.confirmSent({ documentId: first.document.id, sha256: first.revision.sha256 }),
     ).rejects.toThrow(/no valid release/u);
     expect(changed.document.id).toBe(first.document.id);
+    // The handover still waiting in the grace period is dropped, main hears nothing.
+    clock = new Date(clock.getTime() + 61_000);
+    await svc.deliverFeedback();
+    expect(wakes).toHaveLength(0);
   });
 });

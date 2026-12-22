@@ -109,6 +109,25 @@ describe("OpenReview feedback on a Workboard card", () => {
     expect(cards.missing).toBeUndefined();
   });
 
+  test("leaves a blocked card without a request for this document blocked", async () => {
+    const harness = createWorkboardSqliteTestHarness();
+    const created = await harness.store.create({ title: "Other question", boardId: "alpha" });
+    await harness.store.block(created.id, { reason: "waits for an answer" });
+    const result = await applyOpenReviewFeedback(
+      harness.store,
+      readOpenReviewFeedbackInput({
+        cardId: created.id,
+        documentId: "doc_unrelated",
+        deliveryId: "d9",
+        outcome: "accepted",
+        body: "ok",
+      }),
+    );
+    expect(result.reviewRequest).toBe("none");
+    expect(result.moved).toBeUndefined();
+    expect(result.status).toBe("blocked");
+  });
+
   test("refuses an unknown outcome or a delivery id that is not a plain token", () => {
     expect(() =>
       readOpenReviewFeedbackInput({
