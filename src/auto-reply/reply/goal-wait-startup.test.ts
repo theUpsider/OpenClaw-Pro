@@ -78,8 +78,10 @@ describe("goal wait startup reconciliation", () => {
       storePath: storePath(),
       agentId: "main",
       enabled: true,
-      now: now,
-      wake: (input) => woken.push(input.wait.reason),
+      now,
+      wake: (input) => {
+        woken.push(input.wait.reason);
+      },
     });
     expect(outcome).toEqual({ scanned: 2, pending: 1, woke: 1 });
     expect(woken).toEqual(["waiting for CI"]);
@@ -94,7 +96,9 @@ describe("goal wait startup reconciliation", () => {
   it("never double-wakes: a second pass finds no due wait", async () => {
     await armBoth();
     const woken: string[] = [];
-    const wake = (input: { wait: { reason: string } }) => woken.push(input.wait.reason);
+    const wake = (input: { wait: { reason: string } }) => {
+      woken.push(input.wait.reason);
+    };
     await reconcileGoalWaitsForStore({
       storePath: storePath(),
       agentId: "main",
@@ -122,7 +126,9 @@ describe("goal wait startup reconciliation", () => {
       agentId: "main",
       enabled: false,
       now,
-      wake: (input) => woken.push(input.wait.reason),
+      wake: (input) => {
+        woken.push(input.wait.reason);
+      },
     });
     expect(outcome).toEqual({ scanned: 0, pending: 0, woke: 0 });
     expect(woken).toEqual([]);

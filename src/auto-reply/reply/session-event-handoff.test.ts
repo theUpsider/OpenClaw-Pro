@@ -67,7 +67,7 @@ import { drainFormattedSystemEvents } from "./session-system-events.js";
 // These cases stop before turn admission. Unexpected dispatch is a failure,
 // never a synthetic adoption/settlement supplied by the fixture.
 const dispatch = vi.hoisted(() =>
-  vi.fn(() => {
+  vi.fn((): void => {
     throw new Error("Unexpected reply dispatch for a retired event target");
   }),
 );

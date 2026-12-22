@@ -20,7 +20,7 @@ describe("readVoiceBoardBinding", () => {
   });
 
   it("reads the card a card detail view captured, ignoring a blank one", () => {
-    const bind = (cardId: unknown) => ({
+    const bind = (cardId: string) => ({
       workContext: {
         page: "workboard",
         detail: { boardId: "planning", boardKind: "cards", cardId },

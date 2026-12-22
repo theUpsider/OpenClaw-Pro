@@ -1,6 +1,6 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createWorkboardCard,
   createWorkboardTestClient,
@@ -113,9 +113,9 @@ describe("card detail markdown", () => {
     // The waiting line is a <div>, so it renders block Markdown like the notes.
     expect(mount.parentElement?.tagName.toLowerCase()).toBe("div");
     const mountMarkdown = workboardTestHost().host.components.mountMarkdown;
-    const call = mountMarkdown.mock.calls.find(([target]) =>
-      (target as HTMLElement).closest(".workboard-waiting"),
-    );
+    const call = vi
+      .mocked(mountMarkdown)
+      .mock.calls.find(([target]) => target.closest(".workboard-waiting"));
     expect(call?.[1]).toEqual(expect.not.objectContaining({ inline: true }));
   });
 

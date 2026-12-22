@@ -469,7 +469,7 @@ describe("createDecisionEvaluateCommand", () => {
     });
     expect(result?.halt).toBe(true);
     const items = await collect(result!.output as AsyncIterable<unknown>);
-    const item = items[0] as { reason: string; [key: string]: unknown };
+    const item = items[0] as { reason: string; [DECISION_REJECTION_MARKER]: boolean };
     expect(item.reason.length).toBeLessThanOrEqual(MAX_REJECTION_REASON_CHARS);
     expect(item[DECISION_REJECTION_MARKER]).toBe(true);
   });

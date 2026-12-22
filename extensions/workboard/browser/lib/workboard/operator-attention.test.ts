@@ -115,7 +115,7 @@ describe("Workboard operator attention", () => {
     ] as const;
     for (const status of statuses) {
       for (const agentId of ["b", "   "] as const) {
-        for (const labels of [[], ["decision"], ["infra", " Decision "]] as const) {
+        for (const labels of [[], ["decision"], ["infra", " Decision "]]) {
           for (const askKind of [undefined, "input", "external"] as const) {
             const reasons = workboardAttentionReasons(
               createWorkboardCard({
