@@ -96,11 +96,15 @@ describe.skipIf(process.platform !== "linux")("sandbox guest write new-file mode
 
       // Reference: the mode an ordinary create receives in the same directory.
       const reference = path.join(root, "reference.txt");
-      const ref = spawnSync("python3", [
-        "-c",
-        "import os, sys; os.umask(0o77); fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666); os.close(fd)",
-        reference,
-      ]);
+      const ref = spawnSync(
+        "python3",
+        [
+          "-c",
+          "import os, sys; os.umask(0o77); fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666); os.close(fd)",
+          reference,
+        ],
+        { encoding: "utf8" },
+      );
       expect(ref.status, ref.stderr).toBe(0);
       const referenceMode = (await fs.stat(reference)).mode & 0o777;
 
