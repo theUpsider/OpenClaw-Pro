@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { docReviewConfigSchema } from "./src/config.js";
+import { createWorkboardPorts } from "./src/ports.js";
 import { registerDocReviewMethods } from "./src/rpc.js";
 import { DocReviewService, REVIEW_UI_PATH } from "./src/service.js";
 import { createDocReviewTools } from "./src/tools.js";
@@ -34,6 +36,8 @@ export default definePluginEntry({
           preAnnotationRequired: config.preAnnotationRequired,
           preAnnotation: config.preAnnotation,
           log: (message) => api.logger?.warn?.(`docreview: ${message}`),
+          // Card facts, card booking and the creator wake run through the Gateway.
+          ...createWorkboardPorts(api),
           // Pre-review outlives the RPC or tool call that queued it.
           background: (run) =>
             api.lifecycle?.runInBackgroundContext
@@ -63,8 +67,13 @@ export default definePluginEntry({
         });
         await next.init();
         service = next;
+        // The outbox and the archive sweep run in this service's context, so a wake keeps
+        // the plugin identity its idempotency key needs (same pattern as workboard-move-wake).
+        const runInService = AsyncLocalStorage.snapshot();
+        next.startBackground((run) => runInService(run));
       },
       stop: async () => {
+        service?.stopBackground();
         service = undefined;
       },
     });

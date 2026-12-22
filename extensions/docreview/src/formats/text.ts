@@ -232,3 +232,57 @@ export function unifiedDiff(
     hunks: ranges.length,
   };
 }
+
+/** One block of a revision comparison: unchanged lines, or one change with its index. */
+export type ChangeBlock =
+  | { kind: "same"; lines: string[] }
+  | { kind: "change"; index: number; removed: string[]; added: string[] };
+
+/**
+ * The comparison the reviewer sees after "Einarbeiten": consecutive removed and added lines
+ * form one change, numbered in order. `undefined` when the texts are too large to compare.
+ */
+export function changeBlocks(before: string, after: string): ChangeBlock[] | undefined {
+  const beforeLines = splitLines(before);
+  const afterLines = splitLines(after);
+  if (beforeLines.length + afterLines.length > MAX_DIFF_LINES) {
+    return undefined;
+  }
+  const blocks: ChangeBlock[] = [];
+  let index = 0;
+  for (const op of lineOps(beforeLines, afterLines)) {
+    const last = blocks.at(-1);
+    if (op.kind === "same") {
+      if (last?.kind === "same") {
+        last.lines.push(op.line);
+      } else {
+        blocks.push({ kind: "same", lines: [op.line] });
+      }
+      continue;
+    }
+    let change = last?.kind === "change" ? last : undefined;
+    if (!change) {
+      change = { kind: "change", index, removed: [], added: [] };
+      index += 1;
+      blocks.push(change);
+    }
+    (op.kind === "remove" ? change.removed : change.added).push(op.line);
+  }
+  return blocks;
+}
+
+/** The text with the named changes taken back (their removed lines restored). */
+export function revertChanges(
+  blocks: readonly ChangeBlock[],
+  indexes: ReadonlySet<number>,
+): string {
+  const lines: string[] = [];
+  for (const block of blocks) {
+    if (block.kind === "same") {
+      lines.push(...block.lines);
+    } else {
+      lines.push(...(indexes.has(block.index) ? block.removed : block.added));
+    }
+  }
+  return lines.join("\n");
+}

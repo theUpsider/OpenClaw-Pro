@@ -14,6 +14,8 @@ const MAX_CONTEXT_CARDS = 200;
 /** OpenReview's view of a card: enough to tell a technical attachment from a question. */
 export type OpenReviewCardContext = {
   status: string;
+  title: string;
+  ask?: string;
   archived: boolean;
   asks: boolean;
   reviewRequests: { documentId: string; status: string; requestedBy?: string }[];
@@ -30,8 +32,11 @@ function asksOperator(card: WorkboardCard): boolean {
 }
 
 export function openReviewCardContext(card: WorkboardCard): OpenReviewCardContext {
+  const ask = normalizeOptionalString(card.metadata?.automation?.ask);
   return {
     status: card.status,
+    title: card.title,
+    ...(ask ? { ask } : {}),
     archived: card.metadata?.archivedAt !== undefined,
     asks: asksOperator(card),
     reviewRequests: (card.metadata?.reviewRequests ?? []).map((request) => ({
