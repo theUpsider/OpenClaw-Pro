@@ -382,6 +382,7 @@ export function registerDocReviewMethods(
     service().restore({ documentId: stringParam(params, "documentId") }),
   );
   read("docreview.documents.archived", async () => service().archived());
+  read("docreview.documents.attention", async () => service().attention());
   read("docreview.revision.changes", async (params) =>
     service().changes(stringParam(params, "documentId")),
   );

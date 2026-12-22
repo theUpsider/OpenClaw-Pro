@@ -905,6 +905,7 @@ export function mountReviewEditor(
     host.appendChild(archiveSection());
     renderBulk();
     markSelectedDocument();
+    syncDocsToggle();
   }
 
   function documentRow(entry) {
@@ -1745,7 +1746,59 @@ export function mountReviewEditor(
     }
   }
 
+  // Mobile: the list folds away above an open document; a tap brings it back.
+  function syncDocsToggle() {
+    const pane = root.querySelector(".pane-docs");
+    const toggle = el("docs-toggle");
+    if (!pane || !toggle) {
+      return;
+    }
+    const collapsed = pane.dataset.collapsed === "true";
+    const waiting = sectionRows().waiting.length;
+    toggle.textContent =
+      (collapsed ? "\u25b8 " : "\u25be ") + t("sectionWaiting") + " (" + waiting + ")";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  }
+  function setDocsCollapsed(collapsed) {
+    const pane = root.querySelector(".pane-docs");
+    if (pane) {
+      pane.dataset.collapsed = collapsed ? "true" : "false";
+      syncDocsToggle();
+    }
+  }
+  // Swipe left/right on the document for the next/previous one.
+  function bindSwipe(node) {
+    let start = null;
+    on(node, "touchstart", function (event) {
+      const touch = event.touches && event.touches[0];
+      start =
+        touch && event.touches.length === 1
+          ? { x: touch.clientX, y: touch.clientY, at: Date.now() }
+          : null;
+    });
+    on(node, "touchend", function (event) {
+      const touch = event.changedTouches && event.changedTouches[0];
+      if (!start || !touch) {
+        return;
+      }
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const quick = Date.now() - start.at < 600;
+      start = null;
+      const text = window.getSelection && String(window.getSelection() || "");
+      if (quick && !text && Math.abs(dx) > 90 && Math.abs(dy) < 40) {
+        stepDocument(dx < 0 ? 1 : -1);
+      }
+    });
+  }
+
   function bindDecisionHandlers() {
+    on(el("docs-toggle"), "click", function () {
+      setDocsCollapsed(root.querySelector(".pane-docs").dataset.collapsed !== "true");
+    });
+    bindSwipe(el("doc"));
+    bindSwipe(el("pages"));
+    bindSwipe(el("changes"));
     on(el("decide-primary"), "click", function () {
       runDecision(el("decide-primary").dataset.kind);
     });
@@ -1824,6 +1877,7 @@ export function mountReviewEditor(
     selection = null;
     changeView = null;
     renderChanges();
+    setDocsCollapsed(Boolean(id));
     closeDecisionMenu();
     show(el("return-form"), false);
     show(slot("decide"), false);

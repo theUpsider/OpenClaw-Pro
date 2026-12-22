@@ -947,7 +947,27 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   .doc-pages { max-height: 55vh; }
   .pane-remarks { flex-direction: column; gap: var(--space-4); }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
+  /* Mobile: the decision stays at the thumb, the list folds away above the document. */
+  .openreview { padding-bottom: 72px; }
+  .decide {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    align-items: stretch;
+    padding: var(--space-2);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .decide-row { justify-content: flex-end; }
+  .decide-row #decide-primary { flex: 1; min-height: 44px; }
+  .decide-more { min-width: 44px; min-height: 44px; }
+  .doc-head { display: flex; flex-direction: column; }
+  .docs-toggle { display: inline-flex; }
+  .pane-docs[data-collapsed="true"] > :not(.pane-head) { display: none; }
 }
+.docs-toggle { display: none; font-size: var(--text-xs); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
@@ -978,6 +998,7 @@ export function renderReviewBody(): string {
   <aside class="pane pane-docs" aria-label="Documents">
     <div class="pane-head">
       <h2 id="documents-heading">Documents</h2>
+      <button type="button" id="docs-toggle" class="docs-toggle" aria-expanded="true" data-lifecycle></button>
       <button type="button" id="documents-refresh" class="icon-btn" aria-label="Refresh documents" title="Refresh documents">${icon("i-refresh")}</button>
     </div>
     <form class="ingest" id="ingest-form">
