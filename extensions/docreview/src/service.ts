@@ -2339,6 +2339,18 @@ export class DocReviewService {
     return due;
   }
 
+  /** What the navigation shows: how many documents wait, which revisions are ready. */
+  async attention(): Promise<{ waiting: number; revised: { id: string; title: string }[] }> {
+    const rows = await this.listDocuments();
+    const waiting = rows.filter((row) => row.review.group === "waiting");
+    return {
+      waiting: waiting.length,
+      revised: waiting
+        .filter((row) => row.review.state === "revised")
+        .map((row) => ({ id: row.id, title: row.title })),
+    };
+  }
+
   /** Sends every due delivery now (also what the background timer calls). */
   async deliverFeedback(): Promise<void> {
     await this.outbox.tick();

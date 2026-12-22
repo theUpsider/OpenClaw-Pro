@@ -52,12 +52,70 @@ const mount: ControlUiView = (container, context) => {
   };
 };
 
+const ATTENTION_POLL_MS = 60_000;
+
+function revisedNotice(locale: string, title: string): string {
+  return locale.toLowerCase().startsWith("de")
+    ? `OpenReview: „${title}“ ist überarbeitet und wartet auf dich.`
+    : `OpenReview: "${title}" was revised and waits for you.`;
+}
+
 export default defineControlUiPlugin({
   id,
   activate(host) {
     const page = host.ui.registerPage({ id, label, mount });
-    const navigation = host.ui.registerNavigation({ id, label, page: { id }, icon: "fileText" });
+    // The navigation item carries the number of documents that wait for the reviewer.
+    let shown = label;
+    let navigation = host.ui.registerNavigation({ id, label, page: { id }, icon: "fileText" });
+    const announced = new Set<string>();
+    let first = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (host.signal?.aborted) {
+        return;
+      }
+      try {
+        const attention = await host.request<{
+          waiting: number;
+          revised: { id: string; title: string }[];
+        }>("docreview.documents.attention", {});
+        const next = attention.waiting > 0 ? `${label} (${attention.waiting})` : label;
+        if (next !== shown && !host.signal?.aborted) {
+          navigation();
+          navigation = host.ui.registerNavigation({
+            id,
+            label: next,
+            page: { id },
+            icon: "fileText",
+          });
+          shown = next;
+        }
+        // One quiet notice per new revision in this window; none for what was there on load.
+        for (const entry of attention.revised) {
+          if (!announced.has(entry.id)) {
+            announced.add(entry.id);
+            if (!first) {
+              host.ui.showToast({
+                message: revisedNotice(host.locale, entry.title),
+                severity: "info",
+                placement: "background",
+              });
+            }
+          }
+        }
+        first = false;
+      } catch {
+        // An older Gateway without the method keeps the plain label.
+      }
+      if (!host.signal?.aborted) {
+        timer = setTimeout(() => void poll(), ATTENTION_POLL_MS);
+      }
+    };
+    void poll();
     return () => {
+      if (timer) {
+        clearTimeout(timer);
+      }
       navigation();
       page();
     };
