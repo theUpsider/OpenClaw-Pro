@@ -42,7 +42,6 @@ export function mountReviewEditor(
     "text-box": "Text box",
   };
   const TOOLS_REQUIRING_BODY = { comment: true, note: true, "text-box": true };
-  const TRIAGE_LABELS = { accepted: "Accept", rejected: "Reject", edited: "Edit" };
   const DECISION_LABELS = { accept: "Accept", rework: "Rework", reject: "Reject", hold: "Hold" };
   const DECISION_TONES = {
     accept: "toned-ok",
@@ -62,7 +61,8 @@ export function mountReviewEditor(
   const MESSAGES = {
     en: {
       select: "Select",
-      selectTip: "Select marks (V). Shift or Ctrl+click adds more, click again to switch between overlapping marks, Esc clears.",
+      selectTip:
+        "Select marks (V). Shift or Ctrl+click adds more, click again to switch between overlapping marks, Esc clears.",
       undo: "Undo",
       undoTip: "Undo (Ctrl+Z)",
       redo: "Redo",
@@ -120,7 +120,8 @@ export function mountReviewEditor(
     },
     de: {
       select: "Auswählen",
-      selectTip: "Markierungen auswählen (V). Umschalt- oder Strg-Klick wählt weitere, erneuter Klick wechselt zwischen überlappenden Markierungen, Esc hebt auf.",
+      selectTip:
+        "Markierungen auswählen (V). Umschalt- oder Strg-Klick wählt weitere, erneuter Klick wechselt zwischen überlappenden Markierungen, Esc hebt auf.",
       undo: "Rückgängig",
       undoTip: "Rückgängig (Strg+Z)",
       redo: "Wiederholen",
@@ -196,7 +197,9 @@ export function mountReviewEditor(
   }
   const IS_MAC = /Mac|iPhone|iPad/u.test((window.navigator && window.navigator.platform) || "");
   function shortcutTip(text) {
-    return IS_MAC ? text.replace(/Strg|Ctrl/gu, "\u2318").replace(/Umschalt|Shift/gu, "\u21e7") : text;
+    return IS_MAC
+      ? text.replace(/Strg|Ctrl/gu, "\u2318").replace(/Umschalt|Shift/gu, "\u21e7")
+      : text;
   }
   const ICONS = {
     check:
@@ -1073,7 +1076,11 @@ export function mountReviewEditor(
   function renderRemarks() {
     const all = state.review.annotations || [];
     // Deleted and rejected remarks leave the list; accepted ones wait in their own list.
-    const annotations = all.filter((entry) => isShown(entry) || (!entry.deletedAt && entry.resolution === "done" && entry.triage !== "rejected"));
+    const annotations = all.filter(
+      (entry) =>
+        isShown(entry) ||
+        (!entry.deletedAt && entry.resolution === "done" && entry.triage !== "rejected"),
+    );
     const queued = all.filter(isQueued);
     const host = el("annotations");
     const editing = state.editingId ? findCard(state.editingId) : null;
@@ -1505,7 +1512,7 @@ export function mountReviewEditor(
   }
 
   function afterChange() {
-    for (const id of [...state.selected]) {
+    for (const id of Array.from(state.selected)) {
       const entry = findAnnotation(id);
       if (!entry || !isShown(entry)) {
         state.selected.delete(id);
@@ -1555,14 +1562,14 @@ export function mountReviewEditor(
   }
 
   function deleteRemarks(ids) {
-    const live = ids.filter((id) => {
+    const present = ids.filter((id) => {
       const entry = findAnnotation(id);
       return entry && !entry.deletedAt;
     });
     perform(
-      live.map((annotationId) => ({ annotationId, patch: { deleted: true } })),
+      present.map((annotationId) => ({ annotationId, patch: { deleted: true } })),
       t("actionDelete"),
-      () => status(t("deleted", { count: live.length })),
+      () => status(t("deleted", { count: present.length })),
     );
   }
 
@@ -1662,7 +1669,10 @@ export function mountReviewEditor(
         ids.push(id);
       }
     };
-    let node = event.target && event.target.closest ? event.target.closest("mark[data-annotation-id]") : null;
+    let node =
+      event.target && event.target.closest
+        ? event.target.closest("mark[data-annotation-id]")
+        : null;
     while (node) {
       add(node);
       node = node.parentElement ? node.parentElement.closest("mark[data-annotation-id]") : null;
@@ -1713,8 +1723,8 @@ export function mountReviewEditor(
     const node = target && target.closest ? target : null;
     return Boolean(
       node &&
-        (node.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") ||
-          node.isContentEditable),
+      (node.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']") ||
+        node.isContentEditable),
     );
   }
 
@@ -1769,7 +1779,13 @@ export function mountReviewEditor(
 
   // ---- Context menu (right click, long press, Shift+F10 / menu key) --------
 
-  const TOOL_KEYS = { select: "V", highlight: "H", underline: "U", strikethrough: "S", comment: "C" };
+  const TOOL_KEYS = {
+    select: "V",
+    highlight: "H",
+    underline: "U",
+    strikethrough: "S",
+    comment: "C",
+  };
   const COLORS = ["yellow", "green", "blue", "pink", "orange"];
   let menuReturn = null;
 
@@ -1834,10 +1850,14 @@ export function mountReviewEditor(
     }
     const documentId = state.documentId;
     void write(
-      () =>
-        client.annotate({ documentId, tool, body: "", ...anchorPayload(anchor) }),
+      () => client.annotate({ documentId, tool, body: "", ...anchorPayload(anchor) }),
       (created) => {
-        if (created && created.id && state.documentId === documentId && !findAnnotation(created.id)) {
+        if (
+          created &&
+          created.id &&
+          state.documentId === documentId &&
+          !findAnnotation(created.id)
+        ) {
           mergeAnnotation(created);
           undoStack.push({
             label: t("actionCreate"),
@@ -1918,7 +1938,8 @@ export function mountReviewEditor(
       ["strikethrough", "menuStrike"],
       ["comment", "menuComment"],
     ]) {
-      const needsText = tool === "comment" && entries.some((entry) => !String(entry.body || "").trim());
+      const needsText =
+        tool === "comment" && entries.some((entry) => !String(entry.body || "").trim());
       items.push(
         menuItem(
           t(key),
@@ -1939,7 +1960,13 @@ export function mountReviewEditor(
       );
     }
     items.push(menuGroup(t("menuColor")));
-    const colorKeys = { yellow: "colorYellow", green: "colorGreen", blue: "colorBlue", pink: "colorPink", orange: "colorOrange" };
+    const colorKeys = {
+      yellow: "colorYellow",
+      green: "colorGreen",
+      blue: "colorBlue",
+      pink: "colorPink",
+      orange: "colorOrange",
+    };
     for (const color of [...COLORS, null]) {
       items.push(
         menuItem(
@@ -1964,7 +1991,10 @@ export function mountReviewEditor(
     items.push(menuItem(t("accept"), () => acceptRemarks(ids), { disabled: !writable }));
     items.push(menuItem(t("reject"), () => rejectRemarks(ids), { disabled: !writable }));
     items.push(
-      menuItem(t("deleteOne"), () => deleteRemarks(ids), { disabled: !writable, hint: IS_MAC ? "\u232b" : uiLocale() === "de" ? "Entf" : "Del" }),
+      menuItem(t("deleteOne"), () => deleteRemarks(ids), {
+        disabled: !writable,
+        hint: IS_MAC ? "\u232b" : uiLocale() === "de" ? "Entf" : "Del",
+      }),
     );
     items.push(menuSeparator());
     items.push(menuItem(t("menuCopy"), () => copyText(ids.map(markText).join("\n"))));
@@ -1974,9 +2004,18 @@ export function mountReviewEditor(
   function selectionMenu(text) {
     const writable = canWrite && !writing;
     return [
-      menuItem(t("menuHighlight"), () => quickMark("highlight"), { disabled: !writable, hint: "H" }),
-      menuItem(t("menuUnderline"), () => quickMark("underline"), { disabled: !writable, hint: "U" }),
-      menuItem(t("menuStrike"), () => quickMark("strikethrough"), { disabled: !writable, hint: "S" }),
+      menuItem(t("menuHighlight"), () => quickMark("highlight"), {
+        disabled: !writable,
+        hint: "H",
+      }),
+      menuItem(t("menuUnderline"), () => quickMark("underline"), {
+        disabled: !writable,
+        hint: "U",
+      }),
+      menuItem(t("menuStrike"), () => quickMark("strikethrough"), {
+        disabled: !writable,
+        hint: "S",
+      }),
       menuItem(
         t("menuComment"),
         () => {
@@ -2103,17 +2142,16 @@ export function mountReviewEditor(
 
   function keyboardMenu() {
     const ids = [...state.selected];
-    let rect = null;
     if (ids.length) {
       const mark = root.querySelector('mark[data-annotation-id="' + ids[0] + '"]');
-      rect = mark && mark.getBoundingClientRect();
+      const rect = mark && mark.getBoundingClientRect();
       openMenu(markerMenu(ids), rect ? rect.left : 40, rect ? rect.bottom + 4 : 40);
       return;
     }
     const text = docSelectionText();
     const pane = el("doc").hidden ? el("pages") : el("doc");
-    rect = pane.getBoundingClientRect();
-    openMenu(text ? selectionMenu(text) : generalMenu(), rect.left + 24, rect.top + 24);
+    const box = pane.getBoundingClientRect();
+    openMenu(text ? selectionMenu(text) : generalMenu(), box.left + 24, box.top + 24);
   }
 
   function bindMenu() {
@@ -2144,7 +2182,10 @@ export function mountReviewEditor(
         if (
           press &&
           (event.type !== "pointermove" ||
-            Math.hypot(event.clientX - Number(pane.dataset.pressX), event.clientY - Number(pane.dataset.pressY)) > 10)
+            Math.hypot(
+              event.clientX - Number(pane.dataset.pressX),
+              event.clientY - Number(pane.dataset.pressY),
+            ) > 10)
         ) {
           window.clearTimeout(press);
           press = null;

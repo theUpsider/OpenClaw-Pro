@@ -31,7 +31,9 @@ function remark(id: string, start: number, end: number, extra: Partial<Annotatio
     triage: "accepted",
     resolution: "open",
     replies: [],
-    history: [{ at: "2026-12-22T10:00:00.000Z", by: "operator", origin: "human", action: "created" }],
+    history: [
+      { at: "2026-12-22T10:00:00.000Z", by: "operator", origin: "human", action: "created" },
+    ],
     anchor: { kind: "text-quote", quote: "x", fileSha256: "s", range: { start, end } },
     ...extra,
   } as Annotation;
@@ -82,11 +84,15 @@ function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
         const next = new Map(stored.map((entry) => [entry.id, entry]));
         const touched: Annotation[] = [];
         for (const change of changes) {
-          const updated = updateAnnotation(next.get(change.annotationId)!, parsePatch(change.patch), {
-            by: "operator",
-            origin: "human",
-            ...(change.expect ? { expect: change.expect } : {}),
-          });
+          const updated = updateAnnotation(
+            next.get(change.annotationId)!,
+            parsePatch(change.patch),
+            {
+              by: "operator",
+              origin: "human",
+              ...(change.expect ? { expect: change.expect } : {}),
+            },
+          );
           next.set(updated.id, updated);
           touched.push(updated);
         }
@@ -127,15 +133,19 @@ function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
     abort.abort();
     dom.window.close();
   });
-  const $ = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector);
+  const $ = (selector: string) => root.querySelector<HTMLElement>(selector);
   const ready = () =>
     vi.waitFor(() => expect($('[data-region="review"]')!.dataset.state).toBe("ready"));
   const key = (init: KeyboardEventInit, target: Element = $("#doc")!) =>
-    target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, composed: true, ...init }));
+    target.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { bubbles: true, composed: true, ...init }),
+    );
   const click = (target: Element, init: MouseEventInit = {}) =>
     target.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, button: 0, ...init }));
   const bulkCalls = () =>
-    request.mock.calls.filter(([method]) => method === "docreview.annotations.bulk").map(([, p]) => p);
+    request.mock.calls
+      .filter(([method]) => method === "docreview.annotations.bulk")
+      .map(([, p]) => p);
   return { root, $, ready, key, click, request, bulkCalls, stored: () => stored };
 }
 
@@ -147,7 +157,7 @@ it("selects a mark by click, deletes it with Delete, and Ctrl+Z / Ctrl+Shift+Z /
   ui.click(mark()!);
   expect(mark()!.classList.contains("is-selected")).toBe(true);
   expect(ui.$('.remark[data-annotation-id="a1"]')!.dataset.selected).toBe("true");
-  expect(ui.$<HTMLButtonElement>("#delete-selected")!.disabled).toBe(false);
+  expect((ui.$("#delete-selected") as HTMLButtonElement).disabled).toBe(false);
 
   ui.key({ key: "Delete" });
   await vi.waitFor(() => expect(mark()).toBeNull());
@@ -160,7 +170,7 @@ it("selects a mark by click, deletes it with Delete, and Ctrl+Z / Ctrl+Shift+Z /
   // The record is still stored, only marked deleted.
   expect(ui.stored().find((entry) => entry.id === "a1")?.deletedAt).toBeTruthy();
 
-  await vi.waitFor(() => expect(ui.$<HTMLButtonElement>("#undo")!.disabled).toBe(false));
+  await vi.waitFor(() => expect((ui.$("#undo") as HTMLButtonElement).disabled).toBe(false));
   ui.key({ key: "z", ctrlKey: true });
   await vi.waitFor(() => expect(mark()).not.toBeNull());
   expect(ui.bulkCalls().at(-1)).toMatchObject({
@@ -185,7 +195,7 @@ it("accepts with one click: the mark leaves the document and the remark waits in
   expect(ui.bulkCalls().at(-1)).toMatchObject({
     changes: [{ annotationId: "a2", patch: { triage: "accepted", queued: true } }],
   });
-  const queued = ui.$<HTMLDetailsElement>("#queued")!;
+  const queued = ui.$("#queued") as HTMLDetailsElement;
   expect(queued.hidden).toBe(false);
   expect(queued.open).toBe(false);
   expect(ui.$('[data-slot="queued-summary"]')!.textContent).toBe(
@@ -201,7 +211,7 @@ it("accepts with one click: the mark leaves the document and the remark waits in
     }),
   );
   // Undo brings the mark back.
-  await vi.waitFor(() => expect(ui.$<HTMLButtonElement>("#undo")!.disabled).toBe(false));
+  await vi.waitFor(() => expect((ui.$("#undo") as HTMLButtonElement).disabled).toBe(false));
   ui.click(ui.$("#undo")!);
   await vi.waitFor(() => expect(ui.$('mark[data-annotation-id="a1"]')).not.toBeNull());
 });
@@ -225,7 +235,9 @@ it("keeps Delete and Ctrl+Z native inside text fields", async () => {
   ui.click(ui.$('mark[data-annotation-id="a1"]')!);
   ui.key({ key: "Delete" }, ui.$("#remark")!);
   ui.key({ key: "z", ctrlKey: true }, ui.$("#remark")!);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
   expect(ui.bulkCalls()).toHaveLength(0);
   // Esc clears the selection.
   ui.key({ key: "Escape" });
@@ -248,13 +260,16 @@ it("selects several marks with Shift-click and cycles through overlapping marks"
   ui.click(ui.$('mark[data-annotation-id="inner"]')!);
   expect(selected()).toEqual(["outer"]);
   ui.click(ui.$('mark[data-annotation-id="other"]')!, { shiftKey: true });
-  expect(selected().toSorted()).toEqual(["other", "outer"]);
+  expect(selected().toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual([
+    "other",
+    "outer",
+  ]);
   ui.click(ui.$("#delete-selected")!);
   await vi.waitFor(() => expect(ui.bulkCalls()).toHaveLength(1));
   expect(
     (ui.bulkCalls()[0] as { changes: { annotationId: string }[] }).changes
       .map((change) => change.annotationId)
-      .toSorted(),
+      .toSorted((a, b) => a.localeCompare(b)),
   ).toEqual(["other", "outer"]);
 });
 
@@ -266,9 +281,9 @@ it("labels the editing controls in German", async () => {
   expect(ui.$("#undo")!.getAttribute("aria-label")).toBe("Rückgängig");
   expect(ui.$("#undo")!.title).toContain("Strg+Z");
   await vi.waitFor(() =>
-    expect(ui.$('.remark[data-annotation-id="a2"] [data-triage="accepted"] span')!.textContent).toBe(
-      "Annehmen",
-    ),
+    expect(
+      ui.$('.remark[data-annotation-id="a2"] [data-triage="accepted"] span')!.textContent,
+    ).toBe("Annehmen"),
   );
 });
 
@@ -278,7 +293,7 @@ it("opens the marker menu on right click and changes type and colour as one undo
   await vi.waitFor(() => expect(ui.$('mark[data-annotation-id="a1"]')).not.toBeNull());
   const mark = ui.$('mark[data-annotation-id="a1"]')!;
   mark.dispatchEvent(
-    new (mark.ownerDocument.defaultView!.MouseEvent)("contextmenu", {
+    new mark.ownerDocument.defaultView!.MouseEvent("contextmenu", {
       bubbles: true,
       cancelable: true,
       clientX: 20,
@@ -292,7 +307,15 @@ it("opens the marker menu on right click and changes type and colour as one undo
     (item) => item.querySelector("span:not(.ctx-swatch)")!.textContent,
   );
   expect(labels).toEqual(
-    expect.arrayContaining(["Edit remark", "Underline", "Yellow", "Accept", "Reject", "Delete", "Copy text"]),
+    expect.arrayContaining([
+      "Edit remark",
+      "Underline",
+      "Yellow",
+      "Accept",
+      "Reject",
+      "Delete",
+      "Copy text",
+    ]),
   );
   // Comment needs remark text first; the empty highlight cannot switch to it.
   const comment = [...menu.querySelectorAll<HTMLButtonElement>(".ctx-item")].find(
@@ -312,7 +335,9 @@ it("opens the marker menu on right click and changes type and colour as one undo
       changes: [{ annotationId: "a1", patch: { tool: "underline" } }],
     }),
   );
-  await vi.waitFor(() => expect(ui.$('mark.mark-underline[data-annotation-id="a1"]')).not.toBeNull());
+  await vi.waitFor(() =>
+    expect(ui.$('mark.mark-underline[data-annotation-id="a1"]')).not.toBeNull(),
+  );
   ui.key({ key: "z", ctrlKey: true });
   await vi.waitFor(() =>
     expect(ui.bulkCalls().at(-1)).toMatchObject({
@@ -344,13 +369,15 @@ it("removes empty marks in one step and restores them with one undo", async () =
     ],
   });
   await ui.ready();
-  const button = ui.$<HTMLButtonElement>("#remove-empty")!;
+  const button = ui.$("#remove-empty") as HTMLButtonElement;
   await vi.waitFor(() => expect(button.hidden).toBe(false));
   expect(button.textContent).toBe("Remove empty marks (2)");
   ui.click(button);
   await vi.waitFor(() => expect(ui.bulkCalls()).toHaveLength(1));
   expect(
-    (ui.bulkCalls()[0] as { changes: { annotationId: string }[] }).changes.map((c) => c.annotationId),
+    (ui.bulkCalls()[0] as { changes: { annotationId: string }[] }).changes.map(
+      (c) => c.annotationId,
+    ),
   ).toEqual(["e1", "e2"]);
   await vi.waitFor(() => expect(button.hidden).toBe(true));
   ui.key({ key: "z", ctrlKey: true });

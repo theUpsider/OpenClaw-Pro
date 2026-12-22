@@ -96,7 +96,9 @@ export function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
     rawFallbacks !== undefined &&
     rawFallbacks !== null &&
     (!Array.isArray(rawFallbacks) ||
-      rawFallbacks.some((entry) => typeof entry !== "string" || !/^[^\s/]+\/\S+$/u.test(entry.trim())))
+      rawFallbacks.some(
+        (entry) => typeof entry !== "string" || !/^[^\s/]+\/\S+$/u.test(entry.trim()),
+      ))
   ) {
     throw new DocReviewError(
       "invalid-input",

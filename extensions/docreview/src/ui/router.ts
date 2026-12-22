@@ -260,11 +260,13 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
                 string,
                 unknown
               >;
-              return {
-                annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
-                patch: change.patch,
-                ...expectParam(change.expect),
-              };
+              return Object.assign(
+                {
+                  annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
+                  patch: change.patch,
+                },
+                expectParam(change.expect),
+              );
             }),
             origin: "human",
           }),

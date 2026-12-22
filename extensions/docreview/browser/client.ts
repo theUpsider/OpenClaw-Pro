@@ -159,8 +159,7 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     bulk: (input: {
       documentId: string;
       changes: { annotationId: string; patch: object; expect?: { historyLength: number } }[];
-    }) =>
-      write<Result<"bulkUpdate">>("docreview.annotations.bulk", { ...input, origin: "human" }),
+    }) => write<Result<"bulkUpdate">>("docreview.annotations.bulk", { ...input, origin: "human" }),
     // Captured speech is saved even when the page closed meanwhile: the plugin, not the view, owns it.
     dictate(input: DictationRequest) {
       host.signal.throwIfAborted();
