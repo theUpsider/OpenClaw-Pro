@@ -150,6 +150,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           "agent_id",
           "claim_json",
           "automation_json",
+          "board_id",
           "execution_id",
           "execution_status",
         ])
@@ -187,6 +188,14 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           }
         }
       }
+      const boards = new WorkboardSqliteBoardStore(this.db);
+      const limits = new Map<string, number | undefined>();
+      const boardLimit = (id: string) => {
+        if (!limits.has(id)) {
+          limits.set(id, boards.lookup(id)?.board.orchestration?.maxActivePerOwner);
+        }
+        return limits.get(id);
+      };
       const ownerUsage = new Map<string, WorkboardOwnerSlotUsage>();
       for (const row of candidateRows) {
         const rowId = requiredString(row, "id");
@@ -216,21 +225,26 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         // a malformed row on an unrelated card must not fail the whole claim.
         // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
         metadata.automation = parseJson(row.automation_json) as WorkboardMetadata["automation"];
-        const cardLimit = workboardOwnerSlotLimit({
-          labels: parallelizableLabelIds.has(rowId) ? [WORKBOARD_PARALLELIZABLE_LABEL] : [],
-          metadata: card.metadata,
-        });
+        const cardLimit = workboardOwnerSlotLimit(
+          {
+            labels: parallelizableLabelIds.has(rowId) ? [WORKBOARD_PARALLELIZABLE_LABEL] : [],
+            metadata: card.metadata,
+          },
+          boardLimit(requiredString(row, "board_id")),
+        );
         addWorkboardOwnerSlot(ownerUsage, ownerId, cardLimit);
       }
-      // Shared admission policy with dispatcher selection: opt-in cards may fill
-      // their declared slots, unmarked cards keep the single owner slot.
-      const targetLimit = workboardOwnerSlotLimit({
-        // A claim does not change labels, and `expectedUpdatedAt` already rejects a
-        // concurrent edit, so the incoming payload is the authoritative label set.
-        labels: value.card.labels,
-        // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
-        metadata: value.card.metadata as WorkboardMetadata | undefined,
-      });
+      // Read the target board inside the same transaction as competing slots.
+      const targetLimit = workboardOwnerSlotLimit(
+        {
+          // A claim does not change labels, and `expectedUpdatedAt` already rejects a
+          // concurrent edit, so the incoming payload is the authoritative label set.
+          labels: value.card.labels,
+          // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
+          metadata: value.card.metadata as WorkboardMetadata | undefined,
+        },
+        boardLimit(requiredString(current, "board_id")),
+      );
       if (!workboardOwnerSlotAdmitsCard(ownerUsage, ownerId, targetLimit)) {
         return "owner_busy";
       }

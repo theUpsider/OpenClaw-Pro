@@ -947,24 +947,26 @@ sends the start - which the server still refuses while the slot is held.
 
 ### Owner slots and opt-in parallelism
 
-The one-card-per-owner rule is a slot ceiling, not a hard singleton. Two pieces
-have to be set together, because the opt-in marker alone changes nothing:
+An explicit board `maxActivePerOwner` applies even to unmarked cards. A marked
+card with its own ceiling can lower that limit, not raise it. Across boards,
+the tightest limit among active cards and the candidate wins.
+
+Without an explicit board setting, raising the default of one requires both steps:
 
 1. Mark the card `parallelizable` — the label or the equivalent
    `metadata.automation.parallelizable` flag.
 2. Raise the ceiling with `metadata.automation.maxConcurrentPerOwner` (default
    `1`, maximum `16`).
 
-A card with the marker but no ceiling still waits for the single owner slot.
+A marker without a ceiling leaves the board default unchanged.
 
 Existing cards can be opted in or out with
 [`openclaw workboard update`](/cli/workboard#update) or the
 `workboard_set_parallelism` tool. Turning parallelism off also removes the
 `parallelizable` label, because the label alone would keep the card opted in.
-Clearing the ceiling (`0` on the CLI, `null` in the tool) returns the owner to
-a single slot.
+Clearing the ceiling (`0` on the CLI, `null` in the tool) restores the board default.
 
-- Unmarked cards keep the historical behaviour: **one active card per owner**, and
+- On unconfigured boards, unmarked cards allow **one active card per owner**, and
   a non-opt-in card pins its owner back to that single slot even if a sibling
   opted in.
 - Opted-in cards of one owner start together up to the **tightest** declared

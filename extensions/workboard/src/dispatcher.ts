@@ -252,11 +252,12 @@ function selectStartableCards(
   ownerOverride: string | undefined,
   now: number,
   mode: "scheduled" | "exact",
+  limitOf: (card: WorkboardCard) => number,
 ): { cards: WorkboardCard[]; rejection?: WorkboardStartFailure; queued?: WorkboardDispatchSkip } {
   if (limit <= 0) {
     return { cards: [] };
   }
-  const runningOwners = collectWorkboardOwnerSlotUsage(cards, now, workboardOwnerSlotLimit);
+  const runningOwners = collectWorkboardOwnerSlotUsage(cards, now, limitOf);
   const selected: WorkboardCard[] = [];
   const fallback: WorkboardCard[] = [];
   // Seed the per-pass counter with the running snapshot so a single admission
@@ -267,7 +268,7 @@ function selectStartableCards(
     mode === "scheduled" ? candidates.toSorted(compareWorkboardReadyCards) : candidates;
   for (const card of ordered) {
     const owner = ownerOverride || workboardCardSlotOwner(card, now);
-    const cardLimit = workboardOwnerSlotLimit(card);
+    const cardLimit = limitOf(card);
     // Selection mirrors the DB claim gate: reject only once the owner is full
     // under the tightest declared ceiling, counting running plus this pass.
     const ownerAdmits = workboardOwnerSlotAdmitsCard(runningOwners, owner, cardLimit);
@@ -373,7 +374,15 @@ async function runWorkboardDispatch(
   const cards = await params.store.listOverview();
   const candidates = directCard ? [directCard] : await params.store.listOverview({ boardId });
   const ownerOverride = params.options?.ownerId?.trim() || undefined;
-  const startedOwners = collectWorkboardOwnerSlotUsage(cards, now, workboardOwnerSlotLimit);
+  const boardLimits = new Map(
+    (await params.store.listBoards()).boards.map((board) => [
+      board.id,
+      board.orchestration?.maxActivePerOwner,
+    ]),
+  );
+  const limitOf = (card: WorkboardCard) =>
+    workboardOwnerSlotLimit(card, boardLimits.get(cardBoardId(card)));
+  const startedOwners = collectWorkboardOwnerSlotUsage(cards, now, limitOf);
   // Allow one fallback per worker slot without draining the queue during an outage.
   const maxAttempts = maxStarts * 2;
   let attemptedStarts = 0;
@@ -385,6 +394,7 @@ async function runWorkboardDispatch(
     ownerOverride,
     now,
     directCardId ? "exact" : "scheduled",
+    limitOf,
   );
   if (selection.rejection) {
     startFailures.push(selection.rejection);
@@ -397,7 +407,7 @@ async function runWorkboardDispatch(
     if (started.length >= maxStarts || attemptedStarts >= maxAttempts) {
       break;
     }
-    if (!workboardOwnerSlotAdmitsCard(startedOwners, ownerId, workboardOwnerSlotLimit(card))) {
+    if (!workboardOwnerSlotAdmitsCard(startedOwners, ownerId, limitOf(card))) {
       continue;
     }
     const sessionKey = workboardSessionKeyForCard(card);
@@ -662,7 +672,7 @@ async function runWorkboardDispatch(
             execution: acceptedExecution,
           })
           .catch(() => undefined)) ?? acceptedCard;
-      addWorkboardOwnerSlot(startedOwners, ownerId, workboardOwnerSlotLimit(card));
+      addWorkboardOwnerSlot(startedOwners, ownerId, limitOf(card));
       started.push({
         cardId: updated.id,
         title: updated.title,
@@ -740,7 +750,7 @@ async function runWorkboardDispatch(
         !workboardCardIsExternallyDispatched(card) &&
         !attempted.has(card.id) &&
         !workboardCardConsumesOwnerSlot(card, now) &&
-        !workboardOwnerSlotAdmitsCard(startedOwners, ownerId, workboardOwnerSlotLimit(card))
+        !workboardOwnerSlotAdmitsCard(startedOwners, ownerId, limitOf(card))
       ) {
         skipped.push({ cardId: card.id, title: card.title, ownerId, reason: "owner_busy" });
       }
