@@ -9,6 +9,7 @@ import { createCronMutationCompletion } from "../../cron/mutation-completion.js"
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { withInProcessAgentRuntimeIdentity } from "../../gateway/in-process-agent-runtime-identity.js";
+import { InProcessGatewayDispatchUnavailableError } from "../../gateway/in-process-dispatch-unavailable.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import {
   bindInProcessSubagentResume,
@@ -258,7 +259,9 @@ async function callAgentToolGatewayRequestBound<T>(
     request.scopes ?? resolveLeastPrivilegeOperatorScopesForMethod(method, request.params);
   if (forceTransport || !getInProcessGatewayRequestContext(boundGateway?.resolve)) {
     if (request.agentToolCaller?.requesterOrigin) {
-      throw new Error("Requester provenance requires trusted in-process Gateway dispatch.");
+      throw new InProcessGatewayDispatchUnavailableError(
+        "Requester provenance requires trusted in-process Gateway dispatch.",
+      );
     }
     if (boundGateway && !forceTransport) {
       throw new Error(`Gateway instance unavailable for ${method}`);
