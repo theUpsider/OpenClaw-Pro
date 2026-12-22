@@ -288,7 +288,9 @@ it("opens the marker menu on right click and changes type and colour as one undo
   const menu = ui.$("#ctx-menu")!;
   expect(menu.hidden).toBe(false);
   expect(menu.getAttribute("role")).toBe("menu");
-  const labels = [...menu.querySelectorAll(".ctx-item")].map((item) => item.textContent);
+  const labels = [...menu.querySelectorAll(".ctx-item")].map(
+    (item) => item.querySelector("span:not(.ctx-swatch)")!.textContent,
+  );
   expect(labels).toEqual(
     expect.arrayContaining(["Edit remark", "Underline", "Yellow", "Accept", "Reject", "Delete", "Copy text"]),
   );

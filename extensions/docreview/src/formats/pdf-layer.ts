@@ -11,6 +11,42 @@ export type PdfSpan = {
   family: string;
 };
 
+/**
+ * After runs were skipped, how far past their length the next run may look for its place.
+ * Without skipped runs nothing is searched: a run either fits at the cursor or is dropped,
+ * so no selection is ever placed on a guessed occurrence.
+ */
+const RESYNC_TOLERANCE = 4;
+
+// PDFium reports a line-end hyphen as U+FFFE (or a soft hyphen), pdf.js as "-".
+const HYPHENS = new Set(["-", "\u00ad", "\ufffe", "\u2010", "\u2011", "\u0002"]);
+
+function sameChar(left: string, right: string): boolean {
+  return left === right || (HYPHENS.has(left) && HYPHENS.has(right));
+}
+
+/** True when `run` occurs in `text` at `at`, counting the hyphen variants as equal. */
+export function matchAt(text: string, run: string, at: number): boolean {
+  if (at + run.length > text.length) {
+    return false;
+  }
+  for (let index = 0; index < run.length; index++) {
+    if (!sameChar(text[at + index]!, run[index]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findNear(text: string, run: string, from: number, until: number): number {
+  for (let at = from; at <= Math.min(until, text.length - run.length); at++) {
+    if (matchAt(text, run, at)) {
+      return at;
+    }
+  }
+  return -1;
+}
+
 let worker: Promise<void> | undefined;
 
 /**
@@ -53,21 +89,36 @@ export async function pdfLayer(
     const { items, styles } = await page.getTextContent();
     const spans: PdfSpan[] = [];
     let cursor = 0;
+    // Characters skipped over by items that matched nothing; bounds how far a later item
+    // may look ahead to find its place again.
+    let slack = 0;
     for (const item of items) {
       if (!("str" in item) || !item.str) {
         continue;
       }
-      if (!text.startsWith(item.str, cursor)) {
+      let found = matchAt(text, item.str, cursor) ? cursor : -1;
+      if (found < 0) {
         if (!item.str.trim()) {
           continue;
         }
-        while (cursor < text.length && /\s/u.test(text[cursor]!)) {
-          cursor++;
+        let from = cursor;
+        while (from < text.length && /\s/u.test(text[from]!)) {
+          from++;
         }
-        if (!text.startsWith(item.str, cursor)) {
-          return [];
-        }
+        found = slack
+          ? findNear(text, item.str, from, from + slack + RESYNC_TOLERANCE)
+          : matchAt(text, item.str, from)
+            ? from
+            : -1;
       }
+      if (found < 0) {
+        // One run that does not match (a ligature, a glyph the two engines read
+        // differently) loses only its own selection, never the whole page.
+        slack += item.str.length;
+        continue;
+      }
+      slack = 0;
+      cursor = found;
       const at = cursor;
       cursor += item.str.length;
       const [a, b, c, d, x, y] = Util.transform(viewport.transform, item.transform);
@@ -78,10 +129,7 @@ export async function pdfLayer(
       const size = height / viewport.width;
       const width = (item.width * viewport.scale) / viewport.width;
       if (!(size > 0 && width > 0) || ![angle, x, y, size, width, ascent].every(Number.isFinite)) {
-        if (!item.str.trim()) {
-          continue;
-        }
-        return [];
+        continue;
       }
       spans.push({
         start: start + at,
@@ -99,7 +147,7 @@ export async function pdfLayer(
               : "sans-serif",
       });
     }
-    return text.slice(cursor).trim() ? [] : spans;
+    return spans;
   } finally {
     await task.destroy();
   }

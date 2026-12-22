@@ -89,6 +89,8 @@ export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
   controlUiBasePath?: string;
   /** The model call for automatic pre-review; absent means "unavailable", never a silent skip. */
   complete?: PreAnnotationCompletion;
+  /** The plugin's background context; pre-review runs there, never in the triggering request. */
+  background?: <T>(run: () => T) => T;
   log?: (message: string) => void;
 };
 
@@ -178,6 +180,7 @@ export class DocReviewService {
     this.preAnnotator = new PreAnnotator({
       config: options.preAnnotation ?? { ...DEFAULT_PRE_ANNOTATION },
       complete: options.complete,
+      ...(options.background ? { background: options.background } : {}),
       now: this.now,
       log: this.log,
       port: {

@@ -2889,11 +2889,84 @@ export function mountReviewEditor(
       queue: [],
       saving: Promise.resolve(),
     };
-    // Nothing is saved until something is said: the first spoken segment creates the
-    // remark on this passage. Saving a highlight up front left empty marks behind for
-    // every passage selected without speaking (several within seconds while dictating).
-    target.ready = Promise.resolve(known ? known.id : null);
+    target.known = Boolean(known);
+    // The highlight is saved at once so the passage shows where speech goes; if nothing
+    // is said before the target moves on, discardIfSilent removes it again.
+    target.ready = known
+      ? Promise.resolve(known.id)
+      : client
+          .annotate({
+            documentId: target.documentId,
+            tool: "highlight",
+            body: "",
+            via: target.via,
+            ...target.payload,
+          })
+          .then((annotation) => {
+            target.annotationId = annotation.id;
+            applyAnnotation(annotation);
+            return annotation.id;
+          })
+          .catch((error) => {
+            if (active()) {
+              live.error = "Couldn't mark the passage: " + errorMessage(error);
+              renderLive();
+            }
+            return null;
+          });
     return target;
+  }
+
+  // A passage selected while dictating but never spoken about must not leave an empty
+  // highlight behind (four of them within three seconds was the observed case). The check
+  // waits until late transcription results had their chance and keeps anything that got text.
+  const SILENT_TARGET_MS = 6000;
+  function discardIfSilent(target) {
+    if (!target || target.kind !== "passage" || target.known || target.discarded) {
+      return;
+    }
+    window.setTimeout(async () => {
+      if (!active() || live.target === target) {
+        return;
+      }
+      const annotationId = target.annotationId || (await target.ready);
+      if (
+        !annotationId ||
+        target.queue.length ||
+        target.interim ||
+        live.captions.has(target) ||
+        live.open.has(target) ||
+        live.blocked.has(target)
+      ) {
+        return;
+      }
+      const entry = findAnnotation(annotationId);
+      if (
+        !entry ||
+        entry.deletedAt ||
+        String(entry.body || "").trim() ||
+        (entry.history || []).length > 1 ||
+        entry.tool !== "highlight"
+      ) {
+        return;
+      }
+      try {
+        const updated = await client.update({
+          annotationId,
+          patch: { deleted: true },
+          expect: { historyLength: (entry.history || []).length },
+        });
+        target.discarded = true;
+        target.annotationId = null;
+        target.ready = Promise.resolve(null);
+        if (active() && state.review && updated && updated.documentId === state.documentId) {
+          mergeAnnotation(updated);
+          afterChange();
+        }
+      } catch {
+        // Speech reached the remark meanwhile: it stays.
+      }
+    }, SILENT_TARGET_MS);
   }
 
   function generalTarget() {
@@ -3177,7 +3250,9 @@ export function mountReviewEditor(
 
   // Mark & speak: the pause saved the remark; release the microphone and stay armed.
   async function finishMarkCapture() {
+    const previous = live.target;
     live.target = null;
+    discardIfSilent(previous);
     renderLive();
     decorateLive();
     await speech.stop();
@@ -3185,8 +3260,10 @@ export function mountReviewEditor(
 
   // Releases the microphone now; captured speech still saves to its own target.
   function stopSpeech() {
+    const previous = live.target;
     live.mode = "manual";
     live.target = null;
+    discardIfSilent(previous);
     live.general = null;
     live.interim = "";
     if (speech) {
@@ -3200,7 +3277,9 @@ export function mountReviewEditor(
     if (live.mode !== "live" || !speech) {
       return;
     }
+    const previous = live.target;
     live.target = generalTarget();
+    discardIfSilent(previous);
     speech.retarget(live.target);
     renderLive();
     decorateLive();
@@ -3228,6 +3307,7 @@ export function mountReviewEditor(
       return;
     }
     live.target = passageTarget(anchor);
+    discardIfSilent(current);
     renderLive();
     decorateLive();
     void speech.start(live.target);

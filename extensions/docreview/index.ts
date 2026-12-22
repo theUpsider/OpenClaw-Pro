@@ -34,6 +34,11 @@ export default definePluginEntry({
           preAnnotationRequired: config.preAnnotationRequired,
           preAnnotation: config.preAnnotation,
           log: (message) => api.logger?.warn?.(`docreview: ${message}`),
+          // Pre-review outlives the RPC or tool call that queued it.
+          background: (run) =>
+            api.lifecycle?.runInBackgroundContext
+              ? api.lifecycle.runInBackgroundContext(run)
+              : run(),
           // The pre-review reads the document as data and answers JSON; the runtime gives it no tools.
           complete: async (input) => {
             const result = await api.runtime.llm.complete({
