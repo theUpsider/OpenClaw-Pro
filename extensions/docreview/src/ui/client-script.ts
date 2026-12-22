@@ -40,6 +40,8 @@ export const REVIEW_PAGE_SCRIPT = String.raw`
     ingest: path => request("/api/ingest", {path}),
     annotate: input => request("/api/annotations", input),
     triage: input => request("/api/triage", input),
+    update: input => request("/api/annotations/update", input),
+    bulk: input => request("/api/annotations/bulk", input),
     writeBack: input => request("/api/writeback", input),
     verdict: input => request("/api/verdict", input),
     export: ({documentId, format}) => request("/api/export?documentId=" + encodeURIComponent(documentId) + "&format=" + format),

@@ -25,6 +25,7 @@ const mount: ControlUiView = (container, context) => {
     href: (documentId) => host.navigation.pageHref(target(documentId)),
     navigate: (documentId) => host.navigation.openPage(target(documentId)),
     canWrite: host.connection.canWrite,
+    locale: host.locale,
     speech: (callbacks) => createLiveSpeech(host, container.ownerDocument, callbacks),
   });
   const syncAccess = () => {
