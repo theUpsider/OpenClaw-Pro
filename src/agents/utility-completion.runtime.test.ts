@@ -416,3 +416,25 @@ it("deduplicates utility accounts against the prepared route, independently of c
     "third",
   ]);
 });
+
+it("keeps activity recaps on the utility chain despite an observer override", async () => {
+  failThenAnswer();
+  const observerConfig = {
+    ...cfg,
+    gateway: {
+      controlUi: {
+        sessionObserverModel: {
+          primary: "openai/small@openai:personal",
+          fallbacks: ["anthropic/other@anthropic:team"],
+        },
+      },
+    },
+  };
+  await expect(
+    run({ config: observerConfig, purpose: "session-activity-summary" }),
+  ).resolves.toEqual(answer);
+  expect(complete.mock.calls.map(([r]) => r.provider + "/" + r.model)).toEqual([
+    "local/small",
+    "other/backup",
+  ]);
+});

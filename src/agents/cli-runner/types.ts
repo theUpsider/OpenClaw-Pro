@@ -105,6 +105,11 @@ export type RunCliAgentParams = Pick<
   promptOrigin?: "host";
   /** Internal one-shot inference path: suppress transcript, hook, context-engine, and delivery work. */
   isolatedCompletion?: true;
+  /** Strict observer: only the exact admitted Claude subscription may cross the CLI bridge. */
+  assertClaudeSubscription?: (
+    profileId: string | undefined,
+    credential: AuthProfileStore["profiles"][string] | undefined,
+  ) => void;
   /** Diagnostic attribution only; must not change execution policy or timeout selection. */
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];

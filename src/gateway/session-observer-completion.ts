@@ -61,6 +61,9 @@ export function reportSessionObserverDegradation(
         ]
       : []),
   ].join(" ");
+  const recovery = cfg.gateway?.controlUi?.sessionObserverModel
+    ? "Check the subscription profiles in gateway.controlUi.sessionObserverModel."
+    : "To restore assessments, choose a capable utility model or add capable utilityModel.fallbacks.";
   const notice = {
     runId: state.runId,
     sessionKey: state.sessionKey,
@@ -68,10 +71,10 @@ export function reportSessionObserverDegradation(
     stream: "notice",
     data: {
       phase: "warning",
-      message: `Session observer assessments stopped for this run after utility model${modelLabel} failed repeatedly.${details ? ` ${details}` : ""} To restore assessments, choose a capable utility model or add capable utilityModel.fallbacks.`,
+      message: `Session observer assessments stopped for this run after utility model${modelLabel} failed repeatedly.${details ? ` ${details}` : ""} ${recovery}`,
     },
   };
-  const utility = readUtilityModelSetting(cfg, state.agentId);
+  const utility = readUtilityModelSetting(cfg, state.agentId, "session-observer");
   if (utility.kind === "explicit" || (utility.kind === "auto" && utility.fallbacks.length > 0)) {
     const owner = getAgentRunContextOwnership(state.runId)?.exclusiveClaimId;
     if (owner) {
@@ -111,6 +114,7 @@ export function createSessionObserverCompletion(params: {
   const resolveOwnerAuthority = async (state: SessionObserverState) => {
     const entry = await params.readEntry(state);
     const owner = createActivitySummaryAuthority({
+      purpose: "session-observer",
       agentId: state.agentId,
       getEntry: () => entry ?? {},
       getConfig: params.getConfig,
@@ -134,12 +138,15 @@ export function createSessionObserverCompletion(params: {
     if (!modelRef) {
       throw new Error("session observer utility model is unavailable");
     }
+    const cfg = params.getConfig();
     const preparedPromise = (state.preparedPromise ??= params.prepareModel({
-      cfg: params.getConfig(),
+      cfg,
       agentId: state.agentId,
       modelRef,
       sessionPrimary: state.sessionPrimary,
-      useUtilityModel: true,
+      ...(cfg.gateway?.controlUi?.sessionObserverModel
+        ? { useUtilityModel: "required" as const, observerRoute: true }
+        : { useUtilityModel: true }),
     }));
     let reusable = false;
     try {

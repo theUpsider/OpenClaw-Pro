@@ -34,6 +34,7 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
+    observerRoute?: boolean;
     sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
@@ -41,23 +42,24 @@ function resolveUtilityCompletionForAgent(
   if (!selection) {
     throw new Error(`No utility model configured for agent ${params.agentId}.`);
   }
-  const inheritedRuntime = params.useUtilityModel
-    ? resolveAutomaticUtilityRuntimeOverride({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        utilityProvider: selection.provider,
-        utilityModelId: selection.modelId,
-        sessionPrimary: params.sessionPrimary,
-        ...(params.manifestPlugins
-          ? {
-              metadataSnapshot:
-                "plugins" in params.manifestPlugins
-                  ? params.manifestPlugins
-                  : { plugins: params.manifestPlugins },
-            }
-          : {}),
-      })
-    : undefined;
+  const inheritedRuntime =
+    params.useUtilityModel && !params.observerRoute
+      ? resolveAutomaticUtilityRuntimeOverride({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          utilityProvider: selection.provider,
+          utilityModelId: selection.modelId,
+          sessionPrimary: params.sessionPrimary,
+          ...(params.manifestPlugins
+            ? {
+                metadataSnapshot:
+                  "plugins" in params.manifestPlugins
+                    ? params.manifestPlugins
+                    : { plugins: params.manifestPlugins },
+              }
+            : {}),
+        })
+      : undefined;
   return {
     config: params.cfg,
     provider: selection.provider,
@@ -90,7 +92,7 @@ export async function runUtilityCompletion(
     return complete(candidate);
   };
   const utility = params.useUtilityModel
-    ? readUtilityModelSetting(params.config ?? {}, params.agentId)
+    ? readUtilityModelSetting(params.config ?? {}, params.agentId, params.purpose)
     : undefined;
   const fallbacks = utility?.kind === "disabled" ? undefined : utility?.fallbacks;
   if (!fallbacks?.length) {
