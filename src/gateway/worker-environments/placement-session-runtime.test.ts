@@ -21,6 +21,7 @@ import {
   resolveWorkerPlacementSessionRuntimeAsync,
 } from "./placement-session-runtime.js";
 import { activePlacement } from "./placement-suite.test-support.js";
+import { assertSupportedTurn } from "./worker-turn-payload.js";
 
 async function prepareRuntimePatch(
   provider: string,
@@ -204,6 +205,73 @@ it("reads inherited runtime off thread and observes parent updates", async () =>
     await updateParent("anthropic", "claude-test", 2);
     expect(await resolveWorkerPlacementSessionRuntimeAsync(input)).toBe("openclaw");
   });
+});
+
+it.each([undefined, "dedicated-native"])(
+  "keeps a host-only provider off placement with profile %s",
+  (requiredProfile) => {
+    const id = "acp-antigravity";
+    registerHarness(id, {
+      cloudPlacement: undefined,
+      executionEnvironment: "host-only",
+      authBootstrap: "harness",
+      modelCatalogProviderIds: [id],
+    });
+    const cfg = {
+      cloudWorkers: { requiredProfile },
+      agents: { defaults: { model: { primary: id + "/fixture" } } },
+    };
+    expect(resolveDefaultWorkerPlacementExecutionMode({ cfg, agentId: "main" })).toBeUndefined();
+    expect(
+      runtimeCapabilities(
+        { providerOverride: id, modelOverride: "fixture", agentRuntimeOverride: "openclaw" },
+        cfg,
+      ),
+    ).toEqual({});
+  },
+);
+
+it("does not turn a cold native selection into API inference under a required profile", () => {
+  const cfg = { cloudWorkers: { requiredProfile: "required" } };
+  for (const entry of [
+    { providerOverride: "acp-antigravity" },
+    { providerOverride: "openai", agentRuntimeOverride: "acp-antigravity" },
+    { providerOverride: "openai", agentHarnessId: "acp-antigravity", modelSelectionLocked: true },
+  ]) {
+    expect(runtimeCapabilities({ ...entry, modelOverride: "fixture" }, cfg)).toEqual({});
+  }
+});
+
+it("rejects switching an active worker to a host-only provider", async () => {
+  const id = "acp-antigravity";
+  registerHarness(id, {
+    cloudPlacement: undefined,
+    executionEnvironment: "host-only",
+    authBootstrap: "harness",
+    modelCatalogProviderIds: [id],
+  });
+  expect(() =>
+    assertSupportedTurn({
+      runId: "wrong-host",
+      sessionId: "host-only",
+      sessionKey: "agent:main:host-only",
+      sessionFile: "/tmp/session.jsonl",
+      workspaceDir: "/tmp/worker",
+      timeoutMs: 1000,
+      prompt: "test",
+      provider: id,
+      model: "fixture",
+      agentHarnessId: "openclaw",
+      config: { tools: { deny: ["exec"] } },
+    }),
+  ).toThrow("Host-only provider");
+  const placement = activePlacement("host-only");
+  const prepared = await prepareRuntimePatch(id, "fixture", () => placement);
+  try {
+    expect(prepared.validate()).toContain("without cloud placement support");
+  } finally {
+    prepared.release();
+  }
 });
 
 it("required worker inference overrides persisted runtime", () => {
