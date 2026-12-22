@@ -105,7 +105,5 @@ export function createFailedDiscoveryRetry(
     ).unref();
   };
   retirementSignal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  // A compatible reload retains failed facts; its new owner resumes their retry.
-  arm();
   return arm;
 }

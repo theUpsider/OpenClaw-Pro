@@ -471,6 +471,7 @@ describe("prepared catalog source composition", () => {
           isCurrent: () => true,
           withRefreshStatus: (catalog) => catalog,
           readFullModelCatalog: () => undefined,
+          resumeFailedDiscovery: () => {},
           refreshExpiredModelCatalog: () => {},
           recheckNativeLogin: () => {},
           readPublishedModels: () => undefined,
