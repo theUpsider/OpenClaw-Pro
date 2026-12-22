@@ -18,7 +18,7 @@ it.each(["publicationReadEnabled", "steeringEnabled", "publicationWriteEnabled"]
 );
 
 it("requires a matching subscription profile on every observer route", () => {
-  const primary = "openai/model@openai:user@example.org";
+  const primary = "openai/model@openai:user@team";
   const parse = (route: string, fallbacks?: string[]) =>
     GatewayConfigSchema.safeParse({
       controlUi: { sessionObserverModel: { primary: route, fallbacks } },
