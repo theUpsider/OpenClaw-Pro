@@ -243,7 +243,7 @@ export function createDocReviewTools(
     name: "docreview_verdict",
     label: "OpenReview",
     description:
-      "Record the overall judgement (accept, rework, reject, hold). An accept with open annotations must name and acknowledge them.",
+      "Record the overall judgement (accept, rework, reject, hold). An accept with open annotations must name and acknowledge them. After sending a mail draft the reviewer released, confirm with decision accept and releasedSha256 (the sha256 from the release); refused when the text changed since.",
     parameters: parameters({
       type: "object",
       properties: {
@@ -253,12 +253,25 @@ export function createDocReviewTools(
         acknowledgedOpenAnnotations: { type: "boolean" },
         note: { type: "string" },
         feedback: { type: "string" },
+        releasedSha256: { type: "string", pattern: "^[a-f0-9]{64}$" },
       },
       required: ["documentId", "decision"],
       additionalProperties: false,
     }),
     async execute(_id, input) {
       const params = asRecord(input) ?? {};
+      if (typeof params.releasedSha256 === "string") {
+        if (params.decision !== "accept") {
+          throw new Error("a sent release is confirmed with decision accept");
+        }
+        return textResult(
+          await service().confirmSent({
+            documentId: requireString(params, "documentId"),
+            sha256: params.releasedSha256,
+            ...(context?.agentId ? { by: context.agentId } : {}),
+          }),
+        );
+      }
       return textResult(
         await service().recordVerdict({
           documentId: requireString(params, "documentId"),

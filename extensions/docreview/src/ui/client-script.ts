@@ -48,6 +48,7 @@ export const REVIEW_PAGE_SCRIPT = String.raw`
     returnDocument: (documentId, reason) => request("/api/review/return", {documentId, reason}),
     reopen: documentIds => request("/api/review/reopen", {documentIds}),
     withdraw: documentId => request("/api/review/withdraw", {documentId}),
+    release: documentId => request("/api/review/release", {documentId}),
     incorporate: (documentId, accept) => request("/api/review/incorporate", {documentId, accept}),
     retryFeedback: deliveryId => request("/api/feedback/retry", {deliveryId}),
     archive: documentIds => request("/api/documents/archive", {documentIds}),

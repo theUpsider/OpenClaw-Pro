@@ -9,7 +9,7 @@ import path from "node:path";
 import { docReviewErrorMessage } from "./errors.js";
 import { sha256Hex } from "./hash.js";
 
-export const FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened"] as const;
+export const FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened", "release"] as const;
 export type FeedbackOutcome = (typeof FEEDBACK_OUTCOMES)[number];
 
 export type FeedbackState = "pending" | "sending" | "delivered" | "failed" | "cancelled";

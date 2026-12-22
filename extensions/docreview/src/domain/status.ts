@@ -13,6 +13,7 @@ export const REVIEW_STATES = [
   "revised",
   "accepted",
   "returned",
+  "released",
 ] as const;
 export type ReviewState = (typeof REVIEW_STATES)[number];
 
@@ -35,6 +36,8 @@ export type LifecycleEntry =
       accept: boolean;
     }
   | { type: "reopened"; at: string; by: string; note?: string }
+  /** A mail draft released for sending: bound to exactly this text (sha256). */
+  | { type: "release"; at: string; by: string; revisionId: string; sha256: string }
   | { type: "verdict-withdrawn"; at: string; by: string; verdictAt: string };
 
 export type RevisionFacts = {
@@ -70,6 +73,8 @@ export type DocumentStatus = {
   archiveAt?: string;
   /** A Workboard attachment nobody asked the reviewer about; listed apart and not counted. */
   technical?: boolean;
+  /** The release a mail draft waits on: valid only for this revision and hash. */
+  release?: { at: string; sha256: string };
 };
 
 export type StatusInput = {
@@ -170,7 +175,7 @@ function groupOf(state: ReviewState, technical: boolean): ReviewGroup {
   if (state === "accepted") {
     return "done";
   }
-  if (state === "incorporating" || state === "returned") {
+  if (state === "incorporating" || state === "returned" || state === "released") {
     return "working";
   }
   return technical && state === "new" ? "technical" : "waiting";
@@ -200,6 +205,7 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
   let state: ReviewState;
   let since: string;
   let incorporate: DocumentStatus["incorporate"];
+  let release: DocumentStatus["release"];
   if (verdict && verdict.decision !== "hold" && verdictCovers(verdict, input)) {
     state = verdict.decision === "accept" ? "accepted" : "returned";
     since = verdict.decidedAt;
@@ -214,7 +220,18 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
     );
     const waiting =
       asked && input.now.getTime() - Date.parse(asked.at) < input.incorporateTimeoutMs;
-    if (asked && waiting) {
+    const released = input.lifecycle.findLast(
+      (entry): entry is Extract<LifecycleEntry, { type: "release" }> =>
+        entry.type === "release" &&
+        entry.revisionId === input.current.id &&
+        isAfter(entry.at, verdict?.decidedAt) &&
+        isAfter(entry.at, reopened?.at),
+    );
+    if (released) {
+      state = "released";
+      since = released.at;
+      release = { at: released.at, sha256: released.sha256 };
+    } else if (asked && waiting) {
       state = "incorporating";
       since = asked.at;
       incorporate = { at: asked.at, accept: asked.accept };
@@ -244,6 +261,7 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
     ...base,
     ...(verdictFacts ? { verdict: verdictFacts } : {}),
     ...(incorporate ? { incorporate } : {}),
+    ...(release ? { release } : {}),
     ...revisionFacts,
     ...(state === "accepted"
       ? { archiveAt: new Date(Date.parse(since) + input.autoArchiveMs).toISOString() }

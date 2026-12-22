@@ -373,6 +373,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .doc-bulk button { font-size: var(--text-xs); }
 .doc-state { display: flex; align-items: center; gap: 6px; margin: 0 0 2px; min-height: 18px; }
 .doc-state-why { font-size: var(--text-xs); color: var(--muted-strong); }
+.doc-formats { margin: 2px 0 0; font-size: var(--text-sm); color: var(--muted-strong); }
+.doc-formats a { color: var(--accent-text); }
 .doc-context { margin: 2px 0 0; font-size: var(--text-sm); color: var(--muted-strong); }
 .doc-context a { color: var(--accent-text); }
 .doc-context q { color: var(--text); font-style: italic; }
@@ -1039,6 +1041,7 @@ export function renderReviewBody(): string {
               <span aria-hidden="true">\u00b7</span>
               <span class="mono" data-slot="document-revision" title="Current revision"></span>
             </p>
+            <p class="doc-formats" data-slot="document-formats" hidden></p>
             <p class="doc-context" data-slot="doc-context" hidden></p>
           </div>
           <div class="decide" data-slot="decide" hidden>
