@@ -360,6 +360,9 @@ export function registerDocReviewMethods(
   write("docreview.review.reopen", async (params) =>
     each(params, (documentId) => service().reopen({ documentId })),
   );
+  write("docreview.review.release", async (params) =>
+    service().release({ documentId: stringParam(params, "documentId") }),
+  );
   write("docreview.review.withdraw", async (params) =>
     each(params, (documentId) => service().withdraw({ documentId })),
   );

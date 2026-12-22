@@ -99,6 +99,7 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
       write("docreview.review.return", { documentId, ...(reason ? { reason } : {}) }),
     reopen: (documentIds: string[]) => write("docreview.review.reopen", { documentIds }),
     withdraw: (documentId: string) => write("docreview.review.withdraw", { documentId }),
+    release: (documentId: string) => write("docreview.review.release", { documentId }),
     incorporate: (documentId: string, accept: boolean) =>
       write("docreview.review.incorporate", { documentId, accept }),
     retryFeedback: (deliveryId: string) => write("docreview.feedback.retry", { deliveryId }),

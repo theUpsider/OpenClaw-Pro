@@ -211,6 +211,8 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         "/api/review/reopen": async (body) => ({
           results: await eachDocument(body, (documentId) => service().reopen({ documentId })),
         }),
+        "/api/review/release": async (body) =>
+          service().release({ documentId: str(body, "documentId") }),
         "/api/review/withdraw": async (body) => ({
           results: await eachDocument(body, (documentId) => service().withdraw({ documentId })),
         }),
