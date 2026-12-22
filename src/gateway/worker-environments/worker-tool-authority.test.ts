@@ -513,3 +513,55 @@ describe("resolveWorkerToolAuthority", () => {
     ).toEqual([]);
   });
 });
+
+describe("launched session-tool sandbox facts", () => {
+  const nonMain = { agents: { defaults: { sandbox: { mode: "non-main" } } } } as const;
+
+  it.each([
+    {
+      name: "the main run session",
+      overrides: { sessionKey: "agent:main:main", config: nonMain },
+      sandboxed: false,
+    },
+    {
+      name: "an independent non-main policy key on the main run session",
+      overrides: {
+        sessionKey: "agent:main:main",
+        sandboxSessionKey: "agent:main:direct:peer",
+        config: nonMain,
+      },
+      sandboxed: true,
+    },
+    {
+      name: "an unscoped policy key with its own sandbox owner",
+      overrides: {
+        sessionKey: "agent:main:main",
+        sandboxSessionKey: "direct:peer",
+        sandboxAgentId: "contained",
+        config: {
+          agents: { entries: { main: {}, contained: { sandbox: { mode: "all" } } } },
+        },
+      },
+      sandboxed: true,
+    },
+  ] as const)("classifies $name like a Gateway run", async ({ overrides, sandboxed }) => {
+    const resolved = await resolvedAuthority(overrides as TurnOverrides);
+
+    expect(resolved.sessionToolsSandboxed).toBe(sandboxed);
+    expect(resolved.sessionToolsSandboxSendAllowed).toBe(true);
+  });
+
+  it("records a launch sandbox tool policy that withholds sessions_send", async () => {
+    const resolved = await resolvedAuthority({
+      sessionKey: "agent:main:main",
+      sandboxSessionKey: "agent:main:direct:peer",
+      config: {
+        ...nonMain,
+        tools: { sandbox: { tools: { deny: ["sessions_send"] } } },
+      },
+    } as TurnOverrides);
+
+    expect(resolved.sessionToolsSandboxed).toBe(true);
+    expect(resolved.sessionToolsSandboxSendAllowed).toBe(false);
+  });
+});

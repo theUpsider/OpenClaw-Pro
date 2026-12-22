@@ -156,8 +156,11 @@ async function assertWorkerSessionSendPolicy(params: {
   for (const sandboxed of classifications) {
     // A sandboxed Gateway run is offered sessions_send only under its sandbox
     // tool policy as launched; a later reload can narrow but never widen it.
+    // The tool policy follows the run's own classification; the stored row
+    // only adds the admission's visibility clamp.
+    const runSandboxed = params.sourceSandboxed ?? sandboxed;
     if (
-      sandboxed &&
+      runSandboxed &&
       (params.sourceSandboxSendAllowed === false ||
         !isToolAllowed(
           resolveSandboxToolPolicyForAgent(cfg, params.source.agentId),

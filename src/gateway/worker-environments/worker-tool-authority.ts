@@ -30,10 +30,10 @@ import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
 /**
- * The launched turn's sandbox facts for Gateway-side session-tool policy, as a
- * Gateway run fixes them: its policy key's classification plus the run
- * session's own requirement, and whether its sandbox tool policy offered
- * sessions_send at launch.
+ * The launched turn's sandbox facts for Gateway-side session-tool policy, fixed
+ * as a Gateway run fixes them (workspace-sandbox): an independent policy key
+ * keeps its own sandbox owner and folds in the run session's own requirement.
+ * Also records whether that sandbox tool policy offered sessions_send.
  */
 async function resolveLaunchedSessionToolsSandbox(
   turn: SessionPlacementTurnParams,
@@ -41,26 +41,40 @@ async function resolveLaunchedSessionToolsSandbox(
   sandbox: { sandboxed: boolean; classificationAgentId?: string },
   params: { assertCurrent(this: void): void },
 ) {
-  const runGrant = sandboxSessionKey
-    ? await resolveRunSessionSandboxGrant(
+  const runSessionKey = turn.sessionKey?.trim();
+  const source = { env: process.env, cwd: process.cwd(), assertCurrent: params.assertCurrent };
+  const independent =
+    turn.sandboxAgentId !== undefined ||
+    (sandboxSessionKey !== undefined && sandboxSessionKey !== runSessionKey);
+  const classification = independent
+    ? await withSandboxRuntimeStatusInWorker(
         {
           cfg: turn.config,
-          agentId: turn.agentId,
-          sessionKey: turn.sessionKey,
-          classificationSessionKey: sandboxSessionKey,
+          agentId:
+            turn.sandboxAgentId ?? (sandboxSessionKey === runSessionKey ? turn.agentId : undefined),
+          sessionKey: sandboxSessionKey,
+          grant: await resolveRunSessionSandboxGrant(
+            {
+              cfg: turn.config,
+              agentId: turn.agentId,
+              sessionKey: runSessionKey,
+              classificationSessionKey: sandboxSessionKey,
+            },
+            source,
+          ),
         },
-        { env: process.env, cwd: process.cwd(), assertCurrent: params.assertCurrent },
+        source,
+        async (status) => status,
       )
-    : undefined;
-  const sessionToolsSandboxed = sandbox.sandboxed || runGrant !== undefined;
+    : sandbox;
   return {
-    sessionToolsSandboxed,
+    sessionToolsSandboxed: classification.sandboxed,
     sessionToolsSandboxSendAllowed:
-      !sessionToolsSandboxed ||
+      !classification.sandboxed ||
       isToolAllowed(
         resolveSandboxToolPolicyForAgent(
           turn.config,
-          sandbox.classificationAgentId ?? turn.agentId,
+          classification.classificationAgentId ?? turn.agentId,
         ),
         "sessions_send",
       ),
