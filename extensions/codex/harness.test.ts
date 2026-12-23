@@ -258,6 +258,28 @@ describe("Codex agent harness supports()", () => {
     ).toBe("self");
   });
 
+  it.each([
+    { appServer: { command: "/custom/codex" }, host: "openclaw" },
+    { appServer: {}, host: "self" },
+    {
+      appServer: {
+        command: "/custom/codex",
+        transport: "websocket",
+        url: "ws://127.0.0.1:4501",
+      },
+      host: "self",
+    },
+  ])("reports the isolated completion route for $appServer", ({ appServer, host }) => {
+    vi.stubEnv("OPENCLAW_CODEX_APP_SERVER_BIN", "");
+    try {
+      const resolve = makeHarness({ pluginConfig: { appServer } }).resolveIsolatedCompletionRuntime;
+      expect(resolve?.({ authorizationOwner: "host" })).toBe(host);
+      expect(resolve?.({ authorizationOwner: "harness" })).toBe("self");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("delegates locked-session execution only to the voice-call plugin", () => {
     expect(harness.delegatedExecutionPluginIds).toEqual(["voice-call"]);
   });

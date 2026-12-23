@@ -211,6 +211,16 @@ export const readCodexPluginConfig = createPluginConfigParser<ParsedCodexPluginC
   parseCodexPluginConfig,
 );
 
+export function usesExplicitCodexAppServerCommand(
+  pluginConfig: Pick<ParsedCodexPluginConfig, "appServer">,
+): boolean {
+  const { transport = "stdio", command } = pluginConfig.appServer ?? {};
+  return (
+    transport === "stdio" &&
+    Boolean(command?.trim() || process.env.OPENCLAW_CODEX_APP_SERVER_BIN?.trim())
+  );
+}
+
 function parseCodexPluginConfig(value: unknown): ParsedCodexPluginConfig {
   const appServer = asNullableRecord(asNullableRecord(value)?.appServer);
   if (appServer?.approvalPolicy === "untrusted") {
