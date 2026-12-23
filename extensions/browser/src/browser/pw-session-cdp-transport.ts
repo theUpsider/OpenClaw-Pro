@@ -23,6 +23,7 @@ const MAX_DIAGNOSTIC_TARGETS = 3;
 const MAX_DIAGNOSTIC_TARGET_ID_CHARS = 128;
 const EVENT_LOOP_STALL_MS = 500;
 const EVENT_LOOP_SAMPLE_MS = 25;
+const EVENT_LOOP_JITTER_MS = 25;
 
 export type EventLoopDelay = { maxMs: number; totalMs: number };
 
@@ -33,7 +34,7 @@ function startEventLoopDelayMonitor(): { stop: () => EventLoopDelay } {
   const record = () => {
     const now = performance.now();
     const delayedMs = Math.max(0, now - lastAt - EVENT_LOOP_SAMPLE_MS);
-    if (delayedMs > 0) {
+    if (delayedMs >= EVENT_LOOP_JITTER_MS) {
       totalMs += delayedMs;
       maxMs = Math.max(maxMs, delayedMs);
     }

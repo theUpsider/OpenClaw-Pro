@@ -196,6 +196,35 @@ describe("Playwright CDP initialization diagnostics", () => {
     }
   });
 
+  it("ignores ordinary timer jitter", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      mockPageInitializationFailure(wire, "stalled-session", "STALLED-PAGE", async () => {
+        for (let tick = 0; tick < 60; tick += 1) {
+          now += 35;
+          await vi.advanceTimersByTimeAsync(25);
+        }
+      });
+
+      const connection = connectOverCdpTransport("http://127.0.0.1:18799", {
+        timeout: 1000,
+        headers: {},
+        preparedTransport: wire,
+      });
+      await expect(connection).rejects.toBeInstanceOf(UnresponsiveCdpTargetError);
+      await expect(connection).rejects.toThrow("did not respond during initialization");
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the unresponsive-target error when the loop delay cannot explain the timeout", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let now = 0;

@@ -25,7 +25,9 @@ describe("pw-session cold connection diagnostics", () => {
     vi.useFakeTimers();
     const bundle = makeEmptyBrowser();
     connectOverCdpSpy
-      .mockRejectedValueOnce(new BusyEventLoopCdpConnectError(["STARVED-PAGE"]))
+      .mockRejectedValueOnce(
+        new BusyEventLoopCdpConnectError({ maxMs: 600, totalMs: 600 }, ["STARVED-PAGE"]),
+      )
       .mockResolvedValueOnce(bundle.browser);
     getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 

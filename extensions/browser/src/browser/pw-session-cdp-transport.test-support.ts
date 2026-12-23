@@ -7,8 +7,9 @@ export class UnresponsiveCdpTargetError extends Error {
 }
 
 export class BusyEventLoopCdpConnectError extends Error {
-  constructor(targetIds: string[] = []) {
+  constructor(_delay: { maxMs: number; totalMs: number }, targetIds: string[] = []) {
     super(targetIds.join(", "));
+    this.name = "BusyEventLoopCdpConnectError";
   }
 }
 
