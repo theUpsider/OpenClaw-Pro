@@ -29,6 +29,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   /** Set when the commit predicate declined the append; not an error. */
   skipped?: boolean;
   error?: string;
+  cause?: unknown;
 };
 
 /** Hash marker used to dedupe companion TTS text/audio supplements. */
@@ -239,6 +240,6 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       ...(appended.appended ? {} : { replayed: true as const }),
     };
   } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+    return { ok: false, error: formatErrorMessage(err), cause: err };
   }
 }

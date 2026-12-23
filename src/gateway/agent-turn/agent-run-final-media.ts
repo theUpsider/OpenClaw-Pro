@@ -3,12 +3,19 @@ import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
+  readTranscriptEventId,
+  readTranscriptEventMessage,
+} from "../../config/sessions/session-accessor.sqlite-read.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
+import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import { toErrorObject } from "../../infra/errors.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -16,12 +23,16 @@ import {
   attachManagedOutgoingMediaToMessage,
   removeManagedOutgoingMediaBlocks,
 } from "../managed-image-attachments.js";
-import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
+import {
+  hasAssistantDisplayMediaContent,
+  type AssistantDisplayContentBlock,
+} from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
   prepareWebchatReplyMediaForDisplay,
 } from "../server-methods/chat-reply-media.js";
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
+import { appendInjectedAssistantMessageToTranscript } from "../server-methods/chat-transcript-inject.js";
 import {
   enrichAssistantTranscriptMediaForRun,
   publishAssistantTranscriptRewrite,
@@ -32,6 +43,24 @@ import {
   capturePlacementReplicaRead,
   prepareSessionPlacementRead,
 } from "../worker-environments/placement-turn-authority.js";
+
+async function linkFinalMedia(
+  messageId: string,
+  blocks: readonly AssistantDisplayContentBlock[],
+): Promise<void> {
+  if (
+    blocks.some(
+      (block) =>
+        block.type === "image" ||
+        block.type === "audio" ||
+        block.type === "video" ||
+        block.type === "attachment",
+    ) &&
+    !(await attachManagedOutgoingMediaToMessage({ messageId, blocks }))
+  ) {
+    throw new Error("WebChat final media ownership could not be persisted");
+  }
+}
 
 /** Materialize one visible agent final before its Gateway run releases custody. */
 export async function finalizeAgentRunMedia(
@@ -174,6 +203,23 @@ export async function finalizeAgentRunMedia(
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         return;
       }
+      const yieldedMediaKey = `${runId}:assistant-media`;
+      if (reply.yielded) {
+        const committed = await findTranscriptEvent(
+          scope,
+          { kind: "idempotency", key: yieldedMediaKey },
+          params.abortSignal,
+        );
+        prepared.assertCurrent();
+        const messageId = committed && readTranscriptEventId(committed.event);
+        if (messageId) {
+          await linkFinalMedia(
+            messageId,
+            readAssistantDisplayContent(readTranscriptEventMessage(committed.event)),
+          );
+          return;
+        }
+      }
       const { persistedAssistantContent: content, mediaBySource } =
         await prepareWebchatReplyMediaForDisplay({
           scope: prepared,
@@ -202,26 +248,37 @@ export async function finalizeAgentRunMedia(
               mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
             }),
         );
+        if (!rewritten && reply.yielded) {
+          const appended = await appendInjectedAssistantMessageToTranscript({
+            ...scope,
+            expectedSessionId: scope.sessionId,
+            expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+            message: "",
+            content: content.filter((block) => block.type !== "text"),
+            idempotencyKey: yieldedMediaKey,
+            assertCurrent: prepared.assertCurrent,
+            config: session.cfg,
+            onMessageCommitted: (receipt, acceptCompletion) => {
+              retained = true;
+              acceptCompletion(() =>
+                linkFinalMedia(receipt.messageId, readAssistantDisplayContent(receipt.message)),
+              );
+            },
+          });
+          if (!appended.ok) {
+            throw toErrorObject(
+              appended.cause,
+              `WebChat yielded media append failed: ${appended.error}`,
+            );
+          }
+          return;
+        }
         if (!rewritten) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
         // Committed transcript references own their artifacts even if this run is then revoked.
         retained = true;
-        if (
-          content.some(
-            (block) =>
-              block.type === "image" ||
-              block.type === "audio" ||
-              block.type === "video" ||
-              block.type === "attachment",
-          ) &&
-          !(await attachManagedOutgoingMediaToMessage({
-            messageId: rewritten.messageId,
-            blocks: content,
-          }))
-        ) {
-          throw new Error("WebChat final media ownership could not be persisted");
-        }
+        await linkFinalMedia(rewritten.messageId, content);
         await publishAssistantTranscriptRewrite({
           scope,
           readSource: prepared.readSource,

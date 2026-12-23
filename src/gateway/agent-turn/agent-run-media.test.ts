@@ -6,13 +6,20 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { observeParentSqlite } from "../../../test/helpers/sqlite-parent-observer.js";
+import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import { makeRunAgentAttemptParams } from "../../agents/command/attempt-execution.cli.test-support.js";
 import { runAgentAttempt } from "../../agents/command/attempt-execution.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
+import {
+  attemptResult,
+  prepareAttempt,
+} from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { transferCoreTtsToolResultProvenance } from "../../agents/tools/tts-tool-result-provenance.js";
+import { createTtsTool } from "../../agents/tools/tts-tool.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -36,9 +43,13 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import * as ttsRuntime from "../../tts/tts.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveManagedImageOriginalPath } from "../managed-image-attachments.custody.js";
-import { resolveManagedOutgoingMediaArtifactDownload } from "../managed-image-attachments.js";
+import {
+  cleanupManagedOutgoingMediaRecords,
+  resolveManagedOutgoingMediaArtifactDownload,
+} from "../managed-image-attachments.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import * as replyMedia from "../server-methods/chat-reply-media.js";
 import * as transcriptMedia from "../server-methods/chat-transcript-persistence.js";
@@ -110,6 +121,9 @@ type MediaFinal = {
   changeAfterPreparation?: "abort" | "permission" | "placement" | "route";
   abortAfterCommit?: boolean;
   retargetBeforeNormalization?: boolean;
+  yielded?: true;
+  finalizations?: number;
+  followupRunId?: string;
 };
 const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
   runMediaTurn(state, assistantText(), {
@@ -126,7 +140,8 @@ async function runMediaTurn(
   authoredMessage: AssistantMessage,
   final: MediaFinal = {},
 ) {
-  const { runId, sessionKey, entry, context } = createTrackedDispatch();
+  const { runId, sessionKey, entry, context } = createTrackedDispatch(final.followupRunId);
+  const eventId = final.followupRunId ?? "progress";
   const sessionId = getRpcSourceIdentity(entry).sessionId;
   const controller = testRpcSourceController(entry);
   const logicalStore = final.retargetBeforeNormalization && state.statePath("media-session.json");
@@ -161,9 +176,11 @@ async function runMediaTurn(
     storePath: logicalStore ? state.statePath("media-session.main.sqlite") : scope.storePath,
   };
   const sessionEntry = { sessionId, lifecycleRevision: "initial", updatedAt: 1 };
-  await replaceSessionEntry(transcriptScope, sessionEntry);
-  // Admit the shared media store before entering the run-owned transcript context.
-  expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+  if (!final.followupRunId) {
+    await replaceSessionEntry(transcriptScope, sessionEntry);
+    // Admit the shared media store before entering the run-owned transcript context.
+    expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+  }
   const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
   let finalizationStatements = 0;
   const placements =
@@ -231,12 +248,15 @@ async function runMediaTurn(
     const result = await runAgentAttempt(attempt);
     const statements = observeParentSqlite();
     try {
-      await options.beforeTerminalDelivery?.({
-        payloads: final.payloads ?? [],
-        sessionId,
-        lifecycleRevision: sessionEntry.lifecycleRevision,
-        storePath: scope.storePath,
-      });
+      for (let count = 0; count < (final.finalizations ?? 1); count += 1) {
+        await options.beforeTerminalDelivery?.({
+          payloads: final.payloads ?? [],
+          sessionId,
+          lifecycleRevision: sessionEntry.lifecycleRevision,
+          storePath: scope.storePath,
+          ...(final.yielded ? { yielded: true } : {}),
+        });
+      }
     } finally {
       finalizationStatements += Object.values(statements.counts).reduce((sum, n) => sum + n, 0);
       statements.restore();
@@ -265,9 +285,9 @@ async function runMediaTurn(
             prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
           });
           assert(message, "Expected a commentary message");
-          const appended = appendTranscriptMessageSync(scope, { eventId: "progress", message });
+          const appended = appendTranscriptMessageSync(scope, { eventId, message });
           expect(appended).toMatchObject({ ok: true });
-          await publishTranscriptUpdate(scope, { message, messageId: "progress", runId });
+          await publishTranscriptUpdate(scope, { message, messageId: eventId, runId });
         },
       );
     } finally {
@@ -275,12 +295,15 @@ async function runMediaTurn(
     }
     return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
   });
-  const readMessage = () =>
-    asOptionalRecord(
-      loadTranscriptEventsSync(transcriptScope)
-        .map(asOptionalRecord)
-        .find((candidate) => candidate?.type === "message" && candidate.id === "progress")?.message,
-    );
+  const readAssistantRows = () =>
+    loadTranscriptEventsSync(transcriptScope).flatMap((event) => {
+      const row = asOptionalRecord(event);
+      const message = asOptionalRecord(row?.message);
+      return row?.type === "message" && message?.role === "assistant"
+        ? [{ id: row.id, message }]
+        : [];
+    });
+  const readMessage = () => readAssistantRows().find(({ id }) => id === eventId)?.message;
   let messageAtFinal: Record<string, unknown> | undefined;
   const result = await dispatchAgentRunWithMedia(
     {
@@ -337,6 +360,7 @@ async function runMediaTurn(
     context,
     sessionKey,
     message: readMessage(),
+    assistantRows: readAssistantRows(),
     messageAtFinal,
     finalizationStatements,
     retargetedEntry: logicalStore
@@ -481,6 +505,157 @@ it.each([true, false])(
         expectDisplay(turn.messageAtFinal, displayedText(text), managedImage());
         await storedImage(turn.sessionKey);
       }
+    }),
+);
+
+type YieldMediaSource = "tool result" | "inspected image" | "authored directive" | "speech";
+
+async function prepareYield(state: OpenClawTestState, source: YieldMediaSource, imagePath: string) {
+  const text = source === "authored directive" ? `Waiting\nMEDIA:${imagePath}` : "";
+  const yielded = makeAgentAssistantMessage({
+    content: [
+      ...(text ? [{ type: "text" as const, text }] : []),
+      { type: "toolCall", id: "yield-call", name: "sessions_yield", arguments: {} },
+    ],
+    stopReason: "toolUse",
+  });
+  const admittedRunContext = createTestAdmittedRunContext("dispatch-run");
+  const mediaPath = source === "speech" ? path.join(state.workspaceDir, "speech.wav") : imagePath;
+  const attempt = attemptResult(
+    {
+      terminal: { kind: "aborted", source: "yield_cleanup" },
+      yieldDetected: true,
+      assistantTexts: text ? [text] : [],
+      ...(text ? {} : { toolMediaUrls: [mediaPath] }),
+      ...(source === "inspected image" ? { inspectedImageUrls: [mediaPath] } : {}),
+      ...(source === "speech" ? { toolAudioAsVoice: true, toolTrustedLocalMedia: true } : {}),
+    },
+    yielded,
+  );
+  if (source === "speech") {
+    const samples = Buffer.alloc(1_600);
+    const header = Buffer.from(
+      "524946466406000057415645666d74201000000001000100401f0000803e00000200100064617461",
+      "hex",
+    );
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(samples.length);
+    await fs.writeFile(mediaPath, Buffer.concat([header, size, samples]));
+    vi.spyOn(ttsRuntime, "textToSpeech").mockResolvedValueOnce({
+      success: true,
+      audioPath: mediaPath,
+      provider: "test",
+      audioAsVoice: true,
+    });
+    transferCoreTtsToolResultProvenance(
+      await createTtsTool({ config: {} }).execute("speech-call", { text: "Still working" }),
+      attempt,
+      [mediaPath],
+      admittedRunContext.operationalRunInstance,
+    );
+  }
+  const prepared = await prepareAttempt({
+    attempt,
+    admittedRunContext,
+    currentAttemptCompletedAssistant: yielded,
+  });
+  const payloads = prepared.payloadsWithToolMedia ?? [];
+  expect(payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([mediaPath]);
+  return { yielded, payloads };
+}
+
+async function expectYieldedMedia(
+  { assistantRows, sessionKey }: Awaited<ReturnType<typeof runMediaTurn>>,
+  type: "image" | "audio" = "image",
+) {
+  const rows = assistantRows.filter(
+    ({ message }) => message.idempotencyKey === "dispatch-run:assistant-media",
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.message.openclawDisplayContent).toEqual([
+    expect.objectContaining({
+      type,
+      url: expect.stringContaining("/api/chat/media/outgoing/"),
+      artifactId: expect.any(String),
+    }),
+  ]);
+  const readRecords = async () =>
+    (await listManagedImageRecordEntries({ sessionKey })).map(({ record }) => record);
+  const records = await readRecords();
+  expect(records).toEqual([expect.objectContaining({ messageId: rows[0]?.id })]);
+  await cleanupManagedOutgoingMediaRecords({ nowMs: Date.now() + 24 * 60 * 60 * 1_000 });
+  expect(await readRecords()).toEqual(records);
+}
+
+it.each(["tool result", "inspected image", "authored directive", "speech"] as const)(
+  "keeps %s media from a clean yield",
+  (source) =>
+    withImage(async (state, { imagePath }) => {
+      const { yielded, payloads } = await prepareYield(state, source, imagePath);
+      const turn = await runMediaTurn(state, yielded, { payloads, yielded: true });
+      expectSuccess(turn);
+      expect(turn.finalizationStatements).toBe(0);
+      expect(turn.message?.content).toEqual(yielded.content);
+      expect(turn.assistantRows).toHaveLength(2);
+      await expectYieldedMedia(turn, source === "speech" ? "audio" : "image");
+    }),
+);
+
+it("commits yielded media once across repeated finalization and a follow-up run", () =>
+  withImage(async (state, { imagePath }) => {
+    const { yielded, payloads } = await prepareYield(state, "tool result", imagePath);
+    const turn = await runMediaTurn(state, yielded, { payloads, yielded: true, finalizations: 2 });
+    expectSuccess(turn);
+    expect(turn.assistantRows).toHaveLength(2);
+    await expectYieldedMedia(turn);
+
+    const followup = await runMediaTurn(state, assistantText("All done"), {
+      payloads: [{ text: "All done" }],
+      followupRunId: "followup-run",
+    });
+    expectSuccess(followup);
+    expect(followup.message?.openclawDisplayContent).toBeUndefined();
+    expect(followup.assistantRows).toHaveLength(3);
+    await expectYieldedMedia(followup);
+  }));
+
+it("enriches the terminal reply of a yielded run instead of appending another row", () =>
+  withImage(async (state, { imagePath }) => {
+    const turn = await runFinalTurn(state, imagePath, { yielded: true });
+    expectSuccess(turn);
+    expect(turn.assistantRows).toHaveLength(1);
+    expectDisplay(turn.messageAtFinal, displayedText("Completed"), managedImage());
+    await storedImage(turn.sessionKey);
+  }));
+
+it("fails a run without a yield or terminal reply to own its media", () =>
+  withImage(async (state, { imagePath }) => {
+    const { yielded, payloads } = await prepareYield(state, "tool result", imagePath);
+    const { result, assistantRows, sessionKey } = await runMediaTurn(state, yielded, { payloads });
+    expect(result.terminalOutcome).toMatchObject({
+      status: "error",
+      error: expect.stringContaining("no owning assistant transcript message"),
+    });
+    expect(assistantRows).toHaveLength(1);
+    expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+  }));
+
+it.each(["abort", "permission", "placement"] as const)(
+  "does not append yielded media after a %s change",
+  (change) =>
+    withImage(async (state, { imagePath }) => {
+      const { yielded, payloads } = await prepareYield(state, "tool result", imagePath);
+      const { result, assistantRows, sessionKey } = await runMediaTurn(state, yielded, {
+        payloads,
+        yielded: true,
+        changeAfterPreparation: change,
+      });
+      expect(result.terminalOutcome.status).toBe("error");
+      if (change === "abort") {
+        expect(result.terminalOutcome).toMatchObject({ reason: "cancelled", stopReason: "rpc" });
+      }
+      expect(assistantRows).toHaveLength(1);
+      expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
     }),
 );
 

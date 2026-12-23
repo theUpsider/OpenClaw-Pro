@@ -251,6 +251,7 @@ export type AgentCommandOpts = {
       sessionId: string;
       lifecycleRevision?: string;
       storePath?: string;
+      yielded?: true;
     },
     producerError?: unknown,
   ) => Promise<void>;
