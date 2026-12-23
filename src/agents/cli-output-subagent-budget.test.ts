@@ -54,8 +54,10 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
 }
 
 describe("Claude subagent output budget", () => {
+  // Enough 40 KiB records to cross the raw budget in the parent conversation.
   const records = Math.ceil(maxTurnRawChars / (40 * 1024)) + 2;
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
+    // Forwarded subagent tool results, which the parser never keeps.
     const { parser, progress } = runTurn(AGENT_CALL, records, 40 * 1024);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");
