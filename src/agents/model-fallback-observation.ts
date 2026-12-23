@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { buildTextObservationFields } from "./embedded-agent-error-observation.js";
@@ -13,6 +14,7 @@ import { readAgentRunAbortCause, type ChatAbortDiagnosticReason } from "./run-te
 const decisionLog = createSubsystemLogger("model-fallback").child("decision");
 const AUTH_DECISION_LOG_COALESCE_WINDOW_MS = 30_000;
 const AUTH_DECISION_LOG_COALESCE_MAX_ENTRIES = 100;
+const ERROR_DETAIL_MAX_CHARS = 200;
 
 /** Return whether fallback decision logging is enabled for warn-level events. */
 export function isModelFallbackDecisionLogEnabled(): boolean {
@@ -27,6 +29,20 @@ function buildErrorObservationFields(observed: ReturnType<typeof buildTextObserv
     providerErrorType: observed.providerErrorType,
     requestIdHash: observed.requestIdHash,
   };
+}
+
+function resolveLoggedErrorDetail(
+  params: ModelFallbackDecisionParams,
+  observed: ReturnType<typeof buildTextObservationFields>,
+): string | undefined {
+  if (params.decision !== "candidate_failed") {
+    return undefined;
+  }
+  const unexplained =
+    !params.reason || params.reason === "unknown" || params.reason === "unclassified";
+  const detail =
+    observed.providerErrorMessagePreview ?? (unexplained ? observed.textPreview : undefined);
+  return detail && truncateUtf16Safe(sanitizeForLog(detail), ERROR_DETAIL_MAX_CHARS);
 }
 
 type ErrorObservationFields = ReturnType<typeof buildErrorObservationFields>;
@@ -215,6 +231,13 @@ export function logModelFallbackDecision(
   const observedError = buildErrorObservationFields(observed);
   const detailText = observed.providerErrorMessagePreview ?? observed.textPreview;
   const fallbackStepFields = buildFallbackStepFields(params, detailText);
+  const errorDetail = resolveLoggedErrorDetail(params, observed);
+  const failureSuffix =
+    params.decision === "candidate_failed"
+      ? (params.status === undefined ? "" : ` status=${params.status}`) +
+        (params.code ? ` code=${sanitizeForLog(params.code)}` : "") +
+        (errorDetail ? ` detail=${JSON.stringify(errorDetail)}` : "")
+      : "";
   const providerErrorTypeSuffix = observedError.providerErrorType
     ? ` providerErrorType=${sanitizeForLog(observedError.providerErrorType)}`
     : "";
@@ -248,6 +271,7 @@ export function logModelFallbackDecision(
     status: params.status,
     code: params.code,
     ...observedError,
+    errorDetail,
     ...(fallbackStepFields
       ? {
           fallbackStepType: fallbackStepFields.fallbackStepType,
@@ -278,7 +302,7 @@ export function logModelFallbackDecision(
     })),
     consoleMessage:
       `model fallback decision: decision=${params.decision} requested=${sanitizeForLog(params.requestedProvider)}/${sanitizeForLog(params.requestedModel)} ` +
-      `candidate=${sanitizeForLog(params.candidate.provider)}/${sanitizeForLog(params.candidate.model)} reason=${reasonText}${providerErrorTypeSuffix} next=${nextText}${suppressedSuffix}`,
+      `candidate=${sanitizeForLog(params.candidate.provider)}/${sanitizeForLog(params.candidate.model)} reason=${reasonText}${providerErrorTypeSuffix}${failureSuffix} next=${nextText}${suppressedSuffix}`,
   });
   return fallbackStepFields;
 }

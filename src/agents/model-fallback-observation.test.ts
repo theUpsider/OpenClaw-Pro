@@ -122,3 +122,39 @@ it("names the auth profile in the fallback step transition", () => {
     fallbackStepToModel: "anthropic/claude-opus-5-5@anthropic:work",
   });
 });
+
+it("explains an unclassified failure with a short redacted detail", () => {
+  const secret = "sk-proj-syntheticSecretValue1234567890abcdef";
+  logFailure({
+    reason: undefined,
+    status: undefined,
+    code: undefined,
+    error: `Prepared request requires an owned relay\nAuthorization: Bearer ${secret} ${"x".repeat(500)}`,
+  });
+
+  const payload = loggedPayloads()[0];
+  expect(payload?.errorDetail).toContain("Prepared request requires an owned relay");
+  expect(String(payload?.errorDetail).length).toBeLessThanOrEqual(200);
+  expect(payload?.consoleMessage).toContain("Prepared request requires an owned relay");
+  expect(payload?.consoleMessage).not.toContain("\n");
+  expect(JSON.stringify(loggerMocks.warn.mock.calls)).not.toContain(secret);
+});
+
+it("reports the status, code, and provider message of a classified failure", () => {
+  logFailure({
+    reason: "server_error",
+    status: 502,
+    code: "upstream_error",
+    error: '502 {"error":{"type":"server_error","message":"Upstream is unavailable"}}',
+  });
+
+  const payload = loggedPayloads()[0];
+  expect(payload).toMatchObject({
+    status: 502,
+    code: "upstream_error",
+    errorDetail: "Upstream is unavailable",
+  });
+  expect(payload?.consoleMessage).toContain(
+    'status=502 code=upstream_error detail="Upstream is unavailable"',
+  );
+});

@@ -709,7 +709,7 @@ Each admitted retry or fallback request gets its own start-relative diagnostic r
 - optional status/code
 - human-readable error summary
 
-Structured `model_fallback_decision` logs also include flat `fallbackStep*` fields when a candidate fails, is skipped, or a later fallback succeeds. These fields make the attempted transition explicit: `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, `fallbackStepFromFailureDetail`, and `fallbackStepFinalOutcome`. Log and diagnostic exporters can reconstruct the primary failure even when the terminal fallback also fails.
+Structured `model_fallback_decision` logs also include flat `fallbackStep*` fields when a candidate fails, is skipped, or a later fallback succeeds. These fields make the attempted transition explicit: `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, and `fallbackStepFinalOutcome`. Failed candidates also log `status`, `code`, and `errorDetail` when known. `errorDetail` holds at most 200 characters of the redacted provider message, or of the error text when OpenClaw could not classify the failure. Log and diagnostic exporters can reconstruct the primary failure even when the terminal fallback also fails.
 
 For a missing-model fallback, look for a `model_fallback_decision` event whose `reason` or `fallbackStepFromFailureReason` is `model_not_found`.
 
