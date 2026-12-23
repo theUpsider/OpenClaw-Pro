@@ -8,6 +8,7 @@ import {
 } from "../agents/admitted-run-context.js";
 import { buildBtwCliPrompt } from "../agents/btw-prompts.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
+import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import { withSessionManagerWrite } from "../agents/sessions/session-manager-write-admission.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
@@ -36,7 +37,7 @@ export type SessionCompanionRunParams = {
   modelRef: string;
   cliPrimary?: ModelRef;
   controls?: SessionCompanionRunControls;
-  retryTransientErrors?: boolean;
+  retryTransientErrors?: RunEmbeddedAgentParams["retryTransientErrors"];
   sessionKey: string;
   workspaceDir: string;
   systemPrompt: string;

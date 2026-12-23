@@ -366,6 +366,8 @@ Manual selection via `/model …@<profileId> -s` sets a **user override**. A val
 
 <Note>
 Auto-pinned and user-pinned auth profiles are both retry preferences. OpenClaw tries the selected profile first while it is eligible. It may then rotate to another same-provider profile on auth failures, rate limits, billing limits, or timeouts. A user pin stays persisted during that temporary rotation. New runs prefer it again after its cooldown expires, without changing the selected model or runtime. This auth rotation does not loosen model selection: a different explicit user provider/model selection remains strict and reports failure after its same-provider auth profiles are exhausted.
+
+Side chat with a usable utility fallback skips same-model retries. It rotates to another same-provider profile for rate limits, but goes straight to the fallback for timeouts, overloads, and server errors.
 </Note>
 
 ### OpenAI Codex subscription plus API-key backup
