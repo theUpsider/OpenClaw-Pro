@@ -31,9 +31,6 @@ vi.mock("../model-fallback-runner.js", () => ({ runWithModelFallback }));
 vi.mock("../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
-vi.mock("../harness/selection.js", () => ({
-  selectAgentHarness: vi.fn(() => ({ id: "openclaw", contextEngineHostCapabilities: [] })),
-}));
 
 async function runFallback(params: FallbackRunnerParams) {
   const candidate = await params.run(params.provider, params.model, initialAttemptOptions(params));

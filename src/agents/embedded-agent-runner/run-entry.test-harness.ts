@@ -8,10 +8,6 @@ import {
 const state = vi.hoisted(() => ({
   runWithModelFallback: vi.fn(),
   ensureSelectedAgentHarnessPlugin: vi.fn(async (_params: unknown) => undefined),
-  selectAgentHarness: vi.fn(({ provider }: { provider: string }) => ({
-    id: provider === "fallback-provider" ? "fallback-harness" : "primary-harness",
-    contextEngineHostCapabilities: [],
-  })),
   finalizedAttempts: [] as string[],
 }));
 
@@ -31,39 +27,15 @@ vi.mock("../harness/runtime-plugin.js", () => ({
     state.ensureSelectedAgentHarnessPlugin(params),
 }));
 
-vi.mock("../harness/selection.js", () => ({
-  selectAgentHarness: (params: { provider: string }) => state.selectAgentHarness(params),
-}));
-
 export const { runEmbeddedAgentEntry } = await import("./run-entry.js");
 
 export function setupRunEntryTestState() {
   beforeEach(() => {
     state.finalizedAttempts.length = 0;
     state.ensureSelectedAgentHarnessPlugin.mockReset().mockResolvedValue(undefined);
-    state.selectAgentHarness
-      .mockReset()
-      .mockImplementation(({ provider }: { provider: string }) => ({
-        id: provider === "fallback-provider" ? "fallback-harness" : "primary-harness",
-        contextEngineHostCapabilities: [],
-      }));
     state.runWithModelFallback
       .mockReset()
       .mockImplementation(async (params: FallbackRunnerParams) => {
-        await params.prepareCandidateChain?.([
-          {
-            provider: params.provider,
-            model: params.model,
-            routeOrigin: "requested",
-            routeResolution: "raw",
-          },
-          {
-            provider: "fallback-provider",
-            model: "fallback-model",
-            routeOrigin: "configured-fallback",
-            routeResolution: "raw",
-          },
-        ]);
         await params.prepareAgentHarnessRuntime?.({
           provider: params.provider,
           model: params.model,
