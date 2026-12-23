@@ -286,6 +286,35 @@ describe("cloud worker run ownership", () => {
     },
   );
 
+  it.each([
+    { delta: "still thinking", extended: true },
+    { delta: "", extended: false },
+  ])(
+    "extends the semantic horizon for worker thinking only with real output ($delta)",
+    async ({ delta, extended }) => {
+      let now = Date.UTC(2026, 7, 29);
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const claim = await claimTurn("run-thinking", "claim-thinking");
+      const operation = boundReplyOperation();
+      const owner = await makeOwner(claim, operation);
+      try {
+        const before = operation.watchdog.snapshot().semanticDeadlineAtMs;
+        now += 5 * 60_000;
+        captureWorkerTurnLiveEventOwner({ sessionId: SESSION_ID, turnClaim: claim })?.record({
+          kind: "thinking",
+          payload: { text: delta, delta },
+        });
+        expect(operation.watchdog.snapshot().semanticDeadlineAtMs).toBe(
+          extended ? before + 5 * 60_000 : before,
+        );
+      } finally {
+        owner?.dispose();
+        operation.complete();
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("uses accepted approval expiry and live custody without trusting worker events", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
