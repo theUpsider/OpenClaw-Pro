@@ -585,7 +585,7 @@ describe("worker launch capabilities", () => {
                 workspaceDir: fx.root,
                 sessionKey: fx.SESSION_KEY,
                 preparation: { kind: "direct" },
-                resolveRuntimeOverride: () => "openclaw",
+                resolveRuntimeOverride: () => "codex",
               },
               behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
               sessionOverride: { kind: "preserve" },

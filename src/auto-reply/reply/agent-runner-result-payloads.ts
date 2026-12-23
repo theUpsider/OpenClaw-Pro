@@ -218,7 +218,7 @@ export async function prepareReplyAgentPayloads(state: {
     resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
     blocked
       ? "blocked"
-      : authoredSilence
+      : authoredSilence && sourceReplyDelivery !== "delivered"
         ? "silent"
         : sourceReplyDelivery !== "missing"
           ? sourceReplyDelivery

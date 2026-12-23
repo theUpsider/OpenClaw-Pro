@@ -32,10 +32,12 @@ export function isWorkerTranscriptFrameWithinBudget(
 function isTranscriptBatchWithinTextBudget(
   frame: WorkerTranscriptCommitRequestFrame,
   messages: WorkerTranscriptMessage[],
+  frameBytes?: number,
 ): boolean {
   return isWorkerTextFrameWithinBudget(
     { ...frame, params: { ...frame.params, messages } },
     { messages, residual: "context" },
+    frameBytes === undefined ? {} : { frameBytes },
   );
 }
 
@@ -43,6 +45,7 @@ export function takeFittingWorkerTranscriptBatch(
   frame: WorkerTranscriptCommitRequestFrame,
 ): WorkerTranscriptMessage[] {
   const batch: WorkerTranscriptMessage[] = [];
+  const prefixBytes: number[] = [];
   try {
     let bytes = Buffer.byteLength(
       JSON.stringify({ ...frame, params: { ...frame.params, messages: [] } }),
@@ -54,17 +57,20 @@ export function takeFittingWorkerTranscriptBatch(
       if (bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
         break;
       }
+      prefixBytes.push(bytes);
       batch.push(message);
     }
     // The Gateway also admits a transcript frame only within the worker text budget (per-message
     // and context text, replay, non-image and residual ceilings). Every budget term grows with the
     // prefix, so keep the longest transport-fitting prefix that also passes it.
-    if (batch.length > 0 && !isTranscriptBatchWithinTextBudget(frame, batch)) {
+    if (batch.length > 0 && !isTranscriptBatchWithinTextBudget(frame, batch, prefixBytes.at(-1))) {
       let fits = 0;
       let exceeds = batch.length;
       while (exceeds - fits > 1) {
         const middle = Math.floor((fits + exceeds) / 2);
-        if (isTranscriptBatchWithinTextBudget(frame, batch.slice(0, middle))) {
+        if (
+          isTranscriptBatchWithinTextBudget(frame, batch.slice(0, middle), prefixBytes[middle - 1])
+        ) {
           fits = middle;
         } else {
           exceeds = middle;

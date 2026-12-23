@@ -1,4 +1,4 @@
-import { getRuntimeConfig } from "../../../config/config.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   GOAL_WAIT_RETENTION_GRACE_MS,
   isGoalWaitEnabled,
@@ -18,8 +18,8 @@ export async function resolveSubagentSessionGoalWaitDeadline(params: {
   expectedLifecycleRevision?: string;
   now?: number;
 }): Promise<number | undefined> {
-  const cfg = getRuntimeConfig();
-  if (!isGoalWaitEnabled(cfg)) {
+  const cfg = getRuntimeConfigSnapshot();
+  if (!cfg || !isGoalWaitEnabled(cfg)) {
     return undefined;
   }
   const agentId = resolveSubagentChildAgentId({

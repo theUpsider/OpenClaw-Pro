@@ -156,7 +156,12 @@ it.each([
               ],
             ]),
           );
-          expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
+          const current = sharing.readCurrent(cfg);
+          expect(current.target.entry).toMatchObject({
+            sessionId: "child",
+            lifecycleRevision: "child",
+          });
+          expect(current.target.entry.activeWriterRunId).toBeUndefined();
           expect(() => request!.custody.assertCurrent()).not.toThrow();
         } finally {
           publication.settle(undefined, false);

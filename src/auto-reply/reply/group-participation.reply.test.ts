@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { SILENT_TURN_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../agents/tool-catalog.js";
 import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
 import {
@@ -139,7 +140,7 @@ it.each([
     expect(JSON.stringify(fixture.requests.at(-1))).toContain("NO_REPLY");
     expect(JSON.stringify(fixture.requests.at(-1))).toContain("mostly lurk");
     expect(decision).toHaveBeenCalledOnce();
-    expect(fixture.sent).toEqual([text]);
+    expect(fixture.sent).toEqual([text, SILENT_TURN_NOTICE_TEXT]);
   }
 });
 

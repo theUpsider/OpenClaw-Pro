@@ -15,6 +15,7 @@ import { createCronServiceWithStateForTest } from "../service.test-harness.js";
 import { saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { waitForCronRunQueue } from "./run-queue.js";
+import type { CronServiceDeps } from "./state.js";
 
 // Route scheduler leases through the real owner while capturing the owner's
 // native-loss callback, the same signal a terminated shared-state worker sends.
@@ -52,7 +53,7 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
         finalize,
         onNativeLost,
       );
-      leases.retire.push(lease.retire);
+      leases.retire.push(() => lease.retire());
       return lease;
     },
   };
@@ -87,7 +88,9 @@ async function startScheduler() {
     }
     EventTarget.prototype.addEventListener.call(this, type, listener, options);
   });
-  const enqueueSystemEvent = vi.fn();
+  const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
+    status: "ok" as const,
+  }));
   const log = { ...noopLogger, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const clock = createGatewaySchedulerClock(now);
   const scheduler = createTestGatewayScheduler(clock.clock);
@@ -97,14 +100,14 @@ async function startScheduler() {
     storePath,
     cronEnabled: true,
     log,
-    enqueueSystemEvent,
-    requestHeartbeat: vi.fn(),
+    enqueueSystemEvent: vi.fn(),
+    runSessionEvent,
     runIsolatedAgentJob: vi.fn(),
   });
   await cron.start();
   expect(leases.nativeLoss).toHaveLength(1);
   expect(channels).toHaveLength(1);
-  const enqueued = () => enqueueSystemEvent.mock.calls.map(([text]) => text);
+  const enqueued = () => runSessionEvent.mock.calls.map(([request]) => request.text);
   /** Terminate the worker-side actor like an OOM'd worker, then signal the lease. */
   const loseWorker = async (mode: "native" | "closed" = "closed") => {
     const lost = channels.at(-1)!;

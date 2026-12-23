@@ -423,7 +423,10 @@ export function buildOpenAICompletionsRequest(
   const thinkingExplicit =
     options?.openclawThinkingExplicit ??
     (options?.reasoningEffort !== undefined || options?.reasoning !== undefined);
-  const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, requestedEffort);
+  const { effort, thinkingEnabled, numericEffort } = resolveOpenAIRequestReasoning(
+    model,
+    requestedEffort,
+  );
   const direct = policy.mode === "direct";
   {
     let effectiveMaxTokens = options?.maxTokens;
@@ -522,7 +525,22 @@ export function buildOpenAICompletionsRequest(
     (!compat.thinkingOffControlUndeclared || thinkingEnabled === true || !thinkingExplicit)
   ) {
     let allowScalarEffort = true;
-    if (useBinaryThinking && compat.thinkingFormat === "zai") {
+    if (Object.keys(compat.numericReasoningEfforts ?? {}).length > 0) {
+      allowScalarEffort = false;
+      const existing = params.chat_template_kwargs;
+      const carried =
+        existing && typeof existing === "object" && !Array.isArray(existing)
+          ? { ...(existing as Record<string, unknown>) }
+          : {};
+      delete carried.enable_thinking;
+      delete carried.reasoning_effort;
+      params.chat_template_kwargs = {
+        ...carried,
+        thinking: enabled,
+        ...(numericEffort !== undefined ? { reasoning_effort: numericEffort } : {}),
+      };
+      delete params.reasoning_effort;
+    } else if (useBinaryThinking && compat.thinkingFormat === "zai") {
       params.thinking = enabled ? { type: "enabled", clear_thinking: false } : { type: "disabled" };
       allowScalarEffort = false;
     } else if (compat.thinkingFormat === "qwen") {

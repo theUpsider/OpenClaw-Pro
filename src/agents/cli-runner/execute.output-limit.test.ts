@@ -239,13 +239,15 @@ describe("CLI stream-json output limit", () => {
     const tool = { type: "tool_use", id: "toolu-1", name: "exec", input: { command: "true" } };
     const result = { type: "tool_result", tool_use_id: "toolu-1", content: "ok" };
     const padding = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 20) };
+    const paddingChars = JSON.stringify(padding).length + 1;
+    const paddingCount = Math.floor(maxTurnRawChars / paddingChars) + 2;
     context.preparedBackend.backend.command = process.execPath;
     context.executionTarget = {
       kind: "plugin",
       async *execute() {
         yield { type: "assistant", message: { id: "msg-1", role: "assistant", content: [tool] } };
         yield { type: "user", message: { role: "user", content: [result] } };
-        for (let i = 0; i < 12; i += 1) {
+        for (let i = 0; i < paddingCount; i += 1) {
           yield padding;
         }
       },
