@@ -64,4 +64,13 @@ While `sessions_spawn` is waiting, the parent remains an active turn under its e
 
 The Control UI checks each cloud destination's advertised execution modes in both New Session and Move Session. One Crabbox **Cloud · profile** row is selectable for OpenClaw and Codex, while a genuinely single-mode provider stays disabled for the other runtime. An incompatible move is rejected before the active source starts draining or changes its durable placement.
 
+A host-only runtime such as ACPX Antigravity cannot run on a worker. A required
+profile does not convert its CLI login into an inference API. The CLI's stdio
+server and terminal sandbox do not bind its native file, browser, or subagent
+tools to a worker lease. To use it remotely, the harness would need a worker
+transport that checks the selected device, profile, workspace, and live tool
+permissions before launch and on each change, uses only a worker-local login,
+and confirms the exact provider and model before sending a prompt. Neither
+moving credentials nor retrying on the Gateway is a substitute.
+
 Other runtimes remain unavailable unless their harness explicitly declares a cloud placement mode. Cloud targets are not offered for external CLI session catalogs. Remote-exec refuses execution if the selected provider or placement sandbox is unavailable; it never falls back to running the operation on the Gateway host.

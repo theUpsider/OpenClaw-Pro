@@ -21,6 +21,8 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { antigravityWorkerConflict } from "./host-only-provider.js";
 
 type ResolveApprovedWorkerModelParams = {
   target: BoundAgentRunSessionTarget & { sessionEntry?: SessionEntry };
@@ -38,6 +40,15 @@ async function resolveApprovedWorkerModelSelection(params: ResolveApprovedWorker
     return undefined;
   }
   params.assertCurrent();
+  if (
+    antigravityWorkerConflict(
+      modelRef.provider,
+      sessionEntry.agentRuntimeOverride,
+      resolveSessionPinnedHarnessId(sessionEntry),
+    )
+  ) {
+    return undefined;
+  }
   const lifecycleConfig = runtimeSnapshot.config;
   const agentDir = runtimeSnapshot.agentDir;
   const workspaceDir =
@@ -67,7 +78,7 @@ async function resolveApprovedWorkerModelSelection(params: ResolveApprovedWorker
   ) {
     return undefined;
   }
-  if (!policy.allows(resolved.ref)) {
+  if (antigravityWorkerConflict(resolved.ref.provider) || !policy.allows(resolved.ref)) {
     return undefined;
   }
   const harnessPolicy = resolveAgentHarnessPolicy({
