@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
 import type {
   captureSessionEventTargetForHost,
@@ -236,3 +237,45 @@ it.each([
     expect(seen).toEqual([bound ? { scoped: context, target: context } : {}]);
   },
 );
+
+function observeNoticeGateways() {
+  const seen: (GatewayRequestContext | undefined | "threw")[] = [];
+  mocks.enqueue.mockImplementation(() => {
+    try {
+      seen.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.());
+    } catch {
+      seen.push("threw");
+    }
+    return receipt("observed-notice-turn");
+  });
+  return seen;
+}
+
+it("starts the notice turn with the Gateway bound to the changing tool caller", async () => {
+  const context = {} as GatewayRequestContext;
+  const seen = observeNoticeGateways();
+  await withGatewayToolCallerIdentity(
+    { agentId: "ops", sessionKey: "agent:ops:main", gatewayContextResolver: () => context },
+    () => enqueue("agent:ops:subagent:changed"),
+  );
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(seen).toEqual([context]);
+});
+
+it("keeps notices with different Gateway bindings in separate turns", async () => {
+  const first = {} as GatewayRequestContext;
+  const second = {} as GatewayRequestContext;
+  const seen = observeNoticeGateways();
+  for (const context of [first, second]) {
+    withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
+      () => enqueue(`agent:ops:subagent:${seen.length}`),
+    );
+  }
+  enqueue("agent:ops:subagent:unbound");
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(mocks.enqueue).toHaveBeenCalledTimes(3);
+  expect(new Set(seen)).toEqual(new Set([first, second, undefined]));
+});

@@ -19,6 +19,8 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import {
   bindGatewayContextResolver,
+  getCanonicalGatewayContextResolver,
+  getGatewayContextResolver,
   getSharedGatewayContextResolver,
 } from "../plugins/runtime/gateway-context-binding.js";
 import {
@@ -42,9 +44,27 @@ type PendingNotice = {
   occurrence: SystemEvent;
 };
 
+const gatewayOwnerIds = new WeakMap<object, number>();
+let nextGatewayOwnerId = 1;
+
+function gatewayOwnerId(target: SessionEventTarget): number | null {
+  const resolver = getGatewayContextResolver(target);
+  const owner = resolver && (getCanonicalGatewayContextResolver(resolver) ?? resolver);
+  if (!owner) {
+    return null;
+  }
+  let id = gatewayOwnerIds.get(owner);
+  if (id === undefined) {
+    id = nextGatewayOwnerId++;
+    gatewayOwnerIds.set(owner, id);
+  }
+  return id;
+}
+
 function noticeKey(notice: PendingNotice): string {
   return JSON.stringify([
     notice.sessionKey,
+    gatewayOwnerId(notice.target),
     notice.target.storePath,
     notice.target.sessionId,
     notice.target.lifecycleRevision,
@@ -200,8 +220,8 @@ export function enqueueSessionStateNotice(params: {
     }
   };
   const resolveGatewayContext =
-    getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext ??
-    getGatewayToolCallerIdentity()?.gatewayContextResolver;
+    getGatewayToolCallerIdentity()?.gatewayContextResolver ??
+    getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
   void captureSessionEventTargetForHost(agentId, params.watcherSessionKey, { assertCurrent })
     .then((target) => {
       assertCurrent();
