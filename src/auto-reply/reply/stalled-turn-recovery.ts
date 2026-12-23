@@ -2,6 +2,20 @@ import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { FollowupRun } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
+/** The watchdog stopped this operation for a semantic stall, not a user or deadline stop. */
+export function isSemanticStallReplyOperation(
+  operation:
+    | Pick<ReplyOperation, "result" | "recoveryClassification" | "staleExpiryReason">
+    | undefined,
+): boolean {
+  return (
+    operation?.result?.kind === "failed" &&
+    operation.result.code === "run_stalled" &&
+    operation.recoveryClassification === "semantic_stall" &&
+    operation.staleExpiryReason === "no_activity"
+  );
+}
+
 const STALLED_TURN_SUMMARY = "This turn was interrupted because it stopped making progress.";
 const STALLED_TURN_NOTICE_TEXT = `⚠️ ${STALLED_TURN_SUMMARY} Please try again.`;
 const RATE_LIMITED_TURN_NOTICE_TEXT =

@@ -60,6 +60,7 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "providerStarted",
   "aborted",
   "livenessState",
+  "recoveryClassification",
   "replayInvalid",
   "errorObservation",
   "suppressErrorNotice",

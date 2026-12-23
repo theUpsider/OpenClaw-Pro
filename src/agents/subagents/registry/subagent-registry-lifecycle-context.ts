@@ -5,6 +5,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
+import type { ReplaceSubagentRunAfterSteer } from "./subagent-stall-resume.js";
 
 type CaptureSubagentCompletionReply =
   (typeof import("../announce/subagent-announce.js"))["captureSubagentCompletionReply"];
@@ -46,6 +47,7 @@ export type SubagentLifecycleOptions = {
     review: CompletedRequesterReview,
     assertChildCurrent: () => void,
   ): Promise<void>;
+  replaceSubagentRunAfterSteer?: ReplaceSubagentRunAfterSteer;
   resumeSubagentRun(runId: string): void;
   /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;

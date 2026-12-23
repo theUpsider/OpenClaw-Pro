@@ -152,6 +152,9 @@ export function createAgentCommandLifecycle(params: {
         ...(livenessState ? { livenessState } : {}),
         ...(timeoutPhase ? { timeoutPhase } : {}),
         ...(providerStarted !== undefined ? { providerStarted } : {}),
+        ...(terminal.outcome.recoveryClassification
+          ? { recoveryClassification: terminal.outcome.recoveryClassification }
+          : {}),
         ...(error ? { error: formatErrorMessage(error) } : {}),
         ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
           ? { errorObservation: params.state.lifecycleErrorObservation }
