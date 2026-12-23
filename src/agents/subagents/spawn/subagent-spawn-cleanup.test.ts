@@ -1,4 +1,8 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import { registerChatAbortController } from "../../../gateway/chat-abort.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -10,6 +14,13 @@ import {
   cleanupProvisionalSession,
   terminateAcceptedCollectorRun,
 } from "./subagent-spawn-cleanup.js";
+
+beforeEach(() => {
+  setRuntimeConfigSnapshot({});
+});
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
+});
 
 function sessionChangedError(): Error {
   return Object.assign(new Error("session changed"), {

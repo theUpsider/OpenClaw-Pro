@@ -6,6 +6,10 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import {
   captureExternalSessionCommitGuard,
@@ -200,6 +204,7 @@ describe("spawnSubagentDirect seam flow", () => {
       (cfg: OpenClawConfig, agentId: string) => cfg.agents?.entries?.[agentId],
     );
     configOverride = createConfigOverride();
+    setRuntimeConfigSnapshot(configOverride);
     installAcceptedSubagentGatewayMock(hoisted.callGatewayMock);
     hoisted.loadSessionStoreMock.mockReturnValue({});
 
@@ -219,6 +224,7 @@ describe("spawnSubagentDirect seam flow", () => {
     try {
       await schedulerWork.close();
     } finally {
+      clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
       vi.useRealTimers();
     }

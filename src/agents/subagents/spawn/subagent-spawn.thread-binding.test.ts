@@ -1,6 +1,10 @@
 import os from "node:os";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import { installAcceptedSubagentGatewayMock } from "../../test-helpers/subagent-gateway.js";
 import {
   createSubagentSpawnTestConfig,
@@ -71,6 +75,10 @@ describe("spawnSubagentDirect thread binding", () => {
     pluginRuntime = await import("../../../plugins/runtime.js");
     pluginFixtures = await import("../../../test-utils/channel-plugins.js");
   });
+  afterEach(() => {
+    clearRuntimeConfigSnapshot();
+  });
+
   beforeEach(() => {
     routable = true;
     callGatewayMock.mockReset();
@@ -82,6 +90,7 @@ describe("spawnSubagentDirect thread binding", () => {
       agents: { entries: { main: { workspace: "/tmp/workspace-main" } } },
       session: { threadBindings: { defaultSpawnContext: "isolated" } },
     });
+    setRuntimeConfigSnapshot(config);
     bindingService = makeBindingService(async (request) => boundSession(request));
     pluginRuntime.setActivePluginRegistry(
       pluginFixtures.createTestRegistry([

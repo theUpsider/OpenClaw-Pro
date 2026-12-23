@@ -1,6 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
@@ -158,6 +162,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
         defaults: { workspace: tempDir, model: { primary: "openai/gpt-5.6-luna" } },
       },
     };
+    setRuntimeConfigSnapshot(config);
     threadBindingAvailable = false;
     forkedEntry = undefined;
     initialForkVisibility = undefined;
@@ -218,7 +223,10 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     }
   });
 
-  afterEach(() => schedulerWork.close());
+  afterEach(async () => {
+    await schedulerWork.close();
+    clearRuntimeConfigSnapshot();
+  });
 
   afterAll(() => {
     restoreUpsert();
