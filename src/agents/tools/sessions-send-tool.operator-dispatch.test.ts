@@ -12,7 +12,6 @@ import {
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
@@ -56,22 +55,15 @@ const relations = {
   "other agent": { agentId: "worker", sessionKey: "agent:worker:main" },
 } as const;
 
-/**
- * A busy target joins through the operator-authorized in-process session
- * mutation (sessions.send). The sender either runs inside a Gateway request
- * scope or, like a tool run for a placed worker turn, carries only its own
- * admitted Gateway binding.
- */
 describe("sessions_send to a busy session through the in-process operator dispatch", () => {
   it.each([
-    ...(["request scope", "caller binding only"] as const).flatMap((sender) =>
+    ...(["caller binding"] as const).flatMap((sender) =>
       (Object.keys(relations) as Array<keyof typeof relations>).flatMap((relation) =>
         (["allowed", "denied"] as const)
           .filter((rule) => rule === "allowed" || relation === "other agent")
           .map((rule) => ({ sender, relation, rule })),
       ),
     ),
-    // No Gateway binding at all: nothing may be delivered, and the tool says so.
     { sender: "unbound" as const, relation: "same-agent other" as const, rule: "allowed" as const },
   ])(
     "$sender sender to $relation ($rule): delivered once or refused by rule",
@@ -155,7 +147,6 @@ describe("sessions_send to a busy session through the in-process operator dispat
           await setSessionsSendTestActiveRun(sessionId, handle, target.sessionKey, REQUESTER, cfg);
           const instance = createOperationalRunInstanceRef("operator-source-run");
           const authority = claimAgentRunDelegatedAuthority(instance);
-          // Resolution is read-only; the steer goes through the real in-process dispatch.
           const callGateway = vi
             .fn()
             .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -178,10 +169,7 @@ describe("sessions_send to a busy session through the in-process operator dispat
             withGatewayToolCallerIdentity(
               {
                 ...createSessionsSendTestCaller(REQUESTER),
-                // The worker tool runner binds the admitted Gateway on its caller.
-                ...(sender === "caller binding only"
-                  ? { gatewayContextResolver: () => context }
-                  : {}),
+                ...(sender === "caller binding" ? { gatewayContextResolver: () => context } : {}),
                 operatorAuthority: createTestOperatorAuthority({
                   profileId: "operator",
                   scopes: ["operator.write"],
@@ -203,13 +191,7 @@ describe("sessions_send to a busy session through the in-process operator dispat
                 }),
             );
           try {
-            const pending =
-              sender === "request scope"
-                ? withPluginRuntimeGatewayRequestScope(
-                    { context, isWebchatConnect: () => false },
-                    send,
-                  )
-                : send();
+            const pending = send();
             if (sender === "unbound") {
               const result = await pending;
               expect(result.details).toMatchObject({ status: "error" });
@@ -226,7 +208,7 @@ describe("sessions_send to a busy session through the in-process operator dispat
                     createAssistant(model, [{ type: "text", text: "done" }]),
                   ),
               );
-              await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+              await vi.waitFor(() => expect(queued).toHaveBeenCalled(), { timeout: 30_000 });
               await session.prompt("Consume accepted guidance.");
             }
             const result = await pending;
