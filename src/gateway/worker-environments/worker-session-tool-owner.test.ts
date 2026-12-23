@@ -113,7 +113,6 @@ const deviceSendConfig = (send: string[]): OpenClawConfig => ({
   agents: {
     entries: { main: {}, specialist: { tools: { agentToAgent: { send } } } },
   },
-  // A send-only grant under narrowed visibility, as for a Gateway session.
   tools: {
     sessions: { visibility: "agent" },
     agentToAgent: { enabled: true, allow: ["specialist", "main"] },
@@ -155,7 +154,6 @@ async function withDeviceSendFixture(
         }
         if (request.method === "agent") {
           beforeGuards?.();
-          // Both final admission guards the send tool can attach.
           request.sessionMutationCommitGuard?.();
           request.assertDispatchCurrent?.();
           delivered.push([request.params.agentId, request.params.sessionKey]);
@@ -180,7 +178,6 @@ it("sends from a device session to another agent's main session under the real s
     });
     expect(delivered).toEqual([[mainTarget.agentId, mainTarget.sessionKey]]);
 
-    // The same rules deny once the requester's send list drops the target.
     setRuntimeConfigSnapshot(deviceSendConfig([]));
     const denied = await fixture.send("node-to-main-denied", { sessionKey: mainTarget.sessionKey });
     expect(JSON.parse(denied.resultJson)).toMatchObject({ details: { status: "forbidden" } });

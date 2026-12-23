@@ -76,7 +76,6 @@ describe("worker session tool send delivery", () => {
     );
     setEntry(SOURCE.sessionKey, SOURCE.sessionId, TARGET);
     setEntry(TARGET.sessionKey, TARGET.sessionId);
-    // Outside the bound family the session-tool rules decide; keep them narrow.
     setRuntimeConfigSnapshot({ tools: { sessions: { visibility: "self" } } });
 
     const result = await send("source-route-changed");
@@ -342,7 +341,6 @@ describe("worker session tool send delivery", () => {
   });
 
   it("denies stale parent incarnations, parent-key reuse, self-send, and cross-tree targets outside visibility", async () => {
-    // Without the exact family, the configured session visibility decides.
     setRuntimeConfigSnapshot({ tools: { sessions: { visibility: "self" } } });
     const denied = [
       {
@@ -415,7 +413,6 @@ describe("worker session tool send delivery", () => {
       });
 
       const result = await send("replaced-during-admission");
-      // A lost shared parent changes the authority basis from family to rules.
       expect(result.resultJson).toContain("target incarnation changed");
       expect(delivered).not.toHaveBeenCalled();
     },

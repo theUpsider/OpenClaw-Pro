@@ -543,7 +543,6 @@ export function createWorkerSessionToolExecutor(
               authority,
             );
           }
-          // The launched turn's own classification, as a Gateway run would use.
           const launched = getWorkerTurnSessionToolsSandbox(params.placements, source.turnClaim);
           const classification = {
             ...(launched.sandboxed === undefined ? {} : { sourceSandboxed: launched.sandboxed }),
@@ -571,7 +570,6 @@ export function createWorkerSessionToolExecutor(
               signal: prepared.signal,
             });
           } catch (error) {
-            // A rule denial before any send effect matches the Gateway result shape.
             if (error instanceof WorkerSessionSendDeniedError) {
               return sendFailure("forbidden", error.message, prepared.request.sessionKey);
             }
