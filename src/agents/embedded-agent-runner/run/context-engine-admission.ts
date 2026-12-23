@@ -37,6 +37,12 @@ export async function admitEmbeddedContextEngine(
       { config: params.config },
     ));
   try {
+    if (ownsContextEngineLogicalTurnLease) {
+      contextEngineLogicalTurnLease.startCandidate({
+        provider: params.provider ?? "default",
+        model: params.model ?? "default",
+      });
+    }
     contextEngineLogicalTurnLease.onDispose("boundary-maintenance-deferral", async () => {
       clearBoundaryMaintenance(params.runId);
     });

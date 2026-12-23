@@ -26,7 +26,7 @@ const source = () =>
 const fallbackOptions = { cfg, provider: "fixture", model: "primary", manifestPlugins: [] };
 const run = vi.fn<(provider: string, model: string) => Promise<string>>();
 const prepare =
-  vi.fn<NonNullable<Parameters<typeof runWithModelFallback>[0]["prepareCandidateChain"]>>();
+  vi.fn<NonNullable<Parameters<typeof runWithModelFallback>[0]["prepareAgentHarnessRuntime"]>>();
 beforeEach(() => {
   run.mockReset();
   prepare.mockReset();
@@ -35,7 +35,7 @@ function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]>
   return runWithModelFallback({
     ...fallbackOptions,
     operatorAuthority: source(),
-    prepareCandidateChain: prepare,
+    prepareAgentHarnessRuntime: prepare,
     run,
     ...overrides,
   });
@@ -46,10 +46,14 @@ it.each(["rate_limit", "context_overflow"] as const)(
   async (reason) => {
     run.mockRejectedValueOnce(new FailoverError("fixture primary exhausted", { reason }));
     run.mockResolvedValue("answer");
-    const result = await fallback({ skipAuthProfileRuntime: true });
+    // A CLI runtime makes the runner prepare each member's harness before its attempt.
+    const result = await fallback({ resolveAgentHarnessRuntimeOverride: () => "claude-cli" });
     expect(result.result).toBe("answer");
     expect(run.mock.calls.map((call) => call[1])).toEqual(["primary", "fallback"]);
-    expect(prepare.mock.calls[0]?.[0].map(({ model }) => model)).toEqual(["primary", "fallback"]);
+    expect(prepare.mock.calls.map(([candidate]) => candidate.model)).toEqual([
+      "primary",
+      "fallback",
+    ]);
   },
 );
 

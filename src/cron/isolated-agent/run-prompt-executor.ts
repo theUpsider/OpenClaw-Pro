@@ -1,6 +1,5 @@
 /** Executes one isolated cron prompt with model fallback candidates. */
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
-import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -35,7 +34,6 @@ import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-pl
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import {
@@ -289,25 +287,6 @@ export function createCronPromptExecutor(
         sessionKey: params.runSessionKey,
         preparation: { kind: "direct" },
         resolveRuntimeOverride: createCronRuntimeOverrideResolver(params),
-        resolveContextEngineHost: (provider, model, runtimeOverride) => {
-          const { executionProvider, cliExecution } = resolveCandidateExecution(
-            provider,
-            model,
-            runtimeOverride,
-          );
-          if (!cliExecution) {
-            return undefined;
-          }
-          const backend = resolveCliBackendConfig(executionProvider, params.cfgWithAgentDefaults, {
-            agentId: params.agentId,
-          });
-          return buildGenericCliContextEngineHostSupport({
-            backendId: backend?.id ?? executionProvider,
-            ...(backend?.contextEngineHostCapabilities
-              ? { capabilities: backend.contextEngineHostCapabilities }
-              : {}),
-          });
-        },
       },
       behavior: { kind: "command-rpc", hasCommittedSideEffect: currentAttemptCommittedMedia },
       sessionOverride: { kind: "preserve" },

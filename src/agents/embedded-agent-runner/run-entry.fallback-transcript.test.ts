@@ -31,9 +31,6 @@ vi.mock("../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: async () => undefined,
 }));
 // mock-isolation: Fix direct-harness metadata while the real fallback loop and write owners run.
-vi.mock("../harness/selection.js", () => ({
-  selectAgentHarness: () => ({ id: "openclaw", contextEngineHostCapabilities: [] }),
-}));
 
 describe("run entry durable fallback notices", () => {
   const primary = "openai/gpt-4.1-mini";

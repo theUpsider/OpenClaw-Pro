@@ -224,57 +224,6 @@ describe("runEmbeddedAgentEntry", () => {
     expect(channel.reconciled).toEqual([fallbackRoute]);
   });
 
-  it("preflights caller-resolved CLI hosts instead of the model harness", async () => {
-    const resolveContextEngineHost = vi.fn((provider: string) => ({
-      id: `cli:${provider}`,
-      label: `CLI backend "${provider}"`,
-      capabilities: [],
-    }));
-
-    await runEntry({
-      runId: "cli-host-preflight",
-      harness: {
-        ...createDirectHarness(),
-        resolveContextEngineHost,
-      },
-    });
-
-    expect(resolveContextEngineHost.mock.calls).toEqual([
-      ["primary-provider", "primary-model", undefined],
-      ["fallback-provider", "fallback-model", undefined],
-    ]);
-    expect(state.selectAgentHarness).not.toHaveBeenCalled();
-  });
-
-  it("registers lazy harness plugins before selecting preflight hosts", async () => {
-    const events: string[] = [];
-    state.ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
-      events.push(`ensure:${(params as { provider: string }).provider}`);
-    });
-    state.selectAgentHarness.mockImplementation(({ provider }: { provider: string }) => {
-      events.push(`select:${provider}`);
-      return {
-        id: `${provider}-harness`,
-        contextEngineHostCapabilities: [],
-      };
-    });
-
-    await runEntry({
-      runId: "lazy-plugin-preflight",
-      harness: {
-        ...createDirectHarness(),
-        resolveRuntimeOverride: (provider) => `${provider}-harness`,
-      },
-    });
-
-    expect(events).toEqual([
-      "ensure:primary-provider",
-      "select:primary-provider",
-      "ensure:fallback-provider",
-      "select:fallback-provider",
-    ]);
-  });
-
   it("leaves maintenance fallback classification to thrown candidate errors", async () => {
     usePrimaryFallback((params) => {
       expect(params.classifyResult).toBeUndefined();

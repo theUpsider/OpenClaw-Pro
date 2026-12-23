@@ -584,14 +584,14 @@ describe("operator role policy", () => {
         operatorAuthority: original.authority,
         manifestPlugins: [],
         skipAuthProfileRuntime: true,
-        prepareCandidateChain: () => {
+        run: async (_provider, model) => {
           cfg = {
             ...cfg,
             agents: modelDefaults("fixture/next", ["fixture/fallback", "fixture/restricted-new"]),
           };
           publishOperatorRoleConfigChange(context);
+          return model;
         },
-        run: async (_provider, model) => model,
       });
       expect(result.result).toBe("primary");
       expectCurrent(primaryExecution);

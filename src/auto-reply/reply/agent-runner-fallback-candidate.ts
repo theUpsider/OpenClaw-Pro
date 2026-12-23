@@ -1,6 +1,5 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
@@ -8,7 +7,6 @@ import { prepareCandidateModelProfile } from "../../agents/model-profile-selecti
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -185,23 +183,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             entry: params.liveModelSwitchRuntimeEntry ?? turn.getActiveSessionEntry(),
             cfg: params.runtimeConfig,
           }),
-        resolveContextEngineHost: (provider, model, runtimeOverride) => {
-          const runtime = resolveCandidateRuntime(provider, model, runtimeOverride);
-          if (!runtime.useCliExecution) {
-            return undefined;
-          }
-          const backend = resolveCliBackendConfig(
-            runtime.cliExecutionProvider,
-            params.runtimeConfig,
-            { agentId: turn.followupRun.run.agentId },
-          );
-          return buildGenericCliContextEngineHostSupport({
-            backendId: backend?.id ?? runtime.cliExecutionProvider,
-            ...(backend?.contextEngineHostCapabilities
-              ? { capabilities: backend.contextEngineHostCapabilities }
-              : {}),
-          });
-        },
       },
       behavior: {
         kind: "channel-delivery",

@@ -94,6 +94,7 @@ export const createTurnLease = (engine: ContextEngine) =>
     disposed: false,
     selectForHost: vi.fn(),
     degradeBeforeStart: vi.fn(),
+    startCandidate: vi.fn(),
     begin: vi.fn(),
     handOver: vi.fn(async () => undefined),
     rebind: vi.fn(async () => undefined),
