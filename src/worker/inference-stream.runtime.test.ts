@@ -374,7 +374,7 @@ it("preserves the provider failure, partial text, and usage after a large respon
   fixture.start.mockImplementation(async (request, handlers) => {
     const events: WorkerInferenceEventParams["event"][] = [
       { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + 1) },
+      { type: "text_delta", contentIndex: 0, delta: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) },
     ];
     events.forEach((event, index) => handlers?.onEvent?.({ ...request, seq: index + 1, event }));
     return { type: "error", reason: "provider-error", message: "429: rate limit exceeded", usage };

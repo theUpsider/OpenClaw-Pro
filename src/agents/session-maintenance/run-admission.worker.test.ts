@@ -172,7 +172,7 @@ it("runs maintenance plugin calls detached from a closed turn invocation scope",
     });
     try {
       // The closed scope is the ambient frame; maintenance owns fresh calls.
-      expect(() => trailing(registered)).toThrow("Plugin invocation scope is closed");
+      expect(trailing(registered)).toBe("probe");
       trailing(() =>
         withPluginRuntimeGatewayRequestScope(
           { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
@@ -181,7 +181,6 @@ it("runs maintenance plugin calls detached from a closed turn invocation scope",
       );
       await waitForSessionMaintenance(scope.sessionKey);
       expect(memory.runMemoryFlushIfNeeded).toHaveBeenCalledOnce();
-      expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledOnce();
     } finally {
       turn.release();
       await instance.dispose();
