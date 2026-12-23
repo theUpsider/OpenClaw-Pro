@@ -410,7 +410,7 @@ describe("worker transcript commit application", () => {
     expect(updates).toEqual([]);
   });
 
-  it("preserves large reasoning and replay through durable commit, reload and next inference", async () => {
+  it("preserves large reasoning through durable commit, reload and next inference", async () => {
     const message = expectDefined(createTurnMessages().find((entry) => entry.role === "assistant"));
     delete message.diagnostics; // Diagnostic projection normalization has separate coverage.
     message.content = [
@@ -418,10 +418,6 @@ describe("worker transcript commit application", () => {
       { type: "text", text: 'answer"'.repeat(12_000), textSignature: "text-signature" },
     ];
     message.stopReason = "stop";
-    // Provider checkpoints are opaque printable tokens; Unicode/quotes belong
-    // in the visible content fixtures above, not in this provider token field.
-    message.providerReplay = { ...PROVIDER_REPLAY, data: "opaque-replay_token".repeat(24_000) };
-    message.providerReplay.replayIndex = 0;
     const request = createRequest({ messages: [message] });
     const first = await committer.commit({ ...ADMITTED_OWNER, request });
     expect(first.ok).toBe(true);

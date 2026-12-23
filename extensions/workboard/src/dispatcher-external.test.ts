@@ -210,7 +210,7 @@ describe("Workboard external dispatch mode", () => {
     expect(result.startFailures).toEqual([
       expect.objectContaining({
         cardId: card.id,
-        error: "card workspace authority changed before claim.",
+        error: "card workspace or placement changed. Retry the claim.",
       }),
     ]);
     const untouched = await read(store, card.id);

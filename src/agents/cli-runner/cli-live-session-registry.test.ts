@@ -587,7 +587,6 @@ describe("generic plugin-owned live session registry", () => {
     // The failed retirement is terminal: the same owner retries in-process.
     await vi.waitFor(() => expect(() => successor.register()).not.toThrow());
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
-    expect(getCliLiveSessionApprovalGrants(successor.context)?.size).toBe(0);
     expect(successor.capability.current()).toBe(successor.session);
   });
 

@@ -298,6 +298,8 @@ describe("workboard gateway methods", () => {
       "workboard.cards.protocolViolation",
       "workboard.reviewRequests.upsert",
       "workboard.reviewRequests.resolve",
+      "workboard.reviewRequests.context",
+      "workboard.reviewRequests.feedback",
       "workboard.reviewRequests.backfill",
       "workboard.cards.archive",
       "workboard.cards.export",
@@ -314,6 +316,7 @@ describe("workboard gateway methods", () => {
           "notifications.list",
           "notifications.events",
           "artifacts.fileAccess",
+          "reviewRequests.context",
         ],
       ],
       [
@@ -326,6 +329,7 @@ describe("workboard gateway methods", () => {
           "boards.upsert",
           "boards.classifications",
           "notifications.advance",
+          "reviewRequests.feedback",
         ],
       ],
     ] as const) {
