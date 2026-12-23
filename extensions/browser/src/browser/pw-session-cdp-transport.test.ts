@@ -4,7 +4,11 @@ import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { chromium, type ConnectOverCDPTransport } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
-import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
+import {
+  BusyEventLoopCdpConnectError,
+  connectOverCdpTransport,
+  UnresponsiveCdpTargetError,
+} from "./pw-session-cdp-transport.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/runtime-env", { spy: true });
@@ -23,7 +27,7 @@ function mockPageInitializationFailure(
   wire: import("playwright-core").ConnectOverCDPTransport,
   sessionId: string,
   targetId: string,
-  transition?: () => void,
+  transition?: () => void | Promise<void>,
 ) {
   connectOverCdpSpy.mockImplementationOnce((async (value: unknown) => {
     const transport = value as import("playwright-core").ConnectOverCDPTransport;
@@ -35,7 +39,7 @@ function mockPageInitializationFailure(
       },
     });
     transport.send({ id: 7, method: "Runtime.enable", sessionId });
-    transition?.();
+    await transition?.();
     const error = new Error("Timeout 1000ms exceeded");
     error.name = "TimeoutError";
     throw error;
@@ -102,6 +106,150 @@ describe("Playwright CDP initialization diagnostics", () => {
         preparedTransport: wire,
       }),
     ).rejects.toThrow("Timeout 1000ms exceeded");
+  });
+
+  it("blames the busy event loop instead of a page target that had no time to respond", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const closeWire = vi.fn();
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: closeWire,
+      };
+      mockPageInitializationFailure(wire, "starved-session", "STARVED-PAGE", async () => {
+        now = 2_400;
+        await vi.advanceTimersByTimeAsync(25);
+      });
+
+      const connection = connectOverCdpTransport("http://127.0.0.1:18799", {
+        timeout: 1000,
+        headers: {},
+        preparedTransport: wire,
+      });
+      await expect(connection).rejects.toBeInstanceOf(BusyEventLoopCdpConnectError);
+      await expect(connection).rejects.toThrow("longest stall 2375ms, total delay 2375ms");
+      await expect(connection).rejects.not.toThrow("did not respond during initialization");
+      await expect(connection).rejects.toThrow('"STARVED-PAGE"');
+      expect(closeWire).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("captures a stall that ends at the timeout boundary", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      mockPageInitializationFailure(wire, "starved-session", "STARVED-PAGE", () => {
+        now = 1_800;
+      });
+
+      await expect(
+        connectOverCdpTransport("http://127.0.0.1:18799", {
+          timeout: 1000,
+          headers: {},
+          preparedTransport: wire,
+        }),
+      ).rejects.toThrow("longest stall 1775ms");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("accumulates shorter event-loop delays", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      mockPageInitializationFailure(wire, "starved-session", "STARVED-PAGE", async () => {
+        for (let tick = 0; tick < 5; tick += 1) {
+          now += 150;
+          await vi.advanceTimersByTimeAsync(25);
+        }
+      });
+
+      await expect(
+        connectOverCdpTransport("http://127.0.0.1:18799", {
+          timeout: 1000,
+          headers: {},
+          preparedTransport: wire,
+        }),
+      ).rejects.toThrow("longest stall 125ms, total delay 625ms");
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores ordinary timer jitter", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      mockPageInitializationFailure(wire, "stalled-session", "STALLED-PAGE", async () => {
+        for (let tick = 0; tick < 60; tick += 1) {
+          now += 35;
+          await vi.advanceTimersByTimeAsync(25);
+        }
+      });
+
+      const connection = connectOverCdpTransport("http://127.0.0.1:18799", {
+        timeout: 1000,
+        headers: {},
+        preparedTransport: wire,
+      });
+      await expect(connection).rejects.toBeInstanceOf(UnresponsiveCdpTargetError);
+      await expect(connection).rejects.toThrow("did not respond during initialization");
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the unresponsive-target error when the loop delay cannot explain the timeout", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let now = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const wire: import("playwright-core").ConnectOverCDPTransport = {
+        send: vi.fn(),
+        close: vi.fn(),
+      };
+      mockPageInitializationFailure(wire, "stalled-session", "STALLED-PAGE", async () => {
+        now = 300;
+        await vi.advanceTimersByTimeAsync(25);
+      });
+
+      const connection = connectOverCdpTransport("http://127.0.0.1:18799", {
+        timeout: 1000,
+        headers: {},
+        preparedTransport: wire,
+      });
+      await expect(connection).rejects.toBeInstanceOf(UnresponsiveCdpTargetError);
+      await expect(connection).rejects.toThrow("did not respond during initialization");
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

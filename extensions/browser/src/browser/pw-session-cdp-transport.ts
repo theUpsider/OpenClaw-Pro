@@ -21,13 +21,58 @@ type CdpSocketLookup = typeof dnsLookupCb;
 const FIRST_INTERNAL_COMMAND_ID = -10_000;
 const MAX_DIAGNOSTIC_TARGETS = 3;
 const MAX_DIAGNOSTIC_TARGET_ID_CHARS = 128;
+const EVENT_LOOP_STALL_MS = 500;
+const EVENT_LOOP_SAMPLE_MS = 25;
+const EVENT_LOOP_JITTER_MS = 25;
+
+export type EventLoopDelay = { maxMs: number; totalMs: number };
+
+function startEventLoopDelayMonitor(): { stop: () => EventLoopDelay } {
+  let lastAt = performance.now();
+  let maxMs = 0;
+  let totalMs = 0;
+  const record = () => {
+    const now = performance.now();
+    const delayedMs = Math.max(0, now - lastAt - EVENT_LOOP_SAMPLE_MS);
+    if (delayedMs >= EVENT_LOOP_JITTER_MS) {
+      totalMs += delayedMs;
+      maxMs = Math.max(maxMs, delayedMs);
+    }
+    lastAt = now;
+  };
+  const timer = setInterval(record, EVENT_LOOP_SAMPLE_MS);
+  timer.unref?.();
+  return {
+    stop: () => {
+      clearInterval(timer);
+      record();
+      return { maxMs, totalMs };
+    },
+  };
+}
+
+function formatPageTargets(targetIds: string[]): string {
+  const targets = targetIds.map((targetId) => JSON.stringify(targetId)).join(", ");
+  return `page target${targetIds.length === 1 ? "" : "s"} ${targets}`;
+}
+
+export class BusyEventLoopCdpConnectError extends Error {
+  constructor(delay: EventLoopDelay, targetIds: string[] = []) {
+    const pending =
+      targetIds.length > 0
+        ? ` The ${formatPageTargets(targetIds)} had not finished initializing. Close a target only if timeouts continue while the host is idle.`
+        : "";
+    super(
+      `Playwright connection timed out because the OpenClaw event loop was delayed during the connect (longest stall ${Math.round(delay.maxMs)}ms, total delay ${Math.round(delay.totalMs)}ms). Try again when the host is less busy.${pending}`,
+    );
+    this.name = "BusyEventLoopCdpConnectError";
+  }
+}
 
 export class UnresponsiveCdpTargetError extends Error {
   constructor(targetIds: string[]) {
-    const targets = targetIds.map((targetId) => JSON.stringify(targetId)).join(", ");
-    const suffix = targetIds.length === 1 ? "" : "s";
     super(
-      `Playwright connection timed out while page target${suffix} ${targets} did not respond during initialization. Close the target in the browser or provider dashboard, then retry. If it cannot be closed there, restart the affected browser profile.`,
+      `Playwright connection timed out while ${formatPageTargets(targetIds)} did not respond during initialization. Close the target in the browser or provider dashboard, then retry. If it cannot be closed there, restart the affected browser profile.`,
     );
     this.name = "UnresponsiveCdpTargetError";
   }
@@ -137,6 +182,7 @@ export async function connectOverCdpTransport(
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
+  let eventLoopDelay: EventLoopDelay | undefined;
   try {
     let onMessage: ((message: object) => void) | undefined;
     let onClose: ((reason?: string) => void) | undefined;
@@ -366,10 +412,17 @@ export async function connectOverCdpTransport(
       onclose: (reason?: string) =>
         scheduleTransportClosed(closingReason ?? reason ?? "CDP socket closed"),
     });
-    const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
-      timeout: opts.timeout,
-      noDefaults: opts.noDefaults,
-    });
+    const chromium = getPlaywrightCore().chromium;
+    const monitor = startEventLoopDelayMonitor();
+    let browser: Browser;
+    try {
+      browser = await chromium.connectOverCDP(transport, {
+        timeout: opts.timeout,
+        noDefaults: opts.noDefaults,
+      });
+    } finally {
+      eventLoopDelay = monitor.stop();
+    }
     // Target-command state diagnoses only the cold attach. Stop retaining
     // traffic once Playwright owns a usable browser for the cached session.
     cdpNetworkLogs.set(browser, networkLog);
@@ -393,6 +446,10 @@ export async function connectOverCdpTransport(
             .filter((targetId): targetId is string => Boolean(targetId)),
         ),
       ].slice(0, MAX_DIAGNOSTIC_TARGETS);
+      const delay = eventLoopDelay ?? { maxMs: 0, totalMs: 0 };
+      if (delay.maxMs >= EVENT_LOOP_STALL_MS || delay.totalMs >= EVENT_LOOP_STALL_MS) {
+        throw new BusyEventLoopCdpConnectError(delay, targetIds);
+      }
       if (targetIds.length > 0) {
         throw new UnresponsiveCdpTargetError(targetIds);
       }

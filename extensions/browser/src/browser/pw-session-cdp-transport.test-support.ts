@@ -6,6 +6,13 @@ export class UnresponsiveCdpTargetError extends Error {
   }
 }
 
+export class BusyEventLoopCdpConnectError extends Error {
+  constructor(_delay: { maxMs: number; totalMs: number }, targetIds: string[] = []) {
+    super(targetIds.join(", "));
+    this.name = "BusyEventLoopCdpConnectError";
+  }
+}
+
 /** Test transport that preserves the existing Playwright connection spies. */
 export function connectOverCdpTransport(
   connectionUrl: string,

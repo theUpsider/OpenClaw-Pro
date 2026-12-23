@@ -27,7 +27,11 @@ import {
   closeRelayOperationConnection,
 } from "./extension-relay/owner-playwright.js";
 import { getBorrowedRelayCdpAccess } from "./extension-relay/relay-access.js";
-import { connectOverCdpTransport, UnresponsiveCdpTargetError } from "./pw-session-cdp-transport.js";
+import {
+  BusyEventLoopCdpConnectError,
+  connectOverCdpTransport,
+  UnresponsiveCdpTargetError,
+} from "./pw-session-cdp-transport.js";
 import {
   blockedPageRefsByCdpUrl,
   blockedTargetsByCdpUrl,
@@ -381,7 +385,7 @@ export async function connectBrowser(
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const timeout = 5000 + attempt * 2000;
+        const timeout = 5000 + attempt * 1250;
         let endpointDiscoveryError: unknown;
         const resolvedEndpoint = relay
           ? null
@@ -443,6 +447,7 @@ export async function connectBrowser(
         } catch (err) {
           if (
             err instanceof UnresponsiveCdpTargetError ||
+            err instanceof BusyEventLoopCdpConnectError ||
             !configuredIsWebSocket ||
             endpointUrl === normalized
           ) {
@@ -498,7 +503,9 @@ export async function connectBrowser(
         if (err instanceof UnresponsiveCdpTargetError || errMsg.includes("rate limit")) {
           break;
         }
-        await sleepWithAbort(250 + attempt * 250);
+        if (attempt + 1 < 3) {
+          await sleepWithAbort(250 + attempt * 250);
+        }
       }
     }
     const message = lastErr ? formatErrorMessage(lastErr) : "CDP connect failed";
