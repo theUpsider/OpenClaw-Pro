@@ -1244,7 +1244,7 @@ describe("agentCommand", () => {
       expected: undefined,
     },
     { name: "an ordinary completion", meta: {}, expected: undefined },
-  ])("reports $name to the terminal media owner", async ({ cfg: _cfg, meta, expected }) => {
+  ])("reports $name to the terminal media owner", async ({ meta, expected }) => {
     const result = createDefaultAgentResult();
     vi.mocked(runEmbeddedAgent).mockResolvedValueOnce({
       ...result,
