@@ -515,18 +515,15 @@ describe("trajectory runtime", () => {
   // at index 64 is dropped by the following diagnostic projection), while the
   // count and digest keep the full pre-truncation set.
   it("caps a 100-name wire surface at the 64-item array limit while count and digest keep the full set", async () => {
-    const writes: string[] = [];
-    const recorder = await createCapturedRuntimeRecorder(writes);
     const sorted = Array.from({ length: 100 }, (_value, index) => `tool_${index}`).toSorted();
 
-    expectTrajectoryRuntimeRecorder(recorder).recordEvent("session.started", {
+    const parsed = await captureEvent("session.started", {
       wireToolNames: sorted,
       wireToolNamesCount: sorted.length,
       wireToolNamesHash: sha256Hex(JSON.stringify(sorted)),
     });
 
-    expect(writes).toHaveLength(1);
-    const parsed = JSON.parse(expectDefined(writes[0], "writes[0] test invariant"));
+    expectBoundedCapture();
     expect(parsed.type).toBe("session.started");
     expect(parsed.data.wireToolNames).toHaveLength(64);
     expect(parsed.data.wireToolNames).toEqual(sorted.slice(0, 64));

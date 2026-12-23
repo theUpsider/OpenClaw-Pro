@@ -693,18 +693,14 @@ export async function prepareSessionMutationFacts(
     pendingTopologyChanges = undefined;
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
-    // Two attempts, no delay. The strict request scope is tried first so a genuine change is
-    // caught by the strongest check. The fallback re-reads at the access scope, which provably
-    // ignores only the run-owned writer fields (`sessionSharingEntriesEqual(..., "session-access")`):
-    // a pending writer claim or transcript write by this run is not a target change
-    // (live `worker turn authority changed` abort, 2026-12-03). Authority is not weakened -
-    // identity, lifecycle, visibility and membership must still be equal, and every caller
-    // re-checks the resolved target against its expected binding. The consumer contract is
-    // synchronous ("Sharing authorization consumers must remain synchronous"), so there is no
-    // time-based backoff; the access scope is the weakest sound scope, so further repetitions
-    // cannot add information.
+    // Stop targets a run, not only session access. A pending writer handoff must invalidate it.
+    // Other requests may retry synchronously at session-access scope during a writer handoff.
+    // Identity, lifecycle, visibility and membership must still match. No timer or extra read
+    // can help after that: sharing authorization consumers must remain synchronous.
     const readScopes: readonly SessionFactsReadScope[] =
-      readScope === "session-access" ? [readScope] : [readScope, "session-access"];
+      params.requireStableRun || readScope === "session-access"
+        ? [readScope]
+        : [readScope, "session-access"];
     const readCurrent = (cfg: OpenClawConfig) => {
       let failure: { boundary: string; error: SessionMutationFactsUnavailableError } | undefined;
       for (const scope of readScopes) {

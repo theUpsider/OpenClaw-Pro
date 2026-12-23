@@ -841,7 +841,9 @@ describe.each([
       expect(gatewayRequest).toHaveBeenCalledOnce();
       if (source.admissionSource === "operator-schedule") {
         getFixture().closeSourceRun();
-        await expect(tool.execute("closed-schedule", {})).rejects.toThrow("worker turn ended");
+        await expect(tool.execute("closed-schedule", {})).rejects.toThrow(
+          "worker turn authority changed (delegated source binding no longer current",
+        );
         expect(gatewayRequest).toHaveBeenCalledOnce();
       }
     }

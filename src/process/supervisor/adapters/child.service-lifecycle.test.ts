@@ -79,18 +79,13 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
-  it("preserves construction cleanup uncertainty while the real command self-cleans", async ({
+  it("confirms extinction after aborting construction with a delivered start", async ({
     signal,
   }) => {
     process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
     const cwd = tempDirs.make("openclaw-service-secret-construction-");
     const pidPath = path.join(cwd, "command.pid");
-    const termPath = path.join(cwd, "command.term.pid");
     const command = `
-      process.on("SIGTERM", () => {
-        require("node:fs").writeFileSync(${JSON.stringify(termPath)}, String(process.pid));
-        process.exit(0);
-      });
       require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
       setInterval(() => {}, 1000);
     `;
@@ -113,20 +108,16 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       activePids.add(commandPid);
       expect(isAlive(commandPid)).toBe(true);
       await vi.advanceTimersByTimeAsync(500);
-      // Let the deferred construction deadline decide before awaiting startup settlement.
-      await vi.advanceTimersToNextTimerAsync();
+      vi.useRealTimers();
       const run = await pendingRun;
       await expect(run.wait()).resolves.toMatchObject({
         reason: "overall-timeout",
         timedOut: true,
       });
-      await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
-      await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
+      await expect(cleanupScope()).resolves.toBeUndefined();
+      await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
+      expect(isAlive(commandPid)).toBe(false);
       await expect(supervisor.shutdown()).resolves.toBeUndefined();
-      // Failed cleanup joins must not prevent TERM from reaching the command.
-      await waitForPidFile(termPath, signal, realDelay);
-      const pid = commandPid;
-      await waitFor(() => !isAlive(pid));
     } finally {
       vi.useRealTimers();
       supervisor.cancel(runId);

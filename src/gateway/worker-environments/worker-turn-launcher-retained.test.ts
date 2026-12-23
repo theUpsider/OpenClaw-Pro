@@ -56,7 +56,11 @@ it.for(["none", "open-window", "caller", "session", "disk", "pending"] as const)
       abort.abort(signal.reason);
     };
     signal.addEventListener("abort", unblock, { once: true });
-    const input = { ...turn("retained-new-turn"), abortSignal: abort.signal };
+    const input = {
+      ...turn("retained-new-turn"),
+      agentHarnessRuntimeOverride: "codex",
+      abortSignal: abort.signal,
+    };
     let pending: Promise<unknown> | undefined;
     try {
       await fs.writeFile(path.join(f.remote, "disk.txt"), "retained bytes\n");

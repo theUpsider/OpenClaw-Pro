@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { WorkerAdmissionResponseFrame } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   validateWorkerAdmissionResponseFrameTolerant,
   type WorkerAdmissionResponseValidation,
 } from "../../packages/gateway-protocol/src/worker-hello-tolerance.js";
-import { validateWorkerAdmissionResponseFrame } from "../../packages/gateway-protocol/src/worker-response-validators.js";
+import * as validators from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import {
   buildWorkerAdmissionRejectionRecord,
   redactWorkerFrame,
@@ -101,13 +102,28 @@ describe("worker admission rejection record", () => {
   });
 
   it("names the lagging key when the compiled predicate rejects a schema-valid frame", () => {
-    // The live failure: the schema declares the key, the generated predicate allowlist lags it, and
-    // TypeBox reports no error at all — the case that produced "without a diagnosable field".
     const frame = response(hello({ toolSurface: toolSurfaceWithPathScopePolicy() }));
-    expect(validateWorkerAdmissionResponseFrame(frame)).toBe(false);
-    expect(validateWorkerAdmissionResponseFrame.errors).toEqual([]);
-
-    const record = rejectedFrame(frame);
+    const current = validators.validateWorkerAdmissionResponseFrame;
+    expect(current(frame)).toBe(true);
+    using lagging = vi
+      .spyOn(validators, "validateWorkerAdmissionResponseFrame")
+      .mockImplementation(
+        (candidate): candidate is WorkerAdmissionResponseFrame =>
+          current(candidate) &&
+          (!candidate.ok || candidate.payload.toolSurface?.policy.pathScopePolicy === undefined),
+      );
+    expect(lagging(frame)).toBe(false);
+    const validated = validateWorkerAdmissionResponseFrameTolerant(frame);
+    expect(validated).toEqual({
+      ok: true,
+      frame,
+      ignoredKeys: ["payload.toolSurface.policy.pathScopePolicy"],
+    });
+    const record = buildWorkerAdmissionRejectionRecord(
+      frame,
+      { ok: false, ignoredKeys: [] },
+      ADMISSION_ID,
+    );
 
     expect(record).toMatchObject({
       reason: "predicate-schema-drift",
@@ -203,9 +219,12 @@ describe("worker admission rejection redaction", () => {
   });
 
   it("keeps the whole record bounded even for a frame with a tool surface", () => {
-    const frame = response(hello({ toolSurface: toolSurfaceWithPathScopePolicy() }));
+    const frame = response(
+      hello({ ownerEpoch: "1", toolSurface: toolSurfaceWithPathScopePolicy() }),
+    );
 
     const record = rejectedFrame(frame);
+    expect(record.field).toBe("payload.ownerEpoch");
 
     expect(JSON.stringify(record).length).toBeLessThan(4_096);
   });

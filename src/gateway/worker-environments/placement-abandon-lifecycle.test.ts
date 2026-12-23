@@ -183,8 +183,20 @@ it.each([
         await expect(startTunnel(environmentId, attached.ownerEpoch)).rejects.toThrow(
           "The device supervisor is unavailable",
         );
-        // Join the failed replacement's own retirement before testing another stop.
+        expect(invoke).not.toHaveBeenCalled();
+        listNodes.mockResolvedValue(connectedNodes);
+        const transferFailure = new Error("local transfer cleanup failed");
+        vi.mocked(transfer.close).mockRejectedValue(transferFailure);
         await expect(tunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow();
+        expect(invoke).toHaveBeenCalledWith(
+          expect.objectContaining({ command: NODE_WORKER_ENVIRONMENT_STOP_COMMAND }),
+        );
+        expect(invoke).toHaveBeenCalledWith(
+          expect.objectContaining({ command: NODE_WORKER_WORKSPACE_EXEC_COMMAND }),
+        );
+        invoke.mockClear();
+        listNodes.mockResolvedValue([]);
+        vi.mocked(transfer.close).mockResolvedValue(undefined);
         if (cleanup === "retired-mixed") {
           vi.mocked(transfer.close).mockRejectedValueOnce(cleanupFailure);
         }

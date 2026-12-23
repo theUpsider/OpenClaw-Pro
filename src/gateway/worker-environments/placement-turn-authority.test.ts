@@ -501,7 +501,9 @@ it("rolls back claim fencing and never revives a retained approval after same-ID
     );
     expect(validate({ ...identity })).toBe(false);
     expect(validate(delayedIdentity)).toBe(false);
-    await expect(capability.run(() => "stale")).rejects.toThrow("worker turn ended");
+    await expect(capability.run(() => "stale")).rejects.toThrow(
+      "worker turn authority changed (delegated source binding no longer current",
+    );
     expect(validateAgentRunDelegatedAuthority(delegated)).toBe(true);
     const next = await nextOwner.capability.run((owner) =>
       createAgentRuntimeIdentity({
@@ -588,11 +590,17 @@ it.each(["preparing", "bound", "final source check"] as const)(
         const { capability, takeFinishingOutcome } = await binding;
         await store.releaseTurn(claim);
         assertSourceCurrent.mockClear();
-        expect(capability.receiptAuthority).toThrow("worker turn ended");
-        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow("worker turn ended");
+        expect(capability.receiptAuthority).toThrow(
+          "worker turn authority changed (delegated source binding no longer current",
+        );
+        expect(() => takeFinishingOutcome("synthetic-credential")).toThrow(
+          "worker turn authority changed (delegated source binding no longer current",
+        );
       } else {
         await expect(binding).rejects.toThrow(
-          phase === "preparing" ? "worker turn ended" : "run closed during binding",
+          phase === "preparing"
+            ? "worker turn authority changed (prepared-authority check failed"
+            : "run closed during binding",
         );
       }
       expect(getWorkerTurnExecutionIdentityCapability(store, claim)).toBeUndefined();
@@ -774,7 +782,11 @@ it.each(["binding replacement", "run admission"] as const)(
             preparedRunAdmission: admission,
           },
         }),
-      ).rejects.toThrow(phase === "run admission" ? "turn ended" : "worker turn ended");
+      ).rejects.toThrow(
+        phase === "run admission"
+          ? "turn ended"
+          : "worker turn authority changed (delegated source binding no longer current",
+      );
       if (phase === "binding replacement") {
         const successor = getWorkerTurnExecutionIdentityCapability(store, claim);
         if (!successor) {

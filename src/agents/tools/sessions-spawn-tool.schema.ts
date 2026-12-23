@@ -5,7 +5,10 @@ import {
   SUBAGENT_SPAWN_CONTEXT_MODES,
   SUBAGENT_SPAWN_MODES,
 } from "../subagents/spawn/subagent-spawn.types.js";
-import { describeSubagentSpawnContext } from "../tool-description-presets.js";
+import {
+  describeSubagentSpawnContext,
+  SESSIONS_SPAWN_ALLOW_MESSAGING_DESCRIPTION,
+} from "../tool-description-presets.js";
 import { SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA } from "./sessions-spawn-access-program.js";
 import { SESSIONS_SPAWN_SESSION_SCHEMA } from "./sessions-spawn-visible.schema.js";
 
@@ -29,6 +32,9 @@ function buildSessionsSpawnToolSchema(params: {
   const spawnModes = params.threadAvailable ? SUBAGENT_SPAWN_MODES : (["run"] as const);
   const schema = {
     task: Type.String(),
+    allowMessaging: Type.Optional(
+      Type.Boolean({ description: SESSIONS_SPAWN_ALLOW_MESSAGING_DESCRIPTION }),
+    ),
     user: requesterProfileSchema({ defaultToTurnOwner: true }),
     taskName: Type.Optional(
       Type.String({

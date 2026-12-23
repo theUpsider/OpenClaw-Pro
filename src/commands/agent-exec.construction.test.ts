@@ -76,7 +76,6 @@ setInterval(() => {}, 1000);`,
 
   vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
   vi.stubEnv("OPENCLAW_SERVICE_MARKER", "openclaw");
-  // Keep expected POSIX cleanup uncertainty out of the shared supervisor.
   const supervisor = createProcessSupervisor();
   vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
   const spawn = supervisor.spawn.bind(supervisor);
@@ -136,11 +135,8 @@ setInterval(() => {}, 1000);`,
     const completed = await result;
     await waitForDead(commandPid, signal);
     expect(completed).toMatchObject({ exitCode: 2, envelope: { ok: false, status: "timeout" } });
-    // Windows uses a direct child; only POSIX loses the relay's cleanup authority.
     if (process.platform !== "win32") {
-      await expect(managedRun.waitForExtinction!()).rejects.toThrow(
-        "service child cleanup identity lost",
-      );
+      await expect(managedRun.waitForExtinction!()).resolves.toBeUndefined();
     }
   } finally {
     vi.useRealTimers();

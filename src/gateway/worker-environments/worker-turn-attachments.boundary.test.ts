@@ -63,6 +63,7 @@ it.each(["worker-turn", "remote-exec"] as const)(
     });
     const input = {
       ...worker.turn(),
+      ...(executionMode === "remote-exec" ? { agentHarnessRuntimeOverride: "codex" } : {}),
       workspaceDir: local,
       prompt: "Read both attachments",
       media: [media[0]!],

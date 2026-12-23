@@ -186,6 +186,7 @@ function createFixture() {
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {
+      getActiveToolNames: () => ["write", "read"],
       messages: [{ role: "user" }, { role: "assistant" }],
       sessionId: "active-session",
     },
@@ -205,8 +206,6 @@ function createFixture() {
     activeSession: f.activeSession,
     clientToolDefs: [{ name: "read" }, { name: "write" }],
     setActiveSessionSystemPrompt: vi.fn(),
-    // The trajectory call site reads the post-pin session surface from here.
-    getActiveToolNames: () => ["read", "write"],
   };
   const promptStateLease = { state: f.promptState, [Symbol.dispose]: vi.fn() };
   const transport = {
@@ -945,7 +944,8 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       }),
     );
     // The wire basis comes from the session's post-pin accessor, not the raw catalog.
-    expect(mocks.prepareTrajectory).toHaveBeenCalledWith(
+    expect(fixture.trajectoryRecorder.recordEvent).toHaveBeenCalledWith(
+      "session.started",
       expect.objectContaining({ wireToolNames: ["read", "write"] }),
     );
     expect(fixture.externalAbortController.setActiveSessionAbort).toHaveBeenCalledWith(

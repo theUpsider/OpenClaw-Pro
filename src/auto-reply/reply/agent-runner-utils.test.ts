@@ -28,7 +28,7 @@ const {
   buildThreadingToolContext,
   buildEmbeddedRunExecutionParams,
   mintReplyMessageActionTurnCapability,
-  resolveRunThinkingLevelForFallbackCandidate,
+  resolveRunThinkingForFallbackCandidate,
 } = await import("./agent-runner-utils.js");
 const {
   resolveCurrentPromptReaction,
@@ -393,30 +393,30 @@ describe("agent-runner-utils", () => {
   });
 });
 
-describe("resolveRunThinkingLevelForFallbackCandidate", () => {
+describe("resolveRunThinkingForFallbackCandidate", () => {
   const run = () =>
     ({ provider: "demo", model: "demo-model", thinkLevel: "low" }) as FollowupRun["run"];
 
   it("applies a chain entry's thinking override to its attempt", () => {
     expect(
-      resolveRunThinkingLevelForFallbackCandidate({
+      resolveRunThinkingForFallbackCandidate({
         cfg: {},
         run: run(),
         provider: "demo",
         modelId: "demo-model",
         thinkingOverride: "high",
       }),
-    ).toBe("high");
+    ).toEqual({ level: "high", requestedLevel: "high", thinkingExplicit: true });
   });
 
   it("keeps the run's own level when the entry has no thinking", () => {
     expect(
-      resolveRunThinkingLevelForFallbackCandidate({
+      resolveRunThinkingForFallbackCandidate({
         cfg: {},
         run: run(),
         provider: "demo",
         modelId: "demo-model",
       }),
-    ).toBe("low");
+    ).toStrictEqual({ level: "low", requestedLevel: "low", thinkingExplicit: undefined });
   });
 });

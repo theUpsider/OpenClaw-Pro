@@ -348,41 +348,50 @@ it("names the prepared session-facts refusal on the sessions.send source path", 
     );
   }));
 
-it("re-reads the retained binding instead of refusing when only this run's writer claim is pending", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = rolePolicyConfig();
-    const client = roleClient("write", "pending-writer");
-    const scope = session;
-    const entry = {
-      sessionId: "pending-writer-session",
-      lifecycleRevision: "before-pending-writer",
-      updatedAt: 1,
-      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
-    };
-    replaceSessionEntrySync(scope, entry);
-    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
-    const result = await resolveSessionMutationAuthorizationAsync({
-      client,
-      method: "sessions.send",
-      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
-      context,
-    });
-    expect(result.error).toBeNull();
-    const authorization = result.authorization!;
-    using _ = { [Symbol.dispose]: () => authorization.release?.() };
-    authorization.assertCurrent();
-    // The first transcript commit publishes this row while only the run-owned writer fields
-    // differ from the admitted facts; the target itself did not change.
-    const release = stagePendingEntryPublication(scope, {
-      ...entry,
-      activeWriterRunId: "run-pending-writer",
-    });
-    try {
-      expect(() => authorization.assertCurrent()).not.toThrow();
-    } finally {
-      release();
-    }
-  }));
+it.each(["sessions.send", "sessions.abort"] as const)(
+  "%s checks writer stability according to the operation",
+  (method) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("write", "pending-writer");
+      const scope = session;
+      const entry = {
+        sessionId: "pending-writer-session",
+        lifecycleRevision: "before-pending-writer",
+        updatedAt: 1,
+        createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+      };
+      replaceSessionEntrySync(scope, entry);
+      const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+      const result = await resolveSessionMutationAuthorizationAsync({
+        client,
+        method,
+        requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+        context,
+      });
+      expect(result.error).toBeNull();
+      const authorization = result.authorization!;
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      // The first transcript commit publishes this row while only the run-owned writer fields
+      // differ from the admitted facts; the target itself did not change.
+      const release = stagePendingEntryPublication(scope, {
+        ...entry,
+        activeWriterRunId: "run-pending-writer",
+      });
+      try {
+        if (method === "sessions.abort") {
+          expect(() => authorization.assertCurrent()).toThrow(
+            /session changed before sessions\.abort; retry the request \[session facts unavailable\]/,
+          );
+        } else {
+          expect(() => authorization.assertCurrent()).not.toThrow();
+        }
+      } finally {
+        release();
+      }
+    }),
+);
 
 it("keeps refusing while a pending publication carries a real target change", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

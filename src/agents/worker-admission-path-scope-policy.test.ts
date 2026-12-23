@@ -4,7 +4,7 @@ import { WorkerToolSurfaceSchema } from "../../packages/gateway-protocol/src/sch
 import { validateWorkerAdmissionResponseFrame } from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { prepareAgentToolSurfacePresentation } from "./tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "./tool-surface-model-plan.js";
 
 const hello = (overrides: Record<string, unknown> = {}) => ({
   type: "worker-hello-ok",
@@ -53,19 +53,14 @@ describe("worker admission frame carrying the resolved path scope policy", () =>
 function workerSurfaceForPathScopedModel() {
   return {
     generation: "gen-1",
-    // The presentation builder leaves `forceDirectMessageTool` unresolved outside a live run,
-    // so the closed schema needs the resolved boolean.
-    presentation: {
-      ...prepareAgentToolSurfacePresentation({
-        config: {} as OpenClawConfig,
-        agentId: "b",
-        sessionKey: "agent:b:main",
-        toolsEnabled: true,
-        isRawModelRun: false,
-        modelToolsEnabled: true,
-      }),
+    presentation: prepareAgentToolSurfacePresentation({
+      config: {},
+      agentId: "b",
+      sessionKey: "agent:b:main",
+      toolsEnabled: true,
+      isRawModelRun: false,
       forceDirectMessageTool: false,
-    },
+    }),
     tools: [],
     policy: prepareCoreToolPolicy({
       config: {

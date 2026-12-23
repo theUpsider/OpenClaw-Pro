@@ -18,7 +18,11 @@ import { waitForCronRunQueue } from "./run-queue.js";
 
 // Route scheduler leases through the real owner while capturing the owner's
 // native-loss callback, the same signal a terminated shared-state worker sends.
-const leases = vi.hoisted(() => ({ nativeLoss: [] as Array<() => void>, failAcquire: false }));
+const leases = vi.hoisted(() => ({
+  nativeLoss: [] as Array<() => void>,
+  retire: [] as Array<() => Promise<void>>,
+  failAcquire: false,
+}));
 vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../state/openclaw-state-worker-store.js")>();
@@ -34,7 +38,7 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
       if (leases.failAcquire) {
         throw new Error("injected lease acquisition failure");
       }
-      return retainOpenClawStateWorkerLease(
+      const lease = retainOpenClawStateWorkerLease(
         context,
         {
           open: (captured) => getOpenClawStateWorkerOwner().open(captured),
@@ -48,6 +52,8 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
         finalize,
         onNativeLost,
       );
+      leases.retire.push(lease.retire);
+      return lease;
     },
   };
 });
@@ -56,6 +62,7 @@ const fixtures = setupCronRegressionFixtures({ prefix: "cron-lease-loss-" });
 
 async function startScheduler() {
   leases.nativeLoss.length = 0;
+  leases.retire.length = 0;
   leases.failAcquire = false;
   const { storePath } = fixtures.makeStorePath();
   const now = Date.now();
@@ -86,6 +93,7 @@ async function startScheduler() {
   const scheduler = createTestGatewayScheduler(clock.clock);
   const { cron, state } = createCronServiceWithStateForTest({
     scheduler,
+    nowMs: clock.clock.now,
     storePath,
     cronEnabled: true,
     log,
@@ -98,48 +106,64 @@ async function startScheduler() {
   expect(channels).toHaveLength(1);
   const enqueued = () => enqueueSystemEvent.mock.calls.map(([text]) => text);
   /** Terminate the worker-side actor like an OOM'd worker, then signal the lease. */
-  const loseWorker = async () => {
+  const loseWorker = async (mode: "native" | "closed" = "closed") => {
     const lost = channels.at(-1)!;
     await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
       type: "cron.schedulerStop",
       input: { storeKey: cronStoreKey(storePath), channelName: lost.name },
     });
-    leases.nativeLoss.at(-1)!();
+    if (mode === "native") {
+      leases.nativeLoss.at(-1)!();
+    } else {
+      await leases.retire.at(-1)!();
+      lost.dispatchEvent(new MessageEvent("message"));
+    }
   };
   return { cron, state, clock, scheduler, log, channels, enqueued, loseWorker };
 }
 
-it("re-arms the scheduler after its worker lease is natively lost", async () => {
-  const { cron, state, clock, scheduler, log, channels, enqueued, loseWorker } =
-    await startScheduler();
-  try {
-    expect(enqueued()).toEqual([]);
-    await loseWorker();
-    clock.setTime(clock.clock.now() + 15_000);
-    // The first backoff step re-runs schedulerStart, whose catch-up fires the job
-    // that came due while the lease was dead.
-    await vi.waitFor(async () => {
-      await clock.advanceBy(1_000);
+it.each(["native", "closed"] as const)(
+  "recovers the scheduler after %s lease loss",
+  async (mode) => {
+    const { cron, state, clock, scheduler, log, channels, enqueued, loseWorker } =
+      await startScheduler();
+    try {
+      expect(enqueued()).toEqual([]);
+      clock.setTime(clock.clock.now() + 15_000);
+      await loseWorker(mode);
+      if (mode === "native") {
+        await state.schedulerDrain;
+        expect(log.info).toHaveBeenCalledWith(
+          {},
+          "cron: scheduler reconnected after native worker loss",
+        );
+      } else {
+        await vi.waitFor(() => expect(scheduler.nextWakeAtMs).not.toBeNull());
+        await clock.advanceBy(1_000);
+        await vi.waitFor(() =>
+          expect(log.info).toHaveBeenCalledWith({ attempt: 1 }, "cron: scheduler re-armed"),
+        );
+        expect(log.warn).toHaveBeenCalledWith({}, "cron: scheduler worker lease lost; re-arming");
+      }
       await waitForCronRunQueue(state);
       expect(enqueued()).toEqual(["upcoming"]);
-    });
-    expect(log.warn).toHaveBeenCalledWith({}, "cron: scheduler worker lease lost; re-arming");
-    expect(log.info).toHaveBeenCalledWith({ attempt: 1 }, "cron: scheduler re-armed");
-    expect(state.schedulerStarted).toBe(true);
-    expect(channels).toHaveLength(2);
-    // The replacement worker actor wakes the new channel and ticks normally.
-    clock.setTime(clock.clock.now() + 120_000);
-    channels.at(-1)!.dispatchEvent(new MessageEvent("message"));
-    await vi.waitFor(() => expect(enqueued()).toEqual(["upcoming", "later"]));
-    expect(log.error).not.toHaveBeenCalled();
-  } finally {
-    cron.stop();
-    await scheduler.stop();
-  }
-});
+      expect(state.schedulerStarted).toBe(true);
+      expect(channels).toHaveLength(2);
+      // The replacement worker actor wakes the new channel and ticks normally.
+      clock.setTime(clock.clock.now() + 120_000);
+      channels.at(-1)!.dispatchEvent(new MessageEvent("message"));
+      await vi.waitFor(() => expect(enqueued()).toEqual(["upcoming", "later"]));
+      expect(log.error).not.toHaveBeenCalled();
+    } finally {
+      cron.stop();
+      await state.schedulerDrain;
+      await scheduler.stop();
+    }
+  },
+);
 
 it("gives up loudly after bounded re-arm attempts", async () => {
-  const { cron, clock, scheduler, log, loseWorker } = await startScheduler();
+  const { cron, state, clock, scheduler, log, loseWorker } = await startScheduler();
   try {
     leases.failAcquire = true;
     await loseWorker();
@@ -162,6 +186,7 @@ it("gives up loudly after bounded re-arm attempts", async () => {
     expect(scheduler.nextWakeAtMs).toBeNull();
   } finally {
     cron.stop();
+    await state.schedulerDrain;
     await scheduler.stop();
   }
 });
@@ -178,6 +203,7 @@ it("does not re-arm a scheduler stopped during backoff", async () => {
     expect(state.schedulerStarted).toBe(false);
   } finally {
     cron.stop();
+    await state.schedulerDrain;
     await scheduler.stop();
   }
 });

@@ -50,6 +50,8 @@ export type SessionFactsRequest = {
   followLifecycle?: boolean;
   followTranscript?: boolean;
   sessionAccessOnly?: boolean;
+  /** Stop must not follow a pending change to the targeted run's writer identity. */
+  requireStableRun?: boolean;
   preserveQualifiedAddress?: boolean;
   storageReady?: Promise<void | { assertCurrent(): void }> | SessionEntryDatabasePreparationReceipt;
 };

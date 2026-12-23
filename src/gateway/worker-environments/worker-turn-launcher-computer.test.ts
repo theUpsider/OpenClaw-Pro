@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-computer.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { abortable } from "../../agents/embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -322,6 +322,7 @@ describe("worker launch capabilities", () => {
       const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, "note.txt");
       const inputTurn = {
         ...fx.turn("run-remote-exec"),
+        agentHarnessRuntimeOverride: "codex",
         transcriptPrompt: "Canonical transcript request",
         media: [{ path: saved.path, contentType: "text/plain" }],
       };
@@ -491,7 +492,11 @@ describe("worker launch capabilities", () => {
       const operation = provider.executeTurn(runIdentity("run-remote-exec"), inputTurn, runLocal);
       try {
         if (resourceCleanup) {
-          await resourceCleanup.entered.promise;
+          await awaitGateBeforeSettlement(
+            resourceCleanup.entered.promise,
+            operation,
+            "remote turn settled before skill cleanup",
+          );
           expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
           expect(retainedNodeAuthority).toThrow("placement changed");
           expect(closeComputer).not.toHaveBeenCalled();

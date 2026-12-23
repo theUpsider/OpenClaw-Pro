@@ -147,36 +147,6 @@ function completionProfile(
   });
 }
 
-function completionProfile(
-  cfg: OpenClawConfig,
-  store: RequesterParams["preparedSessionCapabilityStore"],
-  extra: Partial<Parameters<typeof resolveProfile>[0]> = {},
-) {
-  const sessionKey = extra.sessionKey ?? requester;
-  const sessionId = extra.sessionId ?? "requester-id";
-  return profile(cfg, {
-    sessionId,
-    sessionKey,
-    modelProvider: "test",
-    modelId: "model",
-    preparedSessionCapabilityStore: store,
-    inputProvenance: {
-      kind: "inter_session",
-      sourceSessionKey: child,
-      sourceTool: "subagent_announce",
-    },
-    trustedInternalHandoff: {
-      kind: "subagent-completion",
-      sourceSessionKey: child,
-      targetSessionKey: sessionKey,
-      targetSessionId: sessionId,
-      provider: "test",
-      model: "model",
-    },
-    ...extra,
-  });
-}
-
 describe("deny-only native tool delegation", () => {
   afterEach(() => clearRuntimeConfigSnapshot());
   it("prepares a floor without changing the requester's callable tools", () => {
@@ -408,20 +378,39 @@ describe("deny-only native tool delegation", () => {
   it("delegates without inheriting the requester's own deny from a completion turn (S-566)", () => {
     const cfg = config();
     const store: RequesterParams["preparedSessionCapabilityStore"] = { [child]: entry() };
-    const completion = completionPolicy(cfg, child, requester, "requester-id", store);
+    const duringCompletion = completionProfile(cfg, child, requester, "requester-id", store);
+    const completion = duringCompletion.policy;
     // The completion still restores the requester's own snapshot for its turn...
     expect(completion.requesterPolicySource).toBe("completion-handoff");
     expect(completion.inheritedToolPolicy).toEqual({ deny: fullDeny });
     // ...and still keeps the full ceiling for descendants of a spawn in that turn.
     expect(completion.inheritedToolPolicyForSpawn).toEqual({ deny: fullDeny });
 
-    const duringCompletion = completionProfile(cfg, store);
     expect(duringCompletion.policy.requesterPolicySource).toBe("completion-handoff");
     // The grant waives the requester's own deny identically in both turns.
     const ordinaryFloor = prepareFloor(profile(cfg));
     expect(ordinaryFloor).toEqual({ policyAgentId: "front", deny: [] });
     expect(prepareFloor(duringCompletion)).toEqual(ordinaryFloor);
   });
+
+  it.each(["missing", "duplicate deny"] as const)(
+    "does not waive a completion snapshot with a %s grant",
+    (kind) => {
+      const original = entry();
+      const store = {
+        [child]: {
+          ...original,
+          delegatedToolPolicy:
+            kind === "missing" ? undefined : { ...original.delegatedToolPolicy, deny: ["exec"] },
+        },
+      };
+      const floor = prepareFloor(
+        completionProfile(config(), child, requester, "requester-id", store),
+      );
+      expect(floor?.deny).toEqual(fullDeny);
+      expect(() => select({ floor })).toThrow("couldn't start with the requested tools");
+    },
+  );
 
   it("keeps a granted target's tools that the requester denies only for itself (S-566)", () => {
     const incidentDeny = ["exec", "sharp-search__search", "paper-search__*"];
@@ -448,7 +437,7 @@ describe("deny-only native tool delegation", () => {
         },
       },
     };
-    const floor = prepareFloor(completionProfile(cfg, store));
+    const floor = prepareFloor(completionProfile(cfg, child, requester, "requester-id", store));
     expect(floor).toEqual({ policyAgentId: "front", deny: [] });
     expect(select({ config: cfg, floor })?.deny).toEqual([]);
   });
@@ -473,9 +462,7 @@ describe("deny-only native tool delegation", () => {
         inheritedToolDeny: ["browser"],
       },
     };
-    const floor = prepareFloor(
-      completionProfile(cfg, store, { sessionKey: target, sessionId: "requester-id" }),
-    );
+    const floor = prepareFloor(completionProfile(cfg, child, target, "requester-id", store));
     expect(floor?.deny).toContain("browser");
     expect(floor?.deny).not.toContain("exec");
   });

@@ -18,11 +18,15 @@ export { isWorkerTextFrameWithinBudget } from "./worker-text-budget.js";
 export function isWorkerTranscriptFrameWithinBudget(
   frame: WorkerTranscriptCommitRequestFrame,
 ): boolean {
-  return (
-    !checkWorkerProtocolJson(frame) &&
-    Value.Check(WorkerTranscriptCommitRequestFrameSchema, frame) &&
-    isWorkerTextFrameWithinBudget(frame, { messages: frame.params.messages, residual: "context" })
-  );
+  try {
+    return (
+      !checkWorkerProtocolJson(frame) &&
+      Value.Check(WorkerTranscriptCommitRequestFrameSchema, frame) &&
+      isWorkerTextFrameWithinBudget(frame, { messages: frame.params.messages, residual: "context" })
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isTranscriptBatchWithinTextBudget(
