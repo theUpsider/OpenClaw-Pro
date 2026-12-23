@@ -333,9 +333,6 @@ export function resolveInProcessGatewayDispatch(
     ? resolveGatewayToolOperatorSelection()
     : undefined;
   // Resolve the instance before capturing a target policy that must survive awaits.
-  // Without a request scope (for example a tool run for a placed worker turn),
-  // the admitted caller's own Gateway binding names the instance, as it does for
-  // ordinary tool Gateway calls. It grants nothing: dispatch still authorizes.
   const resolveGatewayContext =
     options?.resolveGatewayContext ??
     scope?.resolveGatewayContext ??

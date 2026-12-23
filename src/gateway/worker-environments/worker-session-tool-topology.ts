@@ -46,11 +46,6 @@ type WorkerSessionToolIdentity = Pick<
 
 export type WorkerSessionToolTarget = WorkerSessionToolIdentity & {
   topologyParent?: WorkerSessionToolIdentity;
-  /**
-   * `tree`: exact live parent, child, or sibling incarnation.
-   * `policy`: any other exact live session the Gateway session-tool rules let
-   * the source send to (visibility, agent-to-agent, send-only, sandbox).
-   */
   authority: "tree" | "policy";
 };
 
@@ -116,7 +111,6 @@ export async function resolveWorkerSessionToolSource(params: {
   }
 }
 
-/** A session-tool rule denied a non-family send; reported as `forbidden`. */
 export class WorkerSessionSendDeniedError extends Error {
   constructor(message: string) {
     super(message);
@@ -124,11 +118,6 @@ export class WorkerSessionSendDeniedError extends Error {
   }
 }
 
-/**
- * Decide a non-family target with the same session-tool access rules a Gateway
- * session of the same agent uses. Reads the current runtime config on every
- * call, so a revoked rule denies the next check before the message effect.
- */
 async function assertWorkerSessionSendPolicy(params: {
   source: WorkerSessionToolSource;
   targetAgentId: string;
@@ -145,20 +134,12 @@ async function assertWorkerSessionSendPolicy(params: {
     sessionKey: params.source.sessionKey,
     preparedSessionEntry: params.source.entry,
   }).sandboxed;
-  // A Gateway run decides with its own sandbox classification in the tool
-  // preflight and with that classification or the stored row's in admission.
-  // The launched turn's classification is bound to the claim; when it is
-  // unknown, both outcomes must allow, since a sandbox clamp is not monotone.
   const classifications =
     params.sourceSandboxed === undefined
       ? [false, true]
       : [...new Set([params.sourceSandboxed, params.sourceSandboxed || storedSandboxed])];
   const targetKey = params.targetSessionKey.trim();
   for (const sandboxed of classifications) {
-    // A sandboxed Gateway run is offered sessions_send only under its sandbox
-    // tool policy as launched; a later reload can narrow but never widen it.
-    // The tool policy follows the run's own classification; the stored row
-    // only adds the admission's visibility clamp.
     const runSandboxed = params.sourceSandboxed ?? sandboxed;
     if (
       runSandboxed &&
@@ -190,7 +171,6 @@ async function assertWorkerSessionSendPolicy(params: {
       mainSessionKey: scope.mainSessionKey,
       targetAgentId: params.targetAgentId,
       targetSessionKey: params.targetSessionKey,
-      // Same derivation as the Gateway send path for a literal exact key.
       authorizationTargetSessionKey: resolveSendAuthorizationTargetSessionKey({
         literalUnscopedMainTarget:
           classifySessionKeyShape(targetKey) === "legacy_or_alias" &&
@@ -219,11 +199,8 @@ async function assertWorkerSessionSendPolicy(params: {
 export async function resolveWorkerSessionToolTarget(params: {
   source: WorkerSessionToolSource;
   requestedSessionKey: string;
-  /** The launched turn's sandbox classification; undefined when unbound. */
   sourceSandboxed?: boolean;
-  /** Whether the launched turn's sandbox tool policy offered sessions_send. */
   sourceSandboxSendAllowed?: boolean;
-  /** The agent whose sandbox tool policy governs the launched turn. */
   sourceSandboxAgentId?: string;
   callGateway?: AgentToolGatewayRequestCaller;
 }): Promise<WorkerSessionToolTarget> {
@@ -274,8 +251,6 @@ export async function resolveWorkerSessionToolTarget(params: {
     parent.entry?.archivedAt === undefined,
   );
   if (!parentToChild && !childToParent && !siblingToSibling) {
-    // Outside the exact family the ordinary Gateway rules decide, exactly as
-    // for a Gateway-hosted session of the same agent; placement grants nothing.
     await assertWorkerSessionSendPolicy({
       source: params.source,
       targetAgentId: loaded.agentId,

@@ -26,8 +26,6 @@ import {
 } from "./worker-turn-launcher.test-support.js";
 import { WORKER_ATTACHMENT_DIRECTORY_PREFIX } from "./workspace-path-exclusions.js";
 
-// A remote-exec placement continues only a runtime that declares remote-exec
-// placement (#112); the built-in openclaw runtime is rejected there by design.
 const REMOTE_EXEC_RUNTIME = "remote-exec-reconciliation-test";
 
 describe("reconciliation continuation authority", () => {

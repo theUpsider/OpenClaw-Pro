@@ -1,4 +1,3 @@
-// Register the shared tool mocks before any runtime dependency is evaluated.
 import "./worker-session-tool-executor.test-support.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -12,7 +11,6 @@ const { workerSessionToolTestMocks, SOURCE, TARGET, PARENT, installWorkerSession
 const fixtureMocks = workerSessionToolTestMocks();
 const { sessionEntries, delivered, gatewayRequest } = fixtureMocks;
 
-// A session of one agent running on a paired device or worker.
 const NODE_SOURCE = {
   agentId: "specialist",
   sessionId: "node-source-session",
@@ -74,7 +72,6 @@ describe("worker session send outside the session family", () => {
     ({ setEntry, send } = getFixture());
     setEntry(NODE_SOURCE.sessionKey, NODE_SOURCE.sessionId);
     setEntry(MAIN_TARGET.sessionKey, MAIN_TARGET.sessionId);
-    // Ownership lookups report "not owned"; only configured rules can admit.
     gatewayRequest.mockImplementation(async (request: { method: string }) => {
       if (request.method === "sessions.resolve") {
         return {};
@@ -198,7 +195,6 @@ describe("worker session send outside the session family", () => {
     const result = await sendToMain("revoked-main");
 
     expect(String(revokedCheck)).toContain("tools.agentToAgent.send allowlist");
-    // The replay rechecks the same rules and refuses instead of delivering.
     expect(result.resultJson).toContain("outcome is unknown");
     expect(delivered).toHaveBeenCalledOnce();
     expect(gatewayRequest).not.toHaveBeenCalledWith(expect.objectContaining({ method: "agent" }));
@@ -209,8 +205,6 @@ describe.each([
   { name: "a sandboxed launched turn", sessionToolsSandboxed: true },
   { name: "an unknown launched-turn classification", sessionToolsSandboxed: null },
 ] as const)("worker session send from $name", ({ sessionToolsSandboxed }) => {
-  // The stored row is unsandboxed (mode off); only the turn's own classification
-  // can clamp. Unknown must satisfy both outcomes, so it clamps as well.
   const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
     sourceSession: NODE_SOURCE,
     sessionToolsSandboxed,
@@ -260,8 +254,6 @@ describe.each([
 ] as const)(
   "worker session send to an owned non-family session with a $name classification",
   ({ sessionToolsSandboxed, delivered: expectDelivered }) => {
-    // Unsandboxed `self` denies; the sandbox clamp's `tree` admits an owned row.
-    // Unknown must satisfy both, so it denies; a known sandboxed turn delivers.
     const OWNED = { sessionKey: "agent:specialist:dashboard:owned", sessionId: "owned-session" };
     const getFixture = installWorkerSessionToolTestFixture(fixtureMocks, {
       sourceSession: NODE_SOURCE,

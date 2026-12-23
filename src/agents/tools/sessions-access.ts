@@ -460,11 +460,6 @@ async function resolveSessionAccess(
   return initial.allowed ? finish(false) : deny(initial);
 }
 
-/**
- * The key a send is authorized against. A literal unscoped main target of the
- * requester's own agent is the requester's main alias; raw keys of another
- * owner are qualified so a grant cannot cross store owners.
- */
 export function resolveSendAuthorizationTargetSessionKey(params: {
   literalUnscopedMainTarget: boolean;
   requesterAgentId: string;

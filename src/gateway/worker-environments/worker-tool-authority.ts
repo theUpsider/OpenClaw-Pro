@@ -29,12 +29,6 @@ import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
-/**
- * The launched turn's sandbox facts for Gateway-side session-tool policy, fixed
- * as a Gateway run fixes them (workspace-sandbox): an independent policy key
- * keeps its own sandbox owner and folds in the run session's own requirement.
- * Also records whether that sandbox tool policy offered sessions_send.
- */
 async function resolveLaunchedSessionToolsSandbox(
   turn: SessionPlacementTurnParams,
   sandboxSessionKey: string | undefined,
@@ -70,7 +64,6 @@ async function resolveLaunchedSessionToolsSandbox(
   const sandboxAgentId = classification.classificationAgentId ?? turn.agentId;
   return {
     sessionToolsSandboxed: classification.sandboxed,
-    // The agent whose sandbox tool policy governs this turn, for later rechecks.
     sessionToolsSandboxAgentId: sandboxAgentId,
     sessionToolsSandboxSendAllowed:
       !classification.sandboxed ||

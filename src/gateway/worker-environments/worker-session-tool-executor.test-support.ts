@@ -221,11 +221,8 @@ type WorkerSessionToolTestOptions = {
   operatorScopes?: readonly string[];
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicyActive?: boolean;
-  /** Launched-turn sandbox classification; null leaves it unbound. Default false. */
   sessionToolsSandboxed?: boolean | null;
-  /** Whether the launched sandbox tool policy offered sessions_send. */
   sessionToolsSandboxSendAllowed?: boolean;
-  /** The agent whose sandbox tool policy governs the launched turn. */
   sessionToolsSandboxAgentId?: string;
 };
 
