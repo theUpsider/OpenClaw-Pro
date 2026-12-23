@@ -363,14 +363,20 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
               controller.signal.throwIfAborted();
               assertSourceCurrent?.();
               request.assertInputCurrent?.();
+              const attemptParams = {
+                ...runParams,
+                ...(options?.isFinalFallbackAttempt === false
+                  ? { retryTransientErrors: false }
+                  : {}),
+              };
               if (options?.modelRoutingProvenance.stage !== "fallback") {
-                return runSessionCompanionModel(runParams);
+                return runSessionCompanionModel(attemptParams);
               }
               const profile =
                 options.configuredFallbackProfileId ??
                 (provider === selection.provider ? selection.profileId : undefined);
               return runSessionCompanionModel({
-                ...runParams,
+                ...attemptParams,
                 cliPrimary: undefined,
                 modelRef: `${provider}/${model}${profile ? `@${profile}` : ""}`,
               });

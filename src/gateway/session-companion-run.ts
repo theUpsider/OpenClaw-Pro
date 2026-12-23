@@ -36,6 +36,7 @@ export type SessionCompanionRunParams = {
   modelRef: string;
   cliPrimary?: ModelRef;
   controls?: SessionCompanionRunControls;
+  retryTransientErrors?: boolean;
   sessionKey: string;
   workspaceDir: string;
   systemPrompt: string;
@@ -237,6 +238,7 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
       model: selectedModel.modelId,
       ...params.controls,
       modelFallbacksOverride: [],
+      retryTransientErrors: params.retryTransientErrors,
       requestedRouteResolution: "resolved",
       agentHarnessRuntimeOverride: "openclaw",
       authProfileId: selectedModel.profileId,
