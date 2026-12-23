@@ -79,7 +79,7 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
-  it("confirms extinction after aborting construction with a delivered start", async ({
+  it("preserves construction cleanup uncertainty while the real command self-cleans", async ({
     signal,
   }) => {
     process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
@@ -113,17 +113,20 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       activePids.add(commandPid);
       expect(isAlive(commandPid)).toBe(true);
       await vi.advanceTimersByTimeAsync(500);
-      vi.useRealTimers();
+      // Let the deferred construction deadline decide before awaiting startup settlement.
+      await vi.advanceTimersToNextTimerAsync();
       const run = await pendingRun;
       await expect(run.wait()).resolves.toMatchObject({
         reason: "overall-timeout",
         timedOut: true,
       });
-      await expect(cleanupScope()).resolves.toBeUndefined();
-      await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
-      await waitForPidFile(termPath, signal, realDelay);
-      expect(isAlive(commandPid)).toBe(false);
+      await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
+      await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
       await expect(supervisor.shutdown()).resolves.toBeUndefined();
+      // Failed cleanup joins must not prevent TERM from reaching the command.
+      await waitForPidFile(termPath, signal, realDelay);
+      const pid = commandPid;
+      await waitFor(() => !isAlive(pid));
     } finally {
       vi.useRealTimers();
       supervisor.cancel(runId);
