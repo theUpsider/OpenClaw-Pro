@@ -27,6 +27,7 @@ export default {
   deepinfra: "DeepInfra",
   deepseek: "DeepSeek",
   elevenlabs: "ElevenLabs",
+  example: "Example Decisions",
   fal: "fal.ai",
   fastino: "Fastino",
   featherless: "Featherless AI",

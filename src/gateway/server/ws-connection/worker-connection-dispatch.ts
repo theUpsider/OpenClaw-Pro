@@ -52,8 +52,8 @@ import {
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
   validateWorkerTurnAdmissionParams,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
-import { formatErrorMessage } from "../../../infra/errors.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
 import type { createWorkerTurnRpc } from "../../worker-environments/worker-turn-rpc.js";
 import {

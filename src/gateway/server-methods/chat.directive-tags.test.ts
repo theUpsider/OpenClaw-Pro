@@ -31,8 +31,8 @@ import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-regist
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { formatChatWorkContext } from "../../chat/work-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,

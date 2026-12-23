@@ -31,13 +31,13 @@ import {
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import type { SkillExposureReceiptCollector } from "../skill-exposure-receipt.js";
 import { log } from "./logger.js";
 import {
   fingerprintMessage,
   messageFingerprints,
   type PromptHistoryFingerprint,
 } from "./prompt-cache-history.js";
-import type { SkillExposureReceiptCollector } from "../skill-exposure-receipt.js";
 import {
   prepareProviderPrompt,
   type ProviderPromptCachePrefix,

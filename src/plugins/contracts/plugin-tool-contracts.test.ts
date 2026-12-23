@@ -595,7 +595,9 @@ function collectPluginToolContractFailures(
   const failures: string[] = [];
   const declaredTools = new Set(normalizeManifestTools(manifest.contracts?.tools));
   const registeredNames = new Set<string>(astRegisteredNames);
-  const registerToolCalls = pluginSources.flatMap((source) => listRegisterToolCallArguments(source));
+  const registerToolCalls = pluginSources.flatMap((source) =>
+    listRegisterToolCallArguments(source),
+  );
 
   if (registerToolCalls.length === 0 && registeredNames.size === 0) {
     return failures;

@@ -147,24 +147,24 @@ describe("permission projection across canonical session lists", () => {
       event({ ...initial, updatedAt: 2, permissionMode: "full" });
       expect(selected.row?.permissionMode).toBe("full");
 
-// The Gateway strips every row field outside the requested rowMode projection
-// (packages/gateway-protocol/src/session-row-fields.ts). Those lists carry
-// rowMode with permissionMode absent, which is an unknown field, not a clear.
-function projectedRow(
-  row: GatewaySessionRow,
-  rowMode: "sidebar" | "dashboard",
-  overrides: Partial<GatewaySessionRow> = {},
-): GatewaySessionRow {
-  const projected: GatewaySessionRow = {
-    key: row.key,
-    kind: row.kind,
-    updatedAt: row.updatedAt,
-    rowMode,
-    ...(row.sessionId === undefined ? {} : { sessionId: row.sessionId }),
-    ...overrides,
-  };
-  return projected;
-}
+      // The Gateway strips every row field outside the requested rowMode projection
+      // (packages/gateway-protocol/src/session-row-fields.ts). Those lists carry
+      // rowMode with permissionMode absent, which is an unknown field, not a clear.
+      function projectedRow(
+        row: GatewaySessionRow,
+        rowMode: "sidebar" | "dashboard",
+        overrides: Partial<GatewaySessionRow> = {},
+      ): GatewaySessionRow {
+        const projected: GatewaySessionRow = {
+          key: row.key,
+          kind: row.kind,
+          updatedAt: row.updatedAt,
+          rowMode,
+          ...(row.sessionId === undefined ? {} : { sessionId: row.sessionId }),
+          ...overrides,
+        };
+        return projected;
+      }
 
       await sessions.refreshList({ ...scope, rowMode });
       expect(managed({ ...scope, rowMode }).result?.sessions[0]?.label).toBe("Updated list label");

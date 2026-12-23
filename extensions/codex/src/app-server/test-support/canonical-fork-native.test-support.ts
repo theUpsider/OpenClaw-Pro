@@ -4,18 +4,18 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { vi } from "vitest";
-import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
-import { CodexAppServerClient } from "./client.js";
-import { createCodexDesktopGenerationOwner } from "./desktop-generation-owner.js";
-import * as desktopGenerationRuntime from "./desktop-generation.js";
-import * as managedBinary from "./managed-binary.js";
+import { codexAppInventoryResponse } from "../app-inventory.test-helpers.js";
+import { CodexAppServerClient } from "../client.js";
+import { createCodexDesktopGenerationOwner } from "../desktop-generation-owner.js";
+import * as desktopGenerationRuntime from "../desktop-generation.js";
+import * as managedBinary from "../managed-binary.js";
 import {
   appInfo,
   appSummary,
   pluginDetail,
   pluginInstalled,
   pluginSummary,
-} from "./plugin-inventory.test-helpers.js";
+} from "../plugin-inventory.test-helpers.js";
 import {
   isJsonObject,
   type CodexAppServerRequestParams,
@@ -23,9 +23,9 @@ import {
   type CodexTurn,
   type JsonObject,
   type JsonValue,
-} from "./protocol.js";
-import { codexForkTurn, forkResponse } from "./upstream-session-fork.test-support.js";
-import { CODEX_APP_SERVER_VERSION } from "./version.js";
+} from "../protocol.js";
+import { codexForkTurn, forkResponse } from "../upstream-session-fork.test-support.js";
+import { CODEX_APP_SERVER_VERSION } from "../version.js";
 
 /** External transport/discovery is synthetic; clients, metadata, handshakes and leases are real. */
 export async function createCanonicalForkNativeFixture(

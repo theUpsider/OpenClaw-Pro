@@ -1,10 +1,10 @@
+/** Shared inbound message context types used by prompt templating and reply dispatch. */
+import type { ChatWorkContext } from "../../packages/gateway-protocol/src/chat-work-context.js";
 import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
 import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
-/** Shared inbound message context types used by prompt templating and reply dispatch. */
-import type { ChatWorkContext } from "../../packages/gateway-protocol/src/chat-work-context.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { DmScope, ReplyToMode } from "../config/types.base.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";

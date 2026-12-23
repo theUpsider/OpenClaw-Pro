@@ -508,8 +508,9 @@ it("transcribes only an authorized voice sender with forum echo routing and quot
       GroupThread: { mentionedAgentIds: expect.arrayContaining(["analyst"]) },
       SourceModality: "voice",
       media: expect.arrayContaining([expect.objectContaining({ transcribed: true })]),
-    });
-  });
+    },
+  );
+});
 
 it.each([{ group: true, topic: undefined, admitted: false }])(
   "honors topic audio-preflight precedence ($group, $topic)",

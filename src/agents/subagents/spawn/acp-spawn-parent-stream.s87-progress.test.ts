@@ -89,13 +89,12 @@ describe("ACP relay progress coalescing (S-87)", () => {
     expect(progressCalls.length).toBeGreaterThanOrEqual(2);
     // One progress key; each newer flush cancels the still-pending earlier occurrence.
     expect(new Set(progressCalls.map(([, options]) => options.contextKey)).size).toBe(1);
-    const firstReceipt = enqueueSessionEventMock.mock.results.find(
-      (_result, index) =>
-        String(
-          (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[
-            index
-          ]?.[1]?.contextKey,
-        ).endsWith(":progress"),
+    const firstReceipt = enqueueSessionEventMock.mock.results.find((_result, index) =>
+      String(
+        (enqueueSessionEventMock.mock.calls as unknown as Array<[string, Record<string, unknown>]>)[
+          index
+        ]?.[1]?.contextKey,
+      ).endsWith(":progress"),
     )?.value as { cancel: ReturnType<typeof vi.fn> };
     expect(firstReceipt.cancel).toHaveBeenCalled();
     await relay.dispose();
