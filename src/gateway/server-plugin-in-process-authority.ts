@@ -26,6 +26,7 @@ import { assertParticipationGatewayMethod } from "../security/dangerous-tools.js
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { resolveCronCreatorAuthorityGrantProvenance } from "./cron-creator-authority-grant.js";
 import { readInProcessAgentRuntimeIdentity } from "./in-process-agent-runtime-identity.js";
+import { InProcessGatewayDispatchUnavailableError } from "./in-process-dispatch-unavailable.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
@@ -332,10 +333,16 @@ export function resolveInProcessGatewayDispatch(
     ? resolveGatewayToolOperatorSelection()
     : undefined;
   // Resolve the instance before capturing a target policy that must survive awaits.
-  const resolveGatewayContext = options?.resolveGatewayContext ?? scope?.resolveGatewayContext;
+  // Without a request scope (for example a tool run for a placed worker turn),
+  // the admitted caller's own Gateway binding names the instance, as it does for
+  // ordinary tool Gateway calls. It grants nothing: dispatch still authorizes.
+  const resolveGatewayContext =
+    options?.resolveGatewayContext ??
+    scope?.resolveGatewayContext ??
+    caller?.gatewayContextResolver;
   const context = getInProcessGatewayRequestContext(resolveGatewayContext);
   if (!context) {
-    throw new Error(
+    throw new InProcessGatewayDispatchUnavailableError(
       `In-process gateway dispatch requires a gateway request scope or instance binding (method: ${method}).`,
     );
   }

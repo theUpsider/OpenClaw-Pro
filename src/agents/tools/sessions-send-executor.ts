@@ -37,6 +37,7 @@ import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
+import { resolveSendAuthorizationTargetSessionKey } from "./sessions-access.js";
 import {
   createSessionVisibilityRowChecker,
   formatSessionToolAccessDenial,
@@ -381,12 +382,13 @@ export async function executeSessionsSend(
       unresolvedDisplayKey,
     );
   }
-  const authorizationTargetKey =
-    isLiteralUnscopedMainTarget && normalizeAgentId(targetAgentId) === requesterAgentId
-      ? effectiveRequesterKey
-      : !parseAgentSessionKey(resolvedKey)
-        ? `agent:${targetAgentId}:${resolvedKey}`
-        : resolvedKey;
+  const authorizationTargetKey = resolveSendAuthorizationTargetSessionKey({
+    literalUnscopedMainTarget: isLiteralUnscopedMainTarget,
+    requesterAgentId,
+    requesterSessionKey: effectiveRequesterKey,
+    targetAgentId,
+    targetSessionKey: resolvedKey,
+  });
   const access = await resolveSessionToolAccess({
     action: "send",
     readConfig,

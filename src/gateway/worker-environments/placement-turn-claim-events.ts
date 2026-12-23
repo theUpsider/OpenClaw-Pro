@@ -95,6 +95,12 @@ type BoundWorkerTurnOwner = {
     observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
+    /** Sandbox classification of the launched turn, including its run session's requirement. */
+    sessionToolsSandboxed?: boolean;
+    /** Whether that turn's sandbox tool policy offered sessions_send at launch. */
+    sessionToolsSandboxSendAllowed?: boolean;
+    /** The agent whose sandbox tool policy governs that turn. */
+    sessionToolsSandboxAgentId?: string;
     inputApproved?: boolean;
     prepareReplyMedia?: WorkerReplyMediaPreparer;
     githubGrant?: WorkerGitHubBindingGrant;
@@ -460,6 +466,9 @@ export function bindWorkerTurnCapabilities(
     observeModel?: (event: WorkerModelObservation) => void;
     execApproval?: WorkerExecApprovalOwner;
     toolAdmission?: WorkerToolAdmissionOwner;
+    sessionToolsSandboxed?: boolean;
+    sessionToolsSandboxSendAllowed?: boolean;
+    sessionToolsSandboxAgentId?: string;
   },
 ): () => void {
   const owner = requireOwnedTurnOwner(
@@ -469,6 +478,10 @@ export function bindWorkerTurnCapabilities(
   );
   owner.runtime.toolSurface?.abort();
   Object.assign(owner.runtime, capabilities);
+  // A rebind without a classification must not inherit the previous one.
+  owner.runtime.sessionToolsSandboxed = capabilities.sessionToolsSandboxed;
+  owner.runtime.sessionToolsSandboxSendAllowed = capabilities.sessionToolsSandboxSendAllowed;
+  owner.runtime.sessionToolsSandboxAgentId = capabilities.sessionToolsSandboxAgentId;
   owner.runtime.inputApproved = false;
   // Finalization retains this claim's decision after execution authority closes.
   return () => {
@@ -476,6 +489,25 @@ export function bindWorkerTurnCapabilities(
       assertWorkerTurnInputApproval(owner.runtime);
     }
   };
+}
+
+/**
+ * The launched turn's sandbox classification for session-tool policy, or
+ * undefined when this claim's turn bound none (callers must not assume either).
+ */
+export function getWorkerTurnSessionToolsSandbox(
+  store: WorkerTurnExecutionIdentityStore,
+  claim: WorkerSessionTurnClaim,
+): { sandboxed?: boolean; sendAllowed?: boolean; sandboxAgentId?: string } {
+  const path = store[WORKER_TURN_EXECUTION_IDENTITY_PATH];
+  const owner = path ? workerTurnOwners.get(path)?.get(claim.sessionId) : undefined;
+  return owner && owner.claimKey === claimKey(claim) && owner.runtime.claimAuthority.isCurrent()
+    ? {
+        sandboxed: owner.runtime.sessionToolsSandboxed,
+        sendAllowed: owner.runtime.sessionToolsSandboxSendAllowed,
+        sandboxAgentId: owner.runtime.sessionToolsSandboxAgentId,
+      }
+    : {};
 }
 
 export function captureWorkerReplyMedia(identity: WorkerConnectionIdentity) {

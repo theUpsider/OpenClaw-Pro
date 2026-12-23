@@ -221,6 +221,12 @@ type WorkerSessionToolTestOptions = {
   operatorScopes?: readonly string[];
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicyActive?: boolean;
+  /** Launched-turn sandbox classification; null leaves it unbound. Default false. */
+  sessionToolsSandboxed?: boolean | null;
+  /** Whether the launched sandbox tool policy offered sessions_send. */
+  sessionToolsSandboxSendAllowed?: boolean;
+  /** The agent whose sandbox tool policy governs the launched turn. */
+  sessionToolsSandboxAgentId?: string;
 };
 
 export async function createWorkerSessionToolTestFixture(
@@ -434,7 +440,17 @@ export async function createWorkerSessionToolTestFixture(
         additionalInheritedToolNames: runtimeOptions.additionalInheritedToolNamesRef,
       }),
     });
-    bindWorkerTurnCapabilities(placements, claim, { toolSurface: runtime });
+    const sessionToolsSandboxed = options.sessionToolsSandboxed ?? false;
+    bindWorkerTurnCapabilities(placements, claim, {
+      toolSurface: runtime,
+      ...(options.sessionToolsSandboxed === null ? {} : { sessionToolsSandboxed }),
+      ...(options.sessionToolsSandboxSendAllowed === undefined
+        ? {}
+        : { sessionToolsSandboxSendAllowed: options.sessionToolsSandboxSendAllowed }),
+      ...(options.sessionToolsSandboxAgentId === undefined
+        ? {}
+        : { sessionToolsSandboxAgentId: options.sessionToolsSandboxAgentId }),
+    });
     toolRuntimes.push(runtime);
     return runtime;
   }
