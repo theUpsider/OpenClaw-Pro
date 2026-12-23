@@ -1038,3 +1038,56 @@ describe("bounded pre-stop assessment", () => {
     }
   });
 });
+
+describe("model output progress", () => {
+  it("extends the semantic deadline for a long model stream and caps the extension", () => {
+    const watchdog = watchdogFixture({});
+    const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+    for (let minute = 5; minute < 60; minute += 5) {
+      const at = minute * 60_000;
+      vi.setSystemTime(at);
+      expect(attempt.progressModel("model_call:stream_progress")).toBe(true);
+      expect(watchdog.decide(at + abortMs - 1).action).toBe("observe");
+    }
+    const capAt = 60 * 60_000;
+    vi.setSystemTime(capAt);
+    expect(attempt.progressModel("model_call:stream_progress")).toBe(true);
+    vi.setSystemTime(capAt + 5 * 60_000);
+    expect(attempt.progressModel("model_call:stream_progress")).toBe(true);
+    vi.setSystemTime(capAt + abortMs - 1);
+    expect(watchdog.decide().action).toBe("observe");
+    vi.setSystemTime(capAt + abortMs);
+    expect(watchdog.decide()).toMatchObject({
+      action: "stop",
+      reason: "semantic_stall",
+      deadlineAtMs: capAt + abortMs,
+    });
+    watchdog.close();
+  });
+
+  it("stops a silent connection at the semantic stall deadline", () => {
+    const watchdog = watchdogFixture({});
+    watchdog.attachAttempt({ assertCurrent() {} });
+    expect(watchdog.decide(abortMs - 1).action).toBe("observe");
+    expect(watchdog.decide(abortMs)).toMatchObject({
+      action: "stop",
+      reason: "semantic_stall",
+    });
+    watchdog.close();
+  });
+
+  it("keeps transport progress when running tools reject model output progress", () => {
+    const watchdog = watchdogFixture({});
+    const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+    const endTool = attempt.beginTool({ toolName: "read", toolCallId: "tool-1" });
+    vi.setSystemTime(60_000);
+    expect(attempt.progressModel("model_call:stream_progress")).toBe(false);
+    expect(attempt.progress("transport", "model_call:stream_progress")).toBe(true);
+    expect(watchdog.snapshot()).toMatchObject({
+      semanticProgressAtMs: 0,
+      lastProgressReason: "model_call:stream_progress",
+    });
+    endTool();
+    watchdog.close();
+  });
+});
