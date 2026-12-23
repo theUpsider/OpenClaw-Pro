@@ -7,6 +7,8 @@ import {
 } from "../config/sessions/session-accessor.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { promptReport } from "../config/sessions/system-prompt-report.test-support.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { importSessionCatalogHistory } from "../plugins/session-catalog-history-import.js";
 import type {
   SessionCatalogProvider,
@@ -351,6 +353,36 @@ describe("session upstream monitor", () => {
       }
     },
   );
+
+  it.each([
+    { name: "its Gateway", bound: true },
+    { name: "no Gateway", bound: false },
+  ])("probes inside $name", async ({ bound }) => {
+    await watch();
+    mockRunActive(() => false);
+    const context = {} as GatewayRequestContext;
+    const seen: (GatewayRequestContext | undefined)[] = [];
+    check.mockImplementation(async () => {
+      seen.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.());
+      return [];
+    });
+    const clock = createGatewaySchedulerClock(1_000);
+    const scheduler = createTestGatewayScheduler(clock.clock);
+    const monitor = startSessionUpstreamMonitor({
+      scheduler,
+      ...database,
+      providers: [provider()],
+      ...(bound ? { resolveGatewayContext: () => context } : {}),
+    });
+    try {
+      await clock.advanceBy(15_000);
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      expect(seen).toEqual([bound ? context : undefined]);
+    } finally {
+      await monitor.stop();
+      await scheduler.stop();
+    }
+  });
 
   it.each(["activity", "quiet"])("resets consecutive misses on %s", async (outcome) => {
     await watch();

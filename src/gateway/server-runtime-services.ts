@@ -536,7 +536,14 @@ export function activateGatewayScheduledServices(params: {
     };
   }
   const { scheduler } = params;
-  const sessionUpstreamMonitor = startSessionUpstreamMonitor({ scheduler });
+  const sessionUpstreamMonitor = startSessionUpstreamMonitor({
+    scheduler,
+    ...(params.resolveGatewayContext
+      ? {
+          resolveGatewayContext: fenceScheduledGatewayContextResolver(params.resolveGatewayContext),
+        }
+      : {}),
+  });
   const stopSessionDeliveryRuntime = startPendingSessionDeliveryRuntime({
     scheduler,
     deps: params.deps,
