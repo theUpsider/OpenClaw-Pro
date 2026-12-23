@@ -29,7 +29,6 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
   };
   push({ type: "assistant", message: { id: "parent-call", content: [agentCall] } });
   for (let index = 0; index < records; index += 1) {
-    // Pure tool results are discounted even for parents. Mixed records are not.
     push({
       type: "user",
       message: {
@@ -90,7 +89,6 @@ describe("Claude subagent output budget", () => {
   });
 
   it("still bounds a subagent flood by frames", () => {
-    // The line guard counts only frames with more than 1 KiB uncharged.
     const { parser } = runTurn(AGENT_CALL, maxTurnLines + 1, 1100);
     expect(parser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
   });

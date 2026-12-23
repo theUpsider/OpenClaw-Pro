@@ -435,7 +435,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               },
         )
       : sandboxRoot
-        ? guardWorkspaceTool(read)
+        ? (guardWorkspaceTool(read) as typeof read)
         : read;
     // Relative read semantics (including optional daily journals) run before
     // the guard forwards its checked absolute path to the filesystem reader.

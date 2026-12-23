@@ -693,10 +693,6 @@ export async function prepareSessionMutationFacts(
     pendingTopologyChanges = undefined;
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
-    // Stop targets a run, not only session access. A pending writer handoff must invalidate it.
-    // Other requests may retry synchronously at session-access scope during a writer handoff.
-    // Identity, lifecycle, visibility and membership must still match. No timer or extra read
-    // can help after that: sharing authorization consumers must remain synchronous.
     const readScopes: readonly SessionFactsReadScope[] =
       params.requireStableRun || readScope === "session-access"
         ? [readScope]

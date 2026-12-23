@@ -85,7 +85,12 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
     const cwd = tempDirs.make("openclaw-service-secret-construction-");
     const pidPath = path.join(cwd, "command.pid");
+    const termPath = path.join(cwd, "command.term.pid");
     const command = `
+      process.on("SIGTERM", () => {
+        require("node:fs").writeFileSync(${JSON.stringify(termPath)}, String(process.pid));
+        process.exit(0);
+      });
       require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
       setInterval(() => {}, 1000);
     `;
@@ -116,6 +121,7 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       });
       await expect(cleanupScope()).resolves.toBeUndefined();
       await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
+      await waitForPidFile(termPath, signal, realDelay);
       expect(isAlive(commandPid)).toBe(false);
       await expect(supervisor.shutdown()).resolves.toBeUndefined();
     } finally {
