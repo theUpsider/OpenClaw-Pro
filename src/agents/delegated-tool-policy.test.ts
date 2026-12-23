@@ -267,7 +267,10 @@ describe("deny-only native tool delegation", () => {
     const result = resumed.policy;
     expect(result.requesterPolicySource).toBe("completion-handoff");
     expect(result.inheritedToolPolicy).toEqual({ deny: fullDeny });
-    expect(select({ config: cfg, floor: prepareFloor(resumed) })?.deny).toEqual(fullDeny);
+    // The replay caps the requester, not the grant: the snapshot does not deny web_fetch.
+    const floor = prepareFloor(resumed);
+    expect(floor?.completionBlocksGrant).toBe(false);
+    expect(select({ config: cfg, floor })?.deny).toEqual([]);
   });
 
   it("refuses a new delegation when completion replays the requester's tool denials", () => {
