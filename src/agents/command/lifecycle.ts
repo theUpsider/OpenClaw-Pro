@@ -67,8 +67,13 @@ export function createAgentCommandLifecycle(params: {
   startedAt: number;
   abortSignal?: AbortSignal;
   state: AgentAttemptLifecycleState;
+  resolveRecoveryClassification?: () => string | undefined;
 }) {
   let lifecycleFinishingEmitted = false;
+  const recoveryClassificationFields = (classification?: string) => {
+    const recoveryClassification = classification ?? params.resolveRecoveryClassification?.();
+    return recoveryClassification ? { recoveryClassification } : {};
+  };
   // The subagent registry matches terminal events to the attempt that published start.
   const startedAt = () => params.state.attemptStartedAt ?? params.startedAt;
   const resolveCompactionRecoveryError = (runResult: AgentAttemptResult) =>
@@ -113,6 +118,7 @@ export function createAgentCommandLifecycle(params: {
         phase: "error",
         startedAt: startedAt(),
         endedAt: Date.now(),
+        ...recoveryClassificationFields(),
         error: formatLifecycleError(error),
         ...extraData,
         executionSettled: true,
@@ -152,9 +158,7 @@ export function createAgentCommandLifecycle(params: {
         ...(livenessState ? { livenessState } : {}),
         ...(timeoutPhase ? { timeoutPhase } : {}),
         ...(providerStarted !== undefined ? { providerStarted } : {}),
-        ...(terminal.outcome.recoveryClassification
-          ? { recoveryClassification: terminal.outcome.recoveryClassification }
-          : {}),
+        ...recoveryClassificationFields(terminal.outcome.recoveryClassification),
         ...(error ? { error: formatErrorMessage(error) } : {}),
         ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
           ? { errorObservation: params.state.lifecycleErrorObservation }
