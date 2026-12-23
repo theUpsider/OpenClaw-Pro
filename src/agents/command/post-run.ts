@@ -488,7 +488,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
             sessionId: runOwnedSessionId,
             lifecycleRevision: sessionEntry?.lifecycleRevision,
             storePath,
-            ...(result.meta.yielded === true && result.meta.aborted !== true
+            ...(result.meta.yielded === true && terminal.outcome.status === "ok"
               ? { yielded: true as const }
               : {}),
           },
