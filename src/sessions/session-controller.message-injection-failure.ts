@@ -17,6 +17,7 @@ import {
   MessageInjectionWithdrawnError,
 } from "../auto-reply/reply/message-injection-authority.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import type {
@@ -173,6 +174,12 @@ export function resolveReplyMessageInjectionFailure(
           ? authorityError.cause
           : authorityError,
     };
+  }
+  const rebound = candidates.findLast(
+    (candidate) => candidate instanceof SessionTranscriptWriterClaimReboundError,
+  );
+  if (rebound) {
+    return { status: "rejected", reason: "stale_run", errorMessage: rebound.message };
   }
   return undefined;
 }
