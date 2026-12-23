@@ -9,7 +9,10 @@ import type {
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import type { SystemEvent } from "../infra/system-events.js";
-import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../plugins/runtime/gateway-context-binding.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -278,4 +281,23 @@ it("keeps notices with different Gateway bindings in separate turns", async () =
 
   expect(mocks.enqueue).toHaveBeenCalledTimes(3);
   expect(new Set(seen)).toEqual(new Set([first, second, undefined]));
+});
+
+it("coalesces notices from two wrappers of the same Gateway into one turn", async () => {
+  const context = {} as GatewayRequestContext;
+  const owner = () => context;
+  const seen = observeNoticeGateways();
+  for (const name of ["first", "second"]) {
+    const wrapper = () => context;
+    bindGatewayContextResolver(wrapper, owner);
+    withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext: wrapper, isWebchatConnect: () => false },
+      () => enqueue(`agent:ops:subagent:${name}`),
+    );
+  }
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect(mocks.enqueue.mock.calls[0]![1].occurrences).toHaveLength(2);
+  expect(seen).toEqual([context]);
 });
