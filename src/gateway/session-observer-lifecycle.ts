@@ -57,6 +57,7 @@ export function createSessionObserverLifecycle(params: {
   };
   const modelSlots = createSessionObserverModelSlots({ states, demote: demoteModel });
   const resolveModel = (state: SessionObserverState) =>
+    params.getConfig().gateway?.controlUi?.sessionObserverModel?.primary ??
     prepareSessionUtilityRoute(params.getConfig(), state.agentId, state.sessionSelection, state)
       .ref;
   const claimModel = (modelRef: string | undefined, current?: SessionObserverState) =>
@@ -91,6 +92,9 @@ export function createSessionObserverLifecycle(params: {
   });
   const mayUseModel = (scopeKey: string, agentId: string, event: SessionObserverEvent) => {
     const cfg = params.getConfig();
+    if (cfg.gateway?.controlUi?.sessionObserverModel) {
+      return true;
+    }
     if (readUtilityModelSetting(cfg, agentId).kind === "disabled") {
       return false;
     }
@@ -113,8 +117,10 @@ export function createSessionObserverLifecycle(params: {
     isPreamble: boolean,
   ) => {
     const cfg = params.getConfig();
-    const route = watchesModel ? prepareSessionUtilityRoute(cfg, agentId, session) : undefined;
-    const modelRef = route?.ref;
+    const override = cfg.gateway?.controlUi?.sessionObserverModel;
+    const route =
+      watchesModel && !override ? prepareSessionUtilityRoute(cfg, agentId, session) : undefined;
+    const modelRef = watchesModel ? (override?.primary ?? route?.ref) : undefined;
     const utilityModelRef = claimModel(modelRef, states.get(scopeKey));
     const sessionSelection = projectSessionUtilitySelection(session);
     if (utilityModelRef || isPreamble) {

@@ -324,6 +324,20 @@ async function prepareCliRunContextWithinReadFence(
   }
   params = prepareCliRunModelAuthority(params);
   const backendAuthPolicy = resolveBundledCliBackendAuthPolicy(backendResolved.id);
+  const { assertClaudeSubscription } = params;
+  if (
+    assertClaudeSubscription &&
+    (backendResolved.id !== "claude-cli" ||
+      backendResolved.modelProvider !== "anthropic" ||
+      (backendResolved.pluginId !== undefined && backendResolved.pluginId !== "anthropic") ||
+      !backendAuthPolicy?.strictSelectedProfile ||
+      !params.authProfileId ||
+      backendAuthPolicy.nativeAuthProfileIds?.includes(params.authProfileId))
+  ) {
+    throw new Error(
+      "Claude subscription requires the bundled CLI and an explicit forwarded profile.",
+    );
+  }
   const canEnforceExactToolAvailability = cliBackendSupportsExactToolAvailability(backendResolved);
   using callerToolAuthorityResources = new DisposableStack();
   const callerToolAuthority = callerToolAuthorityResources.use(
@@ -418,9 +432,9 @@ async function prepareCliRunContextWithinReadFence(
     requestedAuthProfileId ?? backendResolved.defaultAuthProfileId?.trim() ?? undefined;
   let authStore: AuthProfileStore | undefined;
   let resolvedProfileAuth: ResolvedProviderAuth | undefined;
-  const loadScopedAuthStore = (options: { profileId?: string } = {}) => {
+  const loadScopedAuthStore = async (options: { profileId?: string } = {}) => {
     params.assertCurrent?.();
-    return loadAuthProfileStoreForRuntimeAsync(agentDir, {
+    const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
       readOnly: true,
       profileId: options.profileId,
       externalCli: externalCliDiscoveryForProviderAuth({
@@ -429,6 +443,8 @@ async function prepareCliRunContextWithinReadFence(
         ...(options.profileId ? { profileId: options.profileId } : {}),
       }),
     });
+    assertClaudeSubscription?.(options.profileId, store.profiles[options.profileId ?? ""]);
+    return store;
   };
   if (effectiveAuthProfileId) {
     authStore = await loadScopedAuthStore({ profileId: effectiveAuthProfileId });
@@ -495,6 +511,12 @@ async function prepareCliRunContextWithinReadFence(
       ...(backendAuthPolicy?.strictSelectedProfile ? { allowProfileFallback: false } : {}),
     });
     params.assertCurrent?.();
+    if (
+      assertClaudeSubscription &&
+      (resolvedAuth?.provider !== "anthropic" || resolvedAuth.profileType !== authCredential?.type)
+    ) {
+      throw profileResolutionError(params.provider);
+    }
     if (backendAuthPolicy.strictSelectedProfile && resolvedAuth?.profileId !== authProfileId) {
       throw profileResolutionError(
         resolvedAuth?.provider ??
@@ -530,6 +552,7 @@ async function prepareCliRunContextWithinReadFence(
       }
     }
   }
+  assertClaudeSubscription?.(effectiveAuthProfileId, authCredential);
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
   // A producer-marked turn section (conversation metadata, a returned session result) goes
   // beside this turn; the session's reusable system prompt keeps only the rest.
@@ -1233,6 +1256,14 @@ async function prepareCliRunContextWithinReadFence(
     );
     cleanupPreparedResources = preparedBackendCleanup;
     params.assertCurrent?.();
+    if (
+      assertClaudeSubscription &&
+      (!preparedExecution?.secretInput ||
+        preparedExecution.env?.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR !==
+          String(preparedExecution.secretInput.fd))
+    ) {
+      throw new Error("Claude CLI did not prepare the selected subscription token.");
+    }
     if (params.isolatedCompletion && preparedExecution?.isolatedCompletionEnforced !== true) {
       throw unsupportedIsolatedCompletionError(backendResolved.id);
     }

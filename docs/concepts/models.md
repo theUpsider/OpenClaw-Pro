@@ -128,6 +128,32 @@ model timeout; cancellation stops the chain. Invalid assessment JSON can
 trigger one more pass. A failed pass through the providers does not change
 the chat model.
 
+To route only live session-observer assessments, set
+`gateway.controlUi.sessionObserverModel` to an object with a required `primary`
+and optional ordered `fallbacks`. For example:
+
+```json5
+{
+  gateway: {
+    controlUi: {
+      sessionObserverModel: {
+        primary: "openai/model-a@openai:personal",
+        fallbacks: ["openai/model-a@openai:business", "anthropic/model-b@anthropic:team"],
+      },
+    },
+  },
+}
+```
+
+Replace the example models and profiles with your own. This gateway-wide override
+uses only the named OpenAI or Anthropic subscription profiles, subject to the
+session owner's model policy. Codex requires an agent-scoped home; a user home
+would use the native account instead. Anthropic requires the bundled Claude CLI
+with profile forwarding. The observer never inherits chat or utility fallbacks.
+Other utility tasks keep their own routing. The setting reloads without a restart;
+remove it to restore utility routing. A stopped observer retries on the next run.
+`gateway.controlUi.sessionObserver: false` still disables assessments.
+
 If repeated utility-model failures stop session-observer assessments, the watching
 Control UI chat shows one warning for that run when a utility model or fallback
 is explicitly configured, naming the model and suggesting a

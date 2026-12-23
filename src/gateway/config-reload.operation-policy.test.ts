@@ -37,6 +37,7 @@ describe("Gateway operation policy reload", () => {
     "gateway.controlUi.newSessionModelDefaults",
     "gateway.controlUi.github.token",
     "gateway.controlUi.sessionObserver",
+    "gateway.controlUi.sessionObserverModel.primary",
     "gateway.controlUi.embedSandbox",
     "gateway.controlUi.allowExternalEmbedUrls",
     "gateway.controlUi.automaticallyFetchFavicons",
