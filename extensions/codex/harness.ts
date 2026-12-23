@@ -15,7 +15,10 @@ import {
   CODEX_NATIVE_TOOL_REQUIREMENTS,
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
-import { readCodexPluginConfig as readWorkerPluginConfig } from "./src/app-server/config-parsing.js";
+import {
+  readCodexPluginConfig as readWorkerPluginConfig,
+  usesExplicitCodexAppServerCommand,
+} from "./src/app-server/config-parsing.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -188,7 +191,13 @@ export function createCodexAppServerAgentHarness(
     options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
     AgentHarnessV3["resolveIsolatedCompletionRuntime"]
-  > = () => "self";
+  > = ({ authorizationOwner }) =>
+    authorizationOwner === "host" &&
+    usesExplicitCodexAppServerCommand(
+      readWorkerPluginConfig(resolveAttemptPluginConfig(options.resolveConfig?.())),
+    )
+      ? "openclaw"
+      : "self";
   const assertOwnershipCurrent = (params: { assertCurrent: () => void }) => {
     params.assertCurrent();
     if (disposed) {

@@ -366,6 +366,8 @@ Manual selection via `/model …@<profileId> -s` sets a **user override**. A val
 
 <Note>
 Auto-pinned and user-pinned auth profiles are both retry preferences. OpenClaw tries the selected profile first while it is eligible. It may then rotate to another same-provider profile on auth failures, rate limits, billing limits, or timeouts. A user pin stays persisted during that temporary rotation. New runs prefer it again after its cooldown expires, without changing the selected model or runtime. This auth rotation does not loosen model selection: a different explicit user provider/model selection remains strict and reports failure after its same-provider auth profiles are exhausted.
+
+Side chat with a usable utility fallback skips same-model retries. It rotates to another same-provider profile for rate limits, but goes straight to the fallback for timeouts, overloads, and server errors.
 </Note>
 
 ### OpenAI Codex subscription plus API-key backup
@@ -709,7 +711,7 @@ Each admitted retry or fallback request gets its own start-relative diagnostic r
 - optional status/code
 - human-readable error summary
 
-Structured `model_fallback_decision` logs also include flat `fallbackStep*` fields when a candidate fails, is skipped, or a later fallback succeeds. These fields make the attempted transition explicit: `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, `fallbackStepFromFailureDetail`, and `fallbackStepFinalOutcome`. Log and diagnostic exporters can reconstruct the primary failure even when the terminal fallback also fails.
+Structured `model_fallback_decision` logs also include flat `fallbackStep*` fields when a candidate fails, is skipped, or a later fallback succeeds. These fields make the attempted transition explicit: `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, and `fallbackStepFinalOutcome`. Failed candidates also log `status`, `code`, and `errorDetail` when known. `errorDetail` holds at most 200 redacted characters and appears only when OpenClaw itself refused the request before a provider answered. Provider message text is never logged here because it can quote the prompt; use `status`, `code`, `providerErrorType`, and `reason` for provider failures. Log and diagnostic exporters can reconstruct the primary failure even when the terminal fallback also fails.
 
 For a missing-model fallback, look for a `model_fallback_decision` event whose `reason` or `fallbackStepFromFailureReason` is `model_not_found`.
 

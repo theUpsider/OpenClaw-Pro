@@ -120,7 +120,7 @@ export type RunEmbeddedAgentParams = Pick<
   /** Setup can reject unavailable endpoints without spending the session retry budget. */
   retryConnectionErrors?: boolean;
   /** Auxiliary callers can defer transient provider failures to their own scheduler. */
-  retryTransientErrors?: boolean;
+  retryTransientErrors?: boolean | "other-accounts";
   /** Disable trajectory persistence for auxiliary runs with no durable session owner. */
   disableTrajectory?: boolean;
   /** Explicit system prompt mode override for trusted callers. */

@@ -47,19 +47,17 @@ runFakeCodexAppServer({
     "skills/list": ({ sendResult }) => sendResult({ data: [] }),
     "model/list": ({ sendResult }) =>
       sendResult({
-        data: [
-          {
-            id: "gpt-test",
-            model: "gpt-test",
-            displayName: "Synthetic model",
-            description: "Synthetic",
-            hidden: false,
-            isDefault: true,
-            defaultReasoningEffort: "low",
-            supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
-            inputModalities: ["text"],
-          },
-        ],
+        data: ["gpt-test", "gpt-6-luna"].map((id) => ({
+          id,
+          model: id,
+          displayName: "Synthetic model",
+          description: "Synthetic",
+          hidden: false,
+          isDefault: id === "gpt-test",
+          defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
+          inputModalities: ["text"],
+        })),
         nextCursor: null,
       }),
     "thread/start": ({ params, sendResult }) =>

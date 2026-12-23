@@ -308,8 +308,11 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         })
       : undefined;
     if (params.requireInferenceRoute && !inference) {
-      throw new Error(
-        "Prepared Codex request requires an owned inference relay; no direct fallback was attempted.",
+      throw Object.assign(
+        new Error(
+          "Prepared Codex request requires an owned inference relay; no direct fallback was attempted.",
+        ),
+        { code: "OPENCLAW_CODEX_INFERENCE_RELAY_UNAVAILABLE" },
       );
     }
     threadConfig = inference?.config ?? threadConfig;

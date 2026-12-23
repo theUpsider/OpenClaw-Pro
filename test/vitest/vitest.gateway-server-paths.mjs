@@ -290,6 +290,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-activity-summaries.test.ts",
   "src/gateway/session-companion-ask.persistence.test.ts",
   "src/gateway/session-companion-context.test.ts",
+  "src/gateway/session-companion-fallback.test.ts",
   "src/gateway/session-companion-rpc.test.ts",
   "src/gateway/session-companion-runtime.test.ts",
   "src/gateway/session-companion.test.ts",

@@ -32,6 +32,7 @@ import {
 } from "./harness/errors.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { getRegisteredAgentHarness } from "./harness/registry.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
   logModelFallbackChainStopped,
@@ -559,6 +560,16 @@ function buildFailedCandidateAttempt(
   };
 }
 
+function isOpenClawAuthoredError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.cause !== undefined) {
+    return false;
+  }
+  if (error instanceof IsolatedCompletionError) {
+    return error.code === "unsupported";
+  }
+  return "code" in error && typeof error.code === "string" && error.code.startsWith("OPENCLAW_");
+}
+
 export function recordFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
@@ -588,6 +599,11 @@ export function recordFailedCandidateAttempt(params: {
     status: described.status,
     code: described.code,
     error: attempt.error,
+    ...(isOpenClawAuthoredError(error) &&
+    described.status === undefined &&
+    (!described.reason || described.reason === "unknown")
+      ? { errorOrigin: "openclaw" as const }
+      : {}),
   });
 }
 

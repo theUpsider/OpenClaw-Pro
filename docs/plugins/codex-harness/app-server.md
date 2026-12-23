@@ -24,7 +24,15 @@ official `@openai/codex` npm entrypoint, including its installed symlink or
 Windows npm launcher. Arbitrary wrapper scripts cannot be verified because
 their native target is unknown; select the native executable or official npm
 launcher instead. An `app-server proxy` also cannot supply verified setup because
-its local executable only forwards requests to a separate daemon. Codex classifies WebSocket transport as experimental
+its local executable only forwards requests to a separate daemon.
+
+With an explicit stdio command (`appServer.command` or
+`OPENCLAW_CODEX_APP_SERVER_BIN`), OpenClaw has no managed inference relay. Short
+internal tasks that use an OpenAI API key, such as session observer assessments,
+then call the Responses API directly with the same model, account, and endpoint
+instead of starting Codex.
+
+Codex classifies WebSocket transport as experimental
 and unsupported; use it only for non-production testing against an app-server
 already running elsewhere:
 

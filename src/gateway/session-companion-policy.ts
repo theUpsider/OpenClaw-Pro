@@ -8,6 +8,7 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import { isProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ModelFallbackCandidate } from "../agents/model-fallback.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
@@ -230,6 +231,43 @@ export async function resolveSessionCompanionCliRuntime(params: {
       throw error;
     }
     return candidate;
+  }
+}
+
+export async function canSessionCompanionCandidateAnswer(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  workspaceDir: string;
+  candidate: ModelFallbackCandidate;
+  hasImages: boolean;
+}): Promise<boolean> {
+  const { cfg, agentId, workspaceDir, candidate } = params;
+  const { provider, model: modelId, configuredFallbackProfileId: authProfileId } = candidate;
+  try {
+    if (params.hasImages) {
+      const { resolveFallbackRateLimitModel } =
+        await import("../agents/model-fallback-rate-limit-model.js");
+      if (!resolveFallbackRateLimitModel({ cfg, provider, modelId })?.input.includes("image")) {
+        return false;
+      }
+    } else if (
+      resolveCliRuntimeExecutionProvider({ provider, cfg, agentId, modelId, authProfileId })
+    ) {
+      return true;
+    }
+    const { createProviderAuthChecker } = await import("../agents/model-provider-auth.js");
+    const auth = await createProviderAuthChecker({
+      cfg,
+      agentId,
+      workspaceDir,
+      agentDir: resolveAgentDir(cfg, agentId),
+    }).evaluateModelAuth(provider, {
+      modelId,
+      ...(authProfileId ? { pinnedProfileId: authProfileId } : {}),
+    });
+    return auth.availability !== false && auth.unavailableReason === undefined;
+  } catch {
+    return false;
   }
 }
 

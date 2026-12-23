@@ -18,6 +18,7 @@ import type { SessionCompanionContextReader } from "./session-companion-context.
 import { SessionCompanionAskError } from "./session-companion-errors.js";
 import {
   buildSessionCompanionSystemPrompt,
+  canSessionCompanionCandidateAnswer,
   resolveSessionCompanionModel,
   resolveSessionCompanionRoute,
   type SessionCompanionAskSelection,
@@ -349,7 +350,10 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
           fallbacksOverride: fallbacks,
         };
         const modelPolicy = request.operatorAuthority?.modelPolicy;
-        if (modelPolicy && !resolveModelCandidateChain(candidateParams).some(modelPolicy.allows)) {
+        let untried = resolveModelCandidateChain(candidateParams).filter(
+          (candidate) => modelPolicy?.allows(candidate) !== false,
+        );
+        if (modelPolicy && !untried.length) {
           // Preserve Side chat's permitted-model recovery when the entire utility chain is denied.
           rawAnswer = await runSessionCompanionModel(runParams);
         } else {
@@ -359,18 +363,43 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
             operatorAuthority: request.operatorAuthority,
             skipAuthProfileRuntime: true,
             resolveAgentHarnessRuntimeOverride: () => "openclaw",
-            run: (provider, model, options) => {
+            run: async (provider, model, options) => {
+              untried = untried.filter(
+                (candidate) =>
+                  candidate.provider !== provider ||
+                  candidate.model !== model ||
+                  candidate.configuredFallbackProfileId !== options?.configuredFallbackProfileId,
+              );
+              let fallbackCanAnswer = false;
+              if (options?.isFinalFallbackAttempt === false) {
+                for (const candidate of untried) {
+                  fallbackCanAnswer = await canSessionCompanionCandidateAnswer({
+                    cfg,
+                    agentId,
+                    workspaceDir,
+                    candidate,
+                    hasImages: input.images.length > 0,
+                  });
+                  if (fallbackCanAnswer) {
+                    break;
+                  }
+                }
+              }
               controller.signal.throwIfAborted();
               assertSourceCurrent?.();
               request.assertInputCurrent?.();
+              const attemptParams: SessionCompanionRunParams = {
+                ...runParams,
+                ...(fallbackCanAnswer ? { retryTransientErrors: "other-accounts" } : {}),
+              };
               if (options?.modelRoutingProvenance.stage !== "fallback") {
-                return runSessionCompanionModel(runParams);
+                return runSessionCompanionModel(attemptParams);
               }
               const profile =
                 options.configuredFallbackProfileId ??
                 (provider === selection.provider ? selection.profileId : undefined);
               return runSessionCompanionModel({
-                ...runParams,
+                ...attemptParams,
                 cliPrimary: undefined,
                 modelRef: `${provider}/${model}${profile ? `@${profile}` : ""}`,
               });
