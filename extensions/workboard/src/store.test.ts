@@ -2979,8 +2979,9 @@ describe("WorkboardStore attachments", () => {
 describe("Workboard dependency and scheduled promotion", () => {
   it("scopes idempotent creates by tenant", async () => {
     const store = createStore();
+    const parent = await createCard(store, "Parent", { status: "running" });
     const input = { tenant: "release", idempotencyKey: "fanout:1" };
-    const card = await createCard(store, "Tenant work", input);
+    const card = await createCard(store, "Tenant work", { ...input, parents: [parent.id] });
     expect((await createCard(store, "Duplicate", input)).id).toBe(card.id);
     await store.update(parent.id, { status: "done" });
     const ids = [card.id];

@@ -158,23 +158,7 @@ it("keeps optional maintenance out of the finished session's active run state", 
 
 it("runs maintenance plugin calls detached from a closed turn invocation scope", async () => {
   await withOpenClawTestState({ label: "maintenance-closed-scope" }, async ({ env }) => {
-    const database = openOpenClawAgentDatabase({ agentId: "main", env });
-    const sessionKey = "agent:main:maintenance-closed-scope";
-    const entry = {
-      sessionId: "maintenance-closed-scope",
-      lifecycleRevision: "initial",
-      updatedAt: 1,
-    };
-    writeSessionEntry(database, sessionKey, entry);
-    const followupRun = createTestFollowupRun({ sessionKey, sessionId: entry.sessionId });
-    const request = {
-      prepared: { cfg: {}, sessionKey, storePath: database.path, timeoutMs: 60_000 },
-      followupRun,
-      sessionId: entry.sessionId,
-      lifecycleRevision: entry.lifecycleRevision,
-      lifecycleGeneration: getAgentEventLifecycleGeneration(),
-      startedAt: Date.now(),
-    };
+    const { scope, request } = await setup(env, "maintenance-closed-scope");
     // Production shape: a callable registered during a turn whose captured frame
     // resumes after the turn's finite invocation scope closed.
     const instance = new PluginInstance("maintenance-closed-scope");
@@ -195,7 +179,7 @@ it("runs maintenance plugin calls detached from a closed turn invocation scope",
           () => scheduleSessionMaintenance(request),
         ),
       );
-      await waitForSessionMaintenance(sessionKey);
+      await waitForSessionMaintenance(scope.sessionKey);
       expect(memory.runMemoryFlushIfNeeded).toHaveBeenCalledOnce();
       expect(memory.runSessionCompactionIfNeeded).toHaveBeenCalledOnce();
     } finally {

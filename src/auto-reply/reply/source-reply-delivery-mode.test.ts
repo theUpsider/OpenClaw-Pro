@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveSourceReplyVisibilityPolicy } from "./source-reply-delivery-mode.js";
 
 const automaticGroups = { messages: { groupChat: { visibleReplies: "automatic" } } } as const;
@@ -265,9 +265,15 @@ it.each([
   ).toEqual({ ...visible, ...expected });
 });
 
+function expectPolicyFields(policy: Policy, fields: Partial<Policy>): void {
+  for (const [key, value] of Object.entries(fields)) {
+    expect(policy[key as keyof Policy]).toBe(value);
+  }
+}
+
 describe("reply gate visible reply suppression", () => {
   const base = {
-    cfg: automaticGroupReplyConfig as OpenClawConfig,
+    cfg: automaticGroups,
     ctx: { ChatType: "group", Provider: "slack", Surface: "slack" },
     sendPolicy: "allow" as const,
   };
@@ -298,12 +304,12 @@ describe("reply gate visible reply suppression", () => {
       sendPolicyDenied: true,
       deliverySuppressionReason: "sendPolicy: deny",
     });
-    const toolOnly = resolveSourceReplyVisibilityPolicy({
+    const gatedToolOnly = resolveSourceReplyVisibilityPolicy({
       ...base,
       requested: "message_tool_only",
       visibleReplySuppression: "reply-gate",
     });
-    expectPolicyFields(toolOnly, {
+    expectPolicyFields(gatedToolOnly, {
       suppressDelivery: true,
       deliverySuppressionReason: "sourceReplyDeliveryMode: message_tool_only",
     });

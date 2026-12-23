@@ -1,5 +1,6 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import {
   createGatewaySession,
@@ -25,7 +26,12 @@ function renderDetails(
   const container = expectDefined(view.container.querySelector(".workboard-detail"), "detail");
   const button = (selector: string) =>
     expectDefined(container.querySelector<HTMLButtonElement>(selector), selector);
-  return { state, props, container, button };
+  return {
+    state,
+    props: { ...props, onRequestUpdate: () => view.renderView() },
+    container,
+    button,
+  };
 }
 
 it.each([
