@@ -35,13 +35,10 @@ function resolveLoggedErrorDetail(
   params: ModelFallbackDecisionParams,
   observed: ReturnType<typeof buildTextObservationFields>,
 ): string | undefined {
-  if (params.decision !== "candidate_failed") {
+  if (params.decision !== "candidate_failed" || params.errorOrigin !== "openclaw") {
     return undefined;
   }
-  const unexplained =
-    !params.reason || params.reason === "unknown" || params.reason === "unclassified";
-  const detail =
-    observed.providerErrorMessagePreview ?? (unexplained ? observed.textPreview : undefined);
+  const detail = observed.textPreview;
   return detail && truncateUtf16Safe(sanitizeForLog(detail), ERROR_DETAIL_MAX_CHARS);
 }
 
@@ -87,6 +84,7 @@ export type ModelFallbackDecisionParams = {
   status?: number;
   code?: string;
   error?: string;
+  errorOrigin?: "openclaw";
   nextCandidate?: ObservedModelCandidate;
   isPrimary?: boolean;
   requestedModelMatched?: boolean;
@@ -232,9 +230,10 @@ export function logModelFallbackDecision(
   const detailText = observed.providerErrorMessagePreview ?? observed.textPreview;
   const fallbackStepFields = buildFallbackStepFields(params, detailText);
   const errorDetail = resolveLoggedErrorDetail(params, observed);
+  const failureStatus = params.status ?? observedError.httpCode;
   const failureSuffix =
     params.decision === "candidate_failed"
-      ? (params.status === undefined ? "" : ` status=${params.status}`) +
+      ? (failureStatus === undefined ? "" : ` status=${failureStatus}`) +
         (params.code ? ` code=${sanitizeForLog(params.code)}` : "") +
         (errorDetail ? ` detail=${JSON.stringify(errorDetail)}` : "")
       : "";
