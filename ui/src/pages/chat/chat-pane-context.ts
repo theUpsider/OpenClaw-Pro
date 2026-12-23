@@ -403,6 +403,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.retireHeaderSessionMutations();
       invalidateChatAvatarCache(state);
       state.assistantIdentityRequestVersion += 1;
+      this.resetTasks();
       this.resetSessionSuggestions();
       if (reactionOwnerChanged) {
         this.resetSessionReactions();
@@ -471,6 +472,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       });
     }
     this.synchronizeSessionObservation();
+    if (pairingOwnerChanged || !state.connected) {
+      this.resetTasks();
+    }
+    if (readsResumed || sourceChanged || pairingOwnerChanged) {
+      void this.refreshTasks();
+    }
     if (readsResumed && !sourceChanged && this.presented) {
       this.markSessionRead(selectedChatSessionRow(state));
     }

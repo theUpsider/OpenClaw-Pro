@@ -4,6 +4,7 @@ import type {
   SessionSuggestionResolution,
   SessionSuggestionsListResult,
   SessionTypingEvent,
+  TaskSuggestion,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -137,7 +138,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
   }
 
   protected suggestionMatchesCurrentSession(
-    suggestion: Pick<SessionSuggestion, "agentId" | "sessionKey">,
+    suggestion: Pick<SessionSuggestion | TaskSuggestion, "agentId" | "sessionKey">,
   ): boolean {
     const state = this.state;
     return Boolean(
