@@ -6,6 +6,7 @@ import {
   type SessionTranscriptTurnPersistOptions,
 } from "../../config/sessions/session-accessor.js";
 import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
+import type { SessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -61,6 +62,7 @@ function resolveInjectedAssistantContent(params: {
 /** Append a gateway-authored assistant message while preserving transcript parent links. */
 export async function appendInjectedAssistantMessageToTranscript(params: {
   storePath: string | undefined;
+  readSource?: SessionEntryReadSource;
   sessionId: string;
   expectedSessionId?: string;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
@@ -70,6 +72,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   label?: string;
   /** When set, used as the assistant `content` array (e.g. text + embedded audio blocks). */
   content?: Array<Record<string, unknown>>;
+  managedMediaUrls?: readonly string[];
   idempotencyKey?: string;
   stopReason?: "stop" | "aborted";
   /** Metadata persisted on gateway-injected assistant messages that mark a stopped run. */
@@ -106,7 +109,9 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   };
   const displayContent = params.literal
     ? displayMessage.content
-    : applyAssistantDeliveryDirectives(displayMessage).content;
+    : applyAssistantDeliveryDirectives(displayMessage, {
+        managedMediaUrls: params.managedMediaUrls,
+      }).content;
   const first = displayContent[0];
   if (
     params.humanMentions?.length &&
@@ -172,6 +177,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(params.readSource ? { readSource: params.readSource } : {}),
   };
   try {
     if (params.abortMeta?.producerSettled) {

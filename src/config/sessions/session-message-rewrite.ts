@@ -25,6 +25,7 @@ import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { executeSessionMessageRewriteOperation } from "./session-message-rewrite-domain.js";
 import type {
+  AssistantRewriteTarget,
   SessionMessageRewriteCommitted,
   SessionMessageRewriteSelection,
 } from "./session-transcript-mutation.types.js";
@@ -134,7 +135,7 @@ async function rewritePreparedTranscriptMessage<T>(
     candidateKind: "session-message-rewrite",
     assertCurrent: () => params.assertCurrent?.(),
     prepareWorker:
-      selection.target.kind === "terminal-assistant"
+      selection.target.kind !== "anchor"
         ? () => ({
             async prepare() {
               const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
@@ -278,13 +279,21 @@ export async function rewritePreparedAssistantTranscriptMessageForRun(params: {
   scope: SessionTranscriptAccessScope & SessionTranscriptWriteScope;
   readSource?: SessionEntryReadSource;
   runId: string;
+  authoredMediaUrls?: readonly string[];
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   rewriteMessage(message: Record<string, unknown>): Record<string, unknown>;
 }): Promise<{ messageId: string } | null> {
+  const target: AssistantRewriteTarget = params.authoredMediaUrls
+    ? {
+        kind: "assistant-media-directive",
+        runId: params.runId,
+        mediaUrls: params.authoredMediaUrls,
+      }
+    : { kind: "terminal-assistant", runId: params.runId };
   if (!isMainThread) {
     const resolved = resolveSqliteTranscriptScope(params.scope, params.readSource);
     return rewriteNativeAssistantTranscriptMessageForRun(
-      params,
+      { ...params, target },
       params.readSource ? resolved : undefined,
     );
   }
@@ -301,7 +310,7 @@ export async function rewritePreparedAssistantTranscriptMessageForRun(params: {
   const result = await rewritePreparedTranscriptMessage({
     scope: params.scope,
     readSource: params.readSource,
-    target: { kind: "terminal-assistant", runId: params.runId },
+    target,
     expectedEntry: {
       lifecycleRevision: params.expectedLifecycleRevision ?? null,
       activeWriterRunId: scope.expectedWriterRunId,
@@ -309,7 +318,7 @@ export async function rewritePreparedAssistantTranscriptMessageForRun(params: {
     },
     assertCurrent: () => assertOwnedTranscriptWriteCommit(scope),
     prepare: (message) => {
-      // SAFETY: The terminal-assistant worker selector admits only record messages.
+      // SAFETY: The assistant worker selectors admit only record messages.
       const rewritten = params.rewriteMessage(message as Record<string, unknown>);
       return isDeepStrictEqual(message, rewritten) ? undefined : rewritten;
     },
