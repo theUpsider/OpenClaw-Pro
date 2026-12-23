@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { chromium, type ConnectOverCDPTransport } from "playwright-core";
@@ -9,6 +10,7 @@ import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
 vi.mock("openclaw/plugin-sdk/process-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/runtime-env", { spy: true });
 vi.mock("./cdp.helpers.js", { spy: true });
+vi.mock("node:perf_hooks", { spy: true });
 
 const connectOverCdpSpy = vi.spyOn(chromium, "connectOverCDP");
 
@@ -17,6 +19,7 @@ afterEach(() => {
   vi.mocked(openCdpWebSocket).mockReset();
   vi.mocked(runExec).mockReset();
   vi.mocked(isWSL2Sync).mockReset();
+  vi.mocked(monitorEventLoopDelay).mockReset();
 });
 
 function mockPageInitializationFailure(
@@ -102,6 +105,30 @@ describe("Playwright CDP initialization diagnostics", () => {
         preparedTransport: wire,
       }),
     ).rejects.toThrow("Timeout 1000ms exceeded");
+  });
+
+  it("blames the busy event loop instead of a page target that had no time to respond", async () => {
+    vi.mocked(monitorEventLoopDelay).mockReturnValueOnce({
+      enable: vi.fn(),
+      disable: vi.fn(),
+      max: 2_400_000_000,
+    } as unknown as ReturnType<typeof monitorEventLoopDelay>);
+    const wire: import("playwright-core").ConnectOverCDPTransport = {
+      send: vi.fn(),
+      close: vi.fn(),
+    };
+    mockPageInitializationFailure(wire, "starved-session", "STARVED-PAGE");
+
+    const connection = connectOverCdpTransport("http://127.0.0.1:18799", {
+      timeout: 1000,
+      headers: {},
+      preparedTransport: wire,
+    });
+    await expect(connection).rejects.toThrow(
+      "the OpenClaw event loop was blocked for up to 2400ms",
+    );
+    await expect(connection).rejects.not.toThrow("did not respond during initialization");
+    await expect(connection).rejects.toThrow('"STARVED-PAGE"');
   });
 });
 

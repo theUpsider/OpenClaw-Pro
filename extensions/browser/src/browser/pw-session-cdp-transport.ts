@@ -1,4 +1,5 @@
 import type { lookup as dnsLookupCb } from "node:dns";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
@@ -21,13 +22,17 @@ type CdpSocketLookup = typeof dnsLookupCb;
 const FIRST_INTERNAL_COMMAND_ID = -10_000;
 const MAX_DIAGNOSTIC_TARGETS = 3;
 const MAX_DIAGNOSTIC_TARGET_ID_CHARS = 128;
+const EVENT_LOOP_STALL_MS = 500;
+
+function formatPageTargets(targetIds: string[]): string {
+  const targets = targetIds.map((targetId) => JSON.stringify(targetId)).join(", ");
+  return `page target${targetIds.length === 1 ? "" : "s"} ${targets}`;
+}
 
 export class UnresponsiveCdpTargetError extends Error {
   constructor(targetIds: string[]) {
-    const targets = targetIds.map((targetId) => JSON.stringify(targetId)).join(", ");
-    const suffix = targetIds.length === 1 ? "" : "s";
     super(
-      `Playwright connection timed out while page target${suffix} ${targets} did not respond during initialization. Close the target in the browser or provider dashboard, then retry. If it cannot be closed there, restart the affected browser profile.`,
+      `Playwright connection timed out while ${formatPageTargets(targetIds)} did not respond during initialization. Close the target in the browser or provider dashboard, then retry. If it cannot be closed there, restart the affected browser profile.`,
     );
     this.name = "UnresponsiveCdpTargetError";
   }
@@ -137,6 +142,7 @@ export async function connectOverCdpTransport(
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
+  const eventLoopDelay = monitorEventLoopDelay();
   try {
     let onMessage: ((message: object) => void) | undefined;
     let onClose: ((reason?: string) => void) | undefined;
@@ -366,10 +372,13 @@ export async function connectOverCdpTransport(
       onclose: (reason?: string) =>
         scheduleTransportClosed(closingReason ?? reason ?? "CDP socket closed"),
     });
-    const browser = await getPlaywrightCore().chromium.connectOverCDP(transport, {
+    const chromium = getPlaywrightCore().chromium;
+    eventLoopDelay.enable();
+    const browser = await chromium.connectOverCDP(transport, {
       timeout: opts.timeout,
       noDefaults: opts.noDefaults,
     });
+    eventLoopDelay.disable();
     // Target-command state diagnoses only the cold attach. Stop retaining
     // traffic once Playwright owns a usable browser for the cached session.
     cdpNetworkLogs.set(browser, networkLog);
@@ -378,6 +387,7 @@ export async function connectOverCdpTransport(
     pendingTargetCommands.clear();
     return browser;
   } catch (error) {
+    eventLoopDelay.disable();
     networkLog.clear();
     observationSources.clear();
     normalizer?.clear();
@@ -393,6 +403,17 @@ export async function connectOverCdpTransport(
             .filter((targetId): targetId is string => Boolean(targetId)),
         ),
       ].slice(0, MAX_DIAGNOSTIC_TARGETS);
+      const stallMs = Math.round(eventLoopDelay.max / 1e6);
+      if (stallMs >= EVENT_LOOP_STALL_MS) {
+        const pending =
+          targetIds.length > 0
+            ? ` The ${formatPageTargets(targetIds)} had not finished initializing. Close a target only if timeouts continue while the host is idle.`
+            : "";
+        throw new Error(
+          `Playwright connection timed out because the OpenClaw event loop was blocked for up to ${stallMs}ms. Try again when the host is less busy.${pending}`,
+          { cause: error },
+        );
+      }
       if (targetIds.length > 0) {
         throw new UnresponsiveCdpTargetError(targetIds);
       }
