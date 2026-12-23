@@ -1,4 +1,5 @@
 /** Stale-state notice text, coalescing keys, and watcher eligibility. */
+import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createInboundDebouncer } from "../auto-reply/inbound-debounce.js";
 import {
   assertSessionEventTargetCurrent,
@@ -16,6 +17,14 @@ import {
 } from "../infra/system-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
+import {
+  bindGatewayContextResolver,
+  getSharedGatewayContextResolver,
+} from "../plugins/runtime/gateway-context-binding.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayContextResolver,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -76,29 +85,31 @@ const notices = resolveGlobalSingleton(
             if (selected.length > 0) {
               const target = combineSessionEventTargetsForHost(selected.map((item) => item.target));
               const occurrences = selected.map((item) => item.occurrence);
-              const receipt = enqueueSessionEventForHost(
-                occurrences.map((event) => event.text).join("\n"),
-                {
-                  agentId: latest.agentId,
-                  sessionKey: latest.sessionKey,
-                  source: "session_state",
-                  replyExpectation: "optional",
-                  expectedTarget: target,
-                  occurrences,
-                  preserveOccurrenceOnRejection: true,
-                  onAdopted: async () => {
-                    await lifecycle.onAdopted();
-                    await acknowledgeSessionStateNoticesInWorker(
-                      latest.sessionKey,
-                      selected.map((item) => ({
-                        targetSessionKey: item.changedSessionKey,
-                        watcherStorePath: item.occurrence.sessionStorePath ?? null,
-                      })),
-                      enqueueSessionStateNotice,
-                      { assertCurrent: () => assertSessionEventTargetCurrent(target) },
-                    );
-                  },
-                },
+              const receipt = withPluginRuntimeGatewayContextResolver(
+                getSharedGatewayContextResolver(selected.map((item) => item.target)),
+                () =>
+                  enqueueSessionEventForHost(occurrences.map((event) => event.text).join("\n"), {
+                    agentId: latest.agentId,
+                    sessionKey: latest.sessionKey,
+                    source: "session_state",
+                    replyExpectation: "optional",
+                    expectedTarget: target,
+                    occurrences,
+                    preserveOccurrenceOnRejection: true,
+                    onAdopted: async () => {
+                      await lifecycle.onAdopted();
+                      await acknowledgeSessionStateNoticesInWorker(
+                        latest.sessionKey,
+                        selected.map((item) => ({
+                          targetSessionKey: item.changedSessionKey,
+                          watcherStorePath: item.occurrence.sessionStorePath ?? null,
+                        })),
+                        enqueueSessionStateNotice,
+                        { assertCurrent: () => assertSessionEventTargetCurrent(target) },
+                      );
+                    },
+                  }),
+                { inheritRequestScope: false },
               );
               const outcome = await receipt.settled;
               if (outcome.status === "failed") {
@@ -188,9 +199,13 @@ export function enqueueSessionStateNotice(params: {
       throw new Error("Session state notice watcher store was replaced");
     }
   };
+  const resolveGatewayContext =
+    getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext ??
+    getGatewayToolCallerIdentity()?.gatewayContextResolver;
   void captureSessionEventTargetForHost(agentId, params.watcherSessionKey, { assertCurrent })
     .then((target) => {
       assertCurrent();
+      bindGatewayContextResolver(target, resolveGatewayContext);
       if (
         peekSystemEventEntries(params.watcherSessionKey).some((event) => event.id === occurrence.id)
       ) {

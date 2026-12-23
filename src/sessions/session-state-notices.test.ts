@@ -6,7 +6,13 @@ import type {
   enqueueSessionEventForHost,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -198,3 +204,35 @@ it("does not adopt a notice consumed during coalescing", async () => {
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
 });
+
+it.each([
+  { name: "a Gateway request", bound: true },
+  { name: "no Gateway binding", bound: false },
+])(
+  "starts the notice turn with the Gateway of $name that changed the session",
+  async ({ bound }) => {
+    const context = {} as GatewayRequestContext;
+    const resolveGatewayContext = () => context;
+    const seen: { scoped?: GatewayRequestContext; target?: GatewayRequestContext }[] = [];
+    mocks.enqueue.mockImplementationOnce((_text, options) => {
+      seen.push({
+        scoped: getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.(),
+        target: getGatewayContextResolver(options.expectedTarget!)?.(),
+      });
+      return receipt("bound-notice-turn");
+    });
+    const record = () => enqueue("agent:ops:subagent:changed");
+    if (bound) {
+      withPluginRuntimeGatewayRequestScope(
+        { context, resolveGatewayContext, isWebchatConnect: () => false },
+        record,
+      );
+    } else {
+      record();
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    expect(seen).toEqual([bound ? { scoped: context, target: context } : {}]);
+  },
+);
