@@ -148,11 +148,13 @@ describe("Workboard lifecycle sync for restart-tombstoned sessions", () => {
       );
     const gateway = { isAvailable: async () => true, request };
 
-    await expect(readWorkboardLifecycleSessions(gateway)).resolves.toMatchObject({
+    await expect(
+      readWorkboardLifecycleSessions(gateway, { sessionKey: "lost" }),
+    ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });
     await expect(
-      readWorkboardLifecycleSessions(gateway, { includeUnknown: false, sessionKey: row.key }),
+      readWorkboardLifecycleSessions(gateway, { sessionKey: row.key }),
     ).resolves.toMatchObject({
       sessions: [{ key: "agent:main:lost", restartRecoveryStatus: "tombstoned" }],
     });
