@@ -23,8 +23,8 @@ async function runSessionSweep(store: WorkboardStore, sessions: SweepSession[]) 
     await service.start({ logger: { warn: vi.fn() } } as never);
     service.onGatewayStart();
     await runOperation.mock.results[0]?.value;
-    // One snapshot read; absent linked sessions add exact reads of their own key.
-    expect(readSessions.mock.calls.filter(([options]) => !options.sessionKey)).toHaveLength(1);
+    expect(readSessions).toHaveBeenCalled();
+    expect(readSessions.mock.calls.filter(([options]) => !options.sessionKey)).toEqual([]);
   } finally {
     service.onGatewayStop();
     await service.stop?.({ logger: { warn: vi.fn() } } as never);
