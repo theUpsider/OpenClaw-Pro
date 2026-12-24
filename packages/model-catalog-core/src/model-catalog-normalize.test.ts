@@ -278,6 +278,7 @@ it("keeps finite numeric reasoning efforts and drops non-numbers, blanks, and em
             numericReasoningEfforts: {
               " low ": 40,
               medium: 50,
+              // @ts-expect-error Manifest JSON can carry string efforts; normalization drops them.
               high: " 70 ",
               xhigh: Number.NaN,
               max: Number.POSITIVE_INFINITY,
@@ -289,6 +290,7 @@ it("keeps finite numeric reasoning efforts and drops non-numbers, blanks, and em
         {
           id: "non-number-only",
           reasoning: true,
+          // @ts-expect-error Manifest JSON can carry string efforts; normalization drops them.
           compat: { numericReasoningEfforts: { medium: "50" } },
         },
       ],

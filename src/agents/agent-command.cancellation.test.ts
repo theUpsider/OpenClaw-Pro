@@ -186,7 +186,10 @@ function makeSemanticStallAttemptResult(sessionId: string, extraMeta: Record<str
 }
 
 async function runSemanticStallProducer(
-  endAttempt: (params: { sessionId: string; abortReason: unknown }) => Promise<unknown>,
+  endAttempt: (params: {
+    sessionId: string;
+    abortReason: unknown;
+  }) => Promise<ReturnType<typeof makeSemanticStallAttemptResult>>,
 ) {
   await runtime.replaceSessionEntry(
     {
@@ -196,7 +199,7 @@ async function runSemanticStallProducer(
     },
     { sessionId: SEMANTIC_STALL_SESSION_ID, updatedAt: Date.now() },
   );
-  const entered = createDeferred();
+  const entered = createDeferred<Owner>();
   state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
     const operation = expectDefined(currentOwner(), "reply operation");
     entered.resolve(operation);

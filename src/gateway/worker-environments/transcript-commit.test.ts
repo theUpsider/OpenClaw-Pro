@@ -17,6 +17,7 @@ import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { convertToLlm } from "../../agents/sessions/messages.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -411,7 +412,10 @@ describe("worker transcript commit application", () => {
   });
 
   it("preserves large reasoning through durable commit, reload and next inference", async () => {
-    const message = expectDefined(createTurnMessages().find((entry) => entry.role === "assistant"));
+    const message = expectDefined(
+      createTurnMessages().find((entry) => entry.role === "assistant"),
+      "assistant turn message",
+    );
     delete message.diagnostics; // Diagnostic projection normalization has separate coverage.
     message.content = [
       { type: "thinking", thinking: "é".repeat(60_000), thinkingSignature: "s\\".repeat(1000) },
@@ -425,7 +429,7 @@ describe("worker transcript commit application", () => {
     const reopened = await SessionManager.openAsync(sessionTarget);
     const loaded = reopened.buildSessionContext().messages;
     expect(loaded).toMatchObject([message]);
-    const projected = toWorkerInferenceContext({ messages: loaded });
+    const projected = toWorkerInferenceContext({ messages: convertToLlm(loaded) });
     if (projected.kind !== "complete") {
       throw new Error("expected complete context");
     }
