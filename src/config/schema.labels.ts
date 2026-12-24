@@ -79,6 +79,8 @@ export const FIELD_LABELS: Record<string, string> = {
   ...TELEMETRY_FIELD_LABELS,
   surfaces: "Surface Policies",
   "surfaces.*.silentReply": "Surface Silent Reply Policy",
+  "surfaces.*.silentTurnNotice": "Surface Silent Turn Notice",
+  "agents.defaults.silentTurnNotice": "Silent Turn Notice",
   "diagnostics.enabled": "Diagnostics Enabled",
   "diagnostics.flags": "Diagnostics Flags",
   "diagnostics.otel.enabled": "OpenTelemetry Enabled",

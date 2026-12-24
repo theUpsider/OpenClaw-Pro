@@ -171,4 +171,132 @@ describe("authored silence on a human surface", () => {
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(result.deliberateSilentTerminalReply).toBe(true);
   });
+
+  it.each([
+    [
+      "a Discord direct message",
+      buildTestCtx({
+        ChatType: "direct",
+        Provider: "discord",
+        Surface: "discord",
+        SessionKey: "agent:main:discord:direct:owner",
+      }),
+    ],
+    [
+      "an addressed Discord channel turn",
+      buildTestCtx({
+        ChatType: "channel",
+        Provider: "discord",
+        Surface: "discord",
+        SessionKey: "agent:main:discord:channel:1567670540322349172",
+      }),
+    ],
+    [
+      "a WebChat direct turn",
+      buildTestCtx({
+        ChatType: "direct",
+        Provider: "webchat",
+        Surface: "webchat",
+        SessionKey: "agent:main:webchat:direct:user1",
+      }),
+    ],
+  ])("omits the finished-turn marker when silentTurnNotice is off in %s", async (_name, ctx) => {
+    setNoAbort();
+    const dispatcher = createDispatcher();
+    const result = await dispatchReplyFromConfig({
+      ctx,
+      cfg: { agents: { defaults: { silentTurnNotice: "off" } } },
+      dispatcher,
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("required", "silent");
+        return undefined;
+      },
+    });
+
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(result.deliberateSilentTerminalReply).toBe(true);
+  });
+
+  it("honors a surface opt-out while another surface keeps its marker", async () => {
+    setNoAbort();
+    const silentDispatcher = createDispatcher();
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        ChatType: "channel",
+        Provider: "discord",
+        Surface: "discord",
+        SessionKey: "agent:main:discord:channel:1567670540322349172",
+      }),
+      cfg: { surfaces: { discord: { silentTurnNotice: "off" } } },
+      dispatcher: silentDispatcher,
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("required", "silent");
+        return undefined;
+      },
+    });
+    expect(silentDispatcher.sendFinalReply).not.toHaveBeenCalled();
+
+    const markedDispatcher = createDispatcher();
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        ChatType: "direct",
+        Provider: "telegram",
+        Surface: "telegram",
+        SessionKey: "agent:main:telegram:direct:user1",
+      }),
+      cfg: { surfaces: { discord: { silentTurnNotice: "off" } } },
+      dispatcher: markedDispatcher,
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("required", "silent");
+        return undefined;
+      },
+    });
+    expect(markedDispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+      text: SILENT_TURN_NOTICE_TEXT,
+      isStatusNotice: true,
+    });
+  });
+
+  it("keeps missing-answer recovery unchanged when silentTurnNotice is off", async () => {
+    setNoAbort();
+    const dispatcher = createDispatcher();
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        ChatType: "direct",
+        Provider: "discord",
+        Surface: "discord",
+        SessionKey: "agent:main:discord:direct:owner",
+      }),
+      cfg: { agents: { defaults: { silentTurnNotice: "off" } } },
+      dispatcher,
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("required", "empty");
+        return undefined;
+      },
+    });
+
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith({
+      text: "No answer was returned. Ask again if you still need one.",
+      isError: true,
+      isStatusNotice: true,
+    });
+    expect(result.noVisibleReplyFallbackDelivered).toBe(true);
+    expect(result.deliberateSilentTerminalReply).toBeUndefined();
+  });
 });
