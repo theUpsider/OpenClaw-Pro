@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DocReviewError } from "./errors.js";
-import { updateIndex } from "./index-file.js";
+import { updateIndex, withFileQueue } from "./index-file.js";
 import type { DocumentRecord } from "./store.js";
 
 export type ArchiveManifestEntry = {
@@ -171,9 +171,7 @@ export async function archiveDocuments(
   await fs.mkdir(path.join(day, "documents"), { recursive: true });
   await writeJsonAtomic(path.join(day, `index-before-${compactStamp(at)}.json`), index);
   const manifestFile = path.join(day, "manifest.json");
-  const manifest = (await readJson<{ archived: ArchiveManifestEntry[] }>(manifestFile)) ?? {
-    archived: [],
-  };
+  const manifestEntries: ArchiveManifestEntry[] = [];
   const archivedAt = at.toISOString();
   const archived: ArchivedDocument[] = [];
   for (const document of moving) {
@@ -190,7 +188,7 @@ export async function archiveDocuments(
       await fs.rename(source, target);
     }
     const reason = wanted.get(document.id) ?? "owner-ui";
-    manifest.archived.push({
+    manifestEntries.push({
       id: document.id,
       name: document.name,
       createdAt: document.createdAt,
@@ -207,7 +205,13 @@ export async function archiveDocuments(
       reason,
     });
   }
-  await writeJsonAtomic(manifestFile, manifest);
+  await withFileQueue(manifestFile, async () => {
+    const manifest = (await readJson<{ archived: ArchiveManifestEntry[] }>(manifestFile)) ?? {
+      archived: [],
+    };
+    manifest.archived.push(...manifestEntries);
+    await writeJsonAtomic(manifestFile, manifest);
+  });
   await updateIndex(root, (current) => current.filter((document) => !wanted.has(document.id)));
   return { archived };
 }
@@ -318,8 +322,19 @@ export async function restoreDocument(
       (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
   });
-  found.manifest.archived[found.index] = { ...entry, restoredAt };
-  await writeJsonAtomic(found.file, found.manifest);
+  const manifestFile = found.file;
+  await withFileQueue(manifestFile, async () => {
+    const manifest = (await readJson<{ archived: ArchiveManifestEntry[] }>(manifestFile)) ?? {
+      archived: [],
+    };
+    const entryIndex = manifest.archived.findIndex(
+      (candidate) => candidate.id === documentId && !candidate.restoredAt,
+    );
+    if (entryIndex >= 0) {
+      manifest.archived[entryIndex] = { ...manifest.archived[entryIndex]!, restoredAt };
+    }
+    await writeJsonAtomic(manifestFile, manifest);
+  });
   return { document: record };
 }
 

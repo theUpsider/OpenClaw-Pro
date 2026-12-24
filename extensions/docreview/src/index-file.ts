@@ -8,11 +8,11 @@ type IndexFile = { version?: number; documents?: DocumentRecord[] };
 const indexQueues = new Map<string, Promise<void>>();
 
 /**
- * Serializes index.json updates in this process. The queue is keyed by the resolved
- * index path, so every store or archive helper writing the same file waits its turn.
+ * Serializes file updates in this process, keyed by the resolved path. Archive writers across
+ * processes additionally hold the hygiene flock on `<root>/.hygiene.lock`.
  */
-async function withIndexQueue<T>(root: string, work: () => Promise<T>): Promise<T> {
-  const key = path.resolve(root, "index.json");
+export async function withFileQueue<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const key = path.resolve(file);
   const previous = indexQueues.get(key) ?? Promise.resolve();
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -31,10 +31,16 @@ async function withIndexQueue<T>(root: string, work: () => Promise<T>): Promise<
   }
 }
 
+/** Only an absent file means an empty index; any other read error stops before writing. */
 async function readIndex(file: string): Promise<IndexFile | undefined> {
-  const raw = await fs.readFile(file, "utf8").catch(() => undefined);
-  if (raw === undefined) {
-    return undefined;
+  let raw: string;
+  try {
+    raw = await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
   }
   return JSON.parse(raw) as IndexFile;
 }
@@ -56,7 +62,7 @@ export async function updateIndex(
   update: (documents: DocumentRecord[]) => DocumentRecord[],
 ): Promise<DocumentRecord[]> {
   const indexFile = path.join(root, "index.json");
-  return withIndexQueue(root, async () => {
+  return withFileQueue(indexFile, async () => {
     const index = (await readIndex(indexFile)) ?? { version: 1, documents: [] };
     const documents = index.documents ?? [];
     const next = update(documents);

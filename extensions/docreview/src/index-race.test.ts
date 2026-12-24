@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { archiveDocuments } from "./archive.js";
+import { archiveDocuments, listArchived } from "./archive.js";
+import { updateIndex } from "./index-file.js";
 import { DocReviewStore } from "./store.js";
 
 const encoder = new TextEncoder();
@@ -110,5 +111,14 @@ describe("index.json read-modify-write under concurrency", () => {
       ids.map((id) => archiveDocuments(root, [{ id, reason: "test" }], new Date(at))),
     );
     expect(await readIndexIds(root)).toEqual([]);
+    expect((await listArchived(root)).map((entry) => entry.id).toSorted()).toEqual(ids.toSorted());
+  });
+
+  it("does not overwrite the index when it cannot be read", async () => {
+    const { root } = await makeStore("docreview-index-read-error-");
+    const indexFile = path.join(root, "index.json");
+    await fs.symlink("index.json", indexFile);
+    await expect(updateIndex(root, () => [])).rejects.toThrow();
+    expect((await fs.lstat(indexFile)).isSymbolicLink()).toBe(true);
   });
 });
