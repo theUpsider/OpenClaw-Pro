@@ -240,3 +240,46 @@ it.each([
     }
   },
 );
+
+it("caps CLI assistant stream progress at the model-output horizon", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const stop = vi.fn(() => "settled" as const);
+  const watchdog = createSessionControllerWatchdog({
+    startedAtMs: 0,
+    isCurrent: () => true,
+    readPhase: () => "active",
+    requestStop: stop,
+    expireCleanup: stop,
+  });
+  const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+  const context = buildContext("assistant-cap");
+  context.params.diagnosticOwner = createDiagnosticEmbeddedRunOwner({
+    ...context.params,
+    watchdogAttempt: attempt,
+  });
+  const tracking = createCliToolTracking(context);
+  const handlers = createCliEventHandlers({
+    context,
+    toolTracking: tracking,
+    getRunState: () => ({ failed: false, error: undefined }),
+  });
+  try {
+    handlers.emitCliAssistantDelta({ text: "Visible answer", delta: "Visible answer" });
+    expect(watchdog.snapshot().semanticDeadlineAtMs).toBe(360_000);
+    vi.setSystemTime(3_600_000);
+    handlers.emitCliAssistantDelta({ text: "Visible answer more", delta: " more" });
+    expect(watchdog.snapshot().semanticDeadlineAtMs).toBe(3_960_000);
+    vi.setSystemTime(3_961_000);
+    handlers.emitCliAssistantDelta({ text: "Visible answer more still", delta: " still" });
+    expect(watchdog.snapshot().semanticDeadlineAtMs).toBe(3_960_000);
+    expect(await watchdog.tick()).toMatchObject({
+      action: "stop",
+      reason: "semantic_stall",
+    });
+  } finally {
+    tracking.finalizeCapture(() => {});
+    watchdog.close();
+    vi.useRealTimers();
+  }
+});
