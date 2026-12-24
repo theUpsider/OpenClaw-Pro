@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DocReviewError } from "./errors.js";
+import { updateIndex } from "./index-file.js";
 import type { DocumentRecord } from "./store.js";
 
 export type ArchiveManifestEntry = {
@@ -207,10 +208,7 @@ export async function archiveDocuments(
     });
   }
   await writeJsonAtomic(manifestFile, manifest);
-  await writeJsonAtomic(indexFile, {
-    version: index.version ?? 1,
-    documents: documents.filter((document) => !wanted.has(document.id)),
-  });
+  await updateIndex(root, (current) => current.filter((document) => !wanted.has(document.id)));
   return { archived };
 }
 
@@ -312,10 +310,14 @@ export async function restoreDocument(
   await fs.rename(source, target);
   const restoredAt = at.toISOString();
   const record = { ...entry.record };
-  const next = [...documents, record].toSorted(
-    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
-  await writeJsonAtomic(indexFile, { version: index.version ?? 1, documents: next });
+  await updateIndex(root, (current) => {
+    if (current.some((document) => document.id === documentId)) {
+      return current;
+    }
+    return [...current, record].toSorted(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+  });
   found.manifest.archived[found.index] = { ...entry, restoredAt };
   await writeJsonAtomic(found.file, found.manifest);
   return { document: record };
