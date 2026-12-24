@@ -78,9 +78,6 @@ it("publishes the staged generation in one synchronous block inside commit", asy
         published:
           getProcessGatewayPluginMetadataSnapshot() === fixture.runtime.pluginMetadataSnapshot,
         snapshot: fixture.runtime.pluginMetadataSnapshot !== snapshotBefore,
-        logged: mocks.log.info.mock.calls.some(
-          ([message]) => message === "Plugin replacement applied: first",
-        ),
       };
     },
   });
@@ -88,7 +85,9 @@ it("publishes the staged generation in one synchronous block inside commit", asy
 
   await fixture.reload();
 
-  expect(observed).toEqual({ registry: true, published: true, snapshot: true, logged: true });
+  expect(observed).toEqual({ registry: true, published: true, snapshot: true });
+  // The applied notice follows retirement of the previous generation, not the publication itself.
+  expect(mocks.log.info).toHaveBeenCalledWith("Plugin replacement applied: first");
 });
 
 it("keeps the previous registry object when the operation is superseded before old owners stop", async () => {

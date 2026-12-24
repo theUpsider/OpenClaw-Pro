@@ -995,6 +995,24 @@ Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as 
 
 For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
 
+### Leave one agent out
+
+Set `agents.entries.<agentId>.memory.dreaming.enabled` to `false` to exclude that agent from the scheduled sweep. The default is `true`.
+
+```json5
+{
+  agents: {
+    entries: {
+      "mail-reader": { memory: { dreaming: { enabled: false } } },
+    },
+  },
+}
+```
+
+For that agent the sweep reads no sessions, does not evaluate existing memory, writes nothing to its workspace, and calls no model. Existing files and records stay as they are; setting the value back picks them up again.
+
+In a workspace shared by several agents, the sweep still runs for the others and reads only their sessions. Notes and recall entries already in that shared workspace belong to the workspace, so give an agent its own workspace if its memory must not be processed. Manual commands such as `openclaw memory promote` and session backfill are not affected.
+
 ### User settings
 
 | Key                                     | Type      | Default       | Description                                                                                                                      |

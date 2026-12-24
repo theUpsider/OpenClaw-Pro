@@ -14,6 +14,7 @@ import {
   listAgentIds,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
+  resolveAgentConfig,
 } from "../agents/agent-scope.js";
 import { resolveWorkspaceStateIdentity } from "../agents/workspace-state-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -133,6 +134,7 @@ type MemoryDreamingWorkspaceOptions = {
   primaryWorkspaceDir?: string | null;
   primaryAgentId?: string | null;
   env?: NodeJS.ProcessEnv;
+  dreamingAgentsOnly?: boolean;
 };
 
 const DEFAULT_MEMORY_LIGHT_DREAMING_SOURCES: MemoryLightDreamingSource[] = [
@@ -416,6 +418,9 @@ export function resolveMemoryDreamingWorkspaces(
   options: MemoryDreamingWorkspaceOptions = {},
 ): MemoryDreamingWorkspace[] {
   const agentIds = listAgentIds(cfg);
+  const isSwitchedOff = (agentId: string): boolean =>
+    options.dreamingAgentsOnly === true &&
+    resolveAgentConfig(cfg, agentId)?.memory?.dreaming?.enabled === false;
   const byWorkspace = new Map<string, MemoryDreamingWorkspace>();
   const addWorkspace = (workspaceDirRaw: string | undefined, agentIdRaw: string): void => {
     const workspaceDir = workspaceDirRaw?.trim();
@@ -439,9 +444,17 @@ export function resolveMemoryDreamingWorkspaces(
   }
   const primaryWorkspaceDir = options.primaryWorkspaceDir?.trim();
   if (primaryWorkspaceDir) {
-    addWorkspace(primaryWorkspaceDir, options.primaryAgentId ?? resolveDefaultAgentId(cfg));
+    const owners = byWorkspace.get(
+      resolveWorkspaceStateIdentity(primaryWorkspaceDir).workspacePath,
+    )?.agentIds;
+    if (!owners?.every(isSwitchedOff)) {
+      addWorkspace(primaryWorkspaceDir, options.primaryAgentId ?? resolveDefaultAgentId(cfg));
+    }
   }
-  return [...byWorkspace.values()];
+  return [...byWorkspace.values()].flatMap(({ workspaceDir, agentIds: ownerIds }) => {
+    const remaining = ownerIds.filter((agentId) => !isSwitchedOff(agentId));
+    return remaining.length > 0 ? [{ workspaceDir, agentIds: remaining }] : [];
+  });
 }
 
 export function resolveMemoryDreamingWorkspace(

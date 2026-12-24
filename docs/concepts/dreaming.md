@@ -259,6 +259,8 @@ openclaw config set agents.defaults.systemAgent.agentId ops
 
 This selects the execution owner; it does not change any agent's workspace or limit the sweep to that agent's memory. A sole-agent installation resolves its owner automatically.
 
+To exclude individual agents from the sweep, see [Leave one agent out](/reference/memory-config#leave-one-agent-out).
+
 | Setting              | Default       |
 | -------------------- | ------------- |
 | `dreaming.frequency` | `0 3 * * *`   |

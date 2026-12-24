@@ -208,3 +208,28 @@ it("falls back to Memory Core dreaming settings when the slot owner has none", (
   const owned = { dreaming: { enabled: true } };
   expect(resolveMemoryDreamingPluginConfig(withOwnerConfig(owned))).toEqual(owned);
 });
+
+it("omits switched-off agents only when the dreaming sweep asks for it", () => {
+  const off = { memory: { dreaming: { enabled: false } } };
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: { workspace: "/shared" },
+        helper: { workspace: "/shared", ...off },
+        mail: { workspace: "/mail", ...off },
+      },
+    },
+  };
+  expect(
+    resolveMemoryDreamingWorkspaces(cfg, {
+      dreamingAgentsOnly: true,
+      primaryWorkspaceDir: "/mail",
+      primaryAgentId: "main",
+    }),
+  ).toEqual([workspace("/shared", "main")]);
+  expect(resolveMemoryDreamingWorkspaces(cfg)).toEqual([
+    workspace("/shared", "main", "helper"),
+    workspace("/mail", "mail"),
+  ]);
+});

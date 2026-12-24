@@ -87,6 +87,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Public artwork for the right side of the card. Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side, not a path or URL.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
+  "agents.entries.*.memory.dreaming.enabled":
+    "Set to false to leave this agent out of scheduled Dreaming: the sweep reads none of its sessions or memory, writes nothing to its workspace, and calls no model for it. A workspace shared with other agents is still processed for them. Manual memory commands are unaffected. Default: true.",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
   "agents.defaults.cliLiveSessionMinFreeMiB":

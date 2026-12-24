@@ -224,7 +224,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sessionInheritedToolPolicy,
     inheritedToolPolicyForSpawn,
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
-    completionGrantPolicy: requesterPolicies.completionGrantPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
@@ -329,14 +328,6 @@ export function prepareDelegatedToolDenyFloor(
     continuation ? policy.inheritedToolPolicy : policy.inheritedToolPolicyForSpawn,
     policy.runtimeToolPolicyForInheritance,
   ];
-  const localDeny = expandToolGroups(policy.agentPolicy?.deny);
-  const replayDeny = completionPolicy && expandToolGroups(completionPolicy.deny);
-  const localReplay =
-    replayDeny &&
-    policy.completionGrantPolicy &&
-    localDeny.length === replayDeny.length &&
-    localDeny.every((name) => replayDeny.includes(name)) &&
-    localDeny.every(createToolPolicyMatcher(policy.completionGrantPolicy));
   return {
     policyAgentId: policy.agentId,
     ...(delegateAllow
@@ -360,25 +351,16 @@ export function prepareDelegatedToolDenyFloor(
           }),
         }
       : {}),
-    ...(completionPolicy &&
-      !localReplay && {
-        completionBlocksGrant:
-          delegateAllow || !localDeny.some(createToolPolicyMatcher(completionPolicy)),
-      }),
+    ...(completionPolicy && {
+      completionBlocksGrant:
+        delegateAllow ||
+        !expandToolGroups(policy.agentPolicy?.deny).some(createToolPolicyMatcher(completionPolicy)),
+    }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist([
-        policy.globalPolicy,
-        policy.globalProviderPolicy,
-        // A grantee's own local policy is never waived by the original requester's grant.
-        continuation ? policy.agentPolicy : undefined,
-        policy.agentProviderPolicy,
-        policy.groupPolicy,
-        policy.senderPolicy,
-        policy.sandboxPolicy,
-        policy.subagentPolicy,
-        completionPolicy && !localReplay ? completionPolicy : undefined,
-        continuation ? policy.inheritedToolPolicy : policy.sessionInheritedToolPolicy,
-        policy.runtimeToolPolicyForInheritance,
+        ...retainedPolicies,
+        // A completion replay never replaces the target's own stored ceiling.
+        continuation ? undefined : policy.sessionInheritedToolPolicy,
       ]),
       ...additionalDeny,
     ]),

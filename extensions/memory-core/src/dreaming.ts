@@ -75,6 +75,7 @@ async function runShortTermDreamingPromotion(params: {
   const workspaces = params.cfg
     ? resolveMemoryDreamingWorkspaces(params.cfg, {
         primaryWorkspaceDir: fallbackWorkspaceDir,
+        dreamingAgentsOnly: true,
         ...(triggerAgentId ? { primaryAgentId: triggerAgentId } : {}),
       }).map(({ workspaceDir, agentIds }) => {
         const agentId =
@@ -84,7 +85,7 @@ async function runShortTermDreamingPromotion(params: {
         return agentId ? { agentId, agentIds, workspaceDir } : { agentIds, workspaceDir };
       })
     : [];
-  if (workspaces.length === 0 && fallbackWorkspaceDir) {
+  if (!params.cfg && fallbackWorkspaceDir) {
     workspaces.push({
       ...(triggerAgentId ? { agentId: triggerAgentId } : {}),
       agentIds: [triggerAgentId],
