@@ -228,6 +228,8 @@ Only a completed final whose entire text is `NO_REPLY`, ignoring casing and surr
 
 Direct-message prompts omit silent-reply guidance. An exact `NO_REPLY` emitted by the model still follows this protocol; omitting the prompt guidance does not force an additional answer.
 
+On human-facing surfaces, authored silence normally asks the prompt for a short status line and shows the finished-turn marker when the turn still ends silent. `agents.defaults.silentTurnNotice: "off"` disables both the prompt request and the marker; `surfaces.<id>.silentTurnNotice` overrides the default per surface. Missing-answer recovery is unaffected and still posts its notice when a required answer is missing. The default is `"on"`.
+
 A truncated response or an unfinished tool turn is not a successful silent ending, even if its partial text is `NO_REPLY`. A completed final result already delivered to the current WebChat transcript satisfies the result requirement; a later `NO_REPLY` does not invalidate that delivered answer. Progress updates do not satisfy that requirement. In a Control UI chat, a plugin-card install or sign-in continues the person’s request. The agent can show an inline view and finish with `NO_REPLY`: the card stays in chat without a generated summary. An empty final still triggers the usual recovery.
 
 An explicit reply expectation selected by trusted input handling takes precedence over these session defaults. For example, a late peer result can be optional even in WebChat, so consuming it does not demand another acknowledgment or repeat an answer already delivered.
