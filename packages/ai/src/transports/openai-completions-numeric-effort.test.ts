@@ -74,6 +74,26 @@ function directPayload(
 }
 
 describe("numeric reasoning efforts", () => {
+  it("ignores an entirely invalid numeric map in both request modes", () => {
+    const compat = {
+      supportsReasoningEffort: true,
+      supportedReasoningEfforts: DS41_SUPPORTED_EFFORTS,
+      reasoningEffortMap: DS41_EFFORT_MAP,
+    };
+    const plain = ds41Model({ compat });
+    const invalid = ds41Model({
+      compat: { ...compat, numericReasoningEfforts: { high: Number.NaN } },
+    });
+    for (const [build, options] of [
+      [directPayload, { reasoningEffort: "high" }],
+      [managedPayload, { reasoning: "high" }],
+    ] as const) {
+      const expected = build(plain, options as never);
+      expect(expected.reasoning_effort).toBe("high");
+      expect(build(invalid, options as never)).toStrictEqual(expected);
+    }
+  });
+
   it.each([
     ["low", 40],
     ["medium", 50],

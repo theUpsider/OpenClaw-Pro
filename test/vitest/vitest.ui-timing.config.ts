@@ -1,5 +1,6 @@
 // Root runs give wall-clock UI budgets their own scheduling group.
 import type { ViteUserConfig } from "vitest/config";
+import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import uiIsolatedConfig from "./vitest.ui-isolated.config.ts";
 import { uiTimingTestFiles } from "./vitest.ui-paths.mjs";
@@ -20,6 +21,7 @@ export function createUiTimingVitestConfig(
   });
   return {
     ...config,
+    plugins: [...(config.plugins ?? []), controlUiLocaleModulesPlugin()],
     test: {
       ...config.test,
       sequence: {
