@@ -136,6 +136,10 @@ export function mountReviewEditor(
       whyIncorporatingStale: "Einarbeiten without a result so far",
       whyRevised: "New version from {agent}",
       whyRevisedSkipped: "New version: {applied} applied, {skipped} skipped",
+      whyNotAcceptedSkipped: "Not accepted, not implemented ({count}): {reason}",
+      whyNotAcceptedReopened: "Not accepted: reopened meanwhile",
+      whyNotAcceptedDecided: "Not accepted: decided meanwhile",
+      whyNotAcceptedExpired: "Not accepted: the request expired",
       whyAccepted: "Accepted {when}",
       whyAcceptedAuto: "Accepted automatically {when}: every remark applied",
       whyReturned: "Returned {when}",
@@ -280,6 +284,10 @@ export function mountReviewEditor(
       whyIncorporatingStale: "Einarbeiten bisher ohne Ergebnis",
       whyRevised: "Neue Fassung von {agent}",
       whyRevisedSkipped: "Neue Fassung: {applied} umgesetzt, {skipped} übersprungen",
+      whyNotAcceptedSkipped: "Nicht abgenommen, nicht umgesetzt ({count}): {reason}",
+      whyNotAcceptedReopened: "Nicht abgenommen: zwischenzeitlich wieder geöffnet",
+      whyNotAcceptedDecided: "Nicht abgenommen: zwischenzeitlich entschieden",
+      whyNotAcceptedExpired: "Nicht abgenommen: Anfrage abgelaufen",
       whyAccepted: "Abgenommen {when}",
       whyAcceptedAuto: "Automatisch abgenommen {when}: alle Anmerkungen umgesetzt",
       whyReturned: "Zurückgegeben {when}",
@@ -788,6 +796,20 @@ export function mountReviewEditor(
   // One line: why the document is in its state.
   function whyLine(entry) {
     const review = reviewOf(entry);
+    const line = stateLine(review, entry);
+    const missed = review.notAccepted;
+    if (!missed || (review.state !== "in-review" && review.state !== "revised")) {
+      return line;
+    }
+    const key = {
+      skipped: "whyNotAcceptedSkipped",
+      reopened: "whyNotAcceptedReopened",
+      decided: "whyNotAcceptedDecided",
+      expired: "whyNotAcceptedExpired",
+    }[missed.reason];
+    return line + " · " + t(key, { count: missed.count, reason: missed.first });
+  }
+  function stateLine(review, entry) {
     const agent = agentName(entry);
     switch (review.state) {
       case "in-review":
@@ -2716,10 +2738,19 @@ export function mountReviewEditor(
     const skipped = state.review.currentRevision?.skipped?.find(
       (entry) => entry.annotationId === annotation.id,
     );
+    const noChangeReason = annotation.noChange
+      ? (annotation.history || []).findLast((entry) => entry.action === "resolved")?.note
+      : "";
     result.textContent = [
       annotation.revisionId,
-      annotation.resolution === "done" ? "Applied" : annotation.triage,
-      skipped && "Skipped: " + skipped.reason,
+      annotation.resolution === "done"
+        ? annotation.noChange
+          ? "No change requested"
+          : "Applied"
+        : annotation.triage,
+      noChangeReason
+        ? "Reason: " + noChangeReason
+        : !annotation.noChange && skipped && "Skipped: " + skipped.reason,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -4216,7 +4247,7 @@ export function mountReviewEditor(
       "History & diff · " +
       (latest?.appliedAnnotationIds?.length || 0) +
       " applied · " +
-      (latest?.skipped?.length || 0) +
+      (latest?.skipped?.filter((item) => !item.noChange).length || 0) +
       " skipped";
     for (const entry of [...revisions.values()].toReversed()) {
       const row = document.createElement("p");
@@ -4225,7 +4256,9 @@ export function mountReviewEditor(
         entry.id,
         entry.createdAt,
         ...(entry.appliedAnnotationIds || []).map((id) => "Applied: " + id),
-        ...(entry.skipped || []).map((item) => item.annotationId + ": " + item.reason),
+        ...(entry.skipped || []).map(
+          (item) => (item.noChange ? "No change: " : "") + item.annotationId + ": " + item.reason,
+        ),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -4770,11 +4803,14 @@ export function mountReviewEditor(
       try {
         const annotation = await client.dictate(input);
         target.queue.shift();
-        target.annotationId = annotation.id;
-        target.ready = Promise.resolve(annotation.id);
         target.interim = "";
         live.captions.delete(target);
         live.interim = "";
+        if (annotation.ignored) {
+          continue;
+        }
+        target.annotationId = annotation.id;
+        target.ready = Promise.resolve(annotation.id);
         applyAnnotation(annotation);
       } catch (error) {
         live.blocked.add(target);

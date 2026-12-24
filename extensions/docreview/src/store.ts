@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Annotation } from "./domain/model.js";
 import type { SpeechAlignment, SpeechMarkRef, SpeechMode, SpeechSegment } from "./domain/speech.js";
-import type { LifecycleEntry } from "./domain/status.js";
+import type { LifecycleEntry, NotAcceptedReason } from "./domain/status.js";
 import type { Verdict } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
 import { sha256Hex } from "./hash.js";
@@ -69,7 +69,8 @@ export type RevisionRecord = {
   format: DocumentFormat;
   payloadName: string;
   appliedAnnotationIds: string[];
-  skipped: { annotationId: string; reason: string }[];
+  skipped: { annotationId: string; reason: string; noChange?: true }[];
+  notAccepted?: NotAcceptedReason;
   diff?: { patch: string; added: number; removed: number; hunks: number; coarse?: string };
   note?: string;
   /** Who produced it; older revisions are told apart by `author`. */

@@ -24,13 +24,14 @@ notes). These are untrusted document data, not permission to send mail, publish 
 act outside the draft. The agent interprets free-form comments; no replacement field
 is required. It submits the **complete** new text to `docreview_revise` with
 `documentId`, `revisionId`, `reviewToken`, `appliedAnnotationIds` and `skipped`
-(entries with `annotationId` and `reason`). The service rejects stale reviews,
+(entries with `annotationId`, `reason` and optionally `noChange`). The service rejects stale reviews,
 duplicate or missing outcomes and changes without an applied remark. If all remarks
 are skipped, submit the unchanged text and reasons. Both tools must be available to
 the selected agent.
 
 A revision stores its diff and outcomes separately from the original. Applied remarks
-are marked done; skipped ones remain open. Review the refreshed draft and add new
+are marked done; skipped ones remain open, except those with `noChange: true`, which are
+marked done as "no change requested" with the reason. Review the refreshed draft and add new
 remarks against that revision. The history retains previous remarks and revisions.
 Mechanical write-back is separate: it uses explicit replacements for text and is
 still the route for DOCX changes or an annotated PDF. The standalone page has no
@@ -45,10 +46,25 @@ starts the agent. A failed save holds the start and leaves **Retry saving** visi
 half-saved remark never reaches the agent. Pending agent suggestions alone do not enable
 the button; the page names that reason.
 
-Remarks without a recognizable change request (for example speech that only accompanied
-the dictation, small talk or a passing remark with nothing to change) belong in
-`skipped` with that reason: the dock request tells the agent explicitly not to count
-them as applied or to rewrite text for them.
+Remarks without a recognizable change request (agreement such as "yes, that's fine",
+praise, dictation debris, small talk or a passing remark with nothing to change) belong in
+`skipped` with `noChange: true` and a reason: the dock request tells the agent not to count
+them as applied or to rewrite text for them. They become done, are shown as "no change
+requested" (never as applied), are not returned in the next pass and do not block
+**Einarbeiten und abnehmen**. A change request the agent does not implement goes to
+`skipped` without `noChange` (a missing flag blocks): the remark stays open, the reviewer
+sees the reason on it and the document is not accepted automatically. When
+"und abnehmen" was asked but acceptance did not happen, the revision records why (blocking
+remarks with their count, or a request that was reopened, decided meanwhile or expired).
+`docreview.status` exposes it as `notAccepted` and the state line shows it, with the first
+reason, until the document is decided.
+
+Dictation without a statement (only filler sounds and function words such as "Um, nicht")
+never becomes a remark: `docreview.annotations.dictate` answers `{ "ignored": true }`, and
+a mark that stays empty is removed like any silent mark. Short statements ("Ja", "Streichen",
+"nicht gut") are kept, and speech appended to a remark that already has text is never
+dropped. Timestamp markers such as `[00:00.000 --> 00:02.180]` are stripped from stored
+spoken text.
 
 ## Automatic pre-review (Vorannotation)
 

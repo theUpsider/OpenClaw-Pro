@@ -74,7 +74,7 @@ export function createDocReviewTools(
     name: "docreview_revise",
     label: "OpenReview",
     description:
-      "Save a new TXT, Markdown or LaTeX revision after docreview_read. Supply the entire revised text, preserving formatting. Implement free-form editing intent. Account for each returned remark once: applied or skipped with a reason. No external actions.",
+      "Save a new TXT, Markdown or LaTeX revision after docreview_read. Supply the entire revised text, preserving formatting. Implement free-form editing intent. Account for each returned remark once: applied or skipped with a reason. Set noChange true on a skipped remark that asks for no change (agreement, praise, dictation debris); a change request you did not implement stays skipped without it and blocks automatic acceptance. No external actions.",
     parameters: parameters({
       type: "object",
       properties: {
@@ -87,7 +87,11 @@ export function createDocReviewTools(
           type: "array",
           items: {
             type: "object",
-            properties: { annotationId: { type: "string" }, reason: { type: "string" } },
+            properties: {
+              annotationId: { type: "string" },
+              reason: { type: "string" },
+              noChange: { type: "boolean" },
+            },
             required: ["annotationId", "reason"],
             additionalProperties: false,
           },

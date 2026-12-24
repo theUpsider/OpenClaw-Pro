@@ -144,6 +144,7 @@ export type Annotation = {
    * the remark waits in "accepted, will be incorporated" until a revision applies it.
    */
   queuedAt?: string;
+  noChange?: true;
 };
 
 /** Marker tools: a mark on the text, the remark text is optional. */

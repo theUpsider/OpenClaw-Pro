@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { isSpeechDebris } from "./domain/speech.js";
 import { DocReviewService } from "./service.js";
 
 let base: string;
@@ -171,4 +172,61 @@ it("keeps speech that arrived while a remark was being edited and refuses a lost
   expect((await service.listAnnotations(documentId))[0]?.body).toBe(
     "Shorten this sentence. And cite the clause.",
   );
+});
+
+it("never turns dictation debris into a remark and strips timestamp markers", async () => {
+  const debris = { documentId, via: "dictation" as const, general: true };
+  expect(
+    await service.dictate({
+      ...debris,
+      segmentId: "d1",
+      text: "[00:00.000 --> 00:02.180]  Um, nicht",
+    }),
+  ).toEqual({ ignored: true });
+  expect(await service.dictate({ ...debris, segmentId: "d2", text: "Ähm, also so." })).toEqual({
+    ignored: true,
+  });
+  expect(await service.listAnnotations(documentId)).toEqual([]);
+
+  const kept = await service.dictate({
+    ...debris,
+    segmentId: "d3",
+    text: "[00:03.000 --> 00:04.000]  Weg damit",
+  });
+  expect(kept).toMatchObject({ body: "Weg damit" });
+  for (const word of ["Ja", "Nein", "Genau", "Streichen", "Kürzer", "nicht gut"]) {
+    expect(isSpeechDebris(word)).toBe(false);
+  }
+
+  const mark = await highlight();
+  expect(
+    await service.dictate({
+      documentId,
+      annotationId: mark.id,
+      segmentId: "d4",
+      text: "Äh, nicht",
+      via: "dictation",
+    }),
+  ).toEqual({ ignored: true });
+  expect(
+    (await service.listAnnotations(documentId)).find((entry) => entry.id === mark.id),
+  ).toMatchObject({
+    body: "",
+    tool: "highlight",
+  });
+  await service.dictate({
+    documentId,
+    annotationId: mark.id,
+    segmentId: "d5",
+    text: "Kürzer",
+    via: "dictation",
+  });
+  const appended = await service.dictate({
+    documentId,
+    annotationId: mark.id,
+    segmentId: "d6",
+    text: "und nicht",
+    via: "dictation",
+  });
+  expect(appended).toMatchObject({ body: "Kürzer und nicht" });
 });

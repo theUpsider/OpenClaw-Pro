@@ -146,15 +146,22 @@ const OUTCOME_DE: Record<CardFeedbackInput["outcome"], string> = {
 export function feedbackCardText(
   record: { outcome: CardFeedbackInput["outcome"]; reason?: string; revisionId: string },
   title: string,
-  revision: { appliedAnnotationIds: string[]; skipped: unknown[]; payloadName: string } | undefined,
+  revision:
+    | {
+        appliedAnnotationIds: string[];
+        skipped: { noChange?: boolean }[];
+        payloadName: string;
+      }
+    | undefined,
 ): string {
   const lines = [`OpenReview: „${title}“ ${OUTCOME_DE[record.outcome]}.`];
   if (record.reason) {
     lines.push(`Grund: ${record.reason}`);
   }
   if (revision) {
+    const unchanged = revision.skipped.filter((entry) => entry.noChange).length;
     lines.push(
-      `Anmerkungen: ${revision.appliedAnnotationIds.length} umgesetzt, ${revision.skipped.length} übersprungen.`,
+      `Anmerkungen: ${revision.appliedAnnotationIds.length} umgesetzt, ${revision.skipped.length - unchanged} übersprungen${unchanged ? `, ${unchanged} ohne Änderungswunsch` : ""}.`,
       `Neue Fassung: ${revision.payloadName} (Anhang, Fassung ${record.revisionId}).`,
     );
   }

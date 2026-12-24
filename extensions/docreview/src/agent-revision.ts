@@ -8,7 +8,7 @@ export type AgentRevision = {
   reviewToken: string;
   text: string;
   appliedAnnotationIds: string[];
-  skipped: { annotationId: string; reason: string }[];
+  skipped: { annotationId: string; reason: string; noChange?: boolean }[];
 };
 
 export function validateOutcomes(input: AgentRevision, remarks: Annotation[], source: string) {
@@ -39,7 +39,10 @@ export function validateOutcomes(input: AgentRevision, remarks: Annotation[], so
         "Each skipped remark needs a unique id and a reason",
       );
     }
-    return { annotationId, reason };
+    if (row?.noChange !== undefined && typeof row.noChange !== "boolean") {
+      throw new DocReviewError("invalid-input", "noChange must be true or false");
+    }
+    return { annotationId, reason, ...(row?.noChange === true ? { noChange: true as const } : {}) };
   });
   if (
     remaining.size ||
