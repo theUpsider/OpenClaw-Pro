@@ -10,6 +10,7 @@ import {
   matchesWorkboardArchiveFilter,
 } from "../../lib/workboard/card-state.ts";
 import {
+  filterWorkboardCards,
   groupWorkboardCardsByStatus,
   workboardCardMatchesHealthKey,
 } from "../../lib/workboard/derived.ts";
@@ -58,8 +59,6 @@ import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { WorkboardSearch } from "./view-search.tsx";
 import { matchesWorkboardCardScope, SelectionActions, SelectionDialog } from "./view-selection.tsx";
 import type { WorkboardSelectOption } from "./workboard-select.ts";
-
-const WORKBOARD_RECENT_DONE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 const workboardFilterPopoverId = "workboard-filter-popover";
 
@@ -167,31 +166,14 @@ export function WorkboardView(
       .filter((card) => matchesWorkboardCardScope(props, card))
       .filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention" | "label") => {
-      const sessions = props.sessions;
-      const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
-        if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
-          return false;
-        }
-        if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
-          return false;
-        }
-        if (
-          ignore !== "attention" &&
-          attentionFilter.size &&
-          ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
-        ) {
-          return false;
-        }
-        // The completion window trims history without hiding unfinished work.
-        return (
-          donePeriod === "all" ||
-          card.status !== "done" ||
-          (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
-        );
+    const cardsForFilters = (ignore?: "status" | "priority" | "attention" | "label") =>
+      filterWorkboardCards({
+        cards: scopedCards,
+        filters: current,
+        sessions: props.sessions,
+        now,
+        ignore,
       });
-    };
     const filtered = cardsForFilters();
     // The lens intersects every other filter, so its count is what the inbox would show now.
     const inbox = workboardInboxEntries(filtered);

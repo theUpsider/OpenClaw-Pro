@@ -154,6 +154,7 @@ describe("WorkboardView", () => {
       createWorkboardCard({
         id: "card-boundary",
         title: "Boundary badge",
+        agentId: "main",
         metadata: {
           diagnostics: [
             {

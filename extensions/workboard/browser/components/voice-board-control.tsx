@@ -1,11 +1,15 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary, WorkboardCard } from "@openclaw/workboard-contract";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { t } from "../i18n/index.ts";
 import type { VoiceBoardConversation } from "../lib/workboard/voice-board.ts";
 import { DictationControl } from "./host-components.tsx";
-import { VoiceTranscriptGate, type VoiceTurn } from "./voice-gate.tsx";
+import { createTranscriptState, VoiceTranscriptGate, type VoiceTurn } from "./voice-gate.tsx";
+
+export function createVoiceGate() {
+  return createSignal<{ turn: VoiceTurn; state: ReturnType<typeof createTranscriptState> }>();
+}
 
 type VisibleBoard = Pick<WorkboardBoardSummary, "id" | "kind" | "name"> | null | undefined;
 type VisibleCard = Pick<WorkboardCard, "id" | "title">;
@@ -28,13 +32,14 @@ export function VoiceBoardControl(props: {
   boardAgentTarget?: VoiceTurn["boardAgentTarget"];
   /** Card whose detail view hosts this microphone; the turn is bound to it. */
   card?: VisibleCard;
+  gate?: ReturnType<typeof createVoiceGate>;
   /** The agent that owns `card`; a card turn runs as it in the card's own dock conversation. */
   cardAgentId?: string;
   class?: string;
 }) {
   const [error, setError] = createSignal<string>();
   const [notice, setNotice] = createSignal<string>();
-  const [gate, setGate] = createSignal<{ turn: VoiceTurn; text: string }>();
+  const [gate, setGate] = untrack(() => props.gate) ?? createVoiceGate();
   // Captured when capture starts: navigation during speech must not retarget the turn.
   let captured: VoiceTurn | undefined;
   return (
@@ -60,7 +65,7 @@ export function VoiceBoardControl(props: {
           const turn = captured;
           captured = undefined;
           if (turn) {
-            setGate({ turn, text });
+            setGate({ turn, state: createTranscriptState(text) });
           }
         }}
         onError={(message) => setError(message)}
@@ -84,7 +89,7 @@ export function VoiceBoardControl(props: {
           <VoiceTranscriptGate
             host={props.host}
             turn={pending().turn}
-            text={pending().text}
+            state={pending().state}
             onClose={(message) => {
               setGate(undefined);
               setNotice(message);
