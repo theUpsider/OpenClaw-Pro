@@ -7,7 +7,7 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import { hasDirectSessionRun } from "./run-lifecycle.ts";
+import { hasDirectSessionRun, type ChatRunUiStatus } from "./run-lifecycle.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -15,7 +15,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function runningSession(): ChatState {
+function runningSession(): ChatState & {
+  chatRunStatus: ChatRunUiStatus | null;
+  sessionsResult: ReturnType<typeof sessionListResult>;
+} {
   const runId = "run-1";
   return {
     ...createState({
@@ -23,6 +26,7 @@ function runningSession(): ChatState {
       chatStream: "Tool work in progress",
       chatStreamStartedAt: 100,
     }),
+    chatRunStatus: null,
     knownAgentRunIds: new Set([runId]),
     sessionsResult: sessionListResult(0, [
       {
@@ -38,7 +42,7 @@ function runningSession(): ChatState {
   };
 }
 
-function working(state: ChatState): boolean {
+function working(state: ReturnType<typeof runningSession>): boolean {
   return isChatRunWorking({
     runActive: hasDirectSessionRun(state),
     queue: state.chatQueue,

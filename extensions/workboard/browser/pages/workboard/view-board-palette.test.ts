@@ -9,7 +9,7 @@ import { mountPage, openBoardEditor } from "./workboard-page.test-support.ts";
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-function board(palette: { name: string; color: string }[]): WorkboardBoardSummary {
+function board(palette: WorkboardBoardSummary["classifications"]): WorkboardBoardSummary {
   return {
     id: "planning",
     name: "Planning",

@@ -194,7 +194,7 @@ it("keeps the host's configured refusal selection during worker preparation", as
 
 it("keeps the maintenance pass healthy when a configured agent has no database", async () => {
   const store = state.statePath("absent-store", "{agentId}.sqlite");
-  const config = {
+  const config: Parameters<typeof runSessionColdStorageMaintenance>[0]["config"] = {
     agents: { entries: { main: {} } },
     acp: { allowedAgents: ["codex"] },
     session: {

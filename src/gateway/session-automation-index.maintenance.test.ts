@@ -3,6 +3,7 @@ import { applyFileBackedSessionStoreMaintenance } from "../config/sessions/store
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parentRowFactsFromEntry } from "../cron/execution-context-admission.js";
 import { classifyScheduledParent, resolveScheduledPrincipal } from "../cron/execution-context.js";
+import { createReloadCronJob } from "../cron/store.test-support.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
   expectSessionAutomationSource,
@@ -38,11 +39,12 @@ const phases: [string, Partial<Maintenance>, string][] = [
 
 function parentJob(enabled: boolean): CronStoredJob {
   return {
+    ...createReloadCronJob(),
     id: "hourly-report",
     enabled,
     sessionTarget: "isolated",
     sourceConversation: { sessionKey: chatKey, sessionId: "chat-session" },
-  } as CronStoredJob;
+  };
 }
 
 const subagentKey = "agent:main:subagent:00000000-0000-4000-8000-000000000003";
@@ -53,12 +55,18 @@ const subagentKey = "agent:main:subagent:00000000-0000-4000-8000-000000000003";
  */
 function ownerLinkedJob(enabled: boolean): CronStoredJob {
   return {
+    ...createReloadCronJob(),
     id: "owner-linked-report",
     enabled,
     sessionTarget: `session:${chatKey}`,
-    owner: { agentId: "main", sessionKey: chatKey },
-    scheduledToolPolicy: { version: 1, mode: "account", ownerSessionKey: chatKey },
-  } as CronStoredJob;
+    owner: { agentId: "main", sessionKey: chatKey, accountId: "account" },
+    scheduledToolPolicy: {
+      version: 1,
+      mode: "account",
+      ownerSessionKey: chatKey,
+      ownerAccountId: "account",
+    },
+  };
 }
 
 /** A cron service whose job snapshot has not been published yet. */

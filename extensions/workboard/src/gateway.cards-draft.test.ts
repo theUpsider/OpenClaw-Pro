@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import type { WorkboardStore } from "./store.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
@@ -12,14 +13,15 @@ const context = {
 
 function captureDraft(store: WorkboardStore, answer: string | (() => Promise<never>)) {
   const { api, methods } = createGatewayMethodCapture();
-  const complete = vi.fn(async () =>
-    typeof answer === "string" ? { text: answer } : await answer(),
+  const complete = vi.fn(
+    async (_request: Parameters<OpenClawPluginApi["runtime"]["llm"]["complete"]>[0]) =>
+      typeof answer === "string" ? { text: answer } : await answer(),
   );
   Object.assign(api.runtime, { llm: { complete } });
   registerWorkboardGatewayMethods({ api, store });
   return {
     complete,
-    async draft(params: Record<string, unknown>) {
+    draft: async (params: Record<string, unknown>) => {
       const respond = vi.fn();
       await methods.get("workboard.cards.draft")!.handler({ params, context, respond } as never);
       expect(respond).toHaveBeenCalledOnce();
@@ -57,7 +59,8 @@ describe("workboard.cards.draft", () => {
       },
       hints: [],
     });
-    const request = complete.mock.calls[0]?.[0] as Record<string, unknown>;
+    const request = complete.mock.calls[0]?.[0];
+    assert.isDefined(request);
     expect(request).toMatchObject({
       purpose: "workboard.cards.draft",
       messages: [{ role: "user", content: "fix the login bug, urgent, frontend" }],

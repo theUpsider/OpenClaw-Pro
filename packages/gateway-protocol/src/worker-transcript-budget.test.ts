@@ -137,7 +137,7 @@ describe("worker data-plane wire budgets", () => {
       providerReplay: replay("x".repeat(REPLAY)),
     };
     expect(isWorkerTranscriptFrameWithinBudget(commit([message]))).toBe(true);
-    const textPart = expectDefined(message.content[0]);
+    const textPart = expectDefined(message.content[0], "text part");
     if (textPart.type !== "text") {
       throw new Error("expected text fixture");
     }
@@ -295,7 +295,7 @@ describe("worker data-plane wire budgets", () => {
     messages.push({ ...assistant(), content: [], providerReplay: replay("") });
     const frame = start(messages);
     const overhead = Buffer.byteLength(JSON.stringify(frame)) - CONTEXT;
-    const replayMessage = expectDefined(messages.at(-1));
+    const replayMessage = expectDefined(messages.at(-1), "replay message");
     if (replayMessage.role !== "assistant" || !replayMessage.providerReplay) {
       throw new Error("fixture");
     }
@@ -313,9 +313,10 @@ describe("worker data-plane wire budgets", () => {
     };
     const frame = commit([message]);
     const overhead = Buffer.byteLength(JSON.stringify(frame));
-    expectDefined(message.content[0]).data = "x".repeat(MEDIA - overhead);
+    const image = expectDefined(message.content[0], "image part");
+    image.data = "x".repeat(MEDIA - overhead);
     expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(true);
-    expectDefined(message.content[0]).data += "x";
+    image.data += "x";
     expect(isWorkerTranscriptFrameWithinBudget(frame)).toBe(false);
   });
 

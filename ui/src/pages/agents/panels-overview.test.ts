@@ -395,7 +395,7 @@ it("edits the ordered fallback chain with model, auth profile and thinking per e
   expect(rows.length).toBe(1);
   // The row's picker offers the remaining models; picking one stages the whole chain.
   await choosePickerValue(
-    rows[0].querySelector<HTMLElement>("openclaw-select-picker")!,
+    rows[0]!.querySelector<HTMLElement>("openclaw-select-picker")!,
     nextFallback,
   );
   expect(onModelChainChange).toHaveBeenLastCalledWith("beta", {

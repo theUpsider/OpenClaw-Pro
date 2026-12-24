@@ -332,7 +332,7 @@ it("preserves a `__proto__` question id and choice label instead of dropping it"
       }),
     ),
   );
-  const questions = Object.fromEntries([
+  const questions = Object.fromEntries<DecisionQuestion>([
     [
       "__proto__",
       {
