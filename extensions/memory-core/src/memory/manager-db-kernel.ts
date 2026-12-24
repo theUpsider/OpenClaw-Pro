@@ -4,17 +4,20 @@ import {
   dropMemoryPathFtsTriggers,
   ensureMemoryChunkFtsTriggers,
   ensureMemoryPathFtsTriggers,
+  MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS,
   MEMORY_INDEX_CHUNKS_TABLE,
   MEMORY_INDEX_CHUNK_RECALL_METADATA_TABLE,
   MEMORY_INDEX_PATHS_FTS_TABLE,
   MEMORY_INDEX_FTS_TABLE,
   MEMORY_INDEX_SOURCES_TABLE,
+  MEMORY_PATH_FTS_TRIGGER_DEFINITIONS,
   rebuildMemoryChunkFts,
   stageMemoryIndexSchemaExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-schema";
 import { runSqliteImmediateTransactionSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import type { MemoryPublicationSchema } from "./manager-publication-task.js";
+import { MEMORY_PUBLICATION_PENDING_META_KEY } from "./manager-retrieval-read.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 const MEMORY_REINDEX_SCHEMA = "memory_reindex";
@@ -47,32 +50,39 @@ export type MemoryDatabaseChunkBatchResult = {
   changed: number;
 };
 
-const CHUNK_FTS_TRIGGER_NAMES = [
-  "memory_index_chunks_fts_after_insert",
-  "memory_index_chunks_fts_after_update",
-  "memory_index_chunks_fts_after_delete",
-] as const;
-const PATH_FTS_TRIGGER_NAMES = [
-  "memory_index_paths_fts_after_insert",
-  "memory_index_paths_fts_after_update",
-  "memory_index_paths_fts_after_delete",
-] as const;
 const VECTOR_TABLE_NAME = "memory_index_chunks_vec";
 
 function assertExpectedRevision(db: DatabaseSync, expectedRevision: number): number {
   const liveRevision = readMemoryDatabaseRevision(db);
   if (liveRevision !== expectedRevision) {
     throw new MemoryIndexRevisionConflictError(
-      `Memory index changed while full reindex was building ` +
-        `(expected revision ${expectedRevision}, found ${liveRevision}); retry the full reindex.`,
+      `Memory index changed while memory publication was building ` +
+        `(expected revision ${expectedRevision}, found ${liveRevision}); retry the reindex.`,
     );
   }
   return liveRevision;
 }
 
+function markMemoryPublicationPending(db: DatabaseSync): void {
+  db.prepare(
+    `INSERT INTO main.memory_index_meta (key, value) VALUES (?, '1')
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+  ).run(MEMORY_PUBLICATION_PENDING_META_KEY);
+}
+
+function clearMemoryPublicationPending(db: DatabaseSync): void {
+  db.prepare("DELETE FROM main.memory_index_meta WHERE key = ?").run(
+    MEMORY_PUBLICATION_PENDING_META_KEY,
+  );
+}
+
 function normalizeSchemaSql(sql: string | null | undefined): string {
   return (sql ?? "")
     .replace(/^\s*CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/iu, "CREATE TABLE ")
+    .replace(
+      /^\s*CREATE\s+TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:main|temp)\.)?/iu,
+      "CREATE TRIGGER ",
+    )
     .replace(/["`]/gu, "")
     .replace(/\s+/gu, " ")
     .replace(/;\s*$/u, "")
@@ -125,26 +135,49 @@ function readProviderIdentity(value: string | null): string | null {
   }
 }
 
-function triggersPresent(db: DatabaseSync, names: readonly string[]): boolean {
+function triggersMatch(
+  db: DatabaseSync,
+  definitions: readonly { name: string; sql: string }[],
+): boolean {
   const rows = db
     .prepare(
-      `SELECT name FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (${names
+      `SELECT name, sql FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (${definitions
         .map(() => "?")
         .join(", ")})`,
     )
-    .all(...names) as Array<{ name?: unknown }>;
-  return rows.length === names.length;
+    .all(...definitions.map(({ name }) => name)) as Array<{ name?: unknown; sql?: unknown }>;
+  const byName = new Map<string, string>();
+  for (const row of rows) {
+    if (typeof row.name === "string" && typeof row.sql === "string") {
+      byName.set(row.name, row.sql);
+    }
+  }
+  return definitions.every(
+    ({ name, sql }) =>
+      normalizeSchemaSql(byName.get(name)) ===
+      normalizeSchemaSql(sql.replace(`main.${name}`, name)),
+  );
 }
 
 function initializePublicationTransaction(params: MemoryDatabasePublication): void {
   params.onBegin?.();
 }
 
-/** Decide whether a shadow publication can replace only changed chunk rows. */
+/**
+ * Decide whether a shadow publication can replace only changed chunk rows.
+ * Chunk ids include source/path/span/content-hash/model, so text changes arrive as
+ * delete+insert pairs. Rows sharing an id keep their stored embedding and updated_at;
+ * the provider identity and schema fences above are what make that reuse safe.
+ */
 function decidePublicationPlan(
   db: DatabaseSync,
   params: MemoryDatabasePublication,
 ): MemoryDatabasePublicationPlan {
+  // A pending marker means an earlier incremental publication did not reach its
+  // finish transaction. Rebuild atomically instead of continuing from a mixed index.
+  if (readMetaValue(db, "main", MEMORY_PUBLICATION_PENDING_META_KEY) !== null) {
+    return { mode: "full" };
+  }
   const liveMeta = readMetaValue(db, "main", params.metaKey);
   const shadowMeta = readMetaValue(db, MEMORY_REINDEX_SCHEMA, params.metaKey);
   const liveIdentity = readProviderIdentity(liveMeta);
@@ -161,7 +194,10 @@ function decidePublicationPlan(
     if (
       normalizeSchemaSql(liveBody) !== normalizeSchemaSql(params.sourceSchema.fts) ||
       normalizeSchemaSql(livePaths) !== normalizeSchemaSql(params.sourceSchema.paths) ||
-      !triggersPresent(db, [...CHUNK_FTS_TRIGGER_NAMES, ...PATH_FTS_TRIGGER_NAMES])
+      !triggersMatch(db, [
+        ...MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS,
+        ...MEMORY_PATH_FTS_TRIGGER_DEFINITIONS,
+      ])
     ) {
       return { mode: "full" };
     }
@@ -211,7 +247,12 @@ export function planMemoryDatabasePublication(
         stageMemoryIndexSchemaExtension(params.targetDb, {
           ftsAvailable: Boolean(params.sourceSchema.fts && params.sourceSchema.paths),
         });
-        return decidePublicationPlan(params.targetDb, params);
+        const plan = decidePublicationPlan(params.targetDb, params);
+        if (plan.mode === "incremental") {
+          // Persist recovery intent in the same plan transaction that authorizes writes.
+          markMemoryPublicationPending(params.targetDb);
+        }
+        return plan;
       },
       { withCommit: params.withCommit },
     );
@@ -333,6 +374,7 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
         if (params.vectorIndexComplete) {
           markMemoryVectorIndexClean(params.targetDb);
         }
+        clearMemoryPublicationPending(params.targetDb);
         advanceMemoryIndexRevision(params.targetDb);
       },
       { withCommit: params.withCommit },
@@ -468,6 +510,11 @@ function insertVectorBatch(db: DatabaseSync, ids: readonly string[]): void {
 export function publishMemoryDatabaseChunkBatch(
   params: MemoryDatabaseChunkBatch,
 ): MemoryDatabaseChunkBatchResult {
+  if (!Number.isSafeInteger(params.limit) || params.limit <= 0) {
+    throw new Error(
+      `Memory publication batch limit must be a positive safe integer (got ${String(params.limit)})`,
+    );
+  }
   params.targetDb.prepare(`ATTACH DATABASE ? AS ${MEMORY_REINDEX_SCHEMA}`).run(params.sourcePath);
   try {
     return runSqliteImmediateTransactionSync(
@@ -540,6 +587,7 @@ export function finishMemoryDatabasePublication(params: MemoryDatabasePublicatio
         if (params.vectorIndexComplete) {
           markMemoryVectorIndexClean(db);
         }
+        clearMemoryPublicationPending(db);
         advanceMemoryIndexRevision(db);
       },
       { withCommit: params.withCommit },

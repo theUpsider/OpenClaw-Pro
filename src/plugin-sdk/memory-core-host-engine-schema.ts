@@ -22,6 +22,8 @@ export {
   publishRepairedMemoryIndexSchema,
   stageMemoryIndexSchemaExtension,
   ensureMemoryPathFtsTriggers,
+  MEMORY_CHUNK_FTS_TRIGGER_DEFINITIONS,
+  MEMORY_PATH_FTS_TRIGGER_DEFINITIONS,
   ensureMemoryRecallMetadataSchema,
   MEMORY_EMBEDDING_CACHE_TABLE,
   MEMORY_INDEX_CHUNK_RECALL_METADATA_TABLE,

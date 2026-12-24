@@ -213,6 +213,7 @@ export class MemoryIndexDatabase {
     hasVectorTable: false,
     vectorState: { state: "empty" },
     embeddingRefusal: null,
+    publicationPending: false,
   };
   searchSchema: MemoryPublicationSchema = { fts: null, paths: null, vector: null };
   vectorDegradedWriteWarningShown = false;

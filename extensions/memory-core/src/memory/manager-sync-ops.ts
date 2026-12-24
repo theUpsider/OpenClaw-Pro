@@ -324,6 +324,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.owner === "configuration" &&
         indexIdentity.code === "scope" &&
         !hasTargetArchiveFiles;
+      // An incremental publication that was interrupted leaves a persisted marker;
+      // only a full shadow rebuild can restore a coherent live index atomically.
+      const needsPublicationRecoveryReindex = this.database.facts.publicationPending;
       const canRunRetryFullReindex =
         indexIdentity.status !== "missing" || needsInitialIndex || canRebuildMissingIdentity;
       const retryFullReindexRequested = this.memoryFullRetryDirty || this.sessionsFullRetryDirty;
@@ -348,7 +351,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           (needsInitialIndex ||
             needsMissingIdentityReindex ||
             needsRuntimeVersionReindex ||
-            needsConfiguredScopeReindex)) ||
+            needsConfiguredScopeReindex ||
+            needsPublicationRecoveryReindex)) ||
         (!hasTargetArchiveFiles &&
           !deferAutomaticFullReindex &&
           ((this.memoryFullRetryDirty && canRunRetryFullReindex) ||

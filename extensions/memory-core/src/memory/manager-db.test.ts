@@ -30,6 +30,7 @@ import {
 import { observePublishedSql } from "./manager-publication-observer.test-support.js";
 import { bindSqliteWorkerBackend } from "./manager-publication.worker.js";
 import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
+import { MEMORY_PUBLICATION_PENDING_META_KEY } from "./manager-retrieval-read.js";
 import { readMemoryShadowIdentity } from "./manager-shadow-task.js";
 
 function ensureTestMemorySchema(db: DatabaseSync, cacheEnabled = true, ftsEnabled = false): void {
@@ -622,7 +623,7 @@ describe("memory manager database publication", () => {
     insertChunk(sourceDb, "added", "fresh apricot", { rowid: 51, path: "c.md", embedding });
     sourceDb
       .prepare("INSERT INTO memory_index_chunk_recall_metadata VALUES (?, ?, ?, ?)")
-      .run("keep", 5, "note", null);
+      .run("keep", 7, "note", null);
     sourceDb
       .prepare("INSERT INTO memory_index_chunk_recall_metadata VALUES (?, ?, ?, ?)")
       .run("added", 8, "new", null);
@@ -650,6 +651,11 @@ describe("memory manager database publication", () => {
     };
 
     expect(planMemoryDatabasePublication(base)).toEqual({ mode: "incremental" });
+    expect(
+      targetDb
+        .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
+        .get(MEMORY_PUBLICATION_PENDING_META_KEY),
+    ).toEqual({ value: "1" });
     let revision = expectedRevision;
     let commitCount = 0;
     for (const kind of [
@@ -678,6 +684,11 @@ describe("memory manager database publication", () => {
     }
     expect(commitCount).toBeGreaterThanOrEqual(2);
     finishMemoryDatabasePublication({ ...base, expectedRevision: revision });
+    expect(
+      targetDb
+        .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
+        .get(MEMORY_PUBLICATION_PENDING_META_KEY),
+    ).toBeUndefined();
 
     const chunks = rows(
       targetDb,
@@ -709,7 +720,7 @@ describe("memory manager database publication", () => {
       ),
     ).toEqual([
       { chunk_id: "added", importance: 8 },
-      { chunk_id: "keep", importance: 5 },
+      { chunk_id: "keep", importance: 7 },
     ]);
     expect(
       rows(targetDb, "SELECT chunk_id FROM memory_index_chunk_provenance ORDER BY chunk_id"),
@@ -717,7 +728,7 @@ describe("memory manager database publication", () => {
     expect(readMemoryDatabaseRevision(targetDb)).toBe(revision + 1);
   });
 
-  it("falls back to full publication when provider identity or FTS schema changes", async () => {
+  it("falls back to full publication when provider identity changes", async () => {
     const { targetDb, sourceDb } = databasePair();
     ensureTestMemorySchema(targetDb);
     ensureTestMemorySchema(sourceDb);
@@ -736,6 +747,104 @@ describe("memory manager database publication", () => {
       expectedRevision: readMemoryDatabaseRevision(targetDb),
     };
     expect(planMemoryDatabasePublication(base)).toEqual({ mode: "full" });
+  });
+
+  it("forces a full publication while a pending incremental marker exists", async () => {
+    const { targetDb, sourceDb } = databasePair();
+    ensureTestMemorySchema(targetDb);
+    ensureTestMemorySchema(sourceDb);
+    const meta = JSON.stringify({ provider: "test", model: "model" });
+    targetDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.close();
+    const base = {
+      targetDb,
+      sourcePath: path.join(fixtureRoot, "source.sqlite"),
+      sourceSchema: { fts: null, paths: null, vector: null },
+      metaKey: "meta",
+      expectedRevision: readMemoryDatabaseRevision(targetDb),
+    };
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "incremental" });
+    expect(
+      targetDb
+        .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
+        .get(MEMORY_PUBLICATION_PENDING_META_KEY),
+    ).toEqual({ value: "1" });
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "full" });
+    publishMemoryDatabaseTables({ ...base, vectorIndexComplete: false });
+    expect(
+      targetDb
+        .prepare("SELECT value FROM memory_index_meta WHERE key = ?")
+        .get(MEMORY_PUBLICATION_PENDING_META_KEY),
+    ).toBeUndefined();
+  });
+
+  it("falls back to full publication when FTS schema or maintenance triggers differ", async () => {
+    const { targetDb, sourceDb } = databasePair();
+    ensureTestMemorySchema(targetDb, true, true);
+    ensureTestMemorySchema(sourceDb, true, true);
+    const meta = JSON.stringify({ provider: "test", model: "model" });
+    targetDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    const sourceSchema = readSourceSchema(sourceDb);
+    sourceDb.close();
+    const base = {
+      targetDb,
+      sourcePath: path.join(fixtureRoot, "source.sqlite"),
+      sourceSchema,
+      metaKey: "meta",
+      expectedRevision: readMemoryDatabaseRevision(targetDb),
+    };
+    targetDb.exec("DROP TRIGGER main.memory_index_chunks_fts_after_update");
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "full" });
+    targetDb.exec(
+      "CREATE TRIGGER memory_index_chunks_fts_after_update AFTER UPDATE ON memory_index_chunks " +
+        "BEGIN SELECT 1; END",
+    );
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "full" });
+  });
+
+  it("falls back to full publication when the live FTS table schema differs", async () => {
+    const { targetDb, sourceDb } = databasePair();
+    ensureTestMemorySchema(targetDb, true, true);
+    ensureTestMemorySchema(sourceDb, true, true);
+    const meta = JSON.stringify({ provider: "test", model: "model" });
+    targetDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    const sourceSchema = readSourceSchema(sourceDb);
+    sourceDb.close();
+    targetDb.exec("DROP TABLE memory_index_chunks_fts");
+    targetDb.exec(
+      "CREATE VIRTUAL TABLE memory_index_chunks_fts USING fts5(id UNINDEXED, text, tokenize='trigram')",
+    );
+    expect(
+      planMemoryDatabasePublication({
+        targetDb,
+        sourcePath: path.join(fixtureRoot, "source.sqlite"),
+        sourceSchema,
+        metaKey: "meta",
+        expectedRevision: readMemoryDatabaseRevision(targetDb),
+      }),
+    ).toEqual({ mode: "full" });
+  });
+
+  it("rejects a non-positive incremental batch limit", async () => {
+    const { targetDb, sourceDb } = databasePair();
+    ensureTestMemorySchema(targetDb);
+    ensureTestMemorySchema(sourceDb);
+    sourceDb.close();
+    expect(() =>
+      publishMemoryDatabaseChunkBatch({
+        targetDb,
+        sourcePath: path.join(fixtureRoot, "source.sqlite"),
+        sourceSchema: { fts: null, paths: null, vector: null },
+        metaKey: "meta",
+        expectedRevision: readMemoryDatabaseRevision(targetDb),
+        kind: "chunks-insert",
+        cursor: null,
+        limit: 0,
+      }),
+    ).toThrow(/positive safe integer/);
   });
 
   it("routes incremental publication commands through the publication worker backend", async () => {
