@@ -5918,6 +5918,17 @@ workboard-inline-text {
   font-size: 0.76rem;
 }
 
+.workboard-artifacts__review-state {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.76rem;
+}
+
+.workboard-artifacts__review-state-label {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
 /* The drawer surface is --bg-elevated, the same fill as .btn, so the edge carries the
    control: --border measures 1.05:1 / 1.27:1 there, --muted 5.04:1 / 5.45:1. */
 .workboard-artifacts__action.btn {
