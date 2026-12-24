@@ -1,6 +1,4 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-// Command risk detection follows nested carriers, shell wrappers, and inline
-// interpreter eval paths used by approval policy and command explanations.
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
   parseEnvInvocationPrelude,
@@ -188,6 +186,8 @@ function scanWrapperPayloadCommandArgv(
     index += step;
   }
   return index < argv.length ? argv.slice(index) : null;
+function commandArgvKey(argv: readonly string[]): string {
+  return argv.join("\0");
 }
 
 /** The command argv behind one transparent wrapper level, or null while it stays hidden. */
@@ -503,8 +503,6 @@ function detectInlineEvalArgvInternal(
   if (!Array.isArray(argv)) {
     return null;
   }
-  // Try direct interpreters first, then shell positional trampoline patterns,
-  // then transparent carriers such as sudo/env/exec.
   return (
     detectInterpreterInlineEvalArgv(argv) ??
     detectShellPositionalCarrierInlineEvalArgvInternal(argv, seenArgv) ??
@@ -531,14 +529,12 @@ export function detectInlineEvalInSegments(
   return null;
 }
 
-/** What the command text shows about the programs that a script interpreter runs. */
 export type ExecProgramVisibility = { opaque: boolean };
 
 const PYTHON_EXECUTABLE = /^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/u;
 const PYTHON_NON_PROGRAM_FLAGS = new Set(["-V", "--version", "-h", "--help"]);
 const NODE_NON_PROGRAM_FLAGS = new Set(["-v", "--version", "-h", "--help", "-c", "--check"]);
 
-// The program comes from a file or stdin, not from the argv (inline eval) or an installed module.
 function runsProgramOutsideArgv(argv: string[]): boolean {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const args = argv.slice(1);
@@ -552,11 +548,6 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
   return detectInterpreterInlineEvalArgv(argv) === null;
 }
 
-/**
- * A Python or Node program from a file or stdin is opaque when a shell chain, pipeline or
- * wrapper starts it: the command text does not identify the program that runs. Approval
- * policy treats an opaque command as an allowlist miss. This is a fact, never a refusal.
- */
 export function detectOpaqueInterpreterProgram(
   command: string,
   segments: readonly ExecCommandSegment[],

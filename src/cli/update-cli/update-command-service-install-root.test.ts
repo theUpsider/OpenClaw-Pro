@@ -8,12 +8,10 @@ import { inspectManagedGatewayServiceBeforeUpdate } from "./update-command-servi
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// The fixture is a systemd-style command; Windows inspection requires a managed task source.
 const itOnPosix = it.skipIf(process.platform === "win32");
 let home: string;
 
 beforeEach(() => {
-  // Service policy applies only to the account's canonical profile; give the fixture one.
   home = dirs.make("update-service-install-root-");
   vi.stubEnv("HOME", home);
   vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
@@ -42,7 +40,6 @@ function stoppedService(root: string): GatewayServiceState {
     running: false,
     loadState: { status: "loaded" },
     env: { HOME: home },
-    // `openclaw gateway install` writes the entry's real path into the unit.
     command: {
       programArguments: [process.execPath, path.join(root, "dist", "index.js"), "gateway"],
     },
@@ -51,10 +48,6 @@ function stoppedService(root: string): GatewayServiceState {
   };
 }
 
-/**
- * pnpm 12's global virtual store: the global entry `openclaw` resolves into a
- * versioned store directory, and an update points the entry at a new one.
- */
 async function pnpmStoreLayout() {
   const store = path.join(home, "pnpm-home", "store", "v11", "links", "@", "openclaw");
   const previous = path.join(store, "2026.11.4", "hash-a", "node_modules", "openclaw");
@@ -96,7 +89,6 @@ itOnPosix.each([
       state.command?.programArguments.push("--verbose");
     }
 
-    // The restart names the updated install root; the unit still names the old store path.
     const revalidated = revalidateManagedGatewayServiceAfterUpdate({
       state,
       root: layout.entry,
@@ -111,5 +103,40 @@ itOnPosix.each([
       : expect(revalidated).rejects.toThrow(
           "Gateway service ownership or manager identity changed",
         ));
+  },
+);
+
+itOnPosix.each([
+  ["package", "unknown", true, undefined],
+  ["package", "unknown", false, "/etc/systemd/user/openclaw-gateway.service"],
+  ["git", "unknown", true, undefined],
+  ["package", "writable", false, undefined],
+] as const)(
+  "a %s update plan with a %s service definition previews the staging refusal: %s (%s)",
+  async (updateInstallKind, kind, refused, sourcePath) => {
+    const root = path.join(home, "npm", "lib", "node_modules", "openclaw");
+    await writeInstall(root, "2026.11.4");
+    const dropIn = path.join(home, ".config/systemd/user/openclaw-gateway.service.d/50-x.conf");
+    const state = stoppedService(await fs.realpath(root));
+    if (sourcePath && state.command) {
+      state.command.sourcePath = sourcePath;
+    }
+    state.definitionMutationCapability =
+      kind === "writable"
+        ? { kind }
+        : { kind, reason: "unsafe-permissions", artifact: "service-file", path: dropIn };
+
+    const verdict = await inspectManagedGatewayServiceBeforeUpdate({
+      root,
+      state,
+      updateInstallKind,
+    });
+
+    expect(verdict).toMatchObject({ kind: "owned", refreshDefinition: kind === "writable" });
+    expect(verdict.kind === "owned" ? verdict.definitionRefusal : "not owned").toBe(
+      refused
+        ? `SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file ${JSON.stringify(dropIn)} is group/world-writable. Inspect ownership and permissions locally. If the path is yours and not intentionally shared, remove group/other write access with chmod go-w <path>, then retry. Use 0700 for private directories; ask the deployment owner about shared paths. Do not use recursive chmod or sudo to bypass this check.`
+        : undefined,
+    );
   },
 );

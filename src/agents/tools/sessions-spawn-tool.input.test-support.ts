@@ -225,7 +225,6 @@ export function registerSessionsSpawnInputTests({
       'With collect=true, omit to target tools.swarm.defaultAgentId ("planner")',
     );
     expect(tool.description).toContain('With runtime="acp": ACP harness id');
-    // Codex strips schema descriptions on large tool schemas; guidance must not ride on them.
     const schema = requireRecord(tool.parameters, "schema");
     expect(requireRecord(schema.properties, "properties").agentId).not.toHaveProperty(
       "description",
@@ -251,7 +250,6 @@ export function registerSessionsSpawnInputTests({
     const omitDefault = 'Omit to use the configured ACP default ("codex")';
     const descriptionFor = (agentSessionKey: string, requesterIsSubagent?: boolean) =>
       createTool({ agentSessionKey, config, requesterIsSubagent }).description;
-    // A stored subagent envelope on a non-subagent key must not narrow guidance.
     const storedKey = "agent:main:acp:child";
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: storedKey, storePath },
@@ -269,7 +267,6 @@ export function registerSessionsSpawnInputTests({
       acp: { defaultAgent: "main", allowedAgents: ["main"] },
       agents: { entries: { main: { subagents: { requireAgentId: true } }, planner: {} } },
     };
-    // A session lists one tool set; the sender restriction refuses the call instead.
     const owner = createTool({ config, workspaceDir: "/work" }).description;
     const sender = createTool({
       config,

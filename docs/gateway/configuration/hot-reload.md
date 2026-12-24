@@ -318,8 +318,9 @@ no-action prefix.
 
 Changes to `channels.defaults`, `channels.modelByChannel`, `commands`,
 `accessGroups`, `tts`, `surfaces`, `acp.stream`, and `diagnostics.flags` refresh
-loaded channel runtimes that capture those policies. Manually stopped accounts
-stay stopped, and the Gateway keeps running.
+loaded channel runtimes that capture those policies. Discord reads `channels.modelByChannel`
+for each new turn, so changing only those mappings does not reconnect Discord.
+Manually stopped accounts stay stopped, and the Gateway keeps running.
 
 [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply at the
 next inbound admission without reconnecting supported channels.
@@ -361,7 +362,7 @@ newly selected workspace. Reload does not replay `gateway:startup`.
 
 Under `gateway.controlUi`, the `enabled`, `environment`, `github`,
 `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`,
-`experimental.templates`, and
+`experimental.templates`, `experimental.composerPredictions`, and
 `automaticallyFetchFavicons` settings hot-apply. Reload open Control UI pages to
 pick up the environment label, CLI agent picker, embed preferences, and favicon
 display preference; the Gateway process keeps running. `allowedOrigins` and

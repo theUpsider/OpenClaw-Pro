@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
@@ -31,7 +32,11 @@ async function consumeScheduled(
   expected: ReturnType<typeof peekSystemEventEntries>,
   remaining: ReturnType<typeof peekSystemEventEntries>,
 ) {
-  const prepared = await prepareAutomationSystemEvents(sessionKey, jobId, time);
+  const prepared = await prepareAutomationSystemEvents(
+    sessionKey,
+    makeCronJob({ id: jobId }),
+    time,
+  );
   try {
     expect(prepared.events).toEqual(expected);
     prepared.start();
@@ -120,6 +125,32 @@ it("bounds passive notices separately from the turn-owned occurrences that resum
   expect(texts(sessionKey)).toHaveLength(40);
 });
 
+it.each(["wake", "passive"] as const)(
+  "requires a free %s slot when only the other pool holds the replacement target",
+  (pool) => {
+    const sessionKey = "agent:main:replacement";
+    const target = { sessionKey, contextKey: "exec:target" };
+    const enqueue = pool === "wake" ? enqueueRequiredSystemEventEntry : enqueueSystemEventEntry;
+    const other = pool === "wake" ? enqueueSystemEventEntry : enqueueRequiredSystemEventEntry;
+    const original = other("Original", target);
+    expect(original).not.toBeNull();
+    for (let i = 0; i < 20; i++) {
+      expect(enqueue(`Pending ${i}`, { sessionKey, contextKey: `exec:${i}` })).not.toBeNull();
+    }
+    const pending = peekSystemEventEntries(sessionKey);
+    const replace = () => enqueue("Updated", { ...target, replace: true });
+    if (pool === "wake") {
+      expect(replace).toThrow("queue is full");
+    } else {
+      expect(replace()).toBeNull();
+    }
+    expect(peekSystemEventEntries(sessionKey)).toEqual(pending);
+    expect(consumeSelectedSystemEventEntries(sessionKey, pending.slice(1, 2))).toHaveLength(1);
+    expect(replace()).not.toBeNull();
+    expect(texts(sessionKey)).toEqual([...pending.slice(2).map(({ text }) => text), "Updated"]);
+  },
+);
+
 it("coalesces deferred duplicates only within the same selected scheduled slot", async () => {
   const sessionKey = "agent:main:scheduled-slots";
   const owner = scheduledOwner("receiver");
@@ -145,7 +176,11 @@ it("budgets independent deferred turns separately while retaining queue and even
   expect(() => enqueueAutomationSystemEvent("d".repeat(1200), { sessionKey }, owner)).toThrow(
     "prompt limit of 2000",
   );
-  const prepared = await prepareAutomationSystemEvents(sessionKey, owner.jobId, 100);
+  const prepared = await prepareAutomationSystemEvents(
+    sessionKey,
+    makeCronJob({ id: owner.jobId }),
+    100,
+  );
   try {
     expect(prepared.events.map(({ text }) => text)).toEqual(["c".repeat(1200)]);
   } finally {
@@ -189,7 +224,8 @@ it("captures only its selected notices before preparation and releases failed ad
   const first = { jobId: "first", notBeforeRunAtMs: 100, assertCurrent() {}, prepare };
   enqueueAutomationSystemEvent("Captured", { sessionKey }, first);
   enqueueAutomationSystemEvent("Sibling", { sessionKey }, { ...first, jobId: "second" });
-  const pending = prepareAutomationSystemEvents(sessionKey, "first", 100);
+  const job = makeCronJob({ id: first.jobId });
+  const pending = prepareAutomationSystemEvents(sessionKey, job, 100);
   await entered.promise;
   enqueueSystemEvent("Captured", { sessionKey });
   enqueueAutomationSystemEvent("Late arrival", { sessionKey }, first);
@@ -200,7 +236,7 @@ it("captures only its selected notices before preparation and releases failed ad
   expect(release).toHaveBeenCalledOnce();
   expect(() => prepared.start()).toThrow("preparation was released");
   expect(texts(sessionKey)).toEqual(["Captured", "Sibling", "Captured", "Late arrival"]);
-  const retry = await prepareAutomationSystemEvents(sessionKey, "first", 100);
+  const retry = await prepareAutomationSystemEvents(sessionKey, job, 100);
   retry.start();
   expect(texts(sessionKey)).toEqual(["Sibling", "Captured"]);
   expect(release).toHaveBeenCalledTimes(3);

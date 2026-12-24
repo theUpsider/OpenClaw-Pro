@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -8,6 +8,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   createMockPluginRegistry,
@@ -60,7 +61,7 @@ const {
 
 let tempDir: string;
 let workspaceDir: string;
-let params: EmbeddedRunAttemptParams;
+let params: EmbeddedRunAttemptParams & ToolGrantOptions;
 const hostCapabilityClosers: Array<() => void> = [];
 
 type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
@@ -303,7 +304,6 @@ it.each([
       await expect(fs.readFile(targetPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(result.success).toBe(false);
       expect(beforeToolCall).not.toHaveBeenCalled();
-      // The session lists the coding tools; the conversation policy refuses the writers.
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
@@ -433,7 +433,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -566,6 +565,18 @@ it.each(["searchable", "direct"] as const)(
   },
 );
 
+it("offers a supplied scribe its exact tool names on Codex", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["knowledge_status", "skills_read", "write"] };
+  mockTools(["knowledge_status", "skills_read", "write", "apply_patch"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    "knowledge_status",
+    "skills_read",
+    "write",
+  ]);
+});
+
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
   async (policy) => {
@@ -673,17 +684,23 @@ it.each(["unreadable entry", "non-object schema"])(
 );
 
 it.each([
-  ["podman", "none", "restricted"],
-  ["Podman", "bridge", "enabled"],
-])("maps %s network %s into Codex external sandbox policy", (backendId, network, networkAccess) => {
-  expect(
-    resolveCodexExternalSandboxPolicyForOpenClawSandbox({
-      enabled: true,
-      backendId,
-      docker: { network },
-    } as never),
-  ).toEqual({ type: "externalSandbox", networkAccess });
-});
+  ["docker", "none", undefined, "restricted"],
+  ["podman", "none", undefined, "restricted"],
+  ["Podman", "bridge", undefined, "enabled"],
+  ["ssh", undefined, "remote-exec", "enabled"],
+])(
+  "preserves external enforcement for %s network %s",
+  (backendId, network, placementExecutionMode, networkAccess) => {
+    expect(
+      resolveCodexExternalSandboxPolicyForOpenClawSandbox({
+        enabled: true,
+        backendId,
+        docker: { network },
+        placementExecutionMode,
+      } as never),
+    ).toEqual({ type: "externalSandbox", networkAccess });
+  },
+);
 
 it("shares discovery across attempt catalogs but refreshes the next attempt", async () => {
   mockTools(["exec"]);
@@ -1008,6 +1025,21 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   );
 });
 
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
+  );
+});
+
 it("builds the durable registered-tool superset without loading a provider runtime", async () => {
   const runtimePlan = createCodexRuntimePlanFixture();
   const planNormalize = vi.fn((tools: AnyAgentTool[]) =>
@@ -1189,7 +1221,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }

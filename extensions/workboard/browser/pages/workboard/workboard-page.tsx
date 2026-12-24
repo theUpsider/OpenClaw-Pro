@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSignal, Match, Show, Switch } from "solid-js";
+import { workboardReadAccess, type WorkboardReadAccess } from "../../api/gateway.ts";
 import { AgentPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { VoiceBoardControl } from "../../components/voice-board-control.tsx";
@@ -32,6 +33,7 @@ import {
   invalidateWorkboardLoads,
   resetWorkboardConnectionState,
   stopWorkboardLiveRefresh,
+  syncWorkboardReadAccess,
 } from "../../lib/workboard/runtime.ts";
 import {
   createWorkboardSessionResolver,
@@ -88,6 +90,7 @@ export function createWorkboardPage(
       selectedBoard: (typeof state.boards)[number] | null | undefined;
       boardAutomation?: AutomationRead["state"];
       unavailableTarget: "board" | "card" | undefined;
+      cannotRead: boolean;
       pageError?: string;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
@@ -96,12 +99,12 @@ export function createWorkboardPage(
     const [presentation, setPresentation] = createSignal<PagePresentation>();
     let revision = 0;
     let queued = false;
+    let access: WorkboardReadAccess = null;
     let connected = false;
     let refreshActive = false;
     let metadataGeneration = 0;
     let navigationGeneration = 0;
     let metadataLoad: Promise<void> | null = null;
-    // Card reloads cannot clear an unresolved agent/session metadata failure.
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
@@ -116,7 +119,6 @@ export function createWorkboardPage(
       });
     const state = workboard.state;
     const runtime = getWorkboardRuntime(workboard);
-    // Announce at the page lifetime, not at each modal that renders the same outcome.
     type ControlUiToast = Parameters<typeof host.ui.showToast>[0];
     const notice = (
       placement: ControlUiToast["placement"],
@@ -173,7 +175,6 @@ export function createWorkboardPage(
       ) {
         return loaded;
       }
-      // Keep failed reads pending; settle successful reads once so closing details stays final.
       pendingLinkedCard = undefined;
       linkedCardUnavailable = !openLinkedCardDetails(
         state,
@@ -195,7 +196,6 @@ export function createWorkboardPage(
         }),
       );
     const stop = () => {
-      // A paused page no longer owns shared loads started by session actions.
       if (!refreshActive) {
         return;
       }
@@ -236,21 +236,24 @@ export function createWorkboardPage(
       return load;
     };
     const synchronizeConnection = () => {
-      const nextConnected = host.connection.connected;
-      if (connected === nextConnected) {
+      const nextAccess = workboardReadAccess(host.connection);
+      if (access === nextAccess) {
         return;
       }
-      connected = nextConnected;
-      metadataGeneration += 1;
-      metadataLoad = null;
-      if (connected) {
-        void refreshMetadata();
-      } else {
+      if (access) {
         sessionsBoard.sync(
           state.boards.find((board) => board.id === state.boardFilter),
           false,
         );
         stop();
+      }
+      syncWorkboardReadAccess(workboard, nextAccess);
+      access = nextAccess;
+      connected = Boolean(access);
+      metadataGeneration += 1;
+      metadataLoad = null;
+      if (connected) {
+        void refreshMetadata();
       }
     };
     const update = () => {
@@ -305,6 +308,8 @@ export function createWorkboardPage(
               sessionsBoard.draggedKey ||
               (selectedBoard?.kind !== "sessions" && shouldDeferWorkboardLiveRefresh(state)),
             ),
+          readRefused:
+            selectedBoard?.kind === "sessions" ? () => sessionsBoard.readRefused : undefined,
           refresh:
             selectedBoard?.kind === "sessions"
               ? sessionsBoard.read
@@ -392,7 +397,6 @@ export function createWorkboardPage(
           result ?? undefined,
         );
       }
-      // Use only the window the host already holds. Session boards bring their own rows.
       const nextRoster =
         connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
       if (nextRoster !== roster) {
@@ -443,19 +447,21 @@ export function createWorkboardPage(
         state.agentFilter,
       );
       reconcileSelectionScope(workboardProps);
+      const cannotRead = host.connection.connected && !connected;
       setPresentation({
         workboardProps,
-        selectedBoard,
+        selectedBoard: cannotRead ? undefined : selectedBoard,
         boardAutomation: selectedBoard?.automationJobId
           ? automations.get(selectedBoard.automationJobId)?.state
           : undefined,
         unavailableTarget:
-          selectedBoard === undefined && workboard.boardsReady
+          cannotRead || (selectedBoard === undefined && workboard.boardsReady)
             ? "board"
             : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
               ? "card"
               : undefined,
         pageError,
+        cannotRead,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -481,7 +487,6 @@ export function createWorkboardPage(
     };
     function PageHeading() {
       const board = () => presentation()?.selectedBoard;
-      // The open board's read carries the newest saved scope; the board list may lag it.
       const boardScope = () => {
         void presentation()?.revision;
         const selected = board();
@@ -613,6 +618,7 @@ export function createWorkboardPage(
                   <WorkboardUnavailableTarget
                     kind={current().unavailableTarget!}
                     boardId={current().selectedBoard?.id}
+                    canBrowse={!current().cannotRead}
                     heading={<PageHeading />}
                     navigation={host.navigation}
                     onFocusTarget={onFocusTarget}
@@ -635,7 +641,7 @@ export function createWorkboardPage(
                   />
                 </Match>
               </Switch>
-              {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
+              {}
               <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal

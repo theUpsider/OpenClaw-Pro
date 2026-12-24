@@ -57,8 +57,6 @@ function draftFingerprint(state: WorkboardUiState): string {
   return JSON.stringify({ ...payload, title: payload.title.trim(), notes: payload.notes.trim() });
 }
 
-// Keep keystrokes in the form's presentation scope while updating the draft owner
-// synchronously for dismissal and submission.
 function syncDraftTextInput(
   state: WorkboardUiState,
   input: HTMLInputElement | HTMLTextAreaElement,
@@ -304,8 +302,6 @@ function CardModalContent(props: WorkboardProps) {
     props.onRequestUpdate?.();
   };
   const draftWriteBusy = () => state().dispatching || draftFieldsBusy();
-  // Save completion resets this shared draft. Lock every edit and dismissal path
-  // only for that write so stale drafts can still use Cancel to recover readiness.
   const draftDismissalBusy = () => state().draftSaving;
   const dismissDraft = () => {
     if (draftDismissalBusy()) {

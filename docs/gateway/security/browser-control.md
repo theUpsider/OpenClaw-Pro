@@ -17,19 +17,27 @@ Enabling browser control gives the model a real browser. If that profile already
 - The standalone loopback browser control API only honors shared-secret auth (gateway token bearer auth or gateway password) - it does not consume trusted-proxy or Tailscale Serve identity headers.
 - Treat browser downloads as untrusted input; prefer an isolated downloads directory.
 - Disable browser sync/password managers in the agent profile if possible.
-- Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles; other field values stay readable. Masking reduces accidental exposure; it does not replace a dedicated profile.
+- Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles. They also mask labels and descriptions that repeat a captured value, including coincidental matches across frames. The optional Links list also hides matching display text from masked links. Another link with the same display text can be masked too. Link destinations remain visible. A scoped snapshot can still show a copy from a field outside the selection.
+- If Chrome MCP cannot identify an empty text box or a field showing password bullets, the snapshot stops. An empty text box could be a password input. Retry while the password is hidden so OpenClaw can mark the input before you reveal it. When the input is known but only bullets are available, OpenClaw hides names and descriptions across the capture. You can still use element refs.
+- If a field lookup fails, OpenClaw treats the value reported by the browser as sensitive. This can also hide an unrelated label that repeats the value.
+- On large forms, a snapshot can reach its comparison limit. OpenClaw hides any labels and descriptions it could not finish checking, including names in element refs. You can still act on the refs. Each snapshot starts with a fresh limit.
+- Snapshots mark observed password inputs with an empty `data-openclaw-password` attribute so they stay masked if revealed. The page can block, see, remove, or copy the marker. A clone with the marker is masked too. A revealed password can still be readable if the page prevents marking, reveals it before inspection, or replaces the input without the marker. Masking reduces accidental exposure. Keep using a dedicated profile.
 - For remote gateways, "browser control" is equivalent to "operator access" to whatever that profile can reach.
 - Keep Gateway and node hosts tailnet-only; avoid exposing browser control ports to LAN or public internet.
 - Disable browser proxy routing when not needed (`gateway.nodes.browser.mode="off"`).
 - Chrome MCP existing-session mode is not "safer" - it can act as you in whatever that host Chrome profile can reach.
-- Browser Relay Authentication v2 never sends the persistent extension relay
+- Browser Relay Authentication v3 never sends the persistent extension relay
   key. The extension and external CDP clients verify a signed server challenge
   before returning a short-lived, one-time, connection-bound HMAC proof. Proofs
-  bind the protocol version, role, transport, method, resource, flow, profile,
-  and relay instance; replay on the same or another socket fails.
+  bind the protocol version, intended listener, role, transport, method, resource,
+  flow, profile, and relay instance; replay on the same or another socket fails.
+- Existing v2 clients remain supported without a deadline. They lack listener
+  binding. Update the host and every client to use v3. Upgraded clients
+  remember which connections require v3. The legacy setting below controls
+  a separate authentication method.
 - `browser.extensionRelay.allowLegacyAuth` defaults to `true` for one migration
   window. This temporarily accepts old Bearer, Basic, and token-subprotocol
-  relay clients. Update every relay client, then set it to `false`. V2 clients
+  relay clients. Update every relay client, then set it to `false`. V3 clients
   never downgrade after a failed proof or unsupported response.
 - Chrome extension pairing stores its access mode in extension-owned Chrome
   storage, not Gateway config. **All tabs** exposes every eligible ordinary tab

@@ -34,7 +34,6 @@ type WorkboardCardInput = {
   idempotencyKey?: unknown;
   skills?: unknown;
   workspace?: unknown;
-  /** Trusted mutation provenance; not accepted from public tool schemas. */
   workspaceAccess?: unknown;
   maxRuntimeSeconds?: unknown;
   maxRetries?: unknown;
@@ -62,7 +61,6 @@ type WorkboardCardInput = {
 };
 
 export type WorkboardCardPatch = WorkboardCardInput;
-/** Internal builders carry launch state separately from untrusted metadata. */
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
 };
@@ -74,7 +72,6 @@ export type WorkboardUpdateCardOptions = {
    */
   actor?: WorkboardMutationScope | null;
   automationLaunch?: WorkboardLaunchState;
-  /** Replaces automation.verifications; built only by workboard_verify. */
   automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
@@ -174,7 +171,6 @@ export type WorkboardClaimInput = WorkboardMutationScope & {
 };
 export type WorkboardClaimOptions = {
   assertOwnerCurrent?: () => void;
-  /** Trusted dispatcher guard; never accepted from public tool or gateway input. */
   expectedAuthority?: {
     boardId: string;
     status: WorkboardCard["status"];
@@ -184,7 +180,6 @@ export type WorkboardClaimOptions = {
     workspace?: WorkboardWorkspace;
     workspaceAccess?: WorkboardWorkspaceAccess;
   };
-  /** Trusted legacy-card adoption; applied only while expectedAuthority still matches. */
   adoptWorkspaceAccess?: WorkboardWorkspaceAccess;
   mover?: WorkboardMover;
 };
@@ -296,7 +291,6 @@ export type WorkboardNotificationEventsInput = WorkboardNotificationListOptions 
 export type WorkboardMutationScope = {
   ownerId?: unknown;
   token?: unknown;
-  /** Host run id of the calling agent turn; refuses writes from a superseded attempt. */
   runId?: unknown;
   /** Server-resolved calling agent, recorded on the event; claim checks ignore it. */
   agentId?: string;

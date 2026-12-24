@@ -16,12 +16,10 @@ import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
-/** Why a session owner may not run a recap now; the next activity asks again. */
 export type ActivitySummaryRefusal = {
   reason: "profile-unavailable" | "agent-denied" | "role-policy" | "session-access";
 };
 
-/** Bind the session owner's restriction, independently of the viewer requesting a refresh. */
 export function createActivitySummaryAuthority({
   agentId,
   getEntry,
@@ -63,11 +61,6 @@ export function createActivitySummaryAuthority({
   return {
     operatorOwned: Boolean(profileId),
     assertCurrent: assertActive,
-    /**
-     * The owner's run authority, or why the owner may not run a recap now. A
-     * refusal is a state for the caller to publish, never a retry; other disabled
-     * reasons stay with the caller's selection.
-     */
     async prepare(
       this: void,
       sessionEntry?: SessionEntry,
@@ -97,8 +90,6 @@ export function createActivitySummaryAuthority({
         if (!session.context) {
           throw new Error("Activity summary Gateway context is unavailable");
         }
-        // Routing was selected before the transcript read. Admission uses the Gateway's
-        // committed policy now and keeps the resulting grant for the rest of this recap.
         try {
           admitted = await prepareSessionPrincipalRunAuthority({
             ...session,
@@ -117,14 +108,11 @@ export function createActivitySummaryAuthority({
           throw error;
         }
       }
-      // Keep the selected primary, but bind fallback destinations when admission completes.
       const cfg = captureConfig();
       let authority = admitted?.authority;
       if (!authority) {
         const assignedRole = original.role || null;
         const githubLogin = original.githubLogin ?? null;
-        // Resolve historical aliases once; effect checks retain the same catalog
-        // and canonical identity without rebuilding the alias set.
         const source = captureResidentUserProfileAccess(profileId);
         assertOwnerCurrent();
         const profile = source.assertCurrent();
@@ -133,7 +121,6 @@ export function createActivitySummaryAuthority({
           (profile.role || null) !== assignedRole ||
           (profile.githubLogin ?? null) !== githubLogin
         ) {
-          // A read race between the catalog and the resident row, not a refusal.
           throw new Error("session owner's role changed during preparation");
         }
         const role = resolveOperatorRolePolicyForAssignment(
@@ -158,7 +145,6 @@ export function createActivitySummaryAuthority({
         });
       }
       const access = { config: cfg, operatorAuthority: authority, storePath: admitted?.storePath };
-      // A recap without new text still needs session access, but uses no model.
       if (session && !sessionEntry) {
         return access;
       }
@@ -173,7 +159,6 @@ export function createActivitySummaryAuthority({
         ? refuse("role-policy")
         : access;
     },
-    // The recap owner joins preparation and completion before releasing this lease.
     release(this: void) {
       active = false;
       admitted?.release();

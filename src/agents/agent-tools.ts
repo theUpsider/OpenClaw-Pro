@@ -37,5 +37,7 @@ export function createOpenClawCodingTools(options?: PluginCodingToolsOptions): A
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
     goalWaitBinding: undefined,
+    sessionEventSteerEligible: undefined,
+    sessionEventSteerNarrowed: undefined,
   });
 }

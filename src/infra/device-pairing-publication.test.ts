@@ -7,6 +7,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -26,7 +27,10 @@ import {
   recordPairedNodeHostStats,
   renamePairedNode,
 } from "./device-pairing-node.js";
-import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
+import {
+  captureDevicePairingPublication,
+  getPublishedPairedDeviceBinding,
+} from "./device-pairing-publication.js";
 import { readDevicePairingNodeSnapshot } from "./device-pairing-store-readonly.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "./device-pairing-tokens.js";
@@ -263,7 +267,6 @@ test.for([
         );
       } else {
         expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(binding);
-        // Discovery must finish while the write is still queued, using committed facts.
         expect(await withinTest(readDevicePairingNodeSnapshot(baseDir), signal)).toBe(snapshot);
       }
       releaseMutation.resolve();
@@ -294,13 +297,38 @@ test.for([
   },
 );
 
+test("requires a fresh snapshot for untouched rows after uncertain settlement", async () => {
+  const { node } = await seedOther();
+  const { admission } = captureOpenClawStateWorkerContext({
+    env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+  });
+  const publication = captureDevicePairingPublication(admission);
+  expect(publication.readDevice("node")).toEqual(node);
+  const stopped = createDeferredCore();
+  publication.beginMutation().finish(false, stopped.promise);
+  publication.beginMutation().publish({
+    kind: "devicePairing",
+    beforeRevision: "previous",
+    revision: "current",
+    changed: [],
+  });
+  stopped.resolve();
+  await stopped.promise;
+  expect(publication.readDevice("node")).toBeUndefined();
+  expect(publication.readNodes()).toBeUndefined();
+  expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
+    /current worker publication/,
+  );
+  await readDevicePairingNodeSnapshot(baseDir);
+  expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
+});
+
 test.each(["lookup", "pending read", "token revocation"] as const)(
   "keeps unrelated node authority when a %s publishes a revision the cache missed",
   async (source) => {
     const { node, other } = await seedOther();
     const binding = getPublishedPairedDeviceBinding("node", baseDir);
     expect(binding).not.toBeNull();
-    // Boot and Doctor migrations commit without a worker receipt.
     persistNodes({ node, other: { ...other, lastSeenAtMs: 2 } });
     if (source === "lookup") {
       await getPairedDevice("other", baseDir);
@@ -353,13 +381,11 @@ test.for([
       await awaitGateBeforeSettlement(entered.promise, mutation, "pairing mutation was not held");
     }
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
-    // Until COMMIT, the stored row remains authoritative for the changing device too.
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(otherBinding);
     release.resolve();
     await mutation;
     await withDevicePairingLock(async () => {});
     const committedOther = change === "token revocation" ? null : otherBinding;
-    // The first read after COMMIT drains and installs the receipt itself.
     expect(afterCommit).toEqual([committedOther, nodeBinding]);
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(committedOther);
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
@@ -472,7 +498,6 @@ test.each(["worker commit", "native owner commit"] as const)(
   async (commit) => {
     await listDevicePairing(baseDir);
     expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
-    // A native owner's commit retires the resident rows, forcing this read through the worker.
     persistNodes({ node: (await getPairedDevice("node", baseDir))! });
     const releaseRead = createDeferredCore();
     const originalRead = stateReads.executeExistingOpenClawStateRead;
@@ -517,7 +542,6 @@ test.each(["worker commit", "native owner commit"] as const)(
           expect(getPublishedPairedDeviceBinding("node", baseDir)).toBeNull();
           releaseRead.resolve();
           const settled = await delayed;
-          // An obsolete read may refuse or reread; it must never return the old authority.
           if ("device" in settled) {
             expect(settled.device).toBeNull();
           }

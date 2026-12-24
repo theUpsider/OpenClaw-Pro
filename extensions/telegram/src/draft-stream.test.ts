@@ -213,9 +213,6 @@ describe("createTelegramDraftStream", () => {
   it("converts <br> joins to newlines before parse_mode=HTML transport", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, {
-      // Progress drafts join rendered lines with <br>; Bot API parse_mode=HTML
-      // has no <br> tag, so sending it verbatim 400s every multi-line edit and
-      // drops the preview to the unformatted plain fallback.
       renderText: (text) => ({
         text: `<b>Shelling</b><br>🧠 <i>${text}</i>`,
         parseMode: "HTML",
@@ -256,14 +253,70 @@ describe("createTelegramDraftStream", () => {
         expect(api.deleteMessage).toHaveBeenCalledWith(123, 17);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup failed"));
 
-        // The old message remains visible, so later pages must not reuse its
-        // single-use reply target after cleanup rejection.
         stream.forceNewMessage();
         await updateAndFlush(stream, "Later preview");
         expectNthPreviewSend(api, 3, "Later preview", { message_thread_id: 42 });
       });
     },
   );
+
+  it.each(["refused", "unconfirmed"])(
+    "retries only the old preview when deletion is %s",
+    async (outcome) => {
+      await withFakeTimers(async () => {
+        const { api, stream } = createForceNewMessageHarness();
+        if (outcome === "refused") {
+          api.deleteMessage.mockRejectedValueOnce(new Error("temporary failure"));
+        } else {
+          api.deleteMessage.mockResolvedValueOnce(false);
+        }
+        api.deleteMessage.mockResolvedValueOnce(false);
+        await updateAndFlush(stream, "Progress");
+        await stream.clear();
+        stream.forceNewMessage();
+        await updateAndFlush(stream, "Retained answer");
+        await stream.stop();
+        stream.forceNewMessage();
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(api.deleteMessage.mock.calls).toEqual([[123, 17]]);
+        await vi.runAllTimersAsync();
+        expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+        await Promise.all([stream.clear(), stream.clear()]);
+        await vi.runAllTimersAsync();
+        await stream.clear();
+        await vi.runAllTimersAsync();
+        expect(api.deleteMessage.mock.calls).toEqual([
+          [123, 17],
+          [123, 17],
+          [123, 17],
+        ]);
+      });
+    },
+  );
+
+  it.each([400, 403, 429])("handles Telegram %i during preview deletion", async (errorCode) => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      api.deleteMessage.mockRejectedValueOnce(
+        Object.assign(new Error("delete refused"), { error_code: errorCode }),
+      );
+      const stream = createDraftStream(api);
+      await updateAndFlush(stream, "Progress");
+      await stream.clear();
+      await vi.runAllTimersAsync();
+      expect(api.deleteMessage.mock.calls).toEqual([[123, 17]]);
+      await Promise.all([stream.clear(), stream.clear()]);
+      await vi.runAllTimersAsync();
+      expect(api.deleteMessage.mock.calls).toEqual(
+        errorCode === 429
+          ? [
+              [123, 17],
+              [123, 17],
+            ]
+          : [[123, 17]],
+      );
+    });
+  });
 
   it("does not report a first preview cleared while its send is in flight", async () => {
     await withFakeTimers(async () => {
@@ -431,7 +484,6 @@ describe("createTelegramDraftStream", () => {
     stream.update("Hello final");
     await stream.stop();
 
-    // Skipped previews do not spend the failure budget that stops the stream.
     expect(api.editMessageText).toHaveBeenLastCalledWith(123, 17, "Hello final");
     expect(stream.lastDeliveredText()).toBe("Hello final");
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("preview failed"));
@@ -632,8 +684,6 @@ describe("createTelegramDraftStream", () => {
     const onSupersededPreview = vi.fn();
     const text = telegramDraftCodeFixture;
     const stream = createDraftStream(api, {
-      // Plain code body is shorter than HTML-wrapped rich text; keep the limit
-      // under the pre body so pagination still splits across messages.
       maxChars: 30,
       richMessages: true,
       onRetainedPage: onSupersededPreview,

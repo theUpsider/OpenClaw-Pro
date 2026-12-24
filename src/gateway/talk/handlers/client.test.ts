@@ -76,7 +76,6 @@ vi.mock("../../../talk/provider-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/provider-registry.js")>()),
   listRealtimeVoiceProviders: () => [],
 }));
-// Gateway client consults enter the session-runtime consult; observe it while keeping the module real.
 vi.mock("../../../talk/agent-consult-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/agent-consult-runtime.js")>()),
   consultRealtimeVoiceAgentInSessionRuntime: voiceMocks.consultRealtimeVoiceAgent,
@@ -97,7 +96,6 @@ vi.mock("../../../shared/lazy-runtime.js", async (importOriginal) => {
       return Object.assign(
         async () => {
           const runtime = await load();
-          // Gate only the Talk consult execution loader, which enters the typed-turn owner.
           if (
             runtime &&
             typeof runtime === "object" &&
@@ -130,7 +128,6 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
     ...(dynamicVoice ? { voice: request.voice ?? "marin", model: request.model } : {}),
   }));
   const fixture = createDelegatedBrowserProviderFixture(createBrowserSession, tempDir);
-  // Public plugins have neither native delegation nor the private cancellation hook.
   const provider = publicOnly
     ? {
         ...fixture.provider,
@@ -316,6 +313,30 @@ function toolBrowser(dynamicVoice = false) {
     );
   return { ...fixture, createBrowserSession, create, attempt, control };
 }
+
+it("admits Gateway-owned camera sessions only when the provider supports video", async () => {
+  const fixture = toolBrowser();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: true,
+    supportsVideoFrames: false,
+  });
+  const launch = {
+    model: "gpt-live-1.2",
+    capabilities: ["gateway-control-v1", "camera-frame"],
+  };
+  await fixture.create(undefined, launch);
+  expect(fixture.createBrowserSession).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "gpt-live-1.2", clientControl: { owner: "gateway" } }),
+  );
+  fixture.createBrowserSession.mockClear();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: false,
+    supportsVideoFrames: true,
+  });
+  await fixture.attempt(undefined, launch);
+  expectErrorResponse(fixture.respond, expect.stringContaining("does not support browser video"));
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();

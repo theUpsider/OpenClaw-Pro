@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { expectDefined } from "@openclaw/normalization-core";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   assertOperatorModelAllowed,
@@ -9,19 +8,13 @@ import { resolveAgentWorkspaceDir, resolveSessionAgentIdsStrict } from "../agent
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
-import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
-import { resolveEffectiveSessionReadOnly } from "../agents/session-permission-exec-mode.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
-import type { NormalizedUsage } from "../agents/usage.js";
-import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
-import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type {
   SubagentForkedTurnParams,
   SubagentForkedTurnResult,
-  SubagentForkedTurnSource,
 } from "../plugins/runtime/types.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -84,7 +77,6 @@ export async function runPluginForkedTurn<T>(
     pluginId: string;
     context: GatewayRequestContext;
     assertConversationAccess: (cfg: OpenClawConfig) => void;
-    /** Authorizes a model other than the turn's or session's own; throws when not allowed. */
     authorizeModelOverride: (model: ModelRef, authProfileId?: string) => void;
     resolveGatewayContext?: GatewayContextResolver;
     runtimeLifetime?: AbortSignal;
@@ -93,11 +85,6 @@ export async function runPluginForkedTurn<T>(
   const params = { ...request, tools: [...request.tools] };
   const { scope, pluginId, context, assertConversationAccess, runtimeLifetime } = deps;
   const { resolveGatewayContext } = deps;
-  // Trust rule: a plugin may let a fork run tools it uniquely registered, plus read, ls and exec.
-  // Those three never join the plugin grant, which widens the session's tool profile: the
-  // source session's own policy must already allow them (checked below), and exec runs only for
-  // a caller with owner authority. Other core tools and other plugins' tools are refused.
-  // Host-captured registration of the calling plugin; a reload or disable revokes it.
   const assertOwnerCurrent = scope?.assertSystemOwnerCurrent;
   if (!assertOwnerCurrent) {
     throw new Error("Plugin forked turns require a live plugin registration.");
@@ -120,15 +107,11 @@ export async function runPluginForkedTurn<T>(
     sessionKey: params.sessionKey,
     config: context.getRuntimeConfig(),
   });
-  // A session-scoped RPC admitted this existing session for writing; its fork runs as that
-  // session's own run, whatever other scopes the caller holds. Without that admission the fork
-  // stays a sessionless agent launch: a session key named by a plugin is not an execution grant.
   const resource = scope?.sessionResourceForFork;
   const source = resource?.target;
   if (source && (source.sessionKey !== params.sessionKey || source.agentId !== agentId)) {
     throw new Error("Plugin fork must use the admitted session.");
   }
-  // The fork may outlive its RPC. Let the resource owner fence resets and replacements.
   const sessionLifetime = resource?.retainSession();
   using _ = sessionLifetime && { [Symbol.dispose]: sessionLifetime.release };
   const sessionRun = source && {
@@ -181,10 +164,11 @@ export async function runPluginForkedTurn<T>(
             `Session "${params.sessionKey}" was reset or replaced after the requested entry.`,
           );
         }
-        return await forkPluginSession<T>({
+        const { forkSessionLatestTurn } = await import("../agents/session-fork-run.js");
+        return await forkSessionLatestTurn<T>({
           cfg,
           agentId,
-          pluginId,
+          owner: `plugin:${pluginId}`,
           session: {
             key: target.canonicalKey,
             storePath: target.storePath,
@@ -199,6 +183,7 @@ export async function runPluginForkedTurn<T>(
           ...(params.provider && params.model
             ? { override: { provider: params.provider, model: params.model } }
             : {}),
+          runtimeOnlyChatFallback: true,
           authorizeModelOverride: deps.authorizeModelOverride,
           operatorAuthority: execution.operatorAuthority,
           runId,

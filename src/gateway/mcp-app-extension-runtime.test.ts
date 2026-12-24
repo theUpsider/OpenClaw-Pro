@@ -76,7 +76,10 @@ vi.mock("./operator-run-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./operator-run-authority.js")>()),
   prepareGatewayOperatorRunAuthority: mocks.source,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({ resolveSessionResourceToolPolicy: vi.fn() }));
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
+  resolveSessionResourceToolPolicy: vi.fn(),
+}));
 vi.mock("./session-row-projection-access.js", () => ({
   getSessionRowProjection: () => ({ sharingTarget: () => ({ entry, storePath: "/store" }) }),
 }));
@@ -308,7 +311,6 @@ describe("cold App request admission", () => {
   });
   it("keeps a retained App valid after ordinary turn observations", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());
-    // Use a fresh view borrow, independent of the completed setup lifetime.
     accessController = new AbortController();
     const view = active.retainViewAuthority([]);
     entry = { ...entry, agentHarnessId: "previous-harness" };

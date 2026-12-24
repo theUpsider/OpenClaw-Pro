@@ -49,7 +49,6 @@ export type SubagentLifecycleOptions = {
   ): Promise<void>;
   replaceSubagentRunAfterSteer?: ReplaceSubagentRunAfterSteer;
   resumeSubagentRun(runId: string): void;
-  /** Confirms a provisional kill once its run's controller operation settles. */
   confirmProvisionalKill(entry: SubagentRunRecord): void;
   callGateway: typeof defaultCallGateway;
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
@@ -105,10 +104,8 @@ export interface SubagentLifecycleAnnounceCleanupContext
   completeCleanupBookkeeping(args: CleanupBookkeepingParams): Promise<void>;
 }
 
-/** One in-flight requester wake evaluation and the trigger that must rerun it. */
 export type RequesterSettleWakeEvaluation = {
   entry: SubagentRunRecord;
-  /** The row the evaluation read; absent until it starts reading registry state. */
   evaluated?: SubagentRunRecord;
   rearm?: SubagentRunRecord;
 };
@@ -120,7 +117,6 @@ export type RequesterSettleWakeWait = {
 };
 
 export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
-  /** In-flight requester wake evaluations; a trigger during one requests a rerun. */
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;
@@ -140,7 +136,6 @@ export type CleanupBookkeepingParams = {
   preserveTranscript?: boolean;
   provisionalKill?: boolean;
   skipRequesterSettleWake?: boolean;
-  /** Keep the settled row until its session and attachment cleanup succeeds. */
   retainForCleanup?: boolean;
   isCurrent?: () => boolean;
   finalizeDelivery?: (draft: SubagentRunRecord) => void;

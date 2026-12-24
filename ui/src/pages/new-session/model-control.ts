@@ -416,7 +416,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -561,7 +560,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -687,7 +685,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      // Drafts display the normalized program they will submit; there is no saved row to repair.
       requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,

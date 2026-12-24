@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerTurnObjectOwner, settleTurnObjectScope } from "../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getPluginMetadataSnapshotCache,
@@ -76,8 +77,6 @@ type PreparedPluginGenerationResources = Pick<
   PreparedModelRuntimePluginGeneration,
   "pluginMetadataSnapshot" | "pluginRegistry" | "inboundPluginRegistry"
 >;
-// Source and compiled consumers can share the same generation and registry objects.
-// Share only cleanup ownership; model/auth snapshots keep their existing module identity.
 const { generations, active, retirements, publications } = resolveGlobalSingleton(
   Symbol.for("openclaw.preparedPluginLifetimes"),
   () => ({
@@ -137,7 +136,6 @@ function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () =
             retirements.delete(completion.promise);
           },
           (error: unknown) => {
-            // Keep the rejected completion for observation, not as ordinary resource custody.
             if (!hasRetainedPluginRuntimeCloseError(error)) {
               active.delete(lifetime);
             }
@@ -147,7 +145,6 @@ function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () =
       if (references.size === 0 && !disposing) {
         disposing = true;
         const completion = closing;
-        // A catalog lease can outlive its requesting RPC; this lifetime owns its cleanup.
         void (async () => {
           try {
             await cleanupWork.track(dispose);
@@ -163,7 +160,6 @@ function createLifetime(dispose: () => Promise<unknown>, retainWork?: () => () =
   return lifetime;
 }
 
-/** Retain physical registry custody for construction or publication, independent of active work. */
 export function retainPreparedPluginRegistry(
   registryView: PluginRegistry,
 ): (() => void | Promise<void>) | undefined {
@@ -179,7 +175,6 @@ export function retainPreparedPluginRegistry(
   const registry = getPluginRegistryResourceOwner(registryView);
   let lifetime = getPluginRegistryLifetime(registry);
   if (!lifetime) {
-    // Gateway-root and other externally activated registries remain borrowed.
     if (capturePluginRegistryLifecycleEpoch(registry)) {
       return undefined;
     }
@@ -193,7 +188,6 @@ export function retainPreparedPluginRegistry(
       try {
         return await disposePluginRegistryInstances(registry);
       } catch (error) {
-        // Ordinary cleanup faults are result rows; rejection leaves a host prerequisite unfinished.
         throw new PluginRuntimeCloseRetainedError(error);
       }
     });
@@ -202,7 +196,6 @@ export function retainPreparedPluginRegistry(
   return lifetime.retain();
 }
 
-/** Construction registers the same final owner before an awaited inspection can finish. */
 export function registerPreparedPluginLifetime(): void {
   registerPreparedPluginRetirement(closePreparedPluginGenerations);
 }
@@ -227,7 +220,6 @@ export function ownPreparedPluginGeneration(
   let instances: Map<PluginInstanceHandle, PluginRegistry> | undefined;
   const deferredCapabilities = new Set<PluginInstanceHandle>();
   for (const registry of selectedRegistries) {
-    // Hooks can first run at finalization; model providers can first resolve at fallback.
     const deferredIds = new Set(
       [...registry.hooks, ...registry.typedHooks, ...registry.providers].map(
         ({ pluginId }) => pluginId,
@@ -243,8 +235,15 @@ export function ownPreparedPluginGeneration(
     }
   }
   const acquisitionFailures: unknown[] = [];
+  const censusScope = registerTurnObjectOwner(
+    "model_runtime_generation",
+    generation,
+    undefined,
+    "other",
+  );
   const lifetime = createLifetime(
     async () => {
+      settleTurnObjectScope(censusScope);
       const results = await Promise.allSettled(releases.map(async (release) => await release()));
       releaseMetadata();
       const failures = results.flatMap((result) =>
@@ -272,12 +271,10 @@ export function ownPreparedPluginGeneration(
       }
     }
   } catch (error) {
-    // The same terminal owner joins partial acquisition, including both failure causes.
     acquisitionFailures.push(error);
     void lifetime.close().catch(() => {});
     throw error;
   }
-  // Immutable selection is shared; each lease retains only the capabilities it invokes.
   Object.assign(lifetime, { instances, deferredCapabilities });
   generations.set(generation, lifetime);
   return lifetime;
@@ -292,10 +289,6 @@ export function retainPreparedPluginGeneration(
   };
 }
 
-/**
- * Shared catalog builds outlive their requesting turn: they hold the generation, not the turn's
- * scope, and retention diagnostics name the agent's catalog discovery rather than that turn.
- */
 export function runWithPreparedPluginGeneration<T>(
   { pluginGeneration: generation, agentFacts }: PreparedCatalogBuildOwner,
   build: () => Promise<T>,
@@ -303,9 +296,6 @@ export function runWithPreparedPluginGeneration<T>(
   const owner = { agentId: agentFacts.input.agentId, serviceId: "model-catalog-discovery" };
   return pluginInvocationContext.exit(() =>
     withPluginRetentionOwner(owner, async () => {
-      // Custody keeps the generation's resources without holding work on its plugins. Each
-      // plugin stays held only by its own running calls, so a plugin whose callback settled, or
-      // that the build never called, reloads while a slower lookup continues.
       const release = ownPreparedPluginGeneration(generation).retain();
       try {
         return await build();
@@ -316,7 +306,6 @@ export function runWithPreparedPluginGeneration<T>(
   );
 }
 
-/** Each admitted lease owns callable authority independently of its parent's lifetime. */
 export function createPreparedModelRuntimeLease(
   snapshot: PreparedModelRuntimeSnapshot,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
@@ -335,7 +324,6 @@ export function createPreparedModelRuntimeLease(
   const scope =
     registryByInstance && registry
       ? new PluginInvocationScope(registry, registryByInstance.keys(), {
-          // Overlap promises already-admitted leases access after ordinary admission closes.
           retained: (instance) => instance.owner?.record.generationOverlap === true,
           work,
           parent: pluginInvocationContext.getStore(),
@@ -371,7 +359,6 @@ export function createPreparedModelRuntimeLease(
     [Symbol.asyncDispose]() {
       if (!closed) {
         closed = true;
-        // Generation cleanup can await these consumers; revoke them before joining cleanup.
         scope?.release();
         disposal = (async () => {
           try {
@@ -386,7 +373,6 @@ export function createPreparedModelRuntimeLease(
   };
 }
 
-/** Publishing replaces one reference, while admitted leases retain their exact generation. */
 export function publishPreparedPluginGeneration(
   owner: PreparedModelRuntimeOwner,
   generation: PreparedModelRuntimePluginGeneration,
@@ -415,8 +401,6 @@ export function publishPreparedPluginGeneration(
   const observe = () => {
     unsubscribe();
     if (!isCurrent()) {
-      // A cached publication cannot keep a closing Gateway's donor alive. Admitted
-      // leases retain the same generation independently until their work finishes.
       if (owner.generation === version) {
         owner.generation++;
         retirePreparedModelRuntimeGeneration(owner);
@@ -430,8 +414,6 @@ export function publishPreparedPluginGeneration(
           return !instance.acceptingCalls && registry !== undefined && gatewayLenders.has(registry);
         });
         releasePreparedPluginPublication(owner);
-        // Independent prepared instances and metadata caches retain their terminal
-        // retirement contract; only a lost Gateway loan needs process publication.
         if (retiredGatewayLoan) {
           owner.onPluginGenerationRetired?.();
         }
@@ -440,15 +422,11 @@ export function publishPreparedPluginGeneration(
       releasePreparedPluginPublication(owner);
       return;
     }
-    // Publication can transfer an unchanged instance before aborting its old registry
-    // epoch. Follow its new owner so a later real retirement remains observable.
     gatewayLenders.clear();
     signal = AbortSignal.any([
       cacheSignal,
       ...[...instances].flatMap((instance) => {
         const registry = instance.owner?.registry;
-        // A turn registry can carry its admitting Gateway without being its lender.
-        // Capture physical custody while the Gateway owner still admits work.
         if (registry && getPluginRegistryGatewayOwner(registry)?.current() === registry) {
           gatewayLenders.add(registry);
         }
@@ -502,14 +480,12 @@ export async function discardPreparedPluginGeneration(
   }
 }
 
-/** Process shutdown owns every outstanding generation and any earlier cleanup failure. */
 async function closePreparedPluginGenerations(): Promise<void> {
   const resourcesClosed = Promise.allSettled([closeEphemeralPreparedModelRuntimeResources()]);
   const pending = new Set([...active].map((lifetime) => lifetime.close()));
   for (const completion of retirements) {
     pending.add(completion);
   }
-  // Consume this observation before yielding; later retirements keep their own observer.
   for (const completion of pending) {
     retirements.delete(completion);
   }

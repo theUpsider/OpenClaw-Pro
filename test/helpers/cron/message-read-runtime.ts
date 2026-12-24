@@ -52,8 +52,6 @@ export async function installScheduledMessageReadRuntime(params: {
   params.cleanup.push(() => resetPluginRuntimeStateForTest());
   let stopBindingManager = async () => {};
   if (params.nativeCreatorAccountId) {
-    // Minimal Gateway startup omits channel monitors; the simulated inbound creator
-    // still needs the channel's real binding owner, without starting its transport.
     const plugin = expectDefined(
       owner.registry.channels.find((entry) => entry.plugin.id === "discord")?.plugin,
       "registered Discord channel",
@@ -70,12 +68,16 @@ export async function installScheduledMessageReadRuntime(params: {
     stopBindingManager = () => (stopping ??= Promise.resolve().then(() => manager.stop()));
     params.cleanup.push(stopBindingManager);
   }
-  // Both acquisition paths borrow the same real registrations; prepared-runtime ownership stays real.
   vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandle").mockImplementation(
     (_params, onPrimaryRegistry) => {
       onPrimaryRegistry?.(owner.registry);
       return owner.registry;
     },
+  );
+  // Prepared inbound snapshots use the async loader; keep them on this same fixture registry.
+  vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync").mockImplementation(
+    async (params, onPrimaryRegistry) =>
+      runtimePlugins.loadAgentRuntimePluginRegistryHandle(params, onPrimaryRegistry),
   );
   vi.spyOn(runtimePlugins, "acquireAgentRuntimePluginRegistry").mockResolvedValue({
     registry: owner.registry,

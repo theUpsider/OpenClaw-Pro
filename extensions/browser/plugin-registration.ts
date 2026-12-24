@@ -1,7 +1,3 @@
-/**
- * Browser plugin registration helpers. This file keeps registration lazy while
- * advertising Browser tools, services, node-host commands, and audits.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
@@ -81,6 +77,7 @@ type BrowserToolOptions = NonNullable<
 >;
 
 function createLazyBrowserTool(
+  loadRuntime: typeof loadBrowserRegistrationRuntimeModule,
   opts?: BrowserToolOptions,
   config?: OpenClawPluginToolContext["runtimeConfig"],
 ): AnyAgentTool {
@@ -88,7 +85,7 @@ function createLazyBrowserTool(
   return {
     ...metadata,
     execute: async (toolCallId, args, signal, onUpdate) => {
-      const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
+      const { createBrowserTool } = await loadRuntime();
       const tool = createBrowserTool({
         ...opts,
         ...(binding ? { runToolBinding: binding } : {}),
@@ -199,7 +196,6 @@ export const browserSecurityAuditCollectors: OpenClawPluginSecurityAuditCollecto
   },
 ];
 
-/** One service subscription owns discovery and reconciliation through shutdown. */
 function bindBrowserDashboardEvents(
   events: OpenClawPluginGatewayEvents,
   onWarn: (message: string) => void,
@@ -285,7 +281,6 @@ function bindBrowserDashboardEvents(
     }
     reconcilePending();
   };
-  // Board publishers run outside the service's instance-local runtime scope.
   let unsubscribe: (() => void) | undefined = events.onSessionsChanged(
     AsyncLocalStorage.bind(onBoardChanged),
   );
@@ -313,8 +308,6 @@ function createLazyBrowserPluginService(
   let accepting = false;
   return {
     id: "browser-control",
-    // Policy changes drain the service's generation before adopting new values.
-    // Profile-level refresh keeps the admitted policy until this owner stops.
     reload: {
       configPrefixes: [
         "browser.enabled",
@@ -340,7 +333,6 @@ function createLazyBrowserPluginService(
             }
             return trimmed;
           },
-          // Keep the default module import static so compiled builds still bundle it.
           loadDefaultModule: async () => await import("./src/server.js"),
           startExportNames: [
             "startBrowserControlServiceFromConfig",
@@ -447,10 +439,18 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     }),
   );
   api.lifecycle.onDispose?.(releaseImportStateStore);
+  const loadOwnedRuntime = createLazyRuntimeSurface(
+    loadBrowserRegistrationRuntimeModule,
+    (loaded) => {
+      api.lifecycle.onDispose?.(loaded.stopBrowserControlService);
+      return loaded;
+    },
+  );
   api.registerTool(
     (ctx: OpenClawPluginToolContext) => {
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
       return createLazyBrowserTool(
+        loadOwnedRuntime,
         { ...createBrowserToolOptions(ctx), decisions: api.runtime.decisions },
         config,
       );
@@ -465,7 +465,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   api.registerGatewayMethod(
     BROWSER_REQUEST_GATEWAY_METHOD,
     async (opts) => {
-      const { handleBrowserGatewayRequest } = await loadBrowserRegistrationRuntimeModule();
+      const { handleBrowserGatewayRequest } = await loadOwnedRuntime();
       return await handleBrowserGatewayRequest(opts);
     },
     {
@@ -475,7 +475,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   api.registerGatewayMethod(
     SESSION_BROWSER_REQUEST_GATEWAY_METHOD,
     async (opts) => {
-      const { handleSessionBrowserGatewayRequest } = await loadBrowserRegistrationRuntimeModule();
+      const { handleSessionBrowserGatewayRequest } = await loadOwnedRuntime();
       return handleSessionBrowserGatewayRequest(opts);
     },
     {
@@ -485,7 +485,6 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   );
   for (const { path, client, loadUpgrade } of [
     {
-      // Keep the relay path in sync with GATEWAY_EXTENSION_RELAY_PATH without eager loading.
       path: "/browser/extension",
       client: "the OpenClaw Chrome extension",
       loadUpgrade: async () =>
@@ -500,7 +499,6 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   ]) {
     api.registerHttpRoute({
       path,
-      // Each upgrade handler validates its own authority before admitting the socket.
       auth: "plugin",
       match: "exact",
       handler: (_req, res) => {
@@ -508,8 +506,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },
       handleUpgrade: async (req, socket, head) => {
-        // Direct socket activity prepares teardown consumed by lazy service shutdown.
-        await loadBrowserRegistrationRuntimeModule();
+        await loadOwnedRuntime();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
         const upgrade = await loadUpgrade();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();

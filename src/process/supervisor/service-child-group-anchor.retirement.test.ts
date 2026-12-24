@@ -63,8 +63,6 @@ it
       }
       if (message.type === "startup-error") {
         if (acknowledgement === "pre-armed") {
-          // Both frames share the ordered control channel: the early ACK must
-          // be consumed before startup acknowledgement can begin retirement.
           prearmedSequence = message.sequence + 1;
           reply(prearmedSequence, generation, nextSequence());
         }
@@ -88,7 +86,6 @@ it
           acknowledgement === "non-monotonic" ? 0 : nextSequence(),
         );
         if (invalidReceipt) {
-          // EOF follows the invalid frame on the same ordered control pipe.
           control.end();
         }
       }
@@ -169,8 +166,6 @@ it
 it.skipIf(process.platform === "win32")(
   "keeps /dev/null stdin on fd 0 through retirement",
   async () => {
-    // Node 26 closes fd 0 when destroying a /dev/null stdin ReadStream; a later
-    // sync spawn then gets fd 0 for a pipe and libuv aborts when closing it.
     const { child, generation, control, messages, send, exited, onMessage } = createAnchorFixture({
       env: {
         NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(

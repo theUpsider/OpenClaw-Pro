@@ -135,6 +135,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 - During reconnect or shutdown, pending last-route writes have up to 15 seconds to finish before connection teardown continues with a warning. The deadline does not cancel the writes.
 - A watchdog tracks two signals independently: raw WhatsApp Web transport activity and application-message activity. A quiet-but-connected session is not restarted just because no message arrived recently; it forces reconnect only when transport frames stop arriving for a fixed internal window (not user-configurable) or application messages stay silent past 4x the normal message timeout. Right after a reconnect for a recently active session, that first window uses the shorter normal message timeout instead of the 4x window. Established linked sessions can auto-reply to offline messages after startup or reconnect when they are at most 20 minutes old. The age cap also applies to later offline deliveries; completed message IDs are deduplicated across restarts, and normal DM/group access and mention rules still apply. Newly linked sessions keep the short stale-history guard until their next connection after the initial sync.
 - Outbound sends require an active WhatsApp listener for the target account. While the account's connection is reconnecting, a send waits up to 10 seconds for the replacement listener and goes out once it is ready; if the wait expires, the send fails with the same retryable not-dispatched error and a message that says the connection is reconnecting. An account that was never started fails immediately.
+- Queued messages keep their remaining retries while the account has no active listener. After a recovery scan finds no listener, the queue waits 30 seconds before trying again. A reconnect can trigger an earlier retry. If the account stays offline, these messages can remain pending indefinitely. Gateway restart and update notices count offline attempts toward their 45-attempt limit.
 - Group sends attach native mention metadata for `@+<digits>` and `@<digits>` tokens (in text and media captions) when the token matches current participant metadata, including LID-backed groups.
 - Status and broadcast chats (`@status`, `@broadcast`) are ignored.
 - Direct chats use DM session rules (`session.dmScope`; default `main` collapses DMs into the agent main session). With the default `session.groupScope: "per-group"`, group sessions are isolated per JID (`agent:<agentId>:whatsapp:group:<jid>`).
@@ -145,7 +146,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 
 ## Call the current requester with MeowCaller (experimental)
 
-The plugin can expose `whatsapp_call` in WhatsApp-originated agent turns. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
+When enabled, the plugin lists `whatsapp_call` on every agent turn, so the session's tool catalog stays stable. It places calls only in turns with a verified WhatsApp requester; in other turns, such as background completions or subagent reports, it refuses before any setup check or call. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
 
 <Warning>
 MeowCaller is experimental, has no tagged release, and uses a separately paired whatsmeow linked-device session — it cannot reuse the plugin's Baileys credentials. Pairing adds another linked device to the same WhatsApp account; scan with the identity used by OpenClaw. Personal-number/self-chat mode cannot call itself; use a dedicated OpenClaw number to call your personal number.
@@ -405,11 +406,11 @@ A liveness check sent to your own number can therefore become agent input with `
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    If the original sender edits a group message without mentioning the bot, the next mention uses the corrected text. A queued follow-up uses the corrected text when it starts. To get a reply to the edit itself, @mention the bot while the original message is still pending. Once the bot has used the original, send a new message mentioning the bot. Later edits leave previously submitted history intact.
+    Sender edits update pending group context and native quotes until each queued question starts, even after another question has used the unread history. Withdrawals remove pending quoted text. To request a reply to an edit, @mention the bot while its original message is pending; otherwise send a new mentioned message. Edits do not rewrite completed turns.
 
     If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
 
-    Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
+    Each mention receives only unread group context, not history already assigned to another reply. With `followup` queueing, pending questions retain that context and observed quote corrections across a graceful Gateway restart. Visibility rules and history limits still apply to ambient context; zero excludes earlier unquoted messages. Broadcast history is not repeated in later rounds or replayed for individual agents after restart. Quiet messages without an accepted mention are not persisted here. Finish pending questions before downgrading: older builds can discard their saved quote corrections.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
     If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
@@ -439,7 +440,8 @@ A liveness check sent to your own number can therefore become agent input with `
 <AccordionGroup>
   <Accordion title="Text chunking">
     - default chunk limit: `channels.whatsapp.textChunkLimit = 4000`
-    - Markdown is converted before chunks are sent, preserving styles across message boundaries and counting WhatsApp formatting markers toward the limit
+    - OpenClaw converts Markdown before sending, preserves styles and code whitespace across message boundaries, and counts WhatsApp formatting markers toward the limit.
+    - Markdown table rendering mode: `channels.whatsapp.markdown.tables = "off" | "bullets" | "code"` (default `bullets`); `"block"` falls back to `"code"` because WhatsApp has no native block tables. Per-account override: `channels.whatsapp.accounts.<id>.markdown.tables`
     - `channels.whatsapp.streaming.chunkMode = "length" | "newline"`; `newline` prefers paragraph boundaries (blank lines), then falls back to length-safe chunking
 
   </Accordion>
@@ -461,6 +463,7 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Media size limits and fallback behavior">
     - inbound save cap and outbound send cap: `channels.whatsapp.mediaMaxMb` (default `50`)
     - per-account override: `channels.whatsapp.accounts.<id>.mediaMaxMb`
+    - inbound downloads, including quoted media, stop after 4 minutes; the message is still delivered with its text and `[whatsapp attachment unavailable]` (or the quoted variant)
     - images auto-optimize (resize/quality sweep) to fit limits unless `forceDocument`/`asDocument` requests document delivery
     - on media send failure, the first-item fallback sends a text warning instead of dropping the response silently
 
@@ -654,7 +657,7 @@ openclaw channels status
   </Accordion>
 
   <Accordion title="No active listener when sending">
-    Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
+    If `message send` reports pending delivery, do not resend. Wait for the queued result to avoid a duplicate. Outbound sends fail immediately when no gateway listener is registered for the target account; confirm the gateway is running and the account is linked. During a reconnect, sends wait up to 10 seconds for the replacement listener, and a send that still fails after that wait reports a reconnecting connection, not a missing link: retry it.
   </Accordion>
 
   <Accordion title="Reply appears in transcript but not in WhatsApp">
@@ -751,7 +754,7 @@ Primary reference: [Configuration reference - WhatsApp](/gateway/config-channels
 | Area             | Fields                                                                                                         |
 | ---------------- | -------------------------------------------------------------------------------------------------------------- |
 | Access           | `dmPolicy`, `allowFrom`, `groupPolicy`, `groupAllowFrom`, `groups`                                             |
-| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`                     |
+| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `markdown.tables`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`  |
 | Multi-account    | `accounts.<id>.enabled`, `accounts.<id>.authDir`, and other per-account overrides                              |
 | Operations       | `configWrites`, `enabled`                                                                                      |
 | Inbound batching | `messages.inbound.debounceMs`, `messages.inbound.byChannel.whatsapp`                                           |

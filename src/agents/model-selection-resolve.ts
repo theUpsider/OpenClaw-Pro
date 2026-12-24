@@ -30,7 +30,6 @@ export {
   resolveModelRefFromString,
 } from "./model-selection-shared.js";
 
-/** Resolves legacy provider/model pairs whose model field may still contain an alias. */
 export function resolveModelAliasFromPair(
   params: Omit<Parameters<typeof resolveModelRefFromString>[0], "raw"> & {
     provider: string;
@@ -57,19 +56,7 @@ export function resolveModelAliasFromPair(
     : null;
 }
 
-/** Resolve agent-owned fallback overrides without loading the full selection facade. */
-export function resolveConfiguredModelFallbacks(params: {
-  cfg: OpenClawConfig;
-  agentId?: string;
-}): string[] {
-  if (params.agentId) {
-    const override = resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
-    if (override !== undefined) {
-      return override;
-    }
-  }
-  return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
-}
+export { resolveConfiguredModelFallbacks } from "./model-selection-config.js";
 
 /** Resolve agent-owned fallback entries without losing each entry's reasoning level. */
 export function resolveConfiguredModelFallbackEntries(params: {

@@ -272,7 +272,9 @@ the provider docs and verify behavior on the selected runtime and provider.
 
 ## Values
 
-Values parse as JSON5 when possible; otherwise they are treated as raw strings. Use `--strict-json` to require standard JSON with no string fallback (JSON5-only syntax such as comments, trailing commas, or unquoted keys is then rejected). `--json` is a legacy alias for `--strict-json` on `config set`.
+`config set` parses values as JSON5 when possible and treats other input as a raw string. Use `--strict-json` to require standard JSON. It rejects comments, trailing commas, unquoted keys, and other invalid JSON.
+
+For input parsing, `--json` is a deprecated alias for `--strict-json`. Keep using `--dry-run --json` when a script needs the validation result as JSON. This combination also requires strict JSON for a positional value.
 
 ```bash
 openclaw config set agents.defaults.typingMode "never"
@@ -293,7 +295,7 @@ including other values in the same patch. A provider-specific option and its
 supported model choice can therefore change atomically.
 
 <Note>
-Object assignment replaces the target path by default. Protected paths that commonly hold user-added entries refuse replacements that would remove existing entries unless you pass `--replace`: `agents.defaults.models`, `agents.entries`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, and `auth.profiles`.
+Object assignment replaces the target path by default. To drop entries here, use `--replace` or `config set` exits `1` without writing: `agents.defaults.models`, `agents.entries`, `agents.entries.<id>.models`, `agents.list[<index>].models`, `channels.<id>.accounts`, `mcp.servers`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, `secrets.providers`, and `auth.profiles`.
 </Note>
 
 Use `--merge` when adding entries to those maps:

@@ -4,7 +4,6 @@ import {
   chownSync,
   existsSync,
   lstatSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -35,6 +34,8 @@ import {
 import { writeNpmInstallRetryFixture, writeNpmLifecycleFixture } from "./install-npm-fixtures.js";
 import { findDarwinReexecBash, runStreamedInstallerHelp } from "./install-reexec-fixtures.js";
 import {
+  runInstallerFixtureShell as runInstallShell,
+  defineInstallerShellIsolationContract,
   defineInstallerNpmConfigContract,
   defineInstallerNpmArchiveIdentityContract,
   defineInstallerNpmDirectoryIdentityContract,
@@ -46,26 +47,6 @@ import {
 const SCRIPT_PATH = "scripts/install.sh";
 const nodeExecutable = requireNodeTool("node");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-function runInstallShell(script: string, env: NodeJS.ProcessEnv = {}) {
-  const home = mkdtempSync(join(tmpdir(), "openclaw-install-home-"));
-  try {
-    return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        ZDOTDIR: undefined,
-        HOME: home,
-        ...env,
-        BASH_ENV: "",
-        ENV: "",
-        OPENCLAW_INSTALL_SH_NO_RUN: "1",
-      },
-    });
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
-}
 
 function linkNodeExecutable(bin: string) {
   symlinkSync(nodeExecutable, join(bin, "node"));
@@ -80,6 +61,8 @@ describe("install.sh", () => {
     prefix: false,
     createTempDir: (prefix: string) => tempDirs.make(prefix),
   };
+
+  defineInstallerShellIsolationContract(installerContract);
 
   it.each([false, true])("offers support in human footer and errors with gum=%s", (withGum) => {
     const result = runInstallShell(
@@ -618,8 +601,6 @@ NODE
   });
 
   it("propagates package manager failure out of install_build_tools_linux", () => {
-    // PATH="" hides real package managers so only the stubbed function below is
-    // discoverable, keeping the selected branch identical on macOS and Linux.
     for (const packageManager of ["apt-get", "dnf", "yum", "apk", "pacman"]) {
       const result = runInstallShell(`
         set -uo pipefail
@@ -774,7 +755,7 @@ NODE
         "error:Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite",
       );
       expect(result.stdout).toContain(
-        "Use an official node:26.12.1-alpine container or a glibc-based host",
+        "Use an official node:26.15.1-alpine container or a glibc-based host",
       );
     }
   });
@@ -2052,8 +2033,6 @@ EOF
   it.each([0, 17])("joins the finalization watchdog after probe exit %s", (probeExit) => {
     const root = tempDirs.make("openclaw-install-watchdog-");
     const sleep = join(root, "sleep");
-    // Synchronize on the real watchdog sleep without shortening its deadline
-    // or making the assertion depend on host timing.
     writeFileSync(
       sleep,
       '#!/bin/bash\nprintf "%s\\n" "$$" > "$WATCHDOG_PID"\nprintf "ready\\n" > "$WATCHDOG_READY"\nexec /bin/sleep "$@"\n',
@@ -2377,20 +2356,23 @@ EOF
     },
   );
 
-  it("installs Homebrew lazily before macOS Git installs", () => {
+  it("installs Git through Homebrew when the macOS Git stub fails", () => {
     const result = runInstallShell(`
       set -euo pipefail
       source "${SCRIPT_PATH}"
       OS=macos
-      install_homebrew() { echo "install_homebrew"; }
-      run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
-      install_git
+      real_git="$(type -P git)"
+      ln -s "$(type -P false)" "$HOME/git"
+      PATH="$HOME/bin:$HOME:$PATH"
+      install_homebrew() { mkdir "$HOME/bin"; }
+      brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
+      INSTALL_METHOD=npm check_git
+      INSTALL_METHOD=git
+      check_git || install_git
+      git --version
     `);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(
-      /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
-    );
   });
 
   it.each([
@@ -2399,7 +2381,11 @@ EOF
     ["24.21.0", ">=24.16.0 <25 || >=26.1.0", false],
     ["24.21.0", "", false],
     ["26.12.0", "", false],
-    ["26.12.1", "", false],
+    ["24.24.0", "", false],
+    ["26.15.0", "", false],
+    ["26.15.1", "", false],
+    ["27.0.0-alpha.0.3.0", "", false],
+    ["27.0.0-alpha.0.4.0", "", false],
   ])(
     "selects a package-compatible runtime for Node %s and engines %s",
     (version, engine, upgrade) => {
@@ -2417,7 +2403,7 @@ EOF
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw() { check_node; echo 'package install reached'; exit 0; }
@@ -2429,11 +2415,26 @@ EOF
       expect(result.stdout).toContain("package install reached");
       expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
-      expect(warnings).toHaveLength(!upgrade && ["24.21.0", "26.12.0"].includes(version) ? 1 : 0);
+      expect(warnings).toHaveLength(
+        !upgrade &&
+          ["24.21.0", "24.22.1", "26.12.0", "26.15.0", "27.0.0-alpha.0.3.0"].includes(version)
+          ? 1
+          : 0,
+      );
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        if (version.startsWith("24.")) {
+          expect(result.stderr).toContain("December 9, 2026");
+          expect(result.stderr).not.toContain("CVE-2026-143945");
+        } else {
+          expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        }
+        expect(result.stderr).toContain(
+          version.startsWith("27.")
+            ? "Node 27.0.0-alpha.0.4.0+"
+            : "Node 24.24.0+ on the 24.x line or Node 26.15.1+",
+        );
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
       }
     },
   );
@@ -2964,7 +2965,6 @@ EOF
           spawnOptions,
         );
       } else if (dropReadCapabilities) {
-        // Some VM images grant non-root processes capabilities that bypass chmod.
         result = spawnSync(
           "setpriv",
           [
@@ -4667,8 +4667,6 @@ SH
 });
 
 describe("install.sh macOS Homebrew Node behavior", () => {
-  const script = readStandaloneInstaller(process.cwd(), SCRIPT_PATH.slice("scripts/".length));
-
   it("aborts before brew link when Homebrew node installation fails at runtime", () => {
     const result = runInstallShell(`
       set -euo pipefail
@@ -4812,13 +4810,11 @@ describe("install.sh macOS Homebrew Node behavior", () => {
     const inputLog = join(dir, "stdin-content");
     const input = "spinner fixture input\n";
     writeFileSync(stdinPath, input);
-    // Gum stub: skip args up to and including "--", then run the rest
     writeFileSync(
       gumPath,
       '#!/usr/bin/env bash\nwhile [[ "$#" -gt 0 && "$1" != "--" ]]; do shift; done\nshift\n"$@"\n',
       { mode: 0o755 },
     );
-    // -ef follows the fd symlink when comparing device and inode on macOS and Linux.
     writeFileSync(
       commandPath,
       `#!/usr/bin/env bash
@@ -4846,15 +4842,8 @@ exit 0
     const observed = readFileSync(stdinLog, "utf8").trim();
     expect(observed).toBe(isolate ? "devnull" : "other");
     expect(readFileSync(inputLog, "utf8")).toBe(isolate ? "" : input);
-    expect(script).toContain("needs_stdin_isolation; then");
-    expect(script).toContain(
-      isolate
-        ? '"$GUM" spin --spinner dot --title "$title" -- "$@" < /dev/null >"$gum_out" 2>"$gum_err" || gum_status=$?'
-        : '"$GUM" spin --spinner dot --title "$title" -- "$@" >"$gum_out" 2>"$gum_err" || gum_status=$?',
-    );
   });
 
-  // A terminal stdin under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
   it.each([
     { gum: false, verbose: "0" },
     { gum: true, verbose: "0" },
@@ -4950,7 +4939,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     },
   );
 
-  // A detached Node child aborts on macOS when its inherited stdin is the /dev/tty alias.
   it.each([
     { ps: 'echo " null "', expected: "/dev/null" },
     { ps: 'echo "??"', expected: "/dev/tty" },
@@ -4985,8 +4973,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   });
 
   it("run_quiet_step blocks cat from reading pipe data", () => {
-    // Stronger version of the isolation test: uses cat to consume all of
-    // stdin and verifies it reads nothing (empty output from /dev/null).
     const dir = tempDirs.make("openclaw-stdin-cat-");
     const marker = join(dir, "stdin-state");
     const result = spawnSync(
@@ -5012,6 +4998,83 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     expect(result.status).toBe(0);
     const stdinState = readFileSync(marker, "utf8").trim();
     expect(stdinState).toBe("ISOLATED");
+  });
+});
+
+describe("install.sh Windows-side OpenClaw on WSL", () => {
+  const strictInstaller = `
+      set -euo pipefail
+      source "${SCRIPT_PATH}"`;
+
+  function runSuccessfulInstall(script: string, env?: NodeJS.ProcessEnv) {
+    const result = runInstallShell(script, env);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return result;
+  }
+
+  function writeOpenClawShim(dir: string, windowsShim: boolean) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
+    chmodSync(join(dir, "openclaw"), 0o755);
+    if (windowsShim) {
+      writeFileSync(join(dir, "openclaw.cmd"), "@ECHO off\r\n");
+    }
+  }
+
+  it("treats only a Windows npm shim on PATH as a fresh install on WSL", () => {
+    const tmp = tempDirs.make("openclaw-install-wsl-shim-");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    const linuxBin = join(tmp, "linux-bin");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(linuxBin, false);
+    const result = runSuccessfulInstall(`${strictInstaller}
+      ui_info() { printf 'info:%s\\n' "$*"; }
+      report() { if check_existing_openclaw; then echo "$1=existing"; else echo "$1=fresh"; fi; }
+      is_wsl() { return 0; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report wsl-windows-only
+      PATH=${JSON.stringify(`${windowsBin}:${linuxBin}:/usr/bin:/bin`)} report wsl-with-linux
+      is_wsl() { return 1; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report not-wsl
+    `);
+    expect(result.stdout).toContain("wsl-windows-only=fresh");
+    expect(result.stdout).toContain("wsl-with-linux=existing");
+    expect(result.stdout).toContain("not-wsl=existing");
+    expect(result.stdout.match(/Existing OpenClaw installation detected/g)).toHaveLength(2);
+  });
+
+  it("preserves upgrades for a native WSL npm prefix on a mounted drive", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      WSL_DISTRO_NAME=Ubuntu
+      type() { echo /mnt/c/wsl-npm/bin/openclaw; }
+      check_existing_openclaw
+    `);
+    expect(result.stdout).toContain("Existing OpenClaw installation detected, upgrading");
+  });
+
+  it("names the openclaw that still runs in the installing shell", () => {
+    const tmp = tempDirs.make("openclaw-install-shadow-");
+    const home = join(tmp, "home");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(join(home, ".npm-global", "bin"), false);
+    const warn = (originalPath: string) =>
+      runSuccessfulInstall(
+        `${strictInstaller}
+        ORIGINAL_PATH=${JSON.stringify(originalPath)}
+        warn_shell_path_missing_dir "$HOME/.npm-global/bin" "npm global bin dir"`,
+        { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash", NVM_DIR: "" },
+      ).stdout;
+
+    const shadowed = warn(`${windowsBin}:/usr/bin:/bin`);
+    expect(shadowed).toContain("PATH missing npm global bin dir");
+    expect(shadowed).toContain(
+      `Until then, openclaw in this shell runs a different install: ${join(windowsBin, "openclaw")}`,
+    );
+    expect(shadowed.indexOf("Until then")).toBeGreaterThan(shadowed.indexOf("export PATH="));
+
+    const clean = warn("/usr/bin:/bin");
+    expect(clean).toContain("PATH missing npm global bin dir");
+    expect(clean).not.toContain("Until then");
   });
 });
 

@@ -15,7 +15,6 @@ beforeEach(async () => {
     { fileLinks: true },
   )}</main><button id="outside">Outside</button></openclaw-tooltip-provider><openclaw-toast-host></openclaw-toast-host>`;
   dispose = installTitleTooltips(document);
-  // The browser retains pointer coordinates when each case replaces the file links.
   await page.getByRole("button", { name: "Outside", exact: true }).hover();
 });
 afterEach(() => {
@@ -35,7 +34,6 @@ async function focusFile() {
 const tooltipOwner = () => copyButton().element().closest("openclaw-tooltip")!;
 const waitForReopen = (tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) =>
   new Promise<void>((resolve) => {
-    // Closing content can still be visible; completion belongs to this owner.
     tooltip.addEventListener("overlay-after-show", () => resolve(), { once: true });
   });
 async function reopen(tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) {
@@ -68,8 +66,7 @@ it("keeps the popup reachable and copies the exact path without opening the file
   expect(document.querySelectorAll("openclaw-tooltip[open]")).toHaveLength(1);
   const tooltip = tooltipOwner();
   outside.focus();
-  await page.elementLocator(anchor()).hover();
-  await expect.element(copyButton()).toBeVisible();
+  await reopen(tooltip);
   await userEvent.keyboard("{Escape}");
   await expect.poll(card).toBeNull();
   expect(handleEscape).not.toHaveBeenCalled();

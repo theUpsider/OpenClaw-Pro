@@ -71,7 +71,6 @@ type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
 type ToolApprovalReviewState = {
   reviews: JsonObject[];
   denied: boolean;
-  /** `null` means more unresolved IDs existed than the bounded set could retain. */
   unresolvedReviewIds: Set<string> | null;
 };
 
@@ -94,6 +93,8 @@ export class CodexToolTranscriptProjection {
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
+  private readonly pendingScriptIds = new Set<string>();
+  private readonly scriptByYieldId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
   private readonly codeModeNativeCallsByCallId = new Map<
@@ -191,8 +192,6 @@ export class CodexToolTranscriptProjection {
         return;
       }
       const name = call.name;
-      // Native items have independent IDs, so never guess which concurrent
-      // cell owns one. A possible native receipt suppresses fallback synthesis.
       for (const pending of this.codeModeNativeCallsByCallId.values()) {
         if (pending.call.name === name) {
           pending.nativeItemObserved = true;
@@ -276,6 +275,7 @@ export class CodexToolTranscriptProjection {
       ) {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
+        this.pendingScriptIds.add(callId);
         const call = readCodeModeNativeCall(item.input);
         if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
@@ -313,6 +313,7 @@ export class CodexToolTranscriptProjection {
     if (type !== "custom_tool_call_output" && type !== "function_call_output") {
       return;
     }
+    this.pendingScriptIds.delete(callId);
     this.pendingRawOutputIds.delete(callId);
     const text = readCodexResponseOutput(item);
     if (text === undefined) {
@@ -351,7 +352,6 @@ export class CodexToolTranscriptProjection {
         });
         return;
       }
-      // Native items own success; unknown formats remain outer exec evidence.
     }
     const result = this.messages.find(
       (message): message is Extract<AgentMessage, { role: "toolResult" }> =>
@@ -373,17 +373,13 @@ export class CodexToolTranscriptProjection {
                 ...(cwd !== undefined ? { cwd } : {}),
               };
             }
-          } catch {
-            // Retain malformed arguments as evidence in the fallback transcript.
-          }
+          } catch {}
         }
         const commandWorkspaceRejected =
           isCommandFallback && NATIVE_COMMAND_WORKSPACE_REJECTION_RE.test(text);
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
-        // Calls can fail before a native item exists. Keep the response under
-        // its own call ID, never under a nested code-mode process ID.
         this.recordToolCall({ ...rawCall, name, arguments: args });
         this.recordToolResult({
           id: callId,
@@ -396,8 +392,6 @@ export class CodexToolTranscriptProjection {
         this.namesById.get(callId) === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
       ) {
-        // Only the upstream's explicit rejection can settle without a native
-        // FileChange status; unknown outcomes must remain failed-closed.
         this.progress.recordToolFailure(callId, "apply_patch");
         this.recordToolResult({
           id: callId,
@@ -408,8 +402,6 @@ export class CodexToolTranscriptProjection {
       }
       return;
     }
-    // Terminal items describe execution; the response arrives separately.
-    // Enrich the pending checkpoint without replacing status, details or identity.
     const replacement = this.createToolResultMessage({
       id: callId,
       name: result.toolName,
@@ -424,15 +416,12 @@ export class CodexToolTranscriptProjection {
     });
   }
 
-  // Preparation can outlive finalization; the projector owns recording after its close guard.
   async prepareNativeToolResultDetails(item: CodexThreadItem | undefined): Promise<unknown> {
     const preparedDetails =
       item?.type === "commandExecution" && typeof item.exitCode === "number"
         ? { exitCode: item.exitCode }
         : await this.prepareNativeMcpAppResultDetails(item);
     const approvalReviewState = item ? this.approvalReviewsByCallId.get(item.id) : undefined;
-    // The terminal tool result is the durable owner for its reviews. Live
-    // review events disappear with the run snapshot; details survive history.
     const reviewDetails = approvalReviewState
       ? {
           approvalReviews: approvalReviewState.reviews,
@@ -559,11 +548,34 @@ export class CodexToolTranscriptProjection {
 
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
+    locallyReleasedYieldCallId?: string;
     terminalDisposition: "prompt_error" | "tool_error" | "diagnostic_only";
     retainedCommands?: ReadonlyMap<string, string>;
   }): string | undefined {
     if (!params.synthesize) {
       return undefined;
+    }
+    const released = params.locallyReleasedYieldCallId;
+    const cellId = released && this.scriptByYieldId.get(released);
+    const cell = cellId && this.rawCallsById.get(cellId);
+    if (
+      released &&
+      cellId &&
+      cell &&
+      cell.name === "exec" &&
+      this.resultIds.has(released) &&
+      this.pendingScriptIds.has(cellId) &&
+      !this.resultIds.has(cellId)
+    ) {
+      this.recordToolCall(cell);
+      this.recordToolResult({
+        id: cellId,
+        name: "exec",
+        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+        isError: false,
+        outcomeUnknown: true,
+        details: { status: "interrupted", reason: "sessions_yield" },
+      });
     }
     const missingTranscript = [...this.namesById].filter(([id]) => !this.resultIds.has(id));
     const missingTrajectory = [...this.trajectoryNamesById].filter(
@@ -645,6 +657,17 @@ export class CodexToolTranscriptProjection {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
     }
+    // Nested calls carry no parent ID. Never guess between overlapping scripts.
+    if (
+      params.name === "sessions_yield" &&
+      this.pendingScriptIds.size === 1 &&
+      /^exec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(params.id)
+    ) {
+      const [scriptId] = this.pendingScriptIds;
+      if (scriptId && scriptId !== params.id) {
+        this.scriptByYieldId.set(params.id, scriptId);
+      }
+    }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
     const message = attachCodexMirrorIdentity(
@@ -671,8 +694,6 @@ export class CodexToolTranscriptProjection {
     this.messages.push(message);
     this.options.checkpointMessage?.({
       read: () => message,
-      // A raw model call promises a separate response; nested execution items
-      // have no such response ID and must not block later checkpoints.
       ready: () => !this.pendingRawOutputIds.has(params.id),
     });
   }
@@ -718,8 +739,6 @@ export class CodexToolTranscriptProjection {
     return {
       ...message,
       __openclaw: {
-        // rawResponseItem precedes Codex history normalization/truncation. It is
-        // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {
           source: response === undefined ? "execution" : "provider-response",
           modelInput: "unverified",

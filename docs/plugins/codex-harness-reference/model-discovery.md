@@ -78,6 +78,11 @@ require the native owner's supported reload/restart and a catalog refresh;
 OpenClaw does not poll native home files for readiness. Authored host routes and
 explicit profile selections retain their existing auth and compatibility checks.
 
+When a local Codex app-server starts with a pinned `model_catalog_json` catalog
+and explicitly lists no faster tiers for a model, the composer hides the speed
+selector for that model on Codex. A missing tier list is not a Standard-only
+declaration. The same model can still offer Fast on the OpenClaw runtime.
+
 For the Codex runtime, the composer shows **Ultrafast** only when authenticated
 account discovery advertises that service tier for the selected model, account,
 route, and runtime.
@@ -142,7 +147,7 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-Bundled `@openai/codex` `0.177.4` returned 12 visible models from `model/list`
+Bundled `@openai/codex` `0.177.3` returned 12 visible models from `model/list`
 while signed out, with GPT-6.3 Astra as its default. Check `/codex models`
 after signing in. Upgrades keep your configured model selections.
 </Note>

@@ -97,13 +97,14 @@ async function postNotification(ctx: NodeEventContext, key: string, title: strin
 it.each([
   { name: "explicit notification", event: "notifications.changed", explicit: true },
   { name: "system-agent notification", event: "notifications.changed", explicit: false },
+  { name: "removed notification", event: "notifications.changed", explicit: true, removed: true },
   { name: "authorized exec completion", event: "exec.finished", explicit: true },
   { name: "unmatched exec completion", event: "exec.finished", explicit: true, denied: true },
   { name: "rejected notification", event: "notifications.changed", explicit: true, rejected: true },
   { name: "rejected exec completion", event: "exec.finished", explicit: true, rejected: true },
 ])(
   "preserves the loaded global owner for $name",
-  async ({ name, event, explicit, denied, rejected }) => {
+  async ({ name, event, explicit, removed, denied, rejected }) => {
     enqueueSessionEvent.mockClear();
     resetSystemEventsForTest();
     await withOpenClawTestState({ label: "node-owner", layout: "state-only" }, async (state) => {
@@ -125,7 +126,7 @@ it.each([
           event,
           payloadJSON: JSON.stringify({
             ...(explicit ? { sessionKey: "agent:research:main" } : {}),
-            change: "posted",
+            change: removed ? "removed" : "posted",
             key: "notification-owner",
             title: "Owned notification",
             runId,
