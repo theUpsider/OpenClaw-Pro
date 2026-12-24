@@ -1,10 +1,6 @@
 import os from "node:os";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../../config/runtime-snapshot.js";
 import { installAcceptedSubagentGatewayMock } from "../../test-helpers/subagent-gateway.js";
 import {
   createSubagentSpawnTestConfig,
@@ -62,6 +58,8 @@ function makeBindingService(
   };
 }
 
+let runtimeSnapshot: typeof import("../../../config/runtime-snapshot.js");
+
 describe("spawnSubagentDirect thread binding", () => {
   beforeAll(async () => {
     ({ spawnSubagentDirect } = await loadSubagentSpawnModuleForTest({
@@ -74,9 +72,10 @@ describe("spawnSubagentDirect thread binding", () => {
     }));
     pluginRuntime = await import("../../../plugins/runtime.js");
     pluginFixtures = await import("../../../test-utils/channel-plugins.js");
+    runtimeSnapshot = await import("../../../config/runtime-snapshot.js");
   });
   afterEach(() => {
-    clearRuntimeConfigSnapshot();
+    runtimeSnapshot.clearRuntimeConfigSnapshot();
   });
 
   beforeEach(() => {
@@ -90,7 +89,7 @@ describe("spawnSubagentDirect thread binding", () => {
       agents: { entries: { main: { workspace: "/tmp/workspace-main" } } },
       session: { threadBindings: { defaultSpawnContext: "isolated" } },
     });
-    setRuntimeConfigSnapshot(config);
+    runtimeSnapshot.setRuntimeConfigSnapshot(config);
     bindingService = makeBindingService(async (request) => boundSession(request));
     pluginRuntime.setActivePluginRegistry(
       pluginFixtures.createTestRegistry([

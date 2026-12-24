@@ -1,10 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../../config/runtime-snapshot.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
@@ -13,6 +9,8 @@ import { loadSubagentSpawnModuleForTest } from "./subagent-spawn.test-helpers.js
 type ForkSession =
   typeof import("../../../auto-reply/reply/session-fork.js").forkSessionEntryFromParent;
 type SpawnSubagent = typeof import("./subagent-spawn.js").spawnSubagentDirect;
+
+let runtimeSnapshot: typeof import("../../../config/runtime-snapshot.js");
 
 describe("subagent fork context through SQLite and tool boundaries", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-fork-cleanup-");
@@ -149,6 +147,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     ({ finalizeAgentToolAvailability } = await import("../../agent-tool-availability.js"));
     identityAdmission = await import("../../../audit/execution-identity-admission.js");
     callerContext = await import("../../tools/gateway-caller-context.js");
+    runtimeSnapshot = await import("../../../config/runtime-snapshot.js");
   });
 
   beforeEach(async () => {
@@ -162,7 +161,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
         defaults: { workspace: tempDir, model: { primary: "openai/gpt-5.6-luna" } },
       },
     };
-    setRuntimeConfigSnapshot(config);
+    runtimeSnapshot.setRuntimeConfigSnapshot(config);
     threadBindingAvailable = false;
     forkedEntry = undefined;
     initialForkVisibility = undefined;
@@ -225,7 +224,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
 
   afterEach(async () => {
     await schedulerWork.close();
-    clearRuntimeConfigSnapshot();
+    runtimeSnapshot.clearRuntimeConfigSnapshot();
   });
 
   afterAll(() => {

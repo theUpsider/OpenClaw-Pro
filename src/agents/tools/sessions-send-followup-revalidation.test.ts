@@ -161,7 +161,7 @@ it.each([
             sessionId: "child",
             lifecycleRevision: "child",
           });
-          expect(current.target.entry).not.toHaveProperty("activeWriterRunId");
+          expect(current.target.entry).toHaveProperty("activeWriterRunId", undefined);
           expect(() => request!.custody.assertCurrent()).not.toThrow();
         } finally {
           publication.settle(undefined, false);

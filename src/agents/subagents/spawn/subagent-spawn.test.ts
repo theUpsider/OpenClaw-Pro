@@ -6,10 +6,6 @@ import {
   isSessionEntryDataSql,
   observeHostDataSql,
 } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import {
   captureExternalSessionCommitGuard,
@@ -166,6 +162,8 @@ function configureMain(defaults: Record<string, unknown>) {
   });
 }
 
+let runtimeSnapshot: typeof import("../../../config/runtime-snapshot.js");
+
 describe("spawnSubagentDirect seam flow", () => {
   beforeAll(async () => {
     ({ resetSubagentRegistryForTests, spawnSubagentDirect } = await loadSubagentSpawnModuleForTest({
@@ -181,6 +179,7 @@ describe("spawnSubagentDirect seam flow", () => {
     ({ closeSwarmScheduler } = await import("../swarm/swarm-scheduler.js"));
     ({ observeSwarmSchedulerWork } =
       await import("../swarm/swarm-scheduler.lifecycle.test-support.js"));
+    runtimeSnapshot = await import("../../../config/runtime-snapshot.js");
   });
 
   beforeEach(async () => {
@@ -204,7 +203,7 @@ describe("spawnSubagentDirect seam flow", () => {
       (cfg: OpenClawConfig, agentId: string) => cfg.agents?.entries?.[agentId],
     );
     configOverride = createConfigOverride();
-    setRuntimeConfigSnapshot(configOverride);
+    runtimeSnapshot.setRuntimeConfigSnapshot(configOverride);
     installAcceptedSubagentGatewayMock(hoisted.callGatewayMock);
     hoisted.loadSessionStoreMock.mockReturnValue({});
 
@@ -224,7 +223,7 @@ describe("spawnSubagentDirect seam flow", () => {
     try {
       await schedulerWork.close();
     } finally {
-      clearRuntimeConfigSnapshot();
+      runtimeSnapshot.clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
       vi.useRealTimers();
     }
