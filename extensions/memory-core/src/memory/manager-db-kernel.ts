@@ -57,7 +57,7 @@ function assertExpectedRevision(db: DatabaseSync, expectedRevision: number): num
   if (liveRevision !== expectedRevision) {
     throw new MemoryIndexRevisionConflictError(
       `Memory index changed while memory publication was building ` +
-        `(expected revision ${expectedRevision}, found ${liveRevision}); retry the reindex.`,
+        `(expected revision ${expectedRevision}, found ${liveRevision}); retry the full reindex.`,
     );
   }
   return liveRevision;
