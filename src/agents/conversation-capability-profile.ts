@@ -241,7 +241,6 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     sessionInheritedToolPolicy,
     inheritedToolPolicyForSpawn,
     delegatedToolPolicy: requesterPolicies.delegatedToolPolicy,
-    completionGrantPolicy: requesterPolicies.completionGrantPolicy,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     delegated: requesterPolicies.delegated,
     requesterPolicySource: requesterPolicies.requesterPolicySource,
@@ -326,20 +325,13 @@ export function prepareDelegatedToolDenyFloor(
     !continuation &&
     policy.requesterPolicySource === "completion-handoff" &&
     policy.inheritedToolPolicyForSpawn;
-  const localDeny = expandToolGroups(policy.agentPolicy?.deny);
-  const replayDeny = completionPolicy && expandToolGroups(completionPolicy.deny);
-  const localReplay =
-    replayDeny &&
-    policy.completionGrantPolicy &&
-    localDeny.length === replayDeny.length &&
-    localDeny.every((name) => replayDeny.includes(name)) &&
-    localDeny.every(createToolPolicyMatcher(policy.completionGrantPolicy));
   return {
     policyAgentId: policy.agentId,
-    ...(completionPolicy &&
-      !localReplay && {
-        completionBlocksGrant: !localDeny.some(createToolPolicyMatcher(completionPolicy)),
-      }),
+    ...(completionPolicy && {
+      completionBlocksGrant: !expandToolGroups(policy.agentPolicy?.deny).some(
+        createToolPolicyMatcher(completionPolicy),
+      ),
+    }),
     deny: normalizeInheritedToolDenylist([
       ...collectExplicitDenylist([
         policy.globalPolicy,
@@ -351,7 +343,7 @@ export function prepareDelegatedToolDenyFloor(
         policy.senderPolicy,
         policy.sandboxPolicy,
         policy.subagentPolicy,
-        completionPolicy && !localReplay ? completionPolicy : undefined,
+        completionPolicy || undefined,
         continuation ? policy.inheritedToolPolicy : policy.sessionInheritedToolPolicy,
         policy.runtimeToolPolicyForInheritance,
       ]),
