@@ -41,7 +41,12 @@ function remark(id: string, start: number, end: number, extra: Partial<Annotatio
 
 /** Mounts the native page against a fake gateway that applies changes with the real domain rules. */
 function mount(
-  options: { locale?: string; annotations?: Annotation[]; status?: Record<string, unknown> } = {},
+  options: {
+    locale?: string;
+    annotations?: Annotation[];
+    status?: Record<string, unknown>;
+    skipped?: { annotationId: string; reason: string }[];
+  } = {},
 ) {
   const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
   const container = dom.window.document.querySelector("main")!;
@@ -74,7 +79,7 @@ function mount(
       case "docreview.document.read":
         return {
           text: "one line of text",
-          currentRevision: { id: "rev1" },
+          currentRevision: { id: "rev1", skipped: options.skipped ?? [] },
           reviewToken: "t1",
           origin: { agentId: "main", fallback: false },
         };
@@ -418,4 +423,18 @@ it("keeps saying why the document was not accepted after the reviewer touched it
   await vi.waitFor(() =>
     expect(why(overtaken)).toBe("New version from main · Not accepted: reopened meanwhile"),
   );
+});
+
+it("shows why a one-click accepted remark was not implemented", async () => {
+  const ui = mount({
+    annotations: [remark("q1", 0, 3, { tool: "comment", body: "Cut", queuedAt: "2026-12-24" })],
+    skipped: [{ annotationId: "q1", reason: "conflicts with the style guide" }],
+  });
+  await ui.ready();
+  await vi.waitFor(() =>
+    expect(ui.$('#queued-list .remark[data-annotation-id="q1"]')?.textContent).toContain(
+      "Skipped: conflicts with the style guide",
+    ),
+  );
+  expect((ui.$("#queued") as HTMLDetailsElement).open).toBe(true);
 });

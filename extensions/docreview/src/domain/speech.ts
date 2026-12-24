@@ -205,7 +205,7 @@ export function stripTimestampMarkers(text: string): string {
 }
 
 export function isSpeechDebris(text: string): boolean {
-  const words =
+  const words: string[] =
     stripTimestampMarkers(text)
       .toLowerCase()
       .match(/[\p{L}\p{N}]+/gu) ?? [];

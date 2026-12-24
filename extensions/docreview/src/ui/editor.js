@@ -2635,6 +2635,12 @@ export function mountReviewEditor(
     queued.forEach((annotation) => queuedHost.appendChild(buildQueuedCard(annotation)));
     const queuedBox = el("queued");
     queuedBox.hidden = queued.length === 0;
+    // The reason must be seen: open the list once per version when something in it was skipped.
+    const revisionId = state.review.revisionId;
+    if (queuedBox.dataset.shown !== revisionId && queued.some((entry) => blockingSkip(entry.id))) {
+      queuedBox.open = true;
+      queuedBox.dataset.shown = revisionId;
+    }
     slot("queued-summary").textContent = t("queued", { count: queued.length });
     setRegion(
       "remarks",
@@ -2797,6 +2803,13 @@ export function mountReviewEditor(
     return group;
   }
 
+  // A change request the agent did not implement; it stays open and blocks acceptance.
+  function blockingSkip(annotationId) {
+    return state.review.currentRevision?.skipped?.find(
+      (entry) => entry.annotationId === annotationId && !entry.noChange,
+    );
+  }
+
   function buildQueuedCard(annotation) {
     const card = document.createElement("li");
     card.className = "remark remark-queued";
@@ -2812,6 +2825,13 @@ export function mountReviewEditor(
     body.className = "remark-body";
     body.textContent = annotation.body || toolLabel(annotation.tool);
     card.appendChild(body);
+    const skipped = blockingSkip(annotation.id);
+    if (skipped) {
+      const why = document.createElement("p");
+      why.className = "action-note";
+      why.textContent = "Skipped: " + skipped.reason;
+      card.appendChild(why);
+    }
     const row = document.createElement("div");
     row.className = "triage";
     const back = document.createElement("button");
