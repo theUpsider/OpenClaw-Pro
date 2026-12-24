@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import {
   listMemoryArtifactProvenance,
   resolveSessionTranscriptsDirForAgent,
@@ -89,10 +90,9 @@ async function seedSession(agentId: string, text: string) {
 
 async function listFiles(dir: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
-    if (entry.isFile()) {
-      const file = path.join(entry.parentPath, entry.name);
-      files[path.relative(dir, file)] = await fs.readFile(file, "utf8");
+  for (const { relativePath, dirent } of await listDirectoryTreeStrict(dir)) {
+    if (dirent.isFile()) {
+      files[path.normalize(relativePath)] = await fs.readFile(path.join(dir, relativePath), "utf8");
     }
   }
   return files;
@@ -142,7 +142,7 @@ async function sweep(entries: Agents, trigger: { agentId: string; workspaceDir: 
   const beforeReply = registerHook.mock.calls.find(([name]) => name === "before_agent_reply")?.[1];
   await beforeReply(
     { cleanedBody: MEMORY_DREAMING_SYSTEM_EVENT_TEXT },
-    { trigger: "cron", sessionKey: `agent:${trigger.agentId}:main`, ...trigger },
+    { trigger: "heartbeat", sessionKey: `agent:${trigger.agentId}:main`, ...trigger },
   );
   expect(logger.error).not.toHaveBeenCalled();
   return { modelAgentIds: new Set(complete.mock.calls.map(([input]) => input.agentId)) };
