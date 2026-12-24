@@ -76,10 +76,11 @@ describe("worker session tool send delivery", () => {
     );
     setEntry(SOURCE.sessionKey, SOURCE.sessionId, TARGET);
     setEntry(TARGET.sessionKey, TARGET.sessionId);
+    setRuntimeConfigSnapshot({ tools: { sessions: { visibility: "self" } } });
 
     const result = await send("source-route-changed");
 
-    expect(result.resultJson).toContain("outside the authorized session tree");
+    expect(result.resultJson).toContain("tools.sessions.visibility=self");
     expect(delivered).not.toHaveBeenCalled();
   });
 
@@ -339,28 +340,29 @@ describe("worker session tool send delivery", () => {
     await expect(placements.releaseTurn(sourceClaim)).resolves.toMatchObject({ turnClaim: null });
   });
 
-  it("denies stale parent incarnations, parent-key reuse, self-send, and cross-tree targets", async () => {
+  it("denies stale parent incarnations, parent-key reuse, self-send, and cross-tree targets outside visibility", async () => {
+    setRuntimeConfigSnapshot({ tools: { sessions: { visibility: "self" } } });
     const denied = [
       {
         name: "stale-parent",
         sourceParent: PARENT,
         targetParent: PARENT,
         parentEntryId: "replacement-parent",
-        error: "outside the authorized session tree",
+        error: "tools.sessions.visibility=self",
       },
       {
         name: "parent-key-reuse",
         sourceParent: PARENT,
         targetParent: { ...PARENT, sessionId: "other-parent" },
         parentEntryId: PARENT.sessionId,
-        error: "outside the authorized session tree",
+        error: "tools.sessions.visibility=self",
       },
       {
         name: "cross-tree",
         sourceParent: PARENT,
         targetParent: { sessionKey: "agent:main:dashboard:other", sessionId: "other-parent" },
         parentEntryId: PARENT.sessionId,
-        error: "outside the authorized session tree",
+        error: "tools.sessions.visibility=self",
       },
     ];
     for (const testCase of denied) {
@@ -411,11 +413,7 @@ describe("worker session tool send delivery", () => {
       });
 
       const result = await send("replaced-during-admission");
-      expect(result.resultJson).toContain(
-        replaced === "shared parent"
-          ? "outside the authorized session tree"
-          : "target incarnation changed",
-      );
+      expect(result.resultJson).toContain("target incarnation changed");
       expect(delivered).not.toHaveBeenCalled();
     },
   );

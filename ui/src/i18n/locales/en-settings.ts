@@ -141,6 +141,7 @@ const enSettings = {
         "If neither this agent nor Models sets a subagent model, a child of the same agent keeps its starting session’s model. A child started under another agent uses that agent’s own model.",
       subagentModelHelp:
         "Runs subagents and agent-started sessions that run as this agent. Inherit the Models page default or choose one for this agent only.",
+      fallbacks: "Fallbacks",
       addFallback: "Add fallback…",
       chainProfile: "Auth profile",
       chainProfileDefault: "Provider default",

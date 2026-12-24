@@ -239,13 +239,14 @@ describe("CLI stream-json output limit", () => {
     const tool = { type: "tool_use", id: "toolu-1", name: "exec", input: { command: "true" } };
     const result = { type: "tool_result", tool_use_id: "toolu-1", content: "ok" };
     const padding = { type: "system", subtype: "fixture_padding", padding: "x".repeat(1 << 20) };
+    const yieldLimit = Math.floor(maxTurnRawChars / (JSON.stringify(padding).length + 1)) + 1;
     context.preparedBackend.backend.command = process.execPath;
     context.executionTarget = {
       kind: "plugin",
       async *execute() {
         yield { type: "assistant", message: { id: "msg-1", role: "assistant", content: [tool] } };
         yield { type: "user", message: { role: "user", content: [result] } };
-        for (let i = 0; i < 12; i += 1) {
+        for (let i = 0; i < yieldLimit; i += 1) {
           yield padding;
         }
       },
@@ -253,7 +254,9 @@ describe("CLI stream-json output limit", () => {
 
     const failure = await runPreparedCliAgent(context).catch((error: unknown) => error);
     expect(failure).toMatchObject({
-      message: expect.stringContaining("CLI JSONL output exceeded"),
+      name: "FailoverError",
+      reason: "format",
+      message: `CLI JSONL output exceeded ${maxTurnRawChars} characters; refusing to parse output.`,
     });
     // Another model replaying the prompt would run the completed tool again.
     expect(hasModelFallbackStop(failure)).toBe(true);

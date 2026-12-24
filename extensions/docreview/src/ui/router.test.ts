@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { JSDOM } from "jsdom";
+import JSZip from "jszip";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DocReviewService } from "../service.js";
@@ -48,13 +50,39 @@ function makeResponse(): {
   };
 }
 
+async function expectReviewReady(dom: JSDOM) {
+  const region = dom.window.document.querySelector('[data-region="review"]')!;
+  if (region.getAttribute("data-state") === "loading") {
+    await new Promise<void>((resolve) => {
+      const observer = new dom.window.MutationObserver(() => {
+        if (region.getAttribute("data-state") !== "loading") {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(region, { attributeFilter: ["data-state"] });
+    });
+  }
+  expect(
+    region.getAttribute("data-state"),
+    region.querySelector(".error-text")?.textContent || undefined,
+  ).toBe("ready");
+}
+
+function closePage(dom: JSDOM) {
+  dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  dom.window.close();
+}
+
 describe("OpenReview standalone route", () => {
   let root: string;
   let service: DocReviewService;
   let documentId: string;
+  let requests: Promise<void>[];
   let handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
   beforeEach(async () => {
+    requests = [];
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-ui-"));
     root = path.join(base, "root");
     await fs.mkdir(root, { recursive: true });
@@ -72,12 +100,20 @@ describe("OpenReview standalone route", () => {
   });
 
   afterEach(async () => {
+    const results = await Promise.allSettled(requests);
+    await service.settlePreAnnotation();
     await fs.rm(path.dirname(root), { recursive: true, force: true });
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
   });
 
   const call = async (method: string, url: string, body?: unknown) => {
     const response = makeResponse();
-    await handler(makeRequest(method, url, body), response.res);
+    const request = handler(makeRequest(method, url, body), response.res);
+    requests.push(request);
+    await request;
     return response;
   };
 
@@ -164,13 +200,10 @@ describe("OpenReview standalone route", () => {
         },
       });
       try {
-        await vi.waitFor(() => {
-          expect(requested).toContain(
-            BASE + "/api/review?documentId=" + (hash ? "other" : encodeURIComponent(documentId)),
-          );
-          const region = dom.window.document.querySelector('[data-region="review"]');
-          expect(region?.getAttribute("data-state")).toBe("ready");
-        });
+        await expectReviewReady(dom);
+        expect(requested).toContain(
+          BASE + "/api/review?documentId=" + (hash ? "other" : encodeURIComponent(documentId)),
+        );
         expect(dom.window.document.querySelector('[data-slot="document-name"]')?.textContent).toBe(
           "notes.txt",
         );
@@ -182,7 +215,7 @@ describe("OpenReview standalone route", () => {
           "Live speech runs in the OpenReview tab of the Control UI.",
         );
       } finally {
-        dom.window.close();
+        closePage(dom);
       }
     },
   );
@@ -245,8 +278,273 @@ describe("OpenReview standalone route", () => {
       );
       expect(requested).toContain(BASE + "/api/page?documentId=" + pdfId + "&page=1&width=800");
     } finally {
-      dom.window.close();
+      closePage(dom);
     }
+  });
+
+  const markdownSource =
+    "# Notes\n\nSame words. **Same** *words*.\n\n3. Tom &amp; Jerry &amp; Friends \\*here\\* &#x1F40C; again\n\n![map](https://example.invalid/map)\n\n<img src='https://example.invalid/track'>\n\n[unsafe](javascript:alert(1))";
+  async function openMarkdown(source: string) {
+    const id = (
+      await service.ingestBytes({ name: "notes.md", bytes: new TextEncoder().encode(source) })
+    ).document.id;
+    const url = BASE + "/?documentId=" + id;
+    const { JSDOM } = await import("jsdom");
+    const dom = new JSDOM((await call("GET", url)).body(), {
+      url: "http://localhost" + url,
+      runScripts: "dangerously",
+      beforeParse(window) {
+        window.fetch = async (endpoint, init) => {
+          const response = await call(
+            init?.method ?? "GET",
+            typeof endpoint === "string"
+              ? endpoint
+              : "url" in endpoint
+                ? endpoint.url
+                : endpoint.href,
+            typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          );
+          return new Response(response.body(), { status: response.status() });
+        };
+      },
+    });
+    return { dom, id };
+  }
+
+  it.each([
+    { bom: "", label: "without BOM" },
+    { bom: "\uFEFF", label: "with BOM" },
+  ])(
+    "anchors repeated inline Markdown and writes back only the selection ($label)",
+    async ({ bom }) => {
+      const source = bom + markdownSource;
+      const { dom, id } = await openMarkdown(source);
+      try {
+        const doc = dom.window.document;
+        await expectReviewReady(dom);
+        expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes");
+        const heading = doc.querySelector<HTMLElement>("#doc h1 span")!;
+        expect(Number(heading.dataset.start)).toBe(source.indexOf("Notes"));
+        expect(Number(heading.dataset.end)).toBe(source.indexOf("Notes") + 5);
+        const item = doc.querySelector("#doc li")!;
+        const walker = doc.createTreeWalker(item, dom.window.NodeFilter.SHOW_TEXT);
+        const selection = doc.createRange();
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const at = node.textContent!.indexOf("Jerry");
+          if (at >= 0) {
+            selection.setStart(node, at);
+            selection.setEnd(node, at + 5);
+            break;
+          }
+        }
+        expect(selection.toString()).toBe("Jerry");
+        dom.window.getSelection()!.addRange(selection);
+        doc.querySelector("#doc")!.dispatchEvent(new dom.window.Event("pointerup"));
+        doc.querySelector<HTMLInputElement>("#replacement")!.value = "MAX";
+        doc.querySelector<HTMLButtonElement>("#annotate")!.click();
+        await vi.waitFor(() => expect(doc.querySelector("#doc li mark")).not.toBeNull());
+        const start = source.indexOf("Jerry");
+        expect.soft((await service.listAnnotations(id))[0]?.anchor).toMatchObject({
+          quote: "Jerry",
+          range: { start, end: start + 5 },
+        });
+        const written = await call("POST", BASE + "/api/writeback", { documentId: id });
+        expect(written.status()).toBe(200);
+        const review = await call("GET", BASE + "/api/review?documentId=" + id);
+        expect(review.json()).toMatchObject({ text: source.replace("Jerry", "MAX") });
+      } finally {
+        closePage(dom);
+      }
+    },
+  );
+
+  it("anchors repeated inline Markdown in the standalone preview and never embeds remote content", async () => {
+    const source = markdownSource;
+    const { dom, id } = await openMarkdown(source);
+    try {
+      const doc = dom.window.document;
+      await expectReviewReady(dom);
+      expect(doc.querySelector("#doc h1")?.textContent).toBe("Notes");
+      expect(doc.querySelector("#doc img,#doc a,#doc script")).toBeNull();
+      expect(doc.querySelector("#doc")?.textContent).toContain("<img src=");
+      const range = doc.createRange();
+      range.setStart(doc.querySelector("#doc strong span")!.firstChild!, 0);
+      range.setEnd(doc.querySelector("#doc em span")!.firstChild!, 5);
+      dom.window.getSelection()!.addRange(range);
+      doc.querySelector("#doc")!.dispatchEvent(new dom.window.Event("pointerup"));
+      doc.querySelector<HTMLButtonElement>("#annotate")!.click();
+      const quote = "Same** *words";
+      const start = source.lastIndexOf("Same");
+      await vi.waitFor(async () =>
+        expect((await service.listAnnotations(id))[0]?.anchor).toMatchObject({
+          quote,
+          range: { start, end: start + quote.length },
+        }),
+      );
+      await vi.waitFor(() => expect(doc.querySelector("#doc em mark")?.textContent).toBe("words"));
+      expect(doc.querySelector("#doc strong mark")?.textContent).toBe("Same");
+      const line = "Tom & Jerry & Friends *here* 🐌 again";
+      for (const [visible, raw] of [
+        ["Jerry", "Jerry"],
+        ["& Friends *her", "&amp; Friends \\*her"],
+        ["* 🐌 ag", "\\* &#x1F40C; ag"],
+      ] as const) {
+        const item = doc.querySelector("#doc li")!;
+        expect(item.textContent).toBe(line);
+        const walker = doc.createTreeWalker(item, dom.window.NodeFilter.SHOW_TEXT);
+        const selection = doc.createRange();
+        const from = line.indexOf(visible);
+        const to = from + visible.length;
+        let offset = 0;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const next = offset + node.textContent!.length;
+          if (offset <= from && from < next) {
+            selection.setStart(node, from - offset);
+          }
+          if (offset < to && to <= next) {
+            selection.setEnd(node, to - offset);
+            break;
+          }
+          offset = next;
+        }
+        dom.window.getSelection()!.removeAllRanges();
+        dom.window.getSelection()!.addRange(selection);
+        doc.querySelector("#doc")!.dispatchEvent(new dom.window.Event("pointerup"));
+        doc.querySelector<HTMLButtonElement>("#annotate")!.click();
+        const at = source.indexOf(raw);
+        await vi.waitFor(async () => {
+          const annotation = (await service.listAnnotations(id)).at(-1)!;
+          expect(annotation.anchor).toMatchObject({
+            quote: raw,
+            range: { start: at, end: at + raw.length },
+          });
+          expect(
+            doc.querySelector('#doc li mark[data-annotation-id="' + annotation.id + '"]'),
+          ).not.toBeNull();
+        });
+      }
+      expect(doc.querySelector("#doc ol")?.getAttribute("start")).toBe("3");
+      doc.querySelector<HTMLButtonElement>('[data-view="text"]')!.click();
+      expect(doc.querySelector("#doc")?.textContent).toBe(source);
+      expect(doc.querySelector("#doc mark")?.textContent).toBe(quote);
+    } finally {
+      closePage(dom);
+    }
+  });
+
+  it("previews Word structure and only local raster pictures without changing office offsets", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      `<w:document><w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Field notes</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Review</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Review</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:drawing><a:blip r:embed="one"/><a:blip r:embed="two"/></w:drawing><w:br w:type="page"/></w:r></w:p>
+    </w:body></w:document>`,
+    );
+    zip.file(
+      "word/media/logo.png",
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      { base64: true },
+    );
+    zip.file(
+      "word/_rels/document.xml.rels",
+      `<Relationships>
+      <Relationship Id="one" Type="urn:test/image" Target="media/logo.png"/>
+      <Relationship Id="two" Type="urn:test/image" TargetMode="External" Target="https://example.invalid/map.png"/>
+    </Relationships>`,
+    );
+    const id = (
+      await service.ingestBytes({
+        name: "notes.docx",
+        bytes: await zip.generateAsync({ type: "uint8array" }),
+      })
+    ).document.id;
+    const review = (await call("GET", BASE + "/api/review?documentId=" + id)).json();
+    expect(review).toMatchObject({
+      text: "Field notes\nReview\nReview\n\n",
+      preview: [
+        { tag: "h1" },
+        {
+          tag: "ul",
+          children: [{ tag: "li", children: [{ tag: "p", children: [{ tag: "strong" }] }] }],
+        },
+        {
+          tag: "table",
+          children: [
+            {
+              tag: "tr",
+              children: [
+                {
+                  tag: "td",
+                  children: [
+                    { tag: "p", children: [{ tag: "em", children: [{ start: 19, end: 25 }] }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          tag: "p",
+          children: [
+            { tag: "img", src: expect.stringMatching(/^data:image\/png;base64,/u) },
+            { tag: "page-break" },
+          ],
+        },
+      ],
+    });
+    expect(JSON.stringify(review)).not.toContain("example.invalid");
+    expect(await service.readDocument(id)).not.toHaveProperty("preview");
+  });
+
+  it("keeps Word table lists and text boxes on the extracted offsets, with text fallback", async () => {
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      "<w:document><w:body>" +
+        '<w:tbl><w:tr><w:tc><w:p><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr></w:pPr>' +
+        "<w:r><w:t>Item</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" +
+        "<w:p><w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>A &amp; B</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r></w:p>" +
+        "<w:p><w:r><w:t>Tail</w:t></w:r></w:p></w:body></w:document>",
+    );
+    const preview = async (numbering: string) => {
+      zip.file("word/numbering.xml", numbering);
+      const { document } = await service.ingestBytes({
+        name: "list.docx",
+        bytes: await zip.generateAsync({ type: "uint8array" }),
+      });
+      return service.readDocument(document.id, true);
+    };
+    const text = "Item\nA & B\nTail\n";
+    expect(
+      await preview(
+        '<w:numbering><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="4"/><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>' +
+          '<w:num w:numId="5"><w:abstractNumId w:val="2"/></w:num></w:numbering>',
+      ),
+    ).toMatchObject({
+      text,
+      preview: [
+        {
+          tag: "table",
+          children: [
+            {
+              tag: "tr",
+              children: [
+                { tag: "td", children: [{ tag: "ol", listStart: 4, children: [{ tag: "li" }] }] },
+              ],
+            },
+          ],
+        },
+        { tag: "p", children: [{ tag: "span", children: [{ start: 5, end: 10 }] }] },
+        { tag: "p", children: [{ start: 11, end: 15 }] },
+      ],
+    });
+    expect(await preview("<w:numbering>")).toMatchObject({
+      text,
+      previewError: "Word preview unavailable. Showing extracted text.",
+    });
   });
 
   it("lists documents with status counts and reads one review", async () => {

@@ -5,6 +5,10 @@ import { appendSessionTranscriptReport } from "../../config/sessions/session-acc
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
+import {
+  describeUndeliveredInProcessDispatch,
+  InProcessGatewayDispatchUnavailableError,
+} from "../../gateway/in-process-dispatch-unavailable.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
@@ -526,7 +530,14 @@ function deliveryFailure(params: SessionsSendDeliveryParams, error: unknown) {
     result: jsonResult({
       runId: params.runId,
       status: "error",
-      error: error instanceof Error ? error.message : typeof error === "string" ? error : "error",
+      error:
+        error instanceof InProcessGatewayDispatchUnavailableError
+          ? describeUndeliveredInProcessDispatch(error)
+          : error instanceof Error
+            ? error.message
+            : typeof error === "string"
+              ? error
+              : "error",
       sessionKey: params.sessionKey,
     }),
   };

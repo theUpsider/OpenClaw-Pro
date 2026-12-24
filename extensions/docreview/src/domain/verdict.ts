@@ -13,6 +13,10 @@ export type Verdict = {
   acknowledgedOpenAnnotations: boolean;
   note?: string;
   feedback?: string;
+  /** The revision this verdict judged; older verdicts carry it only in documentHashes. */
+  revisionId?: string;
+  /** `auto`: recorded by "Einarbeiten und abnehmen" after every remark was applied. */
+  origin?: "human" | "auto";
 };
 
 export function parseDecision(value: unknown): VerdictDecision {
@@ -67,6 +71,8 @@ export type CreateVerdictInput = {
   acknowledgedOpenAnnotations?: boolean;
   note?: string;
   feedback?: string;
+  revisionId?: string;
+  origin?: "human" | "auto";
 };
 
 /**
@@ -110,6 +116,12 @@ export function createVerdict(input: CreateVerdictInput): Verdict {
   }
   if (input.feedback !== undefined) {
     verdict.feedback = input.feedback;
+  }
+  if (input.revisionId !== undefined) {
+    verdict.revisionId = input.revisionId;
+  }
+  if (input.origin === "auto") {
+    verdict.origin = "auto";
   }
   return verdict;
 }

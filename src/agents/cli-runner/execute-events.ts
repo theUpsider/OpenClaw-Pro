@@ -571,7 +571,7 @@ export function createCliEventHandlers(params: {
       return;
     }
     if (!replace && (text || delta)) {
-      runParams.diagnosticOwner?.watchdogAttempt?.progress("semantic", "cli:assistant");
+      runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:assistant");
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }

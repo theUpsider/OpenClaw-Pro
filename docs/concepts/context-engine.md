@@ -381,6 +381,13 @@ logical turn. The same turn-local degradation applies if a declared fence
 cannot be honored because its exact admitted message is missing, rewritten, or
 already crossed by a transcript cursor.
 
+With [model failover](/concepts/model-failover), each candidate's host is checked
+when that candidate runs, not when the chain is planned. A candidate whose host
+cannot run the engine does not affect turns that never reach it. When it does run,
+the rest of that logical turn uses the legacy context path, later candidates
+included. The warning names the session, the candidate, and the missing
+capabilities.
+
 `assemble` returns an `AssembleResult` with:
 
 <ParamField path="messages" type="Message[]" required>

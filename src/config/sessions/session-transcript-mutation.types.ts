@@ -4,11 +4,15 @@ import type { SessionMessageRewriteResult } from "./session-message-rewrite.type
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
+export type AssistantRewriteTarget =
+  | { kind: "terminal-assistant"; runId: string }
+  | { kind: "assistant-media-directive"; runId: string; mediaUrls: readonly string[] };
+
 export type SessionMessageRewriteSelection = {
   scope: ResolvedTranscriptScope;
   target:
     | { kind: "anchor"; anchor: TranscriptEntryAnchor; active?: "exact" | "sequence" }
-    | { kind: "terminal-assistant"; runId: string };
+    | AssistantRewriteTarget;
   expectedEntry?: {
     lifecycleRevision: string | null;
     activeWriterRunId?: string | null;

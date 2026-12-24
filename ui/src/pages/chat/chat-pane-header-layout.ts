@@ -16,7 +16,6 @@ import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
 import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { resolveSubagentFacts, type SubagentFacts } from "./subagent-facts.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
@@ -42,6 +41,7 @@ import {
   isSidebarNewTabActive,
   type SidebarLayout,
 } from "./sidebar-layout.ts";
+import { resolveSubagentFacts, type SubagentFacts } from "./subagent-facts.ts";
 
 registerChatSessionEnglish();
 

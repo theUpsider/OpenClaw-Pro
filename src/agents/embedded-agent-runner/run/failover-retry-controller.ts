@@ -291,6 +291,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
       ) {
         return Promise.resolve(false);
       }
+      if (
+        params.retryTransientErrors === "other-accounts" &&
+        (reason === "overloaded" || reason === "server_error" || reason === "timeout")
+      ) {
+        return Promise.resolve(false);
+      }
       return reason === "rate_limit"
         ? advanceRateLimitAuthProfile(context)
         : advanceAttemptAuthProfile();
@@ -373,7 +379,11 @@ export function createEmbeddedRunFailoverRetryController(input: {
           },
           { config: params.config },
         );
-      if (params.retryTransientErrors === false && retry.reason !== "output_limit") {
+      if (
+        (params.retryTransientErrors === false ||
+          params.retryTransientErrors === "other-accounts") &&
+        retry.reason !== "output_limit"
+      ) {
         recordDecision("rejected", "transient_retry_disabled");
         return false;
       }

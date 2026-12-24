@@ -45,6 +45,7 @@ import {
   getSessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
+import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { getSessionInputActor } from "./session-input-actor.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "./session-store-owner.js";
 import { completeSessionTranscriptCommit } from "./session-transcript-commit-completion.js";
@@ -168,6 +169,7 @@ export async function persistSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope & {
     sessionEntry?: SessionEntry;
     sessionStore?: Record<string, SessionEntry>;
+    readSource?: SessionEntryReadSource;
   },
   options: SessionTranscriptTurnPersistOptions,
 ): Promise<SessionTranscriptTurnPersistResult> {
@@ -337,6 +339,7 @@ async function persistExpectedSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope & {
     sessionEntry?: SessionEntry;
     sessionStore?: Record<string, SessionEntry>;
+    readSource?: SessionEntryReadSource;
   },
   options: SessionTranscriptTurnPersistOptions & {
     atomicGroup?: boolean;
@@ -381,7 +384,11 @@ async function persistExpectedSessionTranscriptTurn(
       deferRuntimeTarget: !options.messages.some((append) => append.shouldAppend),
     }));
   let target = prepared;
-  const ownerScope = { ...target, sessionKey: requestedSessionKey ?? target.sessionKey };
+  const ownerScope = {
+    ...target,
+    storePath: scope.readSource ? scope.storePath : target.storePath,
+    sessionKey: requestedSessionKey ?? target.sessionKey,
+  };
   const inheritedWriterFence = getOwnedSessionTranscriptWriterFence({
     sessionFile: target.sessionKey,
     sessionKey: ownerScope.sessionKey,
@@ -472,6 +479,7 @@ async function persistExpectedSessionTranscriptTurn(
 async function prepareTranscriptTurnTarget(
   scope: SessionTranscriptWriteScope & {
     sessionStore?: Record<string, SessionEntry>;
+    readSource?: SessionEntryReadSource;
   },
   config?: OpenClawConfig,
   preparation: { deferRuntimeTarget?: boolean; reuseResidentEntry?: boolean } = {},
@@ -511,6 +519,7 @@ async function prepareTranscriptTurnTarget(
     env: scope.env,
   });
   const storePath =
+    scope.readSource?.path ??
     scope.storePath ??
     resolveSessionStorePathCore(effectiveConfig.session?.store, {
       agentId,

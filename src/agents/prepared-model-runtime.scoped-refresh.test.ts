@@ -26,6 +26,7 @@ import {
   prepareModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
+import { resolvePreparedModelRuntimeOwnerBySnapshot } from "./prepared-model-runtime.owner.js";
 import * as catalogLifetime from "./prepared-model-runtime.plugin-lifetime.js";
 import { registerPreparedModelRuntimePublicationListener } from "./prepared-model-runtime.publication-events.js";
 
@@ -168,6 +169,62 @@ async function prepareCatalogOwner(config: OpenClawConfig, catalog: ModelCatalog
 }
 
 describe("prepared model runtime scoped refresh", () => {
+  it("publishes a reload when a due discovery retry settles while another agent builds", async ({
+    signal,
+  }) => {
+    const owner = await prepareCatalogOwner(
+      proConfig,
+      makeCatalog([entry("demo", "fixture-model", "Fixture")], {
+        providerOutcomes: [outcome("demo", "ready")],
+      }),
+    );
+    catalogWorker.mockRejectedValue(new Error("synthetic discovery failure"));
+    await owner.loadFullModelCatalog!({ refresh: true, wait: true }).catch(() => undefined);
+    const failed = resolvePreparedModelRuntimeOwnerBySnapshot(owner)!.catalogInventory!;
+    expect([...failed.providers.values()].some((facts) => facts.discoveryFailures)).toBe(true);
+
+    // The second agent has its own workspace, so its build follows the first agent's snapshot.
+    const heldWorkspace = fixture.state.path("held-workspace");
+    mocks.configuredAgentIds = ["pro", "held"];
+    mocks.configuredWorkspaces.set("held", heldWorkspace);
+    const heldBuild = createDeferredCore();
+    const finishHeldBuild = createDeferredCore();
+    mocks.prepareStaticCatalog.mockImplementation(async (options) => {
+      if ((options as { workspaceDir?: string }).workspaceDir === heldWorkspace) {
+        heldBuild.resolve();
+        await finishHeldBuild.promise;
+      }
+      return { entries: [] };
+    });
+    const retried = createDeferredCore();
+    const original = catalogLifetime.runWithPreparedPluginGeneration;
+    const lifetimeSpy = vi
+      .spyOn(catalogLifetime, "runWithPreparedPluginGeneration")
+      .mockImplementation(async (params, build) => {
+        try {
+          return await original(params, build);
+        } finally {
+          retried.resolve();
+        }
+      });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 24 * 60 * 60_000);
+    const next = agentConfig({ pro: {}, held: {} }, { utilityModel: "demo/fixture-model" });
+    try {
+      const reload = hotReload(next);
+      void reload.catch(() => undefined);
+      await withinTest(heldBuild.promise, signal);
+      await withinTest(retried.promise, signal);
+      finishHeldBuild.resolve();
+      await reload;
+      expect(published(next).isCurrent()).toBe(true);
+    } finally {
+      finishHeldBuild.resolve();
+      clock.mockRestore();
+      lifetimeSpy.mockRestore();
+    }
+  });
+
   it("starts a new native refresh after publication", async ({ signal }) => {
     const runtime = "fixture-native";
     let currentNativeId = "initial";

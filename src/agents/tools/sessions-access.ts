@@ -28,6 +28,7 @@ import {
 import {
   isAcpSessionKey,
   isSubagentSessionKey,
+  normalizeAgentId,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
@@ -457,6 +458,24 @@ async function resolveSessionAccess(
     return finish(true);
   }
   return initial.allowed ? finish(false) : deny(initial);
+}
+
+export function resolveSendAuthorizationTargetSessionKey(params: {
+  literalUnscopedMainTarget: boolean;
+  requesterAgentId: string;
+  requesterSessionKey: string;
+  targetAgentId: string;
+  targetSessionKey: string;
+}): string {
+  if (
+    params.literalUnscopedMainTarget &&
+    normalizeAgentId(params.targetAgentId) === params.requesterAgentId
+  ) {
+    return params.requesterSessionKey;
+  }
+  return parseAgentSessionKey(params.targetSessionKey)
+    ? params.targetSessionKey
+    : `agent:${params.targetAgentId}:${params.targetSessionKey}`;
 }
 
 export function resolveSandboxedSessionToolContext(params: {

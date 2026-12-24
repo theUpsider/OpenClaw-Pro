@@ -93,6 +93,8 @@ export function startServiceChildRelayInput(options: {
   constructionAbort: Promise<never>;
   cleanup: Promise<void>;
   onConstructionAbort: () => void;
+  onStartIssued?: () => void;
+  onStartDelivered?: () => void;
   getStartupAcknowledgement: () => Promise<void> | undefined;
   getWaitError: () => Error | undefined;
   hasCommand: () => boolean;
@@ -118,10 +120,16 @@ export function startServiceChildRelayInput(options: {
     using delivery = options.preparation.transferSecretInput();
     try {
       assertServiceChildSpawn(params, options.onConstructionAbort);
-      await Promise.race([
-        sendServiceChildMessage(child, options.start),
-        options.constructionAbort,
-      ]);
+      if (params.abortSignal?.aborted) {
+        throw new Error("service child construction aborted");
+      }
+      options.onStartIssued?.();
+      const startDelivery = sendServiceChildMessage(child, options.start);
+      void startDelivery.then(
+        () => options.onStartDelivered?.(),
+        () => undefined,
+      );
+      await Promise.race([startDelivery, options.constructionAbort]);
       params.assertCurrent?.();
       const [startupResult, secretDeliveryResult] = await Promise.allSettled([
         options.startup,
@@ -321,8 +329,11 @@ export function grantServiceChildLaunch(options: {
     }
     await sendControlMessage({ type: "launch" }, params.initiateSpawn);
   })().catch((error: unknown) => {
-    if (!(error instanceof ServiceChildLaunchNotInitiatedError) || !isStarting()) {
+    if (!(error instanceof ServiceChildLaunchNotInitiatedError)) {
       options.onError(error);
+      return;
+    }
+    if (!isStarting()) {
       return;
     }
     options.onRefused(error.cause);

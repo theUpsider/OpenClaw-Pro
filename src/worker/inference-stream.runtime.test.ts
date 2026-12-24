@@ -8,6 +8,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   WORKER_PROTOCOL_FEATURES,
+  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
   WORKER_RPC_SET_VERSION,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
@@ -18,9 +19,9 @@ import {
   type WorkerInferenceStartParams,
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
-import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
@@ -373,7 +374,7 @@ it("preserves the provider failure, partial text, and usage after a large respon
   fixture.start.mockImplementation(async (request, handlers) => {
     const events: WorkerInferenceEventParams["event"][] = [
       { type: "text_start", contentIndex: 0 },
-      { type: "text_delta", contentIndex: 0, delta: "x".repeat(WORKER_MESSAGE_MAX_TEXT_BYTES + 1) },
+      { type: "text_delta", contentIndex: 0, delta: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) },
     ];
     events.forEach((event, index) => handlers?.onEvent?.({ ...request, seq: index + 1, event }));
     return { type: "error", reason: "provider-error", message: "429: rate limit exceeded", usage };

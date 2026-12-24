@@ -25,7 +25,6 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { getRegisteredAgentHarness } from "../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
-import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending } from "../live-model-switch.js";
 import {
   candidateRunOptionPatch,
@@ -356,49 +355,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
-        prepareCandidateChain: async (candidates) => {
-          for (const candidate of candidates) {
-            try {
-              const agentHarnessRuntimeOverride = resolveCandidateRuntime(
-                candidate.provider,
-                candidate.model,
-              );
-              await prepareHarnessRuntime({
-                provider: candidate.provider,
-                model: candidate.model,
-                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
-              });
-              const resolvedHost = params.harness.resolveContextEngineHost?.(
-                candidate.provider,
-                candidate.model,
-                agentHarnessRuntimeOverride,
-              );
-              const host =
-                resolvedHost ??
-                (() => {
-                  const harness = selectAgentHarness({
-                    ...harnessContext(candidate.provider, candidate.model),
-                    agentHarnessRuntimeOverride,
-                  });
-                  return {
-                    id: `agent-harness:${harness.id}`,
-                    label: `agent harness "${harness.id}"`,
-                    capabilities: harness.contextEngineHostCapabilities ?? [],
-                  };
-                })();
-              contextEngineLogicalTurnLease.selectForHost({
-                host,
-                operation: "agent-run",
-                requiresDurableCommit: false,
-              });
-            } catch {
-              contextEngineLogicalTurnLease.degradeBeforeStart(
-                "a model fallback candidate harness could not be validated before dispatch",
-              );
-              return;
-            }
-          }
-        },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
@@ -440,6 +396,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;
+          contextEngineLogicalTurnLease.startCandidate({
+            provider,
+            model,
+            stage: runOptions.forceFallbackRetry
+              ? "fallback"
+              : options.modelRoutingProvenance.stage,
+            requestedProvider: options.modelRoutingProvenance.requestedProvider,
+            requestedModel: options.modelRoutingProvenance.requestedModel,
+          });
           let contextEngineTurnCandidate: ContextEngineTurnAttemptFacts | undefined;
           let classified:
             | { result: EmbeddedAgentRunResult; value: ModelFallbackResultClassification }

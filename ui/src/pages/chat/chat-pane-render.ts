@@ -576,6 +576,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       },
       composerControls: composerControls?.composerControls,
       permissionPicker: composerControls?.permissionPicker,
+      taskTray: this.taskTray(),
       ...this.sessionSuggestionChatProps(state.connected, selectedSessionArchived, multiIdentity),
       messageReactions: this.collaboration.reactions,
       onReact: this.canReactToCurrentSession() ? this.handleMessageReaction : undefined,

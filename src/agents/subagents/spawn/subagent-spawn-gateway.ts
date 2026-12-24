@@ -8,6 +8,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
 import { withInProcessAgentRuntimeIdentity } from "../../../gateway/in-process-agent-runtime-identity.js";
+import { InProcessGatewayDispatchUnavailableError } from "../../../gateway/in-process-dispatch-unavailable.js";
 import {
   bindInProcessSessionRun,
   type PreparedSessionRun,
@@ -247,7 +248,9 @@ async function dispatchSubagentGateway(
     return { response, registrationRequired: true };
   }
   if (request.method === "agent" && options?.requester) {
-    throw new Error("Requester provenance requires trusted in-process Gateway dispatch.");
+    throw new InProcessGatewayDispatchUnavailableError(
+      "Requester provenance requires trusted in-process Gateway dispatch.",
+    );
   }
   const dispatchAgentRequest = (timeoutMs?: number | null) => {
     request.assertDispatchCurrent?.();

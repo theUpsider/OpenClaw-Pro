@@ -60,18 +60,25 @@ triages; there is no second annotation store.
 
 - **Model.** Default `thinking: max`; `model` empty uses the target agent's configured
   model (the operator sets the house review model in the gateway config and can pin it
-  per plugin with `preAnnotation.model`). An explicit model
-  runs with **no fallback**, so a document is never routed to another provider. When a
-  model is pinned, the plugin needs the model override policy:
+  per plugin with `preAnnotation.model`). Fallbacks come only from
+  `preAnnotation.fallbackModels` (a list of `provider/model` or `provider/model@auth-profile`
+  refs), tried in order when the model is unreachable, not available, times out or is rate
+  limited; a bad answer is never retried on another model. The state names the model that
+  answered and why earlier ones were skipped. Each pinned model, fallbacks included, needs
+  the model override policy:
   `plugins.entries.docreview.llm = { allowModelOverride: true,
   allowedModels: ["<provider>/<model>"], allowedCompletionModels: ["<provider>/<model>"] }`.
   Without it the state is **unavailable** and names that config key instead of failing
   silently.
 - **Config** (`plugins.entries.docreview.config.preAnnotation`):
   `enabled` (default `true`; off switches automatic runs and the button off), `model`,
-  `thinking`, `maxChars` (default 200000; larger texts are **skipped** by name),
+  `fallbackModels` (default none), `thinking`, `maxChars` (default 200000; larger texts are **skipped** by name),
   `maxSuggestions` (default 40), `timeoutSeconds` (default 1200), `onRevision` (default
   `false`).
+- **Background run.** A run belongs to the plugin, not to the request that queued it: the
+  button (`docreview.preannotation.run`) and the ingest tool answer at once, and the run
+  continues in the plugin's background context (`api.lifecycle.runInBackgroundContext`).
+  A run that still lost its request is reported as such, not as a permission problem.
 - **State.** Visible for the open document in the remarks pane:
   `none` / `queued` / `running` / `done` with the recorded count (and how many returned
   suggestions were not placed) / `failed` with the reason / `unavailable` (model not
@@ -152,6 +159,135 @@ Rendered PDF view: a PDF opens on its pages, scanned pages included. See [PDF vi
 Still open (stage 2): OCR for scanned PDFs, free-hand/shape/stamp wave, drawing page rectangles
 on the rendered pages.
 
+## Review state, one-click decisions and feedback to the creator
+
+Every document carries one **derived** state, computed on each read from what the review
+already records (revisions, remarks, verdicts and a small append-only lifecycle list in the
+snapshot); it is never stored as a second truth, so documents from before this feature get
+a sensible state too:
+
+| State           | Label (de)                  | When                                                                         |
+| --------------- | --------------------------- | ---------------------------------------------------------------------------- |
+| `new`           | Neu                         | nobody touched the review yet                                                |
+| `in-review`     | In Prüfung                  | the reviewer worked on it after the current version                          |
+| `incorporating` | Wird eingearbeitet          | "Einarbeiten" started for this version (up to 6 h)                           |
+| `revised`       | Überarbeitet, bitte ansehen | an agent or a re-ingest delivered a version after the reviewer's last action |
+| `accepted`      | Abgenommen (green)          | accepted on the current version                                              |
+| `returned`      | Zurückgegeben (red)         | returned (`rework`/`reject`) on the current version                          |
+
+The list groups them: **Wartet auf dich** (new, in review, revised; counted), **In Arbeit**
+(incorporating, returned), collapsed **Erledigt** and **Archiv**. Workboard attachments that
+arrive automatically from a card without a question for the reviewer (no ask, ask kind,
+decision options, `decision`/`waiting`/`freigabe` label, no explicit review request) are
+listed collapsed under **Technisch** and not counted, until the reviewer touches one.
+
+Titles: first Markdown heading (or front-matter `title`, LaTeX `\title`), else the card title,
+else the file name without extension and hash runs; the file name stays visible below.
+A context line names the creating agent, links the card and the chat, and quotes the card's
+question.
+
+**One main button** adapts: with open accepted remarks it is "Einarbeiten und abnehmen",
+otherwise "Abnehmen"; accepted documents offer "Archivieren", returned ones "Wieder öffnen".
+The menu next to it holds "Nur einarbeiten", "Zurückgeben…" (an inline reason, no dialog),
+"Wieder öffnen", "Archivieren" and "Nächstes Dokument". After a decision the next waiting
+document opens; an empty list says "Alles erledigt". Keys: Ctrl+Enter main button, J/K next
+and previous document, Ctrl+Z withdraws the last accept/return while nobody was told yet.
+Rows have a checkbox for bulk accept, archive and reopen, and a one-click quick action.
+The old verdict form is gone from the page; `docreview.verdict.record` stays for agents.
+
+"Einarbeiten und abnehmen" records the request (`docreview.review.incorporate` with
+`accept: true`); when the agent's `docreview_revise` applies every remark, the document is
+accepted automatically (`verdict.origin: "auto"`). If anything was skipped it stays
+**Überarbeitet** with the counts. A revised text document opens on **Änderungen**: each
+changed block shows old and new, "Zurücknehmen" marks it, and the main button then applies
+the take-backs as a new revision (never in place) and accepts.
+
+**Feedback to the creator** goes through a durable outbox (`<dataDir>/outbox`, one file per
+delivery, id from document + event + revision + time, so the same event is delivered once).
+After a 60 s grace period (Ctrl+Z withdraws without any message) it is booked:
+
+- Workboard card origin: `workboard.reviewRequests.feedback` adds one comment (result, reason,
+  applied/skipped counts), attaches the new version (up to the attachment size limit; it is
+  linked to the same review, not ingested as a new one), sets the card's review request
+  done (open again on reopen) and moves a `blocked` card that waited only for this review
+  to `ready`. It never sets a card to done. Comment and attachment carry the delivery id, so
+  a retry writes nothing twice.
+- Then one session event wakes the creator: the card's watcher or session, else the
+  source session; if that session is gone `agent:<id>:main`, without an origin
+  `agent:main:main`. The event carries result, reason and the path of the new version; the
+  original file is never overwritten. No model turn is spent on the booking itself.
+- Failures retry with backoff (30 s … 1 h, 8 attempts) across Gateway restarts; the page
+  shows "Ersteller informiert 13:40" or the error with "Erneut senden".
+
+**Archive** uses the cleanup script's layout (`archive/<day>/documents/<id>`, `manifest.json`,
+`index-before-*.json`) under its exclusive flock on `.hygiene.lock`; nothing is deleted and
+"Wiederherstellen" moves a document back. Accepted documents move to the archive 24 h after
+the accept, once their feedback went out. The same source arriving again with new content
+restores the document and shows it as **Überarbeitet**.
+
+Methods: `docreview.review.accept|return|reopen|withdraw|incorporate`,
+`docreview.feedback.retry`, `docreview.documents.archive|restore|archived`,
+`docreview.revision.changes|revertChanges` (standalone: `/api/review/*`, `/api/feedback/retry`,
+`/api/documents/archive|restore|archived`, `/api/changes`, `/api/changes/revert`).
+`docreview_list` and `docreview_read` return the state.
+
+## Editing marks and remarks
+
+A mark and its remark are one record, so they always go together.
+
+- **Select** (Auswählen, `V`): click a mark to select it, Shift/Ctrl/Cmd-click for more,
+  click the same spot again to switch between overlapping marks, `Esc` clears. Clicking a
+  remark card selects its mark too. Works on text, Markdown and Word previews and on PDF pages.
+- **Delete** (Löschen): `Del`/`Backspace` (outside text fields) or the button delete the
+  selection. Deleting is an event (`annotation.deleted`) on a kept record: the remark leaves
+  every view, `docreview_read`, the review token and `docreview_revise`, and can be restored.
+- **Accept / Reject** (Annehmen / Ablehnen), one click each. Reject removes mark and remark.
+  Accept removes the mark from the document; the remark waits in the collapsed list
+  **Angenommen, wird eingearbeitet** and is still applied by **Einarbeiten** and write-back,
+  after which it is done. **Zurückholen** shows the mark again.
+- **Undo / Redo** (Rückgängig / Wiederholen): `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y` (`Cmd` on a
+  Mac) and the two buttons, for creating, deleting, text, type and colour changes, accept,
+  reject and bulk actions. Text fields keep their own undo. A step whose remark changed
+  meanwhile (speech, another tab) is refused instead of overwriting it. A new revision clears
+  the history.
+- **Context menu**: right click or `Shift+F10`/the menu key. On a mark: edit remark, type,
+  colour, accept, reject, delete, copy text. On selected text: highlight, underline,
+  strikethrough, comment, copy. Elsewhere: undo, redo.
+- **Touch**: a long press selects text the way the phone does; dragging the handles extends
+  it. A bar at the bottom then offers **Markieren**, **Vermerk** and **Mehr** (the context
+  menu). A tap on a mark offers **Bearbeiten**, **Löschen** and **Mehr**. The passage stays
+  chosen until a tap in the document or the ✕ dismisses it. **Vergrößern** widens PDF pages.
+- **Shortcuts** `V`/`H`/`U`/`S`/`C` pick a tool; tooltips name them.
+- **Empty marks**: a repeated click or a replayed request returns the existing congruent
+  mark instead of stacking a copy, and an empty selection is refused. While dictating, a
+  passage selected without speaking no longer leaves an empty highlight behind.
+  **Leere Markierungen entfernen** deletes all marks without remark text in one undoable step.
+
+Gateway methods (`operator.write`): `docreview.annotations.update` with `annotationId`,
+`patch` (`body`, `tool`, `color` (`#rrggbb`, a palette name or `null`), `triage`,
+`queued`, `deleted`) and an optional `expect.historyLength`; `docreview.annotations.bulk`
+with `documentId` and `changes` (all or nothing). The standalone page uses
+`POST <basePath>/api/annotations/update` and `/api/annotations/bulk`. Documents stored
+before these fields load unchanged. Older plugin versions ignore the new fields: after a
+downgrade, deleted remarks would show again; nothing is lost.
+
+## Markdown and Word previews
+
+The native and standalone editors open Markdown and Word in **Preview**. Select a passage
+there to annotate it, or switch to **Source** (Markdown) or **Text** (Word). Markdown ranges
+refer to the original source, including the full spelling of selected entities and escapes
+and any formatting delimiters between the selected endpoints. Check
+the source before replacing a selection across formatting. HTML stays literal, images show
+their description without loading remote content, and links only support HTTP(S) or mailto.
+
+Word shows headings, direct emphasis, lists, tables, explicit page breaks and local raster
+pictures (PNG, JPEG, GIF, WebP; up to 4 MiB of image data per document). Layout reflows; this
+is not Word pagination. Preview and Text show the current revision, including insertions
+but not deleted text. Write-back uses those same offsets and skips ranges from older
+revisions rather than applying them again. The original file stays unchanged.
+If the preview cannot match that text, the editor falls back to the extracted text. The
+agent read tool returns text without the presentation data.
+
 ## PDF view
 
 A PDF review opens on **Pages**: each page of the stored original is rendered on the Gateway
@@ -163,21 +299,26 @@ drawn on their page, measured from where the page's visible (crop) box starts. O
 or one whose visible box the two PDF readers don't agree on, the rectangle isn't drawn and its
 remark says which page it belongs to.
 
-**Text** shows the PDF's text layer, page by page. Select a passage there to add a remark,
+On **Pages**, select and copy text directly over the page image, or add a remark. PDF.js
+supplies positions for text runs that match the PDFium extraction; a line-end hyphen that
+PDFium reports as U+FFFE or a soft hyphen counts as matching, and a run that does not match
+loses only its own selection, never the rest of the page. The plugin ships the PDF.js worker
+module itself, so bundled builds keep the text layer; a failing layer is logged once. Use **Text** if a run
+cannot be matched, or for a continuous text selection across pages. Both views work
 exactly like a text document; the remark keeps the quote and its offsets in that text. A scanned
 PDF has no text layer, so **Text** is unavailable and remarks can't point at a passage (OCR is
 still open). Write-back draws only page rectangles into the annotated copy and reports text
 remarks as skipped.
 
 Bounds: PDFs up to 64 MB are previewed; a page image stays within about 4 megapixels and
-8,000 pixels a side; PDF work runs one call at a time on the Gateway. The text and page sizes
+8,000 pixels a side; PDFium work runs one call at a time on the Gateway. The text and page sizes
 of the eight most recently read originals are kept in memory, keyed by the original's hash. A
 PDF that can't be read (damaged, password protected, too large) keeps its review: the page
 area names the reason, and remarks, verdict and export stay available.
 
 The Gateway method is `docreview.document.page` (`operator.read`) with `documentId`, `page`
-(from 1) and an optional `width` in pixels; it answers `{ page, mimeType, data }` with base64
-PNG data. The standalone page uses `GET <basePath>/api/page` with the same parameters.
+(from 1) and an optional `width` in pixels; it answers `{ page, mimeType, data, spans }` with base64
+PNG data and positioned text ranges (empty on scans). The standalone page uses `GET <basePath>/api/page` with the same parameters.
 `docreview.document.read` carries the PDF's `text`, its `pages` (width and height in points,
 rotation applied, the rotation, and `x`/`y` where the visible box starts in user space when
 known), or `previewError`.

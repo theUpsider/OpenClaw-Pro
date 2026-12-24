@@ -21,6 +21,7 @@ import { PRESENCE_QUERY_TIMEOUT_MS } from "../../agents/tools/presence-tool-cont
 import { createPresenceTool } from "../../agents/tools/presence-tool.js";
 import { runWithScopedSessionAccess } from "../../agents/tools/scoped-session-access.js";
 import type { PlacedSessionsSpawnArguments } from "../../agents/tools/sessions-placement-tool-contract.js";
+import { sendFailure } from "../../agents/tools/sessions-send-helpers.js";
 import { createSessionsSendTool } from "../../agents/tools/sessions-send-tool.js";
 import { createSessionsSpawnTool } from "../../agents/tools/sessions-spawn-tool.js";
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
@@ -33,6 +34,7 @@ import type { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coo
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import {
   getWorkerTurnExecutionIdentityCapability,
+  getWorkerTurnSessionToolsSandbox,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
 import type { WorkerPlacementDispatchContract } from "./service-contract.js";
@@ -62,6 +64,7 @@ import {
   readWorkerSessionToolEntry,
   resolveWorkerSessionToolSource as exactSource,
   resolveWorkerSessionToolTarget as exactAuthorizedTarget,
+  WorkerSessionSendDeniedError,
   type WorkerSessionToolSource as ExactSource,
 } from "./worker-session-tool-topology.js";
 
@@ -540,18 +543,38 @@ export function createWorkerSessionToolExecutor(
               authority,
             );
           }
-          return await executeWorkerSessionSend({
-            assertSource: authority.assertSource,
-            callGateway: authority.callGateway,
-            source,
-            target: await exactAuthorizedTarget({
+          const launched = getWorkerTurnSessionToolsSandbox(params.placements, source.turnClaim);
+          const classification = {
+            ...(launched.sandboxed === undefined ? {} : { sourceSandboxed: launched.sandboxed }),
+            ...(launched.sendAllowed === undefined
+              ? {}
+              : { sourceSandboxSendAllowed: launched.sendAllowed }),
+            ...(launched.sandboxAgentId === undefined
+              ? {}
+              : { sourceSandboxAgentId: launched.sandboxAgentId }),
+          };
+          try {
+            return await executeWorkerSessionSend({
+              ...classification,
+              assertSource: authority.assertSource,
+              callGateway: authority.callGateway,
               source,
-              requestedSessionKey: prepared.request.sessionKey,
-            }),
-            request: prepared.request,
-            idempotencyKey: `worker-session-send:${operationKey(started.operationSeed, "target-send")}`,
-            signal: prepared.signal,
-          });
+              target: await exactAuthorizedTarget({
+                source,
+                requestedSessionKey: prepared.request.sessionKey,
+                ...classification,
+                callGateway: authority.callGateway,
+              }),
+              request: prepared.request,
+              idempotencyKey: `worker-session-send:${operationKey(started.operationSeed, "target-send")}`,
+              signal: prepared.signal,
+            });
+          } catch (error) {
+            if (error instanceof WorkerSessionSendDeniedError) {
+              return sendFailure("forbidden", error.message, prepared.request.sessionKey);
+            }
+            throw error;
+          }
         });
       } catch (error) {
         if (error instanceof WorkerSessionToolOutcomeUnknownError || request.signal?.aborted) {

@@ -7,6 +7,7 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
+import { AGENT_RUN_ABORTED_ERROR } from "../../run-termination.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
 import {
@@ -91,11 +92,17 @@ export async function prepareSubagentTerminalObservation(params: {
     params.clearPending();
   }
   // A collector has no continuation to resume it; its yielded turn is its result.
-  const classification = params.yielded ? "success" : classifySubagentTerminalOutcome(terminal);
+  const semanticStall = terminal.recoveryClassification === "semantic_stall";
+  const classification = params.yielded
+    ? "success"
+    : semanticStall
+      ? "failure"
+      : classifySubagentTerminalOutcome(terminal);
   const cancelled = classification === "cancellation";
   return {
     runId: entry.runId,
     expectedEntry: entry,
+    ...(semanticStall ? { semanticStall: true as const } : {}),
     endedAt: terminal.endedAt ?? Date.now(),
     startedAt: terminal.startedAt,
     terminalReply: params.terminalReply,
@@ -104,7 +111,16 @@ export async function prepareSubagentTerminalObservation(params: {
         ? { status: "ok" }
         : classification === "timeout"
           ? { status: "timeout" }
-          : { status: "error", error: cancelled ? "subagent run terminated" : terminal.error },
+          : {
+              status: "error",
+              error: cancelled
+                ? "subagent run terminated"
+                : semanticStall
+                  ? terminal.error && terminal.error !== AGENT_RUN_ABORTED_ERROR
+                    ? terminal.error
+                    : "subagent run stopped making progress"
+                  : terminal.error,
+            },
     reason: cancelled
       ? SUBAGENT_ENDED_REASON_KILLED
       : classification === "success" || classification === "timeout"

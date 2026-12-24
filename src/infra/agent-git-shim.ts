@@ -686,10 +686,47 @@ if ! is_probe "$@"; then
   fi
   exec "$git" "$@"
 fi
+# Only an ordinary quiet HEAD lookup in an empty local repository is silent.
+quiet_unborn_head() {
+  [ "$result" -eq 1 ] || return 1
+  case $#:$1 in
+    8:-C)
+      [ "$3" = -c ] && [ "$4" = gc.auto=0 ] &&
+        [ "$5" = rev-parse ] && [ "$6" = --verify ] &&
+        [ "$7" = --quiet ] && [ "$8" = HEAD ] || return 1
+      set -- "$1" "$2" "$3" "$4" ;;
+    6:-C)
+      [ "$3" = rev-parse ] && [ "$4" = --verify ] &&
+        [ "$5" = --quiet ] && [ "$6" = HEAD ] || return 1
+      set -- "$1" "$2" ;;
+    4:rev-parse)
+      [ "$2" = --verify ] && [ "$3" = --quiet ] && [ "$4" = HEAD ] || return 1
+      set -- ;;
+    *) return 1 ;;
+  esac
+  # The invocation's own stderr is never captured or filtered. Uncertain
+  # repository state or unsupported plumbing keeps the advisory.
+  head_ref=$(offline_probe_git "$@" symbolic-ref --quiet --no-recurse HEAD 2>/dev/null) || return 1
+  case $head_ref in refs/heads/?*) ;; *) return 1 ;; esac
+  offline_probe_git "$@" check-ref-format "$head_ref" >/dev/null 2>&1 || return 1
+  if offline_probe_git "$@" show-ref --exists "$head_ref" >/dev/null 2>&1; then
+    return 1
+  else
+    [ "$?" -eq 2 ] || return 1
+  fi
+  remotes=$(offline_probe_git "$@" remote 2>/dev/null) || return 1
+  [ -z "$remotes" ] || return 1
+  first_ref=$(offline_probe_git "$@" for-each-ref --count=1 '--format=%(refname)' 2>/dev/null) || return 1
+  [ -z "$first_ref" ]
+}
+offline_probe_git() {
+  GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
+}
 # Older Git ignores GIT_NO_LAZY_FETCH; transport denial still keeps probes offline.
 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
 result=$?
-if [ "$result" -ne 0 ] && { [ "$result" -ne 1 ] || [ "$probe_kind" != ancestor ]; }; then
+if [ "$result" -ne 0 ] && { [ "$result" -ne 1 ] || [ "$probe_kind" != ancestor ]; } &&
+   ! quiet_unborn_head "$@"; then
   echo 'OpenClaw: Git probe ran offline. If the commit is missing, fetch explicitly with a known local common tip: git fetch origin <sha> --negotiation-tip=origin/main; or use gh api repos/<owner>/<repo>/commits/<sha> (compare/<base>...<head> for ancestry). Then retry. Content reads such as git show still hydrate blobs normally.' >&2
 fi
 exit "$result"

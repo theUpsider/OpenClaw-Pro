@@ -162,10 +162,19 @@ export function workboardCardIsParallelizable(card: WorkboardOwnerConcurrencyCar
 }
 
 /**
- * Effective owner slot ceiling for one card. Unmarked cards return 1, so their
- * behaviour is unchanged; opt-in cards may raise it up to the guardrail.
+ * An explicit board ceiling applies to all cards and honors tighter opt-ins.
+ * Without board settings, preserve legacy card-only opt-in.
  */
-export function workboardOwnerSlotLimit(card: WorkboardOwnerConcurrencyCard): number {
+export function workboardOwnerSlotLimit(
+  card: WorkboardOwnerConcurrencyCard,
+  boardLimit?: number,
+): number {
+  if (boardLimit !== undefined) {
+    return workboardCardIsParallelizable(card) &&
+      card.metadata?.automation?.maxConcurrentPerOwner !== undefined
+      ? Math.min(boardLimit, workboardOwnerSlotLimit(card))
+      : boardLimit;
+  }
   if (!workboardCardIsParallelizable(card)) {
     return DEFAULT_WORKBOARD_OWNER_SLOT_LIMIT;
   }
@@ -182,7 +191,7 @@ export function workboardOwnerSlotLimit(card: WorkboardOwnerConcurrencyCard): nu
 
 /**
  * Record one active card against its owner. The owner ceiling is the tightest
- * limit among its participating cards, so a non-opt-in card (limit 1) never
+ * limit among its participating cards, so a card with limit 1 never
  * shares the slot with anything.
  */
 export function addWorkboardOwnerSlot(

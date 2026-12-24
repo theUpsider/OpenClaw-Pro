@@ -522,7 +522,7 @@ Confirming text with an input method does not send the Side chat question. Finis
 
 Editing a Side chat draft does not interrupt loading its earlier answers. On desktop, closing the Side chat tab waits for the Gateway to confirm the reset; a failed reset leaves the tab and its content open. Hiding the panel or switching tabs preserves the thread and draft. When Side chat occupies the main panel, or on mobile, **Clear side chat** remains available. It removes the earlier content after the Gateway confirms it; drafts, images, and questions added after the click remain.
 
-After a minute, Side chat shows **Still waiting for an answer** instead of cutting off a running answer. The runner detects stalled model requests, and each question has a five-minute upper limit. **Stop side chat answer** stops just that question, without clearing earlier answers, your next draft, or the main session. A stopped or timed-out question offers **Retry** after cleanup; a late answer is not added to the thread.
+After a minute, Side chat shows **Still waiting for an answer** instead of cutting off a running answer. The runner detects stalled model requests, and each question has a five-minute upper limit. When the model's provider is temporarily unavailable and a later utility fallback can answer, Side chat asks the fallback right away instead of retrying the same model. After a rate limit, it first tries the provider's other eligible accounts. Side chat keeps the normal retries when no later fallback has a credential or, for a question with images, supports image input. **Stop side chat answer** stops just that question, without clearing earlier answers, your next draft, or the main session. A stopped or timed-out question offers **Retry** after cleanup; a late answer is not added to the thread.
 
 Side chat returns complete answers, including lists of links, within the thread’s 48 KiB text budget. If a single exchange exceeds that budget, the answer ends at a word boundary with an explicit notice instead of a broken link.
 
@@ -642,9 +642,12 @@ When authentication status is available, each provider heading in the chat model
 
 ## Suggested tasks
 
-Discuss follow-up work in Chat, then use **New session** when you want to start a
-separate conversation. The Control UI does not display agent-generated task cards.
-The TUI supports task suggestions separately.
+An agent can suggest a follow-up in the current chat. Nothing starts automatically.
+Choose **Review** to inspect the prompt and working folder. **Start session · Local** opens
+a separate local session without creating a worktree or selecting a cloud runner.
+Starting requires administrator access and a Gateway that supports explicit start
+modes. **Dismiss** removes the suggestion without starting work. Suggestions are
+temporary and do not survive a Gateway restart.
 
 ## Mobile composer
 

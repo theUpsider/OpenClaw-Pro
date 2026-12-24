@@ -17,7 +17,7 @@ const requireRecord = createRequireRecord("record", "expected-non-array-record")
 let spawnSubagentDirect: typeof import("./subagent-spawn.js").spawnSubagentDirect;
 let pluginRuntime: typeof import("../../../plugins/runtime.js");
 let pluginFixtures: typeof import("../../../test-utils/channel-plugins.js");
-let config: Record<string, unknown>;
+let config: ReturnType<typeof createSubagentSpawnTestConfig>;
 let bindingService: BindingService;
 let routable = true;
 const caller = {
@@ -71,7 +71,7 @@ describe("spawnSubagentDirect thread binding", () => {
     pluginRuntime = await import("../../../plugins/runtime.js");
     pluginFixtures = await import("../../../test-utils/channel-plugins.js");
   });
-  beforeEach(() => {
+  beforeEach(async ({ onTestFinished }) => {
     routable = true;
     callGatewayMock.mockReset();
     registerSubagentRunMock.mockReset();
@@ -82,6 +82,10 @@ describe("spawnSubagentDirect thread binding", () => {
       agents: { entries: { main: { workspace: "/tmp/workspace-main" } } },
       session: { threadBindings: { defaultSpawnContext: "isolated" } },
     });
+    // Spawn resets the module graph; prepare the same config for the real cleanup retention check.
+    const runtime = await import("../../../config/runtime-snapshot.js");
+    onTestFinished(runtime.clearRuntimeConfigSnapshot);
+    runtime.setRuntimeConfigSnapshot(config);
     bindingService = makeBindingService(async (request) => boundSession(request));
     pluginRuntime.setActivePluginRegistry(
       pluginFixtures.createTestRegistry([

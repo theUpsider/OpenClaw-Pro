@@ -56,6 +56,7 @@ import {
 import { registerPreparedModelRuntimeClose } from "./prepared-model-runtime.lifecycle.js";
 import {
   discardPreparedPluginGeneration,
+  holdPreparedPluginGenerationForConstruction,
   registerPreparedPluginLifetime,
   retainPreparedPluginRegistry,
 } from "./prepared-model-runtime.plugin-lifetime.js";
@@ -339,6 +340,10 @@ async function buildSnapshotBatch(
         pluginMetadataSnapshot,
       );
       preparedGenerations.add(prepared.pluginGeneration);
+      if (prepared.pluginGeneration !== pluginGeneration) {
+        // A reused generation already belongs to its publication or lease.
+        holdPreparedPluginGenerationForConstruction(prepared.pluginGeneration);
+      }
       assertPreparedModelRuntimeCandidatesCurrent(groupCandidates);
       runtimePluginMs += prepared.buildStats.runtimePluginMs;
       if (prepared.buildStats.pluginPreparation) {

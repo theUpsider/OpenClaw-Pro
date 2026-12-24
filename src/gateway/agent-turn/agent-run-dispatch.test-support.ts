@@ -36,8 +36,7 @@ export function createAgentTurnTestContext(): AgentTurnContext {
   };
 }
 
-export function createTrackedDispatch() {
-  const runId = "dispatch-run";
+export function createTrackedDispatch(runId = "dispatch-run") {
   const sessionKey = "agent:main:dispatch-owner";
   const context = createAgentTurnTestContext();
   const entry = createTestRpcSource(

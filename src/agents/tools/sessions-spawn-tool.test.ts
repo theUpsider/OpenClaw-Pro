@@ -174,6 +174,7 @@ describe("sessions_spawn tool", () => {
     });
 
     expect(second.parameters).toBe(first.parameters);
+    expect(first.parameters).toHaveProperty("properties.allowMessaging.type", "boolean");
     expect(second.execute).not.toBe(first.execute);
     await first.execute("first", { task: "inspect first" });
     await second.execute("second", { task: "inspect second" });

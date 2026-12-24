@@ -9,6 +9,7 @@ import {
   WORKER_INFERENCE_PROTOCOL_FEATURE,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import {
   WORKER_PROTOCOL_MAX_TOOL_ADMISSION_PAYLOAD_BYTES,
   WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
@@ -19,7 +20,6 @@ import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
-import { WORKER_MESSAGE_MAX_TEXT_BYTES } from "../../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { validateWorkerAdmissionResponseFrame } from "../../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createNoisyPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";

@@ -1,6 +1,6 @@
 import { onTestFinished, vi } from "vitest";
-import { getSafeLocalStorage } from "../../local-storage.ts";
 import type { Locale } from "../../../../src/shared/control-ui-locale.ts";
+import { getSafeLocalStorage } from "../../local-storage.ts";
 import * as registry from "./registry.ts";
 import { i18n } from "./translate.ts";
 import type { TranslationMap } from "./types.ts";

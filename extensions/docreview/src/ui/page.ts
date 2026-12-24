@@ -69,7 +69,7 @@ const STANDALONE_STYLES = `
   --shadow-md: 0 4px 12px rgba(60, 42, 24, 0.07);
 }
 html, body { height: 100%; margin: 0; }
-body { container-type: inline-size; }
+body { position: relative; container-type: inline-size; }
 `;
 
 export function renderReviewPage(options: ReviewPageOptions): string {

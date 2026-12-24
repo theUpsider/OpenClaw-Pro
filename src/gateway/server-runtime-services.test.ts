@@ -655,6 +655,25 @@ describe("server-runtime-services", () => {
     },
   );
 
+  it.each([true, false])("starts the upstream monitor with the fenced Gateway: %s", (bound) => {
+    const gatewayContext = { resolveGatewayContext: () => gatewayContext } as never;
+    const resolveGatewayContext = () => gatewayContext;
+    activateScheduledServicesForTest(bound ? { resolveGatewayContext } : {});
+
+    const [monitor] = (hoisted.startSessionUpstreamMonitor.mock.calls[0] ?? []) as unknown as [
+      { resolveGatewayContext?: () => unknown } | undefined,
+    ];
+    assert(monitor, "Expected the upstream monitor to start");
+    if (!bound) {
+      expect(monitor.resolveGatewayContext).toBeUndefined();
+      return;
+    }
+    assert(monitor.resolveGatewayContext, "Expected a monitor Gateway");
+    expect(monitor.resolveGatewayContext).not.toBe(resolveGatewayContext);
+    expect(monitor.resolveGatewayContext()).toBe(gatewayContext);
+    expect(hasGatewayContextOwner(monitor.resolveGatewayContext, resolveGatewayContext)).toBe(true);
+  });
+
   it("keeps scheduled services disabled for minimal test gateways", async () => {
     activateScheduledServicesForTest({
       minimalTestGateway: true,

@@ -54,6 +54,7 @@ type WorkboardLifecycleSession = {
   status?: "running" | "done" | "failed" | "killed" | "timeout";
   hasActiveRun?: boolean;
   abortedLastRun?: boolean;
+  subagentRunState?: "paused";
   /** Set by the session row when a Gateway restart tombstoned the session. */
   restartRecoveryStatus?: "tombstoned";
 };
@@ -298,7 +299,9 @@ function lifecycleFromSession(
     return { state: "failed", sourceUpdatedAt };
   }
   if (session.status === "done") {
-    return { state: "succeeded", sourceUpdatedAt };
+    // A yielded turn has an end time, but the paused parent still owes a result.
+    const state = session.subagentRunState === "paused" ? "running" : "succeeded";
+    return { state, sourceUpdatedAt };
   }
   return { state: "idle", sourceUpdatedAt };
 }
@@ -323,6 +326,7 @@ function normalizeSession(value: unknown): WorkboardLifecycleSession | undefined
     ...(status ? { status } : {}),
     ...(typeof value.hasActiveRun === "boolean" ? { hasActiveRun: value.hasActiveRun } : {}),
     ...(value.abortedLastRun === true ? { abortedLastRun: true } : {}),
+    ...(value.subagentRunState === "paused" ? { subagentRunState: "paused" as const } : {}),
     ...(value.restartRecoveryStatus === "tombstoned"
       ? { restartRecoveryStatus: "tombstoned" as const }
       : {}),

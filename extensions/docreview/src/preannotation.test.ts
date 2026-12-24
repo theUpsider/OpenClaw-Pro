@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,7 @@ async function setup(
   options: {
     preAnnotation?: Partial<PreAnnotationConfig>;
     complete?: DocReviewServiceOptions["complete"];
+    background?: DocReviewServiceOptions["background"];
   } = {},
 ) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-preannotation-"));
@@ -46,6 +48,7 @@ async function setup(
     fileRoots: config.fileRoots,
     preAnnotation: config.preAnnotation,
     ...(complete === undefined ? {} : { complete }),
+    ...(options.background === undefined ? {} : { background: options.background }),
   });
   await service.init();
   cleanups.push(async () => {
@@ -381,4 +384,117 @@ it("reports a run interrupted by a restart as failed, never as still running", a
   const status = await ui.service.preAnnotationStatus(document.id);
   expect(status.status).toBe("failed");
   expect(status.reason).toContain("restart");
+});
+
+// The Gateway binds work to the request that started it and refuses it once that request
+// ended. The pre-review must run in the plugin's background context instead.
+function requestScoped() {
+  const scope = new AsyncLocalStorage<{ open: boolean }>();
+  const complete = vi.fn(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5);
+    });
+    if (scope.getStore()?.open === false) {
+      throw new Error("Gateway request ended. Start a new request.");
+    }
+    return {
+      text: JSON.stringify({ suggestions: [suggestion("Alpha is wrong.", "Alpha is right.")] }),
+      model: "local/reviewer",
+    };
+  });
+  /** Runs a call as a request that ends as soon as the call returns. */
+  async function asRequest<T>(run: () => Promise<T>): Promise<T> {
+    const store = { open: true };
+    try {
+      return await scope.run(store, run);
+    } finally {
+      store.open = false;
+    }
+  }
+  return { complete, asRequest, background: AsyncLocalStorage.snapshot() };
+}
+
+it("finishes a run started by a button press or an ingest tool call after that call ended", async () => {
+  const scoped = requestScoped();
+  const ui = await setup({
+    complete: scoped.complete,
+    background: (run) => scoped.background(run),
+    preAnnotation: { enabled: true },
+  });
+  // The ingest tool call returns at once; the run it queued still finishes.
+  const { document } = await scoped.asRequest(() => ui.ingest());
+  await ui.service.settlePreAnnotation();
+  expect((await ui.service.preAnnotationStatus(document.id)).status).toBe("done");
+  // The button (docreview.preannotation.run) answers at once with the queued state.
+  await fs.writeFile(path.join(ui.root, "two.md"), "Gamma is wrong.\n\nAlpha is wrong.\n");
+  const two = await ui.ingest("two.md");
+  await ui.service.settlePreAnnotation();
+  const queued = await scoped.asRequest(() => ui.service.requestPreAnnotation(two.document.id));
+  expect(["queued", "running", "done"]).toContain(queued.status);
+  await ui.service.settlePreAnnotation();
+  const after = await ui.service.preAnnotationStatus(two.document.id);
+  expect(after.status).toBe("done");
+});
+
+it("without the background context the run dies with its request and is not called a permission problem", async () => {
+  const scoped = requestScoped();
+  const ui = await setup({ complete: scoped.complete });
+  const { document } = await scoped.asRequest(() => ui.ingest());
+  await ui.service.settlePreAnnotation();
+  const status = await ui.service.preAnnotationStatus(document.id);
+  expect(status.status).toBe("failed");
+  expect(status.reason).toContain("request that started it");
+  expect(status.reason).not.toContain("plugins.entries");
+});
+
+it("falls back to the next model when one is unreachable, rate limited or times out, and names the model used", async () => {
+  const complete = vi.fn(async (input: { model?: string }) => {
+    if (input.model === "local/reviewer") {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:8001");
+    }
+    if (input.model === "anthropic/claude-sonnet-5-5@anthropic:personal") {
+      throw new Error("429 Too Many Requests: rate limit reached");
+    }
+    return {
+      text: JSON.stringify({ suggestions: [suggestion("Alpha is wrong.", "Alpha is right.")] }),
+    };
+  });
+  const ui = await setup({
+    complete,
+    preAnnotation: {
+      fallbackModels: [
+        "anthropic/claude-sonnet-5-5@anthropic:personal",
+        "anthropic/claude-opus-5-5@anthropic:personal",
+      ],
+    },
+  });
+  const { document } = await ui.ingest();
+  await ui.service.settlePreAnnotation();
+  expect(complete.mock.calls.map(([input]) => input.model)).toEqual([
+    "local/reviewer",
+    "anthropic/claude-sonnet-5-5@anthropic:personal",
+    "anthropic/claude-opus-5-5@anthropic:personal",
+  ]);
+  const status = await ui.service.preAnnotationStatus(document.id);
+  expect(status).toMatchObject({
+    status: "done",
+    count: 1,
+    model: "anthropic/claude-opus-5-5@anthropic:personal",
+  });
+  expect(status.fallbackReasons).toHaveLength(2);
+});
+
+it("does not fall back on a bad answer and rejects malformed fallback config", async () => {
+  const complete = vi.fn(async () => {
+    throw new Error("The model answer was not valid JSON.");
+  });
+  const ui = await setup({ complete, preAnnotation: { fallbackModels: ["other/model"] } });
+  const { document } = await ui.ingest();
+  await ui.service.settlePreAnnotation();
+  expect(complete).toHaveBeenCalledTimes(1);
+  expect((await ui.service.preAnnotationStatus(document.id)).status).toBe("failed");
+  expect(() =>
+    parseDocReviewConfig({ preAnnotation: { fallbackModels: ["no-provider"] } }),
+  ).toThrow(/fallbackModels/u);
+  expect(parseDocReviewConfig({}).preAnnotation.fallbackModels).toEqual([]);
 });

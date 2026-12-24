@@ -88,6 +88,9 @@ export const ANNOTATION_HISTORY_ACTIONS = [
   "reopened",
   "proposal-updated",
   "dictated",
+  "updated",
+  "deleted",
+  "restored",
 ] as const;
 export type AnnotationHistoryAction = (typeof ANNOTATION_HISTORY_ACTIONS)[number];
 
@@ -130,16 +133,71 @@ export type Annotation = {
   proposal?: AnnotationProposal;
   replies: AnnotationReply[];
   history: AnnotationHistoryEntry[];
+  /**
+   * Set when a person deleted the remark. The record stays in the snapshot so the
+   * deletion can be undone; every read path treats it as absent.
+   */
+  deletedAt?: string;
+  deletedBy?: string;
+  /**
+   * Set when a person accepted the remark with one click: the mark leaves the document,
+   * the remark waits in "accepted, will be incorporated" until a revision applies it.
+   */
+  queuedAt?: string;
 };
+
+/** Marker tools: a mark on the text, the remark text is optional. */
+export const MARKER_TOOLS: readonly AnnotationTool[] = ["highlight", "underline", "strikethrough"];
+
+/** Tools a person may switch a remark to after it was created. */
+export const EDITABLE_TOOLS: readonly AnnotationTool[] = [
+  "highlight",
+  "underline",
+  "strikethrough",
+  "comment",
+  "note",
+  "text-box",
+];
+
+/** Named mark colours; any `#rrggbb` value is accepted as well. */
+export const MARK_COLORS = ["yellow", "green", "blue", "pink", "orange"] as const;
+
+export function isDeleted(annotation: Annotation): boolean {
+  return typeof annotation.deletedAt === "string" && annotation.deletedAt.length > 0;
+}
+
+/** The remarks every read path shows: deleted remarks are not part of the review. */
+export function liveAnnotations(annotations: readonly Annotation[]): Annotation[] {
+  return annotations.filter((annotation) => !isDeleted(annotation));
+}
 
 /** True when the annotation may enter an edited revision (OR-H6). */
 export function contributesToRevision(annotation: Annotation): boolean {
   return (
+    !isDeleted(annotation) &&
     annotation.resolution === "open" &&
     (annotation.triage === "accepted" || annotation.triage === "edited")
   );
 }
 
 export function isOpen(annotation: Annotation): boolean {
-  return annotation.resolution === "open" && annotation.triage !== "rejected";
+  return (
+    !isDeleted(annotation) && annotation.resolution === "open" && annotation.triage !== "rejected"
+  );
+}
+
+/** Accepted with one click and still waiting for a revision to incorporate it. */
+export function isQueued(annotation: Annotation): boolean {
+  return typeof annotation.queuedAt === "string" && contributesToRevision(annotation);
+}
+
+/** A mark without any remark: what an accidental click or an aborted dictation leaves. */
+export function isEmptyMarker(annotation: Annotation): boolean {
+  return (
+    !isDeleted(annotation) &&
+    MARKER_TOOLS.includes(annotation.tool) &&
+    annotation.body.trim().length === 0 &&
+    annotation.proposal === undefined &&
+    annotation.replies.length === 0
+  );
 }

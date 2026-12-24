@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseExpectation as expectParam } from "../domain/annotations.js";
 import { parseDecision } from "../domain/verdict.js";
 import { DocReviewError } from "../errors.js";
 import { REVIEW_UI_PATH, type CreateAnnotationRequest, type DocReviewService } from "../service.js";
@@ -40,6 +41,29 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     throw new DocReviewError("invalid-input", "the request body must be a JSON object");
   }
   return parsed as Record<string, unknown>;
+}
+
+function idsOf(body: Record<string, unknown>): string[] {
+  const many = Array.isArray(body.documentIds)
+    ? body.documentIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const one = typeof body.documentId === "string" && body.documentId ? [body.documentId] : [];
+  const ids = [...new Set([...one, ...many])];
+  if (ids.length === 0 || ids.length > 200) {
+    throw new Error("name between 1 and 200 documents");
+  }
+  return ids;
+}
+
+async function eachDocument<T>(
+  body: Record<string, unknown>,
+  run: (documentId: string) => Promise<T>,
+): Promise<T[]> {
+  const results: T[] = [];
+  for (const documentId of idsOf(body)) {
+    results.push(await run(documentId));
+  }
+  return results;
 }
 
 function str(body: Record<string, unknown>, field: string): string {
@@ -160,25 +184,70 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       }
       const route = path.slice(basePath.length);
       if (route === "/api/documents" && method === "GET") {
-        // The list carries the one status the page shows per row: how many
-        // remarks are still open. Counts come from the status owner.
-        const documents = await service().listDocuments();
-        const withStatus = await Promise.all(
-          documents.map(async (document) => {
-            const status = await service().status(document.id);
-            return {
-              id: document.id,
-              name: document.name,
-              format: document.format,
-              createdAt: document.createdAt,
-              revisionId: document.revisionId,
-              annotations: status.annotations,
-              openAnnotations: status.openAnnotations,
-              verdicts: status.verdicts,
-            };
+        // Rows carry counts, the derived review state, title, context and delivery line.
+        sendJson(res, 200, { documents: await service().listDocuments() });
+        return;
+      }
+      if (route === "/api/changes" && method === "GET") {
+        sendJson(res, 200, await service().changes(url.searchParams.get("documentId") ?? ""));
+        return;
+      }
+      if (route === "/api/documents/archived" && method === "GET") {
+        sendJson(res, 200, await service().archived());
+        return;
+      }
+      const lifecycle: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
+        "/api/review/accept": async (body) => ({
+          results: await eachDocument(body, (documentId) =>
+            service().accept({
+              documentId,
+              ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
+            }),
+          ),
+        }),
+        "/api/review/return": async (body) => ({
+          results: await eachDocument(body, (documentId) =>
+            service().returnDocument({
+              documentId,
+              ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+            }),
+          ),
+        }),
+        "/api/review/reopen": async (body) => ({
+          results: await eachDocument(body, (documentId) => service().reopen({ documentId })),
+        }),
+        "/api/review/release": async (body) =>
+          service().release({
+            documentId: str(body, "documentId"),
+            revisionId: str(body, "revisionId"),
+            sha256: str(body, "sha256"),
           }),
-        );
-        sendJson(res, 200, { documents: withStatus });
+        "/api/review/withdraw": async (body) => ({
+          results: await eachDocument(body, (documentId) => service().withdraw({ documentId })),
+        }),
+        "/api/review/incorporate": async (body) =>
+          service().incorporate({
+            documentId: str(body, "documentId"),
+            accept: body.accept === true,
+          }),
+        "/api/feedback/retry": async (body) => ({
+          feedback: await service().retryFeedback({ deliveryId: str(body, "deliveryId") }),
+        }),
+        "/api/documents/archive": async (body) => service().archive({ documentIds: idsOf(body) }),
+        "/api/changes/revert": async (body) =>
+          service().revertChanges({
+            documentId: str(body, "documentId"),
+            revisionId: str(body, "revisionId"),
+            indexes: Array.isArray(body.indexes)
+              ? body.indexes.filter((index): index is number => Number.isInteger(index))
+              : [],
+          }),
+        "/api/documents/restore": async (body) =>
+          service().restore({ documentId: str(body, "documentId") }),
+      };
+      const action = method === "POST" ? lifecycle[route] : undefined;
+      if (action) {
+        sendJson(res, 200, await action(await readJsonBody(req)));
         return;
       }
       if (route === "/api/ingest" && method === "POST") {
@@ -197,13 +266,21 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       if (route === "/api/review" && method === "GET") {
         const documentId = url.searchParams.get("documentId") ?? "";
         const snapshot = await service().snapshot(documentId);
-        const { text, pages, previewError, currentRevision, origin } =
-          await service().readDocument(documentId);
+        const { text, pages, preview, previewError, currentRevision, origin } =
+          await service().readDocument(documentId, true);
         if (snapshot.revisionId !== currentRevision.id) {
           sendJson(res, 409, { error: "Revision changed. Reload the review." });
           return;
         }
-        sendJson(res, 200, { ...snapshot, text, pages, previewError, currentRevision, origin });
+        sendJson(res, 200, {
+          ...snapshot,
+          text,
+          pages,
+          preview,
+          previewError,
+          currentRevision,
+          origin,
+        });
         return;
       }
       if (route === "/api/page" && method === "GET") {
@@ -222,6 +299,46 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
       if (route === "/api/annotations" && method === "POST") {
         const body = await readJsonBody(req);
         sendJson(res, 200, await service().createAnnotation(annotationRequest(body)));
+        return;
+      }
+      if (route === "/api/annotations/update" && method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(
+          res,
+          200,
+          await service().updateAnnotation({
+            annotationId: str(body, "annotationId"),
+            patch: body.patch,
+            ...expectParam(body.expect),
+            origin: "human",
+          }),
+        );
+        return;
+      }
+      if (route === "/api/annotations/bulk" && method === "POST") {
+        const body = await readJsonBody(req);
+        const changes = Array.isArray(body.changes) ? body.changes : [];
+        sendJson(
+          res,
+          200,
+          await service().bulkUpdate({
+            documentId: str(body, "documentId"),
+            changes: changes.map((entry: unknown) => {
+              const change = (entry && typeof entry === "object" ? entry : {}) as Record<
+                string,
+                unknown
+              >;
+              return Object.assign(
+                {
+                  annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
+                  patch: change.patch,
+                },
+                expectParam(change.expect),
+              );
+            }),
+            origin: "human",
+          }),
+        );
         return;
       }
       if (route === "/api/triage" && method === "POST") {

@@ -137,29 +137,49 @@ it.each([
         if (typeof identity !== "string") {
           throw new Error("Expected a file-backed child session");
         }
-        const publication = retainSessionEntryWorkerPublication({
-          agentId: "main",
-          storePath: database.path,
-          databaseIdentity: identity,
-        });
-        try {
-          publication.begin(
-            [targetSessionKey],
-            [],
-            [],
-            [targetSessionKey],
-            undefined,
-            new Map([
-              [
-                targetSessionKey,
-                { ...child, activeWriterRunId: "child-followup", lifecycleRunId: "child-followup" },
-              ],
-            ]),
-          );
-          expect(() => sharing.readCurrent(cfg)).toThrow("Session access facts are unavailable");
-          expect(() => request!.custody.assertCurrent()).not.toThrow();
-        } finally {
-          publication.settle(undefined, false);
+        // Writer-only churn can fall back to session-access facts; a new incarnation cannot.
+        for (const changedRevision of [false, true]) {
+          const publication = retainSessionEntryWorkerPublication({
+            agentId: "main",
+            storePath: database.path,
+            databaseIdentity: identity,
+          });
+          try {
+            publication.begin(
+              [targetSessionKey],
+              [],
+              [],
+              changedRevision ? [] : [targetSessionKey],
+              undefined,
+              new Map([
+                [
+                  targetSessionKey,
+                  {
+                    ...child,
+                    ...(changedRevision ? { lifecycleRevision: "replacement" } : {}),
+                    activeWriterRunId: "child-followup",
+                    lifecycleRunId: "child-followup",
+                  },
+                ],
+              ]),
+            );
+            if (changedRevision) {
+              expect(() => sharing.readCurrent(cfg)).toThrow(
+                "Session access facts are unavailable",
+              );
+              expect(() => request!.custody.assertCurrent()).toThrow(
+                "Session access facts are unavailable",
+              );
+            } else {
+              expect(sharing.readCurrent(cfg).target.entry).toMatchObject({
+                sessionId: "child",
+                lifecycleRevision: "child",
+              });
+              expect(() => request!.custody.assertCurrent()).not.toThrow();
+            }
+          } finally {
+            publication.settle(undefined, false);
+          }
         }
       } else if (change === "policy") {
         setRuntimeConfigSnapshot({

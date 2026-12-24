@@ -397,12 +397,12 @@ export function CardMeta(input: {
                 </span>
               ) : (
                 <span
-                class="workboard-chip workboard-card__label-overflow"
-                hidden
-                ref={(element) => {
-                  overflow = element;
-                }}
-              />
+                  class="workboard-chip workboard-card__label-overflow"
+                  hidden
+                  ref={(element) => {
+                    overflow = element;
+                  }}
+                />
               )}
             </div>
           ) : null}

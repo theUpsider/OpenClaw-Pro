@@ -73,11 +73,7 @@ it.skipIf(process.platform === "win32").each(["consume", "cancel"] as const)(
         stderr: "stderr tail\n",
       });
       expect(secret.every((byte) => byte === 0)).toBe(true);
-      if (operation === "consume") {
-        await closeScope();
-      } else {
-        await expect(closeScope()).rejects.toThrow("construction aborted");
-      }
+      await closeScope();
     } finally {
       writeFileSync(release, "consume");
       supervisor.cancelScope(cwd);

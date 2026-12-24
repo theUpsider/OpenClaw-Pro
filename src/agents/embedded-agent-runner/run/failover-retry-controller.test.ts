@@ -481,6 +481,20 @@ it("lets auxiliary runs defer provider failures without sleeping or replaying", 
   expectNoRetry();
 });
 
+it("rotates only rate limits when auxiliary runs allow other accounts", async () => {
+  const advance = vi.fn(async () => true);
+  controller = createRetryController({
+    runtime: { advanceAttemptAuthProfile: advance },
+    runParams: { retryTransientErrors: "other-accounts" },
+  });
+  for (const reason of ["rate_limit", "overloaded", "timeout", "server_error"] as const) {
+    await checkRetry({ reason, onRetry }, false);
+    await expect(rotate(reason)).resolves.toBe(reason === "rate_limit");
+  }
+  expect(advance).toHaveBeenCalledOnce();
+  expectNoRetry();
+});
+
 it.each([false, true])(
   "reports and closes the scheduled retry even when status rejects (%s)",
   async (rejects) => {

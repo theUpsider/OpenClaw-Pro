@@ -19,6 +19,14 @@ import {
 import { SecretInputSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
+const ObserverRoute = z
+  .string()
+  .trim()
+  .regex(
+    /^(?:openai\/[^\s@]+@openai|anthropic\/[^\s@]+@anthropic):[^\s/]+$/u,
+    "Expected provider/model@provider:profile",
+  );
+
 const GatewayGitHubEndpointSchema = z
   .strictObject({
     host: z.string().trim().min(1).optional(),
@@ -244,6 +252,12 @@ const GatewayConfigObjectSchema = z
           .optional(),
         /** Produce utility-model session status digests for subscribed Control UI clients (default true). */
         sessionObserver: z.boolean().optional(),
+        sessionObserverModel: z
+          .strictObject({
+            primary: ObserverRoute,
+            fallbacks: z.array(ObserverRoute).optional(),
+          })
+          .optional(),
         /**
          * Embed sandbox mode for hosted Control UI previews.
          * - strict: no script execution inside embeds

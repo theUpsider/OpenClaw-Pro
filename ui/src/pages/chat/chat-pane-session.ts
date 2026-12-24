@@ -287,6 +287,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         if (isCurrent() && this.presented && document.visibilityState !== "hidden") {
           this.deferredSessionHydration = null;
           this.syncSessionReactions();
+          void this.refreshTasks();
           if (historyCommitted) {
             this.markSessionRead(selectedChatSessionRow(state));
           }
@@ -502,6 +503,9 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       : resolveSessionKey(sessionKey, this.context.gateway.snapshot.hello);
     if (!nextSessionKey) {
       return null;
+    }
+    if (state.sessionKey !== nextSessionKey) {
+      this.resetTasks();
     }
     state.sessionKey = nextSessionKey;
     return nextSessionKey;

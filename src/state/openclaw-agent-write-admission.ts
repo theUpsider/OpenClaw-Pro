@@ -46,6 +46,72 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
 };
 
 const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
+/** A reservation still live this long reports its holder before the write settles. */
+const ADMISSION_WAIT_START_MS = 5_000;
+const admissionWaitStartObserved = new WeakSet<AgentDatabaseWriteTiming>();
+const admissionWaitStartTimers = new WeakMap<
+  AgentDatabaseWriteTiming,
+  ReturnType<typeof setTimeout>
+>();
+
+function clearAdmissionWaitStart(observed: AgentDatabaseWriteTiming): void {
+  const timer = admissionWaitStartTimers.get(observed);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    admissionWaitStartTimers.delete(observed);
+  }
+}
+
+function scheduleAdmissionWaitStart(
+  observed: ReservationTiming,
+  operation: "direct" | "worker" | "ordered-read",
+  caller: DirectReservationCaller | WorkerReservationCaller | undefined,
+  worker: SqliteWorkerReservationObservation | undefined,
+  enqueuedAt: number,
+): void {
+  if (observed.reentrant === true || admissionWaitStartObserved.has(observed)) {
+    return;
+  }
+  admissionWaitStartObserved.add(observed);
+  const timer = setTimeout(() => {
+    admissionWaitStartTimers.delete(observed);
+    if (observed.reentrant === true || observed.finishedAt !== undefined) {
+      return;
+    }
+    try {
+      getChildLogger({ subsystem: "session-sqlite" }).warn(
+        {
+          operation,
+          ...(observed.operationLabel ? { operationLabel: observed.operationLabel } : {}),
+          ...(caller ? { caller } : {}),
+          ...(worker
+            ? {
+                workerOperations: [...worker.operations],
+                ...(worker.transactionCount !== undefined
+                  ? { transactionCount: worker.transactionCount }
+                  : {}),
+              }
+            : {}),
+          ...(observed.holderAtEnqueue ? { holderAtEnqueue: observed.holderAtEnqueue } : {}),
+          ...(observed.blockingOperation ? { blockingOperation: observed.blockingOperation } : {}),
+          ...(observed.blockingCaller ? { blockingCaller: observed.blockingCaller } : {}),
+          ...(observed.blockingWorker
+            ? { blockingWorkerOperations: [...observed.blockingWorker.operations] }
+            : {}),
+          pid: process.pid,
+          threadId,
+          isMainThread,
+          elapsedMs: Math.round(performance.now() - enqueuedAt),
+        },
+        "agent database write admission wait started",
+      );
+    } catch {
+      // Diagnostics must never disturb admission.
+    }
+  }, ADMISSION_WAIT_START_MS);
+  timer.unref?.();
+  admissionWaitStartTimers.set(observed, timer);
+}
 
 /** Unknown aliases keep invocation order only through discovery and native-turn reservation. */
 function acquireAgentDatabaseWriter<T, Prepared>(
@@ -124,13 +190,20 @@ function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
+  const enqueuedAt = performance.now();
+  scheduleAdmissionWaitStart(observed, operation, caller, worker, enqueuedAt);
   // Supplied timing belongs to the session-write diagnostic owner, or to an
   // enclosing observer here. Neither route should emit a second holder warning.
   if (timing) {
-    return run(observed);
+    try {
+      return run(observed);
+    } catch (error) {
+      clearAdmissionWaitStart(observed);
+      throw error;
+    }
   }
-  const enqueuedAt = performance.now();
   const report = (outcome: "ok" | "error") => {
+    clearAdmissionWaitStart(observed);
     if (
       observed.reentrant !== false ||
       observed.startedAt === undefined ||
@@ -182,7 +255,14 @@ function observeWriteAdmission<T>(
       // Diagnostics must not replace the settled result or its original failure.
     }
   };
-  return run(observed).then(
+  let settled: Promise<T>;
+  try {
+    settled = run(observed);
+  } catch (error) {
+    clearAdmissionWaitStart(observed);
+    throw error;
+  }
+  return settled.then(
     (value) => {
       report("ok");
       return value;
@@ -424,6 +504,9 @@ async function runAgentDatabasePathWriteAdmission<T>(
       caller,
     );
   } finally {
+    if (timing) {
+      clearAdmissionWaitStart(timing);
+    }
     retained?.release();
   }
 }

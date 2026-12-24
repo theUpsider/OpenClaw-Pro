@@ -35,6 +35,8 @@ export type PreAnnotationState = {
   enabled: boolean;
   /** Empty when the run used the configured agent model. */
   model?: string;
+  /** Why earlier models were skipped before the one that answered. */
+  fallbackReasons?: string[];
   trigger?: PreAnnotationTrigger;
   runId?: string;
   revisionId?: string;
@@ -274,6 +276,23 @@ function errorCode(error: unknown): string | undefined {
 const UNREACHABLE =
   /ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|fetch failed|socket hang up|connect(?:ion)? (?:refused|error|timed out)|\b50[234]\b|service unavailable|bad gateway/iu;
 
+/** Errors of a run that was still bound to the request that started it and ended with it. */
+const REQUEST_ENDED =
+  /Gateway request ended|Async work scope is closed|Operator execution ended|request scope (?:is )?closed/iu;
+const RATE_LIMITED = /rate.?limit|\b429\b|too many requests|overloaded|quota|usage limit/iu;
+
+/** True when the next fallback model should be tried. */
+export function shouldFallBack(error: unknown, timedOut: boolean): boolean {
+  if (timedOut) {
+    return true;
+  }
+  const message = docReviewErrorMessage(error);
+  if (REQUEST_ENDED.test(message)) {
+    return false;
+  }
+  return classifyFailure(error, "").status === "unavailable" || RATE_LIMITED.test(message);
+}
+
 /** Names why a run did not finish: an unreachable or unauthorized model is "unavailable". */
 export function classifyFailure(
   error: unknown,
@@ -281,6 +300,13 @@ export function classifyFailure(
 ): { status: "failed" | "unavailable"; reason: string } {
   const message = docReviewErrorMessage(error);
   const code = errorCode(error);
+  // Not a permission problem: the run lost the request it was started from.
+  if (REQUEST_ENDED.test(message)) {
+    return {
+      status: "failed",
+      reason: `The run ended together with the request that started it (${message}). Start it again; this is not a model permission problem.`,
+    };
+  }
   if (code === "LLM_COMPLETION_NOT_AUTHORIZED") {
     return {
       status: "unavailable",
@@ -301,9 +327,13 @@ export function classifyFailure(
  * per document is ever queued or running; a state left "running" by a restart is reported
  * as interrupted, never as still working.
  */
+const STOPPED_REASON = "Stopped with the plugin service; run it again with Generate suggestions.";
+
 export class PreAnnotator {
   private readonly active = new Map<string, PreAnnotationState>();
   private queue: Promise<unknown> = Promise.resolve();
+  /** Aborted when the plugin service stops: no model call or write outlives it. */
+  private readonly stopped = new AbortController();
   /** In-flight "should this ingest start a run?" checks; idle() waits for them too. */
   private intake: Promise<unknown> = Promise.resolve();
 
@@ -314,6 +344,11 @@ export class PreAnnotator {
       complete?: PreAnnotationCompletion;
       now: () => Date;
       log?: (message: string) => void;
+      /**
+       * Runs work in the plugin's own background context. A run must not depend on the
+       * request or tool call that queued it: that request ends long before the model answers.
+       */
+      background?: <T>(run: () => T) => T;
     },
   ) {}
 
@@ -415,9 +450,33 @@ export class PreAnnotator {
     };
     this.active.set(documentId, state);
     await this.options.port.writeState(state).catch(() => undefined);
-    const run = this.queue.then(() => this.run(state));
+    const background = this.options.background ?? ((work) => work());
+    const run = this.queue.then(() => {
+      if (this.stopped.signal.aborted) {
+        return this.finish(state, { status: "failed", reason: STOPPED_REASON });
+      }
+      // A background context that is already gone must not leave the run "queued" forever.
+      try {
+        return background(() => this.run(state));
+      } catch (error) {
+        return this.finish(state, {
+          status: "failed",
+          reason: `The pre-review could not start: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    });
     this.queue = run.catch(() => undefined);
     return { ...state };
+  }
+
+  /** Called when the plugin service stops: aborts the model call and settles queued runs. */
+  async stop(): Promise<void> {
+    this.stopped.abort();
+    for (const state of Array.from(this.active.values())) {
+      if (state.status === "queued") {
+        await this.finish(state, { status: "failed", reason: STOPPED_REASON });
+      }
+    }
   }
 
   /** Resolves when every scheduled check and queued run has settled. */
@@ -495,26 +554,57 @@ export class PreAnnotator {
         text: source.text,
         maxSuggestions: config.maxSuggestions,
       });
-      const signal = AbortSignal.timeout(config.timeoutSeconds * 1000);
-      const modelLabel = config.model ?? "the configured agent model";
-      let answer: { text: string; model?: string };
-      try {
-        answer = await this.options.complete({
-          ...(config.model === undefined ? {} : { model: config.model }),
-          thinking: config.thinking,
-          systemPrompt,
-          prompt,
-          maxTokens: MAX_TOKENS,
-          signal,
-        });
-      } catch (error) {
-        if (signal.aborted) {
-          return await this.finish(state, {
-            status: "failed",
-            reason: `${modelLabel} did not answer within ${config.timeoutSeconds} s (preAnnotation.timeoutSeconds).`,
+      // The configured model first, then each fallback when it is unavailable, times out
+      // or is rate limited. Any other failure ends the run: a bad answer is not retried.
+      const candidates: (string | undefined)[] = [config.model, ...(config.fallbackModels ?? [])];
+      const attempts: string[] = [];
+      let answer: { text: string; model?: string } | undefined;
+      let usedModel: string | undefined;
+      for (const [index, candidate] of candidates.entries()) {
+        const modelLabel = candidate ?? "the configured agent model";
+        const signal = AbortSignal.any([
+          AbortSignal.timeout(config.timeoutSeconds * 1000),
+          this.stopped.signal,
+        ]);
+        state.model = candidate;
+        try {
+          answer = await this.options.complete({
+            ...(candidate === undefined ? {} : { model: candidate }),
+            thinking: config.thinking,
+            systemPrompt,
+            prompt,
+            maxTokens: MAX_TOKENS,
+            signal,
           });
+          usedModel = answer.model ?? candidate;
+          break;
+        } catch (error) {
+          if (this.stopped.signal.aborted) {
+            return await this.finish(state, { status: "failed", reason: STOPPED_REASON });
+          }
+          const timedOut = signal.aborted;
+          const failure = timedOut
+            ? {
+                status: "failed" as const,
+                reason: `${modelLabel} did not answer within ${config.timeoutSeconds} s (preAnnotation.timeoutSeconds).`,
+              }
+            : classifyFailure(error, modelLabel);
+          attempts.push(failure.reason);
+          const last = index === candidates.length - 1;
+          if (last || !shouldFallBack(error, timedOut)) {
+            return await this.finish(state, {
+              ...failure,
+              ...(attempts.length > 1 ? { reason: attempts.join(" Then: ") } : {}),
+            });
+          }
+          this.options.log?.(`pre-review falls back after: ${failure.reason}`);
         }
-        return await this.finish(state, classifyFailure(error, modelLabel));
+      }
+      if (!answer) {
+        return await this.finish(state, { status: "failed", reason: attempts.join(" Then: ") });
+      }
+      if (this.stopped.signal.aborted) {
+        return await this.finish(state, { status: "failed", reason: STOPPED_REASON });
       }
       const suggestions = parseSuggestions(answer.text);
       // A remark recorded meanwhile (or by an earlier run) is never suggested twice.
@@ -547,7 +637,8 @@ export class PreAnnotator {
         count,
         dropped: dropped.length,
         ...(dropped.length ? { droppedReasons: [...new Set(dropped)].slice(0, 10) } : {}),
-        ...(answer.model ? { model: answer.model } : {}),
+        ...(usedModel ? { model: usedModel } : {}),
+        ...(attempts.length ? { fallbackReasons: attempts.slice(0, 5) } : {}),
       });
     } catch (error) {
       return await this.finish(state, { status: "failed", reason: docReviewErrorMessage(error) });

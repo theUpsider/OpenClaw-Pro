@@ -189,6 +189,14 @@ export function createSubagentRegistryListener(config: {
           return;
         }
         assertCurrent();
+        if (completion.semanticStall) {
+          pendingLifecycle.clear(runId);
+          await completeSubagentRunWithRecovery(
+            completion,
+            `lifecycle-${terminalOutcome.reason}-event`,
+          );
+          return;
+        }
         const pendingTerminal = {
           runId,
           expectedEntry: completion.expectedEntry,

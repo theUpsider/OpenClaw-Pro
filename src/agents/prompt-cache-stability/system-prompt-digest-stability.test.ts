@@ -136,12 +136,8 @@ describe("system prompt digest stability", () => {
       });
     const KEY_A = "agent:b:dashboard:11111111-1111-7111-8111-111111111111";
     const KEY_B = "agent:b:dashboard:22222222-2222-7222-8222-222222222222";
-    const one = splitOf(
-      await withIdentity(KEY_A, "https://gateway.example.ts.net/chat/b/a"),
-    );
-    const two = splitOf(
-      await withIdentity(KEY_B, "https://gateway.example.ts.net/chat/b/b"),
-    );
+    const one = splitOf(await withIdentity(KEY_A, "https://gateway.example.ts.net/chat/b/a"));
+    const two = splitOf(await withIdentity(KEY_B, "https://gateway.example.ts.net/chat/b/b"));
     expect(sha256Hex(two.prefix)).toBe(sha256Hex(one.prefix));
     for (const marker of [KEY_A, KEY_B, "11111111-1111-7111-8111-111111111111"]) {
       expect(one.prefix).not.toContain(marker);

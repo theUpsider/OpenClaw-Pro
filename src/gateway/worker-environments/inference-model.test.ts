@@ -4,7 +4,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareSimpleCompletionModel } from "../../agents/simple-completion-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
-import { resolveApprovedWorkerModel } from "./inference-model.js";
+import { resolveApprovedWorkerLocalModel, resolveApprovedWorkerModel } from "./inference-model.js";
 import {
   config,
   MODEL,
@@ -66,6 +66,25 @@ async function modelFixture(
       }),
   });
 }
+
+it("rejects a native override before gateway or node credential preparation", async () => {
+  await using fixture = await modelFixture();
+  const nativeTarget = {
+    ...target(),
+    sessionEntry: { ...sessionEntry, agentRuntimeOverride: "acp-antigravity" },
+  };
+  expect(await fixture.approve({ target: nativeTarget })).toBeUndefined();
+  expect(
+    await resolveApprovedWorkerLocalModel({
+      target: nativeTarget,
+      modelRef: request().modelRef,
+      runtimeSnapshot: fixture.snapshot,
+      assertCurrent: () => undefined,
+    }),
+  ).toBeUndefined();
+  expect(fixture.runtime.resolveAuthSelection).not.toHaveBeenCalled();
+  expect(fixture.runtime.prepareModel).not.toHaveBeenCalled();
+});
 
 it("forwards current required worker authority through real model preparation", async () => {
   await using fixture = await modelFixture();

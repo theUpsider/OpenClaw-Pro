@@ -33,6 +33,7 @@ import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { resolveSessionSelectedModelRef } from "../session-utils-model-selection.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../session-utils-store.types.js";
+import { antigravityWorkerConflict } from "./host-only-provider.js";
 import { resolveWorkerPlacementCapabilities } from "./placement-capabilities.js";
 import type { WorkerPlacementExecutionMode } from "./placement-record.js";
 
@@ -228,6 +229,14 @@ export function resolveWorkerPlacementModelRuntime(
     resolveEmbeddedRuntime?: () => string;
   },
 ): string {
+  const hostOnly = antigravityWorkerConflict(
+    params.provider,
+    params.entry.agentRuntimeOverride,
+    resolveSessionPinnedHarnessId(params.entry),
+  );
+  if (hostOnly) {
+    return hostOnly;
+  }
   const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider(params);
   if (params.cfg.cloudWorkers?.requiredProfile) {
     return "openclaw";

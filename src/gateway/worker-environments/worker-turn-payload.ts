@@ -85,6 +85,7 @@ import {
 } from "../agent-runtime-identity-token.js";
 import { wasSessionSendAdmitted } from "../session-sharing-policy.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { antigravityWorkerConflict } from "./host-only-provider.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
 import { bindWorkerTurnOwner } from "./placement-turn-claim-events.js";
@@ -655,6 +656,17 @@ export function assertSupportedTurn(params: SessionPlacementTurnParams, workerPr
     provider: explicitProvider ?? defaults?.provider ?? "",
     model: explicitModel ?? defaults?.model ?? "",
   };
+  if (
+    antigravityWorkerConflict(
+      modelRef.provider,
+      params.agentHarnessId,
+      params.agentHarnessRuntimeOverride,
+    )
+  ) {
+    throw new Error(
+      "Host-only provider requires a worker transport with bound workspace and permissions",
+    );
+  }
   const explicitRuntime =
     normalizeOptionalAgentRuntimeId(params.agentHarnessId) ??
     normalizeOptionalAgentRuntimeId(params.agentHarnessRuntimeOverride);

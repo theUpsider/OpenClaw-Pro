@@ -15,6 +15,9 @@ export async function executeWorkerSessionSend(operation: {
   source: ExactSource;
   target: ExactTarget;
   request: PlacedSessionsSendArguments & { toolCallId: string };
+  sourceSandboxed?: boolean;
+  sourceSandboxSendAllowed?: boolean;
+  sourceSandboxAgentId?: string;
   idempotencyKey: string;
   assertSource: () => void;
   callGateway: AgentToolGatewayRequestCaller;
@@ -26,8 +29,19 @@ export async function executeWorkerSessionSend(operation: {
       const target = await exactAuthorizedTarget({
         source: operation.source,
         requestedSessionKey: operation.request.sessionKey,
+        ...(operation.sourceSandboxed !== undefined
+          ? { sourceSandboxed: operation.sourceSandboxed }
+          : {}),
+        ...(operation.sourceSandboxSendAllowed !== undefined
+          ? { sourceSandboxSendAllowed: operation.sourceSandboxSendAllowed }
+          : {}),
+        ...(operation.sourceSandboxAgentId !== undefined
+          ? { sourceSandboxAgentId: operation.sourceSandboxAgentId }
+          : {}),
+        callGateway: operation.callGateway,
       });
       if (
+        target.authority !== operation.target.authority ||
         target.sessionId !== operation.target.sessionId ||
         target.storePath !== operation.target.storePath ||
         target.topologyParent?.sessionKey !== operation.target.topologyParent?.sessionKey ||
@@ -47,6 +61,9 @@ export async function executeWorkerSessionSend(operation: {
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,
       expectedTargetStorePath: operation.target.storePath,
+      ...(operation.target.authority === "policy" && operation.sourceSandboxed !== false
+        ? { sandboxed: true }
+        : {}),
       completionOwner: "caller",
       idempotencyKey: operation.idempotencyKey,
       config,

@@ -21,7 +21,10 @@ import {
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
 
-vi.mock("../agents/isolated-completion.js", () => ({ runIsolatedCompletion: vi.fn() }));
+vi.mock(import("../agents/isolated-completion.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runIsolatedCompletion: vi.fn(),
+}));
 
 const isolated = vi.mocked(runIsolatedCompletion);
 const { createHarness } = useObserverSuite();
@@ -29,7 +32,7 @@ const routes = [
   "openai/gpt-test@openai:pro",
   "openai/gpt-test@openai:business",
   "anthropic/claude-test@anthropic:team",
-];
+] as const;
 const digest = { headline: "Checking the fix", health: "on-track" } as const;
 
 let state: OpenClawTestState;
@@ -52,22 +55,40 @@ async function tick(harness: ReturnType<typeof createHarness>) {
   await flushObserver();
 }
 
-it.each(["recovery", "immediate success", "exhaustion", "empty fallbacks", "cancellation"])(
-  "observes through the configured utility profiles: %s",
-  async (scenario) => {
+const scenarios = [
+  "worker recovery",
+  "worker exhaustion",
+  "recovery",
+  "immediate success",
+  "exhaustion",
+  "empty fallbacks",
+  "cancellation",
+];
+it.each(scenarios)(
+  "observes through the configured utility or dedicated observer profiles: %s",
+  async (name) => {
+    const worker = name.startsWith("worker ");
+    const scenario = name.replace("worker ", "");
     const harness = createHarness({
       config: {
         agents: {
           defaults: {
             model: { primary: "openai/main", fallbacks: ["openai/expensive"] },
-            utilityModel: {
-              primary: routes[0],
-              fallbacks: scenario === "empty fallbacks" ? [] : routes.slice(1),
-            },
+            utilityModel: worker
+              ? { primary: "local/small", fallbacks: ["local/small"] }
+              : {
+                  primary: routes[0],
+                  fallbacks: scenario === "empty fallbacks" ? [] : routes.slice(1),
+                },
           },
         },
         gateway: {
-          controlUi: { sessionObserver: true },
+          controlUi: {
+            sessionObserver: true,
+            sessionObserverModel: worker
+              ? { primary: routes[0], fallbacks: routes.slice(1) }
+              : undefined,
+          },
           roles: {
             default: "member",
             definitions: {

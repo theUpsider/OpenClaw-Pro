@@ -249,7 +249,9 @@ export function createModelLifecycle(params: {
     config: params.ctx.config,
     target: eventBase,
     recordProgress: watchdogAttempt
-      ? () => watchdogAttempt.progress("transport", "model_call:stream_progress")
+      ? (modelProgress) =>
+          (modelProgress && watchdogAttempt.progressModel("model_call:stream_progress")) ||
+          watchdogAttempt.progress("transport", "model_call:stream_progress")
       : undefined,
   });
   emitCoreModelRequestStartedDiagnosticEvent(
@@ -524,6 +526,7 @@ export function createModelLifecycle(params: {
     observeChunk(chunk: unknown) {
       firstEventObserved = true;
       clearWait();
+      const modelOutput = isModelOutputDelta(chunk);
       // Tool arguments may stream for seconds before execution. Report the phase once,
       // without forwarding a proposed tool name, arguments or a fictitious tool start.
       if (
@@ -538,8 +541,8 @@ export function createModelLifecycle(params: {
         reportStatus({ phase: "preparing_tool" });
       }
       observer.observeResponseChunk(startedAt, chunk);
-      reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId);
-      if (params.ctx.onOutputDelta && isModelOutputDelta(chunk)) {
+      reportStreamProgress(observer.state.terminalEventEmitted ? undefined : callId, modelOutput);
+      if (params.ctx.onOutputDelta && modelOutput) {
         params.ctx.onOutputDelta(chunk.type);
       }
     },

@@ -5,9 +5,11 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { readRecentUserAssistantTextForSession } from "../config/sessions/transcript.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getPluginRegistryState } from "../plugins/runtime-state.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { SessionCatalogProvider, SessionUpstreamProbe } from "../plugins/session-catalog.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { isSessionRunActive } from "./session-controller.queries.js";
@@ -27,6 +29,7 @@ const log = createSubsystemLogger("sessions/upstream-monitor");
 
 type SessionUpstreamMonitorOptions = OpenClawStateDatabaseOptions & {
   providers?: readonly SessionCatalogProvider[];
+  resolveGatewayContext?: GatewayContextResolver;
   now?: () => number;
   signal?: AbortSignal;
 };
@@ -341,7 +344,15 @@ export function startSessionUpstreamMonitor(
     if (lifecycle.signal.aborted || running) {
       return undefined;
     }
-    running = runSessionUpstreamMonitorTick(tickOptions, missingCounts)
+    const { resolveGatewayContext } = options;
+    const tick = () => runSessionUpstreamMonitorTick(tickOptions, missingCounts);
+    running = (
+      resolveGatewayContext
+        ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, tick, {
+            inheritRequestScope: false,
+          })
+        : tick()
+    )
       .catch((error: unknown) => {
         log.warn(`upstream monitor tick failed: ${String(error)}`);
       })

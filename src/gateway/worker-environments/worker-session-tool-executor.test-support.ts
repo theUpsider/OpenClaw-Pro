@@ -221,6 +221,9 @@ type WorkerSessionToolTestOptions = {
   operatorScopes?: readonly string[];
   inheritedToolPolicySource?: "sender";
   delegatedToolPolicyActive?: boolean;
+  sessionToolsSandboxed?: boolean | null;
+  sessionToolsSandboxSendAllowed?: boolean;
+  sessionToolsSandboxAgentId?: string;
 };
 
 export async function createWorkerSessionToolTestFixture(
@@ -434,7 +437,17 @@ export async function createWorkerSessionToolTestFixture(
         additionalInheritedToolNames: runtimeOptions.additionalInheritedToolNamesRef,
       }),
     });
-    bindWorkerTurnCapabilities(placements, claim, { toolSurface: runtime });
+    const sessionToolsSandboxed = options.sessionToolsSandboxed ?? false;
+    bindWorkerTurnCapabilities(placements, claim, {
+      toolSurface: runtime,
+      ...(options.sessionToolsSandboxed === null ? {} : { sessionToolsSandboxed }),
+      ...(options.sessionToolsSandboxSendAllowed === undefined
+        ? {}
+        : { sessionToolsSandboxSendAllowed: options.sessionToolsSandboxSendAllowed }),
+      ...(options.sessionToolsSandboxAgentId === undefined
+        ? {}
+        : { sessionToolsSandboxAgentId: options.sessionToolsSandboxAgentId }),
+    });
     toolRuntimes.push(runtime);
     return runtime;
   }

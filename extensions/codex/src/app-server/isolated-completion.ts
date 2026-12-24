@@ -1,14 +1,20 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import { resolveCodexBoundedTurnIsolation } from "./bounded-turn-isolation.js";
 import { runBoundedCodexAppServerTurn, type CodexBoundedTurnOptions } from "./bounded-turn.js";
+import { usesExplicitCodexAppServerCommand } from "./config-parsing.js";
 import { resolveCodexAppServerHomeScope } from "./config.js";
 import { createAttributedCodexAssistantMessage } from "./event-projector-assistant-message.js";
 import { assertCodexPassiveTurnItems } from "./protocol-validators.js";
 import { isJsonObject } from "./protocol.js";
 import { readCodexSupportedReasoningEfforts } from "./reasoning-effort.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
+
+const loadSimpleCompletionRuntime = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/simple-completion-runtime"),
+);
 
 type CodexIsolatedCompletionParams = Parameters<
   NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>
@@ -41,6 +47,10 @@ export async function runCodexIsolatedCompletion(
         "Codex native isolated completion requires prepared Responses API-key auth or a harness-owned OAuth profile.",
       );
     }
+    if (usesExplicitCodexAppServerCommand(pluginConfig)) {
+      const { runHostPreparedIsolatedCompletion } = await loadSimpleCompletionRuntime();
+      return await runHostPreparedIsolatedCompletion(params);
+    }
     if (Object.keys(model.headers ?? {}).length > 0) {
       throw new Error("Codex native isolated completion cannot preserve prepared custom headers.");
     }
@@ -55,6 +65,14 @@ export async function runCodexIsolatedCompletion(
     supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
     authRequirement = authorization.plan.modelRoute?.authRequirement;
+    if (
+      authorization.requireForwardedProfile &&
+      (homeScope !== "agent" ||
+        !authorization.plan.forwardedAuthProfileId ||
+        authRequirement !== "subscription")
+    ) {
+      throw new Error("A pinned subscription requires an agent-scoped Codex home and profile.");
+    }
     const handoff = await resolveCodexAppServerPreparedAuthHandoff({
       authRequirement,
       authProfileId: authorization.plan.forwardedAuthProfileId,

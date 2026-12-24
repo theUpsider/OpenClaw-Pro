@@ -26,8 +26,8 @@ import {
   type InputGateDecision,
   isHookDecision,
 } from "./hook-decision-types.js";
-import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import { HOOK_REPLACED, HookDispatchSelection } from "./hook-dispatch-replacement.js";
+import { HookFailureClosedError, resolveHookFailurePolicy } from "./hook-failure-policy.js";
 import {
   cloneHookIsolationValue,
   clonePromptHookEvent,
@@ -504,11 +504,11 @@ export function createHookRunner(
           }
         } catch (err) {
           handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: hook.failurePolicy,
+          });
         } finally {
           projected?.dispose();
         }
@@ -770,11 +770,11 @@ export function createHookRunner(
         } catch (err) {
           firstError ??= sanitizeHookError(err);
           handleHookError({
-          hookName,
-          pluginId: current.pluginId,
-          error: err,
-          failurePolicy: hook.failurePolicy,
-        });
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: hook.failurePolicy,
+          });
           // An invoked ACP handler may already have started work, including after a timeout.
           // Only a decline or a reload refusal before invocation permits another runtime.
           if (stopOnError) {

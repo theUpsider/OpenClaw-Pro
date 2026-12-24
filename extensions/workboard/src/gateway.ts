@@ -33,6 +33,11 @@ import {
 } from "./file-access.js";
 import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
 import {
+  applyOpenReviewFeedback,
+  readOpenReviewCardContexts,
+  readOpenReviewFeedbackInput,
+} from "./openreview-feedback.js";
+import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
   linkReviewRequestOrigin,
@@ -863,6 +868,14 @@ export function registerWorkboardGatewayMethods(params: {
     store.upsertReviewRequest(id, input, undefined, api.config?.gateway?.controlUi?.basePath),
   );
   reviewRequestMutation("resolve", (id, input) => store.resolveReviewRequest(id, input));
+  // OpenReview's side of the review loop (see openreview-feedback.ts): what the card needs
+  // to know about a document's state and the booking of the reviewer's result.
+  register("workboard.reviewRequests.context", READ_SCOPE, ({ params: input }) =>
+    readOpenReviewCardContexts(store, input),
+  );
+  register("workboard.reviewRequests.feedback", WRITE_SCOPE, ({ params: input }) =>
+    applyOpenReviewFeedback(store, readOpenReviewFeedbackInput(input)),
+  );
   // Operator-invoked backfill over every card's attachments and path artifacts. The
   // run is idempotent and reports created/skipped/error per file; it never changes a
   // card's own status (see openreview-sync.ts).

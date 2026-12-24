@@ -9,7 +9,6 @@ import type {
 
 type Result<K extends keyof DocReviewService> = Awaited<ReturnType<DocReviewService[K]>>;
 type Input<K extends keyof DocReviewService> = Parameters<DocReviewService[K]>[0];
-const STATUS_CONCURRENCY = 4;
 
 /** The editor consumes the same list, review and ingest shapes on both transports. */
 export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
@@ -86,38 +85,56 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     },
     requestPreAnnotation: (documentId: string) =>
       write<ReviewStatus["preAnnotation"]>("docreview.preannotation.run", { documentId }),
+    // Rows already carry counts, review state, title, context and the delivery line.
     async list() {
       const { documents } = await host.request<{ documents: Result<"listDocuments"> }>(
         "docreview.documents.list",
         {},
       );
       signal.throwIfAborted();
-      const rows = [];
-      for (let i = 0; i < documents.length; i += STATUS_CONCURRENCY) {
-        const batch = documents.slice(i, i + STATUS_CONCURRENCY);
-        const statuses = await Promise.all(
-          batch.map(({ id }) => host.request<ReviewStatus>("docreview.status", { documentId: id })),
-        );
-        signal.throwIfAborted();
-        for (const [index, document] of batch.entries()) {
-          const { annotations, openAnnotations, verdicts } = statuses[index]!;
-          rows.push({ ...document, annotations, openAnnotations, verdicts });
-        }
-      }
-      return rows;
+      return documents;
     },
+    accept: (documentIds: string[], revisionId?: string) =>
+      write("docreview.review.accept", { documentIds, ...(revisionId ? { revisionId } : {}) }),
+    returnDocument: (documentId: string, reason?: string) =>
+      write("docreview.review.return", { documentId, ...(reason ? { reason } : {}) }),
+    reopen: (documentIds: string[]) => write("docreview.review.reopen", { documentIds }),
+    withdraw: (documentId: string) => write("docreview.review.withdraw", { documentId }),
+    release: (input: { documentId: string; revisionId: string; sha256: string }) =>
+      write("docreview.review.release", input),
+    incorporate: (documentId: string, accept: boolean) =>
+      write("docreview.review.incorporate", { documentId, accept }),
+    retryFeedback: (deliveryId: string) => write("docreview.feedback.retry", { deliveryId }),
+    archive: (documentIds: string[]) => write("docreview.documents.archive", { documentIds }),
+    restore: (documentId: string) => write("docreview.documents.restore", { documentId }),
+    archived: () => host.request<Result<"archived">>("docreview.documents.archived", {}),
+    changes: (documentId: string) =>
+      host.request<Result<"changes">>("docreview.revision.changes", { documentId }),
+    revertChanges: (input: { documentId: string; revisionId: string; indexes: number[] }) =>
+      write("docreview.revision.revertChanges", input),
     async review(documentId: string) {
       const params = { documentId };
-      const [snapshot, { text, pages, previewError, origin, currentRevision, reviewToken }] =
-        await Promise.all([
-          host.request<ReviewSnapshot>("docreview.review.snapshot", params),
-          host.request<Result<"readDocument">>("docreview.document.read", params),
-        ]);
+      const [
+        snapshot,
+        { text, pages, preview, previewError, origin, currentRevision, reviewToken },
+      ] = await Promise.all([
+        host.request<ReviewSnapshot>("docreview.review.snapshot", params),
+        host.request<Result<"readDocument">>("docreview.document.read", params),
+      ]);
       signal.throwIfAborted();
       if (snapshot.revisionId !== currentRevision.id) {
         throw new Error("Revision changed. Reload the review.");
       }
-      return { ...snapshot, text, pages, previewError, origin, currentRevision, reviewToken };
+      return {
+        ...snapshot,
+        text,
+        pages,
+        preview,
+        previewError,
+        origin,
+        currentRevision,
+        reviewToken,
+      };
     },
     async page(input: Input<"renderPage">) {
       const page = await host.request<Result<"renderPage">>("docreview.document.page", input);
@@ -140,6 +157,15 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
       }),
     triage: (input: Input<"triage">) =>
       write("docreview.annotations.triage", { ...input, origin: "human" }),
+    update: (input: { annotationId: string; patch: object; expect?: { historyLength: number } }) =>
+      write<Result<"updateAnnotation">>("docreview.annotations.update", {
+        ...input,
+        origin: "human",
+      }),
+    bulk: (input: {
+      documentId: string;
+      changes: { annotationId: string; patch: object; expect?: { historyLength: number } }[];
+    }) => write<Result<"bulkUpdate">>("docreview.annotations.bulk", { ...input, origin: "human" }),
     // Captured speech is saved even when the page closed meanwhile: the plugin, not the view, owns it.
     dictate(input: DictationRequest) {
       host.signal.throwIfAborted();

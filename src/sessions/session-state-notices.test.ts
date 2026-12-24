@@ -1,12 +1,22 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
 import type {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-handoff.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import type { SystemEvent } from "../infra/system-events.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../plugins/runtime/gateway-context-binding.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   decodeSessionStateNoticeContextKey,
@@ -197,4 +207,97 @@ it("does not adopt a notice consumed during coalescing", async () => {
   await vi.advanceTimersByTimeAsync(19_999);
   expect(mocks.enqueue).not.toHaveBeenCalled();
   expect(mocks.acknowledge).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "a Gateway request", bound: true },
+  { name: "no Gateway binding", bound: false },
+])(
+  "starts the notice turn with the Gateway of $name that changed the session",
+  async ({ bound }) => {
+    const context = {} as GatewayRequestContext;
+    const resolveGatewayContext = () => context;
+    const seen: { scoped?: GatewayRequestContext; target?: GatewayRequestContext }[] = [];
+    mocks.enqueue.mockImplementationOnce((_text, options) => {
+      seen.push({
+        scoped: getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.(),
+        target: getGatewayContextResolver(options.expectedTarget!)?.(),
+      });
+      return receipt("bound-notice-turn");
+    });
+    const record = () => enqueue("agent:ops:subagent:changed");
+    if (bound) {
+      withPluginRuntimeGatewayRequestScope(
+        { context, resolveGatewayContext, isWebchatConnect: () => false },
+        record,
+      );
+    } else {
+      record();
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    expect(seen).toEqual([bound ? { scoped: context, target: context } : {}]);
+  },
+);
+
+function observeNoticeGateways() {
+  const seen: (GatewayRequestContext | undefined | "threw")[] = [];
+  mocks.enqueue.mockImplementation(() => {
+    try {
+      seen.push(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.());
+    } catch {
+      seen.push("threw");
+    }
+    return receipt("observed-notice-turn");
+  });
+  return seen;
+}
+
+it("starts the notice turn with the Gateway bound to the changing tool caller", async () => {
+  const context = {} as GatewayRequestContext;
+  const seen = observeNoticeGateways();
+  await withGatewayToolCallerIdentity(
+    { agentId: "ops", sessionKey: "agent:ops:main", gatewayContextResolver: () => context },
+    () => enqueue("agent:ops:subagent:changed"),
+  );
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(seen).toEqual([context]);
+});
+
+it("keeps notices with different Gateway bindings in separate turns", async () => {
+  const first = {} as GatewayRequestContext;
+  const second = {} as GatewayRequestContext;
+  const seen = observeNoticeGateways();
+  for (const context of [first, second]) {
+    withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
+      () => enqueue(`agent:ops:subagent:${seen.length}`),
+    );
+  }
+  enqueue("agent:ops:subagent:unbound");
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(mocks.enqueue).toHaveBeenCalledTimes(3);
+  expect(new Set(seen)).toEqual(new Set([first, second, undefined]));
+});
+
+it("coalesces notices from two wrappers of the same Gateway into one turn", async () => {
+  const context = {} as GatewayRequestContext;
+  const owner = () => context;
+  const seen = observeNoticeGateways();
+  for (const name of ["first", "second"]) {
+    const wrapper = () => context;
+    bindGatewayContextResolver(wrapper, owner);
+    withPluginRuntimeGatewayRequestScope(
+      { context, resolveGatewayContext: wrapper, isWebchatConnect: () => false },
+      () => enqueue(`agent:ops:subagent:${name}`),
+    );
+  }
+  await vi.advanceTimersByTimeAsync(20_000);
+
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect(mocks.enqueue.mock.calls[0]![1].occurrences).toHaveLength(2);
+  expect(seen).toEqual([context]);
 });

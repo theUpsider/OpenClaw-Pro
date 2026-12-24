@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 /**
  * Fresh, prompt-only inference through the selected runtime.
@@ -25,6 +26,7 @@ import {
 } from "./admitted-run-context.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
 import { resolveCliBackendConfig } from "./cli-backends.js";
+import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { FailoverError } from "./failover/error.js";
@@ -39,7 +41,11 @@ import {
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
-import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
+import {
+  prepareIsolatedHarnessAuth,
+  prepareObserverSubscription,
+  observerSubscriptionError,
+} from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
   prepareIsolatedHostAuthorization,
@@ -162,6 +168,9 @@ async function runIsolatedCompletionOwned(
   };
   const { accountProbe } = input;
   const completionId = randomUUID();
+  const requireSubscription =
+    input.purpose === "session-observer" &&
+    input.config?.gateway?.controlUi?.sessionObserverModel !== undefined;
   const requestConfig = input.config ?? {};
   const agentId = input.agentId ?? resolveDefaultAgentId(requestConfig);
   const requestAgentDir = input.agentDir ?? resolveAgentDir(requestConfig, agentId);
@@ -259,6 +268,22 @@ async function runIsolatedCompletionOwned(
         throw new IsolatedCompletionError("unsupported", blocked.error);
       }
       const request = { ...input, ...context, assertCurrent };
+      const subscription = requireSubscription
+        ? await prepareObserverSubscription({
+            provider,
+            profileId: request.authProfileId,
+            agentDir,
+            config,
+          })
+        : undefined;
+      if (subscription) {
+        assertCurrent();
+      }
+      const cliSubscription = subscription?.kind === "cli" ? subscription : undefined;
+      // Pin the admitted material privately; never put credentials on CLI run params.
+      const pinnedCredential = cliSubscription
+        ? structuredClone(cliSubscription.store.profiles[cliSubscription.profileId])
+        : undefined;
       await ensureSelectedAgentHarnessPlugin({
         provider,
         modelId: request.model,
@@ -267,14 +292,45 @@ async function runIsolatedCompletionOwned(
         pluginRegistry: lease.snapshot.pluginRegistry,
       });
       assertCurrent();
-      const { selection, cliOwner } = await resolveIsolatedCompletionRoute({
+      const { selection, cliOwner: selectedCliOwner } = await resolveIsolatedCompletionRoute({
         provider,
         model: request.model,
         authProfileId: request.authProfileId,
         runtimeOverride,
         explicitRuntimeOverride: request.agentHarnessRuntimeOverride,
+        ...(subscription && { preparedAuthStore: subscription.store }),
         ...context,
       });
+      const cliOwner = cliSubscription?.backendId ?? selectedCliOwner;
+      if (cliSubscription) {
+        const metadata = lease.snapshot.metadataSnapshot;
+        const { backendId, ownerPluginId, profileId } = cliSubscription;
+        const policy = resolveBundledCliBackendAuthPolicy(backendId);
+        if (
+          provider !== input.provider ||
+          (selectedCliOwner && selectedCliOwner !== backendId) ||
+          metadata?.byPluginId.get(ownerPluginId)?.origin !== "bundled" ||
+          !metadata.owners.cliBackends.get(backendId)?.includes(ownerPluginId) ||
+          !policy?.strictSelectedProfile ||
+          policy.nativeAuthProfileIds?.includes(profileId)
+        ) {
+          throw observerSubscriptionError();
+        }
+      } else if (
+        subscription &&
+        (subscription.kind !== "model" ||
+          cliOwner ||
+          provider !== input.provider ||
+          (!selection.builtIn &&
+            !(
+              selection.ownerPluginId === subscription.ownerPluginId &&
+              selection.harness.id === subscription.harnessId &&
+              selection.harness.authBootstrap === "harness" &&
+              selection.harness.runIsolatedCompletionV2
+            )))
+      ) {
+        throw observerSubscriptionError();
+      }
       if (
         accountProbe &&
         (cliOwner || !selection.builtIn || !request.authProfileId || provider !== input.provider)
@@ -294,19 +350,25 @@ async function runIsolatedCompletionOwned(
               await import("./cli-execution-auth.js");
             request.assertCurrent?.();
             // Fresh completions use the same account order as new CLI sessions.
-            const authProfileId = cliBackendAcceptsAuthProfileForwarding({
+            const acceptsForwarding = cliBackendAcceptsAuthProfileForwarding({
               provider: cliOwner,
               config: request.config,
               agentId: request.agentId,
-            })
-              ? await resolveCliExecutionAuthProfileId({
-                  cliExecutionProvider: cliOwner,
-                  authProfileProvider: provider,
-                  config: request.config,
-                  agentDir: request.agentDir,
-                  selected: { authProfileId: request.authProfileId },
-                })
-              : request.authProfileId;
+            });
+            if (cliSubscription && !acceptsForwarding) {
+              throw observerSubscriptionError();
+            }
+            const authProfileId =
+              cliSubscription?.profileId ??
+              (acceptsForwarding
+                ? await resolveCliExecutionAuthProfileId({
+                    cliExecutionProvider: cliOwner,
+                    authProfileProvider: provider,
+                    config: request.config,
+                    agentDir: request.agentDir,
+                    selected: { authProfileId: request.authProfileId },
+                  })
+                : request.authProfileId);
             request.assertCurrent?.();
             const sessionId = `isolated-completion-${randomUUID()}`;
             const preparedRunAdmission = prepareSystemAgentRunAdmission(
@@ -338,6 +400,16 @@ async function runIsolatedCompletionOwned(
                   requesterModel: { provider, model: request.model },
                   model: request.model,
                   authProfileId,
+                  assertClaudeSubscription: cliSubscription
+                    ? (id, credential) => {
+                        if (
+                          id !== cliSubscription.profileId ||
+                          !isDeepStrictEqual(credential, pinnedCredential)
+                        ) {
+                          throw observerSubscriptionError();
+                        }
+                      }
+                    : undefined,
                   thinkLevel: request.thinkLevel,
                   streamParams: resolveIsolatedStreamParams(request),
                   abortSignal: request.abortSignal,
@@ -469,7 +541,7 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            authStore: accountProbe?.authStore,
+            authStore: subscription?.store ?? accountProbe?.authStore,
             modelIdSource: accountProbe ? "selected" : undefined,
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
@@ -490,6 +562,16 @@ async function runIsolatedCompletionOwned(
           });
         }
         if (
+          subscription &&
+          (subscription.kind !== "model" ||
+            prepared.auth.profileId !== subscription.profileId ||
+            prepared.auth.mode !== subscription.mode ||
+            prepared.model.provider !== provider ||
+            prepared.model.api !== subscription.hostApi)
+        ) {
+          throw observerSubscriptionError();
+        }
+        if (
           accountProbe &&
           (prepared.auth.profileId !== request.authProfileId ||
             prepared.model.provider !== provider ||
@@ -508,6 +590,7 @@ async function runIsolatedCompletionOwned(
         const harnessAuth =
           harness.authBootstrap === "harness"
             ? await prepareIsolatedHarnessAuth({
+                subscription,
                 harness,
                 provider,
                 request,
@@ -593,6 +676,7 @@ async function runIsolatedCompletionOwned(
               assertCurrent();
               authorization = {
                 owner: "harness",
+                ...(subscription ? { requireForwardedProfile: true } : {}),
                 plan,
                 authProfileStore: scopeAuthProfileStoreToPreparedPlan(authProfileStore, plan),
               };

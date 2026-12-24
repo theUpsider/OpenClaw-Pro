@@ -7,6 +7,7 @@ import {
   retainSilentFinalPayloads,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
+import { isSemanticStallReplyOperation } from "../../../auto-reply/reply/stalled-turn-recovery.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
@@ -444,6 +445,7 @@ async function completeEmbeddedRun(
   },
 ): Promise<TerminalResolution> {
   const { outcome: terminalOutcome } = input.terminalState;
+  const semanticStall = isSemanticStallReplyOperation(input.runParams.replyOperation);
   const terminalAborted = isEmbeddedRunTerminalAbort(terminalOutcome);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
   const terminalFailed = classifyAgentRunTerminalOutcome(terminalOutcome) === "failure";
@@ -719,6 +721,7 @@ async function completeEmbeddedRun(
         replayInvalid,
         livenessState,
         stopReason,
+        ...(semanticStall ? { recoveryClassification: "semantic_stall" as const } : {}),
         completion: {
           ...(stopReason ? { stopReason, finishReason: stopReason } : {}),
           ...(stopReason?.toLowerCase().includes("refusal") ? { refusal: true } : {}),

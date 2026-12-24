@@ -174,6 +174,44 @@ async function nudgeFixture(
 
 describe("Workboard gateway lifecycle sync", () => {
   beforeEach(resetStore);
+  it.each(["children", "background-command"])(
+    "keeps a yielded Codex turn waiting on %s running until the continuation ends",
+    async (reason) => {
+      const sessionKey = "agent:main:subagent:workboard-yielded";
+      const { card, read, sweep } = await runningCard(sessionKey);
+      const paused = {
+        ...lifecycleSession(sessionKey, "done", card.updatedAt + 1, false),
+        subagentRunState: "paused" as const,
+        yieldWaitReasons: [reason],
+      };
+      await sweep([paused]);
+      expect(await read()).toMatchObject({
+        status: "running",
+        metadata: { attempts: [expect.objectContaining({ status: "running" })] },
+      });
+      await sweep([lifecycleSession(sessionKey, "done", card.updatedAt + 2, false)]);
+      expect(await read()).toMatchObject({
+        status: "review",
+        metadata: { attempts: [expect.objectContaining({ status: "succeeded" })] },
+      });
+    },
+  );
+
+  it.each([
+    ["done", true],
+    ["killed", false],
+  ] as const)("keeps an abort visible despite a paused %s row", async (status, abortedLastRun) => {
+    const sessionKey = "agent:main:subagent:workboard-yielded";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const stopped = {
+      ...lifecycleSession(sessionKey, status, card.updatedAt + 1, false),
+      subagentRunState: "paused" as const,
+      abortedLastRun,
+    };
+    await sweep([stopped]);
+    expect((await read())?.status).toBe("blocked");
+  });
+
   it("uses the active service owner from a prepared plugin generation", async () => {
     const { request, sync } = await nudgeFixture();
     const generationService = createWorkboardAutomationNudgeService({ store });

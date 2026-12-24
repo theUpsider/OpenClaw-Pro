@@ -25,6 +25,14 @@ type EffectiveContextEngineRef = Readonly<{
   reason?: string;
 }>;
 
+export type ContextEngineLogicalTurnCandidate = Readonly<{
+  provider: string;
+  model: string;
+  stage?: "initial" | "fallback";
+  requestedProvider?: string;
+  requestedModel?: string;
+}>;
+
 export type ContextEngineLogicalTurnLease = {
   /** Compatibility getter for internal callers while the single context object is threaded. */
   readonly engine: ContextEngine;
@@ -40,6 +48,11 @@ export type ContextEngineLogicalTurnLease = {
     requiresDurableCommit: boolean;
   }) => EffectiveContextEngineRef;
   degradeBeforeStart: (reason: string) => EffectiveContextEngineRef;
+  /**
+   * Records the model-chain member that is about to run. A started pin ends here because the
+   * previous attempt is abandoned, so this member's host may degrade the rest of the turn.
+   */
+  startCandidate: (candidate: ContextEngineLogicalTurnCandidate) => void;
   begin: () => EffectiveContextEngineRef;
   /**
    * Hands a started turn to a reloaded plugin generation at a step boundary. It disposes
@@ -59,13 +72,13 @@ function getEffectiveEngineRef(resolution: LogicalTurnContextEngineResolution) {
 }
 
 export async function createContextEngineLogicalTurnLease(params: {
-  identity: { runId: string; sessionId: string };
+  identity: { runId: string; sessionId: string; sessionKey?: string };
   config?: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
   awaitSessionDiffBaseline?: () => Promise<void>;
 }): Promise<ContextEngineLogicalTurnLease> {
-  const { runId, sessionId } = params.identity;
+  const { runId, sessionId, sessionKey } = params.identity;
   const resolve = (configuredFailure?: string) =>
     resolveLogicalTurnContextEngines(params.config, {
       configuredFailure,
@@ -78,6 +91,8 @@ export async function createContextEngineLogicalTurnLease(params: {
   let resolution = await resolve();
   let state: LogicalTurnSelectionState = "unselected";
   let warned = false;
+  let currentCandidate: ContextEngineLogicalTurnCandidate | undefined;
+  let candidateChangedSinceHandOver = false;
   const disposalHolds = new Set<Promise<unknown>>();
   const settlements = new Map<string, () => Promise<void>>();
   const isBaselineEngineSelection =
@@ -95,8 +110,24 @@ export async function createContextEngineLogicalTurnLease(params: {
       return;
     }
     warned = true;
+    const turn = [
+      `session=${sessionKey ?? "unknown"}`,
+      `sessionId=${sessionId}`,
+      `run=${runId}`,
+      ...(currentCandidate
+        ? [
+            ...(currentCandidate.requestedModel
+              ? [
+                  `requestedModel=${currentCandidate.requestedProvider}/${currentCandidate.requestedModel}`,
+                ]
+              : []),
+            `candidate=${currentCandidate.provider}/${currentCandidate.model}` +
+              (currentCandidate.stage ? ` (${currentCandidate.stage})` : ""),
+          ]
+        : []),
+    ].join(" ");
     console.warn(
-      `[context-engine] Context engine "${sanitizeForLog(resolution.configuredId)}" degraded to "${sanitizeForLog(resolution.fallback.registeredId)}" for this logical turn: ${sanitizeForLog(reason)}. ` +
+      `[context-engine] Context engine "${sanitizeForLog(resolution.configuredId)}" degraded to "${sanitizeForLog(resolution.fallback.registeredId)}" for this logical turn [${sanitizeForLog(turn)}]: ${sanitizeForLog(reason)}. ` +
         `The "${sanitizeForLog(resolution.fallback.registeredId)}" engine will handle only this turn; configuration is unchanged, and "${sanitizeForLog(resolution.configuredId)}" will be retried next turn.`,
     );
   };
@@ -236,6 +267,13 @@ export async function createContextEngineLogicalTurnLease(params: {
       return asEffective();
     },
     degradeBeforeStart,
+    startCandidate(candidate) {
+      currentCandidate = candidate;
+      if (state === "started") {
+        state = "selected";
+      }
+      candidateChangedSinceHandOver = state === "handed-over";
+    },
     begin() {
       if (state === "disposed") {
         throw new Error("context-engine logical turn lease is already disposed");
@@ -248,6 +286,7 @@ export async function createContextEngineLogicalTurnLease(params: {
         return;
       }
       state = "handed-over";
+      candidateChangedSinceHandOver = false;
       resolution.fallbackLifetime?.abort();
       await disposeEngines(resolution);
     },
@@ -263,7 +302,7 @@ export async function createContextEngineLogicalTurnLease(params: {
         );
       }
       resolution = next;
-      state = "started";
+      state = candidateChangedSinceHandOver ? "selected" : "started";
     },
     onDispose(key, settle) {
       if (state === "disposed") {

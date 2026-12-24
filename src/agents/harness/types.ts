@@ -248,6 +248,8 @@ export type AgentHarnessIsolatedCompletionAuthorization =
       /** The selected harness owns credential resolution for this prepared route. */
       owner: "harness";
       plan: import("../runtime-plan/types.js").AgentRuntimeAuthPlan;
+      /** Reject native account substitution even when the harness normally prefers it. */
+      requireForwardedProfile?: boolean;
       /** Credential snapshot restricted to the single profile selected for this call. */
       authProfileStore: import("../auth-profiles/types.js").AuthProfileStore;
     };

@@ -2,7 +2,6 @@ import type { CyberAccessProgram } from "../../../packages/gateway-protocol/src/
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentThinkingLevel } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { PluginHookBeforeModelResolveResult } from "../../plugins/hook-before-agent-start.types.js";
 import type { PreparedAgentRunAdmission } from "../admitted-run-context.js";
@@ -104,11 +103,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
           run: (prepare: () => Promise<void>) => Promise<void>;
         };
     resolveRuntimeOverride: (provider: string, model: string) => string | undefined;
-    resolveContextEngineHost?: (
-      provider: string,
-      model: string,
-      agentHarnessRuntimeOverride: string | undefined,
-    ) => ContextEngineHostSupport | undefined;
   };
   behavior: RunEntryTerminalBehavior;
   sessionOverride:

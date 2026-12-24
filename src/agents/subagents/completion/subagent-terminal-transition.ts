@@ -465,11 +465,24 @@ function planTerminalCompletion(
   ) {
     recordRequesterHandoff(entry, entry.requesterTurnRunId);
   }
+  const provisionalKill = entry.killReconciliation !== undefined;
+  const resumeSemanticStall =
+    completeParams.semanticStall === true &&
+    completionReason === SUBAGENT_ENDED_REASON_ERROR &&
+    executionOutcome.status === "error" &&
+    !sessionSuperseded &&
+    !suppressSessionEffects &&
+    !provisionalKill &&
+    entry.killIntent === undefined &&
+    entry.semanticStallContinuationAttempted !== true;
+  if (resumeSemanticStall) {
+    entry.semanticStallContinuationAttempted = true;
+  }
   const mutated = !isDeepStrictEqual(currentEntry, entry);
   const suppressedForSteerRestart = params.suppressAnnounceForSteerRestart(entry);
-  const provisionalKill = entry.killReconciliation !== undefined;
   return {
     entry: mutated ? entry : currentEntry,
+    ...(resumeSemanticStall ? { resumeSemanticStall: true as const } : {}),
     completionReason,
     mutated,
     sessionSuperseded,

@@ -728,6 +728,41 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
   });
 }
 
+export async function hideOwnedAssistantMediaDirectives(params: {
+  mediaUrls: readonly string[];
+  runId: string;
+  expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
+  scope: ResolvedAssistantTranscriptScope;
+  readSource: CapturedSessionEntryReadSource;
+}): Promise<{ messageId: string }[]> {
+  const authoredMediaUrls = [...mediaReferenceSet(params.mediaUrls)];
+  const mediaBySource: AssistantDisplayMediaBySource = new Map(
+    authoredMediaUrls.map((url) => [url, []]),
+  );
+  const rewritten: { messageId: string }[] = [];
+  while (authoredMediaUrls.length > 0) {
+    const row = await rewritePreparedAssistantTranscriptMessageForRun({
+      scope: params.scope,
+      readSource: params.readSource,
+      runId: params.runId,
+      authoredMediaUrls,
+      expectedLifecycleRevision: params.expectedLifecycleRevision,
+      rewriteMessage: (message) =>
+        buildAssistantDisplayRewrite({
+          message,
+          displayContent: [],
+          mediaBySource,
+          retainOriginalText: true,
+        }),
+    });
+    if (!row) {
+      break;
+    }
+    rewritten.push(row);
+  }
+  return rewritten;
+}
+
 export async function publishAssistantTranscriptRewrite(params: {
   scope: SessionTranscriptWriteScope;
   readSource?: CapturedSessionEntryReadSource;

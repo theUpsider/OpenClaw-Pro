@@ -246,7 +246,13 @@ it("counts raw-only construction activity without renewing the original overall 
     await vi.advanceTimersToNextTimerAsync();
     const run = await f.starting;
     expect(await run.wait()).toMatchObject({ reason: "overall-timeout", stdout: "before timeout" });
-    await expect(f.closeScope()).rejects.toThrow("construction aborted");
+    f.emit({ type: "closing", reason: "cancel" });
+    f.endOutput();
+    f.control.destroy();
+    f.lineage.end();
+    f.disconnectMock();
+    f.emitExit(0);
+    await expect(f.closeScope()).resolves.toBeUndefined();
   } finally {
     vi.useRealTimers();
   }

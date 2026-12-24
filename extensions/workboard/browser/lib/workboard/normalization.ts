@@ -16,6 +16,7 @@ import {
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
   WORKBOARD_DIAGNOSTIC_ACTION_KINDS,
+  WORKBOARD_REVIEW_LINK_STATES,
   WORKBOARD_REVIEW_REQUEST_STATUSES,
   WORKBOARD_TEMPLATE_IDS,
   type WorkboardEvent,
@@ -189,6 +190,17 @@ const proofSchema = sparseObject({
   url: optionalStringSchema,
   note: optionalStringSchema,
 });
+// The named OpenReview link state the Workboard sync records on one attachment or
+// artifact. A malformed state drops the field instead of the whole card, and the row
+// still decides whether a stored link is safe to render as navigation.
+const reviewLinkSchema = sparseObject({
+  state: z.enum(WORKBOARD_REVIEW_LINK_STATES),
+  detail: optionalStringSchema,
+  documentId: optionalStringSchema,
+  link: optionalStringSchema,
+})
+  .optional()
+  .catch(undefined);
 const artifactSchema = sparseObject({
   id: z.string(),
   createdAt: z.number(),
@@ -196,6 +208,7 @@ const artifactSchema = sparseObject({
   url: optionalStringSchema,
   path: optionalStringSchema,
   mimeType: optionalStringSchema,
+  review: reviewLinkSchema,
 });
 const attachmentSchema = sparseObject({
   id: z.string(),
@@ -205,6 +218,7 @@ const attachmentSchema = sparseObject({
   createdAt: z.number(),
   mimeType: optionalStringSchema,
   note: optionalStringSchema,
+  review: reviewLinkSchema,
 });
 const workerLogSchema = sparseObject({
   id: z.string(),

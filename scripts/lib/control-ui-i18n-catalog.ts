@@ -490,7 +490,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       sessionSharing[name] = sharingCopy[name];
     }
   }
-  const subagentsPanel: TranslationMap = {};
+  const subagentsPanel: TranslationMap = { ...en.chat.subagentsPanel };
   const panelCopy = registerChatSessionEnglish.catalog.chat.subagentsPanel;
   for (const [key, value] of Object.entries(
     registerChatSessionOptionalEnglish.catalog.chat.subagentsPanel,

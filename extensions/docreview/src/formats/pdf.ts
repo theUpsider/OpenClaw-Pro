@@ -15,7 +15,7 @@ export type PdfPageSize = {
   x?: number;
   y?: number;
 };
-export type PdfContent = { text: string; pages: PdfPageSize[] };
+export type PdfContent = { text: string; pages: PdfPageSize[]; starts: number[] };
 
 // PDFium copies the whole file into its heap, and a page bitmap costs four bytes a pixel.
 const MAX_PREVIEW_BYTES = 64 * 1024 * 1024;
@@ -89,11 +89,16 @@ export async function readPdf(bytes: Uint8Array, sha256: string): Promise<PdfCon
   const content = await withPdf(bytes, (pdf) => {
     const pages: PdfPageSize[] = [];
     const texts: string[] = [];
+    const starts: number[] = [];
+    let offset = 0;
     for (const page of pdf.pages()) {
       pages.push({ width: page.width, height: page.height, rotation: page.rotation });
-      texts.push(page.text().replace(/\r\n?/gu, "\n"));
+      starts.push(offset);
+      const text = page.text().replace(/\r\n?/gu, "\n");
+      texts.push(text);
+      offset += text.length + 2;
     }
-    return { text: texts.some((text) => text.trim()) ? texts.join("\n\n") : "", pages };
+    return { text: texts.some((text) => text.trim()) ? texts.join("\n\n") : "", pages, starts };
   });
   // PDFium reports the visible box's size, not where it starts. The crop box from
   // pdf-lib supplies the origin when both readers agree on the size.

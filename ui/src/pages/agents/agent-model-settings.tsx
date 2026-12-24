@@ -201,19 +201,19 @@ export function AgentModelSettings(props: Props) {
             onModelCatalogOpen={props.onModelCatalogOpen}
           />
         ) : (
-        <MultiSelect
-          class={chat ? "agent-fallbacks" : "agent-utility-fallbacks"}
-          options={modelOptions().options}
-          value={chain()}
-          isExcluded={excluded()}
-          getValueKey={normalizeAgentModelRefForConfig}
-          placeholder={t("agents.overview.addFallback")}
-          accessibleLabel={label()}
-          allowCustom={Boolean(props.modelConfigForm)}
-          disabled={blocked()}
-          onChange={write}
-          onOpen={() => props.onModelCatalogOpen()}
-        />
+          <MultiSelect
+            class={chat ? "agent-fallbacks" : "agent-utility-fallbacks"}
+            options={modelOptions().options}
+            value={chain()}
+            isExcluded={excluded()}
+            getValueKey={normalizeAgentModelRefForConfig}
+            placeholder={t("agents.overview.addFallback")}
+            accessibleLabel={label()}
+            allowCustom={Boolean(props.modelConfigForm)}
+            disabled={blocked()}
+            onChange={write}
+            onOpen={() => props.onModelCatalogOpen()}
+          />
         ),
     };
   }

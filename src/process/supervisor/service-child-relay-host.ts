@@ -171,6 +171,8 @@ export async function createServiceChildRelayAdapter(
   }
 
   let state: "starting" | "active" | "closing" | "closed" | "identity-lost" = "starting";
+  let startIssued = false;
+  let constructionAbortedBeforeStart = false;
   let commandPid: number | undefined;
   let anchorPid: number | undefined = useLinuxSubreaper ? child.pid : undefined;
   let outboundSequence = 0;
@@ -411,19 +413,39 @@ export async function createServiceChildRelayAdapter(
   });
   lineage?.resume();
 
+  let startDelivered = false;
+  let constructionAbortRequested = false;
   const onConstructionAbort = () => {
-    stopServiceChildOwner(child, useLinuxSubreaper);
-    // The anchor may still be cleaning its group after relay loss. Keep that
-    // uncertainty observable; a later receipt cannot prove this aborted startup extinct.
-    loseIdentity("construction aborted");
+    if (constructionAbortRequested) {
+      return;
+    }
+    constructionAbortRequested = true;
+    if (!startIssued && !useWindowsJobAnchor) {
+      // No start frame was written, so the relay never spawned an anchor or
+      // command. The killed owner is the entire tree; retained custody can close.
+      constructionAbortedBeforeStart = true;
+      cleanupDeadline.begin();
+      stopServiceChildOwner(child, false);
+      custody?.confirm();
+    } else if (startDelivered && !useWindowsJobAnchor) {
+      // A delivered start lets the anchor cancel its own group and return a closing
+      // receipt, so cleanup can prove extinction instead of rejecting forever.
+      kill("SIGKILL");
+    } else {
+      stopServiceChildOwner(child, useLinuxSubreaper);
+      // The anchor may still be cleaning its group after relay loss. Keep that
+      // uncertainty observable; a later receipt cannot prove this aborted startup extinct.
+      loseIdentity("construction aborted");
+    }
     constructionAbort.reject(waitError ?? new Error("service child construction aborted"));
   };
 
+  const commandNeverStarted = () => constructionAbortedBeforeStart && !startIssued && childExited;
   const finishAuthorityClose = (missingReceiptError: () => string) => {
     if (state === "closed" || state === "identity-lost") {
       return;
     }
-    if (!closingReceipt && !custody?.confirmed) {
+    if (!closingReceipt && !custody?.confirmed && !commandNeverStarted()) {
       loseIdentity(missingReceiptError());
       return;
     }
@@ -489,11 +511,13 @@ export async function createServiceChildRelayAdapter(
         }
       }
     }
-    if ((!closingReceipt && !custody?.confirmed) || !anchorPid) {
+    const noCommandProof = commandNeverStarted();
+    if (noCommandProof) {
+      state = "closing";
+    } else if (!anchorPid || (!closingReceipt && !custody?.confirmed)) {
       loseIdentity(missingReceiptError());
       return;
-    }
-    if (useLinuxSubreaper && closingReceipt !== "linux-subreaper" && !custody?.confirmed) {
+    } else if (useLinuxSubreaper && closingReceipt !== "linux-subreaper" && !custody?.confirmed) {
       loseIdentity("native owner closed without kernel descendant extinction");
       return;
     }
@@ -524,10 +548,10 @@ export async function createServiceChildRelayAdapter(
     for (;;) {
       retirement.reconcile();
       if (childExited) {
-        let extinct = useLinuxSubreaper;
+        let extinct = useLinuxSubreaper || noCommandProof;
         try {
           // Native mode already supplied its kernel certificate; never probe its PGID.
-          extinct ||= isOwnedProcessGroupGone(anchorPid);
+          extinct ||= anchorPid !== undefined && isOwnedProcessGroupGone(anchorPid);
         } catch (cause) {
           loseIdentity("owned process group disappearance could not be confirmed", { cause });
           return;
@@ -567,10 +591,14 @@ export async function createServiceChildRelayAdapter(
     ) {
       grantServiceChildLaunch({
         params,
-        isStarting: () => state === "starting" && !(commandOptions && requestedSignal),
+        isStarting: () => state === "starting" && !constructionAbortRequested && !requestedSignal,
         sendControlMessage,
         // Covers the `launch` write and the refusal path's `cancel` write alike.
-        onError: unlessTransportClose((error) => loseIdentity(String(error))),
+        onError: unlessTransportClose((error) => {
+          if (state === "starting" || state === "active") {
+            loseIdentity(String(error));
+          }
+        }),
         onRefused: (cause) => {
           // No command exists yet: fail startup and join the anchor's startup-error receipt.
           cleanupDeadline.begin();
@@ -750,6 +778,12 @@ export async function createServiceChildRelayAdapter(
     constructionAbort: constructionAbort.promise,
     cleanup: cleanup.promise,
     onConstructionAbort,
+    onStartIssued: () => {
+      startIssued = true;
+    },
+    onStartDelivered: () => {
+      startDelivered = true;
+    },
     getStartupAcknowledgement: () => startupErrorAckDelivery,
     getWaitError: () => waitError,
     hasCommand: () => Boolean(commandPid),
@@ -766,6 +800,13 @@ export async function createServiceChildRelayAdapter(
       void stdoutRelay.drain();
       unpipeStderr?.();
       void stderrRelay.drain();
+      if (
+        constructionAbortRequested &&
+        (startDelivered || constructionAbortedBeforeStart) &&
+        !useWindowsJobAnchor
+      ) {
+        return;
+      }
       stopServiceChildOwner(child, useLinuxSubreaper, commandPid ? kill : undefined);
     },
   });
@@ -776,7 +817,8 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     const normalized = signal === "SIGTERM" ? "SIGTERM" : "SIGKILL";
-    const starting = commandOptions && state === "starting";
+    const starting =
+      state === "starting" && (commandOptions !== undefined || constructionAbortRequested);
     const active = (state === "active" || starting) && !custody?.confirmed;
     if (starting) {
       cleanupDeadline.begin();
@@ -789,7 +831,8 @@ export async function createServiceChildRelayAdapter(
     // Remember force requests until closure events permit anchor reaping and relay retirement.
     if (
       !active ||
-      (commandOptions && (requestedSignal === normalized || requestedSignal === "SIGKILL"))
+      ((commandOptions !== undefined || constructionAbortRequested) &&
+        (requestedSignal === normalized || requestedSignal === "SIGKILL"))
     ) {
       return;
     }
@@ -816,7 +859,7 @@ export async function createServiceChildRelayAdapter(
     }).then(sent, (error: unknown) => {
       // Delivery can fail after the anchor has already sent its closing receipt.
       if (
-        (state === "active" || (commandOptions && state === "starting")) &&
+        (state === "active" || (state === "starting" && starting)) &&
         !isTransportCloseError(error)
       ) {
         recordAuthorityError(error, "service child cancellation failed");

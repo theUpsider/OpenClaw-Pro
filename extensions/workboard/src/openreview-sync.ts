@@ -533,6 +533,15 @@ async function upsertRequest(params: {
   link: string;
 }): Promise<"created" | "updated" | "unchanged"> {
   const preexisting = hasReviewRequest(params.card, params.entryId, params.documentId);
+  // The file is a version of a document this card already asks about (for example the
+  // revision OpenReview attached with its feedback): that request stands, no second one.
+  if (
+    params.card.metadata?.reviewRequests?.some(
+      (request) => request.documentId === params.documentId && request.id !== params.entryId,
+    )
+  ) {
+    return "unchanged";
+  }
   const result = await params.store.upsertReviewRequest(
     params.cardId,
     {

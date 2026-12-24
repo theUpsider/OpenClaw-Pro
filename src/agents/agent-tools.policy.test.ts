@@ -39,11 +39,10 @@ vi.mock("../channels/plugins/index.js", () => ({
   }),
 }));
 
-async function storedPolicy(
+async function storedSession(
   entry: Partial<SessionEntry>,
   config: OpenClawConfig = {},
   sessionKey = "agent:main:subagent:limited",
-  kind: "subagent" | "inherited" = "subagent",
 ) {
   const store = path.join(
     os.tmpdir(),
@@ -54,10 +53,20 @@ async function storedPolicy(
     { sessionKey, storePath: store },
     { sessionId: "limited", updatedAt: Date.now(), ...entry },
   );
+  return { config: { ...config, session: { store } }, sessionKey };
+}
+
+async function storedPolicy(
+  entry: Partial<SessionEntry>,
+  config: OpenClawConfig = {},
+  sessionKey = "agent:main:subagent:limited",
+  kind: "subagent" | "inherited" = "subagent",
+) {
+  const stored = await storedSession(entry, config, sessionKey);
   return withPreparedSessionCapabilityRead(() =>
     (kind === "subagent"
       ? resolveSubagentToolPolicyForSession
-      : resolveInheritedToolPolicyForSession)({ ...config, session: { store } }, sessionKey),
+      : resolveInheritedToolPolicyForSession)(stored.config, stored.sessionKey),
   );
 }
 

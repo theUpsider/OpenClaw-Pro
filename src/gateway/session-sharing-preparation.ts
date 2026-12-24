@@ -719,7 +719,10 @@ export async function prepareSessionMutationFacts(
           return readFacts(scope);
         } catch (error) {
           if (!(error instanceof SessionMutationFactsUnavailableError)) {
-            failure = { boundary, error: new SessionMutationFactsUnavailableError({ cause: error }) };
+            failure = {
+              boundary,
+              error: new SessionMutationFactsUnavailableError({ cause: error }),
+            };
             break;
           }
           failure = { boundary, error };

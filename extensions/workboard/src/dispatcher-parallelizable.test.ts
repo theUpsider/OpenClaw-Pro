@@ -9,6 +9,39 @@ import {
 import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
 describe("Workboard parallelizable owner slots", () => {
+  it.each([
+    ["unmarked", 3, 3, undefined, 3],
+    ["mixed boards", 2, 4, undefined, 2],
+    ["narrower card", 4, 4, 2, 2],
+  ] as const)("applies the tightest owner limit: %s", async (_, first, other, cap, expected) => {
+    const store = createWorkboardSqliteTestStore();
+    for (const [id, maxActivePerOwner] of [
+      ["a", first],
+      ["b", other],
+    ] as const) {
+      await store.upsertBoard({ id, name: id, orchestration: { maxActivePerOwner } });
+    }
+    for (let n = 0; n < 4; n++) {
+      await store.create({
+        title: "Task " + n,
+        boardId: n === 0 ? "a" : "b",
+        priority: n === 0 ? "urgent" : "normal",
+        status: "ready",
+        agentId: "shared-worker",
+        workspaceAccess: { unrestricted: true },
+        ...(n === 0 && cap ? { parallelizable: true, maxConcurrentPerOwner: cap } : {}),
+      });
+    }
+    const run = vi.fn().mockResolvedValue({ runId: "worker" });
+    const result = await dispatchAndStartWorkboardCards({
+      store,
+      subagent: { run },
+      options: { maxStarts: 4 },
+    });
+    expect(result.startFailures).toEqual([]);
+    expect(result.started).toHaveLength(expected);
+  });
+
   it("keeps the single owner slot for cards that do not opt in", async () => {
     const store = createWorkboardSqliteTestStore();
     const first = await store.create({

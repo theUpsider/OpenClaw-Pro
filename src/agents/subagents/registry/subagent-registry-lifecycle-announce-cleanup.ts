@@ -61,6 +61,7 @@ import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
+import { isSemanticStallResumeInFlight } from "./subagent-stall-resume.js";
 
 type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
@@ -138,6 +139,9 @@ export const startSubagentAnnounceCleanupFlow = (
   }
   let entry = publishedEntry;
   let runId = entry.runId;
+  if (isSemanticStallResumeInFlight(runId)) {
+    return false;
+  }
   const runtimeKey = getSubagentRunRuntimeKey(observedEntry);
   let deferredGoalWaitUntilMs: number | undefined;
   if (entry.killReconciliation) {
