@@ -51,7 +51,6 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
-  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import { applyCompletionsReasoningAndRouting } from "./openai-completions-policy.js";

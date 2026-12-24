@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -11,7 +12,14 @@ import {
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
 import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
-import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
+import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
+import {
+  normalizeThinkingCatalogProviders,
+  resolveCandidateAgentRuntime,
+  resolveCandidateThinkingLevel,
+} from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";

@@ -264,10 +264,6 @@ function resolveDelegatedPolicy(
       ? (targetExecutionPolicy ?? ordinary)
       : undefined;
     const completionDeny = [...(completionPolicy?.deny ?? []), ...(targetFloor?.deny ?? [])];
-    const effective = capCompletionAllowlist(
-      completionPolicy,
-      extended ? targetFloor?.allow : undefined,
-    );
     return envelope
       ? {
           delegated: true,

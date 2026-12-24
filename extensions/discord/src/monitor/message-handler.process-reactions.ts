@@ -88,7 +88,7 @@ export function createDiscordMessageReactionRuntime(params: {
       presentation,
       onError: (err) => logReactionFailure(statusReactionTarget, err),
     });
-  let statusReactions: StatusReactionController = createController(
+  let statusReactions = createController(
     statusReactionsEnabled,
     discordAdapter,
     ackReaction,

@@ -67,6 +67,7 @@ const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-
 });
 const ChatTasks = lazy(() => import("./components/chat-task-suggestions.tsx"), {
   export: "ChatTasks",
+});
 const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
   export: "ChatPullRequestsContent",
 });

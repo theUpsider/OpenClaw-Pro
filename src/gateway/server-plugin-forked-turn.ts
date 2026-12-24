@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   assertOperatorModelAllowed,
@@ -8,13 +9,19 @@ import { resolveAgentWorkspaceDir, resolveSessionAgentIdsStrict } from "../agent
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
+import { resolveEffectiveSessionReadOnly } from "../agents/session-permission-exec-mode.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
+import type { NormalizedUsage } from "../agents/usage.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
+import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
 import type {
   SubagentForkedTurnParams,
   SubagentForkedTurnResult,
+  SubagentForkedTurnSource,
 } from "../plugins/runtime/types.js";
 import type { GatewayContextResolver, GatewayRequestContext } from "./server-methods/types.js";
 import {

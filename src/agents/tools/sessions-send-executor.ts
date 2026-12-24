@@ -43,7 +43,6 @@ import {
   resolveSessionToolTargetAgentId,
   runWithScopedSessionAccess,
 } from "./scoped-session-access.js";
-import { resolveSendAuthorizationTargetSessionKey } from "./sessions-access.js";
 import {
   createSessionVisibilityRowChecker,
   formatSessionToolAccessDenial,

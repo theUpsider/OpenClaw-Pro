@@ -77,7 +77,6 @@ async function goalTurnEndDecisionBeforeQueue(
   }
 }
 
-
 type TurnSource = {
   base: FollowupRun;
   expectedSession: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
@@ -141,7 +140,6 @@ export function recordGoalStarter(
 export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthority | undefined {
   return goalStarters.get(goalStarterKey(goal));
 }
-
 
 /** Selects supported Codex placement facts; execution still acquires a fresh turn claim. */
 async function resolveCodexGoalPlacement(params: {
@@ -276,7 +274,6 @@ export function doesTurnSupersedeGoalWait(base: FollowupRun, wait: SessionGoalWa
   }
   return wait.setAtMs < base.enqueuedAt;
 }
-
 
 function hasIndependentGoalSource(base: FollowupRun): boolean {
   return (
@@ -500,29 +497,29 @@ async function maybeContinueGoal(
   // enqueued and the wait is cleared in the same write - the conditional clear is
   // what makes a restart or a second pass harmless.
   let goalWaitWake: SessionGoalWait | undefined;
-  if (resolveGoalWaitSettings(params.base.run.config ?? {}).enabled && entry.goal.wait) {
+  if (resolveGoalWaitSettings(params.base.run.config ?? {}).enabled && goal.wait) {
     const waitNow = Date.now();
-    if (doesTurnSupersedeGoalWait(params.base, entry.goal.wait)) {
+    if (doesTurnSupersedeGoalWait(params.base, goal.wait)) {
       // A genuine later user turn cancels the wait and its armed wake: the person
       // just changed the situation the wait assumed. The turn that armed the wait
       // and the internal wake turn are not that, so they leave it in place.
       await clearSessionGoalWait({
         sessionKey: params.sessionKey,
         storePath: params.storePath,
-        goalId: entry.goal.id,
-        expectedSetAtMs: entry.goal.wait.setAtMs,
+        goalId: goal.id,
+        expectedSetAtMs: goal.wait.setAtMs,
       });
       cancelGoalWaitTimer(params.sessionKey);
-      delete entry.goal.wait;
-    } else if (isGoalWaitPending(entry.goal, waitNow)) {
+      delete goal.wait;
+    } else if (isGoalWaitPending(goal, waitNow)) {
       return false;
     }
-    const due = resolveDueGoalWait(entry.goal, waitNow);
+    const due = resolveDueGoalWait(goal, waitNow);
     if (due) {
       const { cleared } = await clearSessionGoalWait({
         sessionKey: params.sessionKey,
         storePath: params.storePath,
-        goalId: entry.goal.id,
+        goalId: goal.id,
         expectedSetAtMs: due.setAtMs,
         expectedUntilMs: due.untilMs,
       });

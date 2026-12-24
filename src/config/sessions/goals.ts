@@ -79,7 +79,7 @@ function assertGoalTarget(entry: SessionEntry, options: SessionGoalMutationTarge
     entry.endedAt === undefined &&
     goal &&
     goal.updatedAt > Math.max(entry.startedAt, goal.createdAt) &&
-    (prior?.id !== goal.id || prior.updatedAt !== goal.updatedAt)
+    (prior?.id !== goal.id || prior?.updatedAt !== goal.updatedAt)
   ) {
     throw new SessionGoalTransitionError("goal changed after this turn started");
   }

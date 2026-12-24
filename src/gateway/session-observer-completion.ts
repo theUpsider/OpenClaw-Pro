@@ -1,8 +1,13 @@
+import { isFailoverError, readDirectErrorCode } from "../agents/failover/error.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { emitAgentEvent, emitAgentEventForOwner } from "../infra/agent-events.js";
 import { getAgentRunContextOwnership } from "../infra/agent-run-registry.js";
 import { redactToolPayloadText } from "../logging/redact.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
@@ -16,6 +21,7 @@ import {
   type SessionObserverState,
 } from "./session-observer-model.js";
 
+const observerLog = createSubsystemLogger("gateway/session-observer");
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
 

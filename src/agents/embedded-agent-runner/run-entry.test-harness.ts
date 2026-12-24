@@ -10,6 +10,10 @@ const state = vi.hoisted(() => ({
   ensureSelectedAgentHarnessPlugin: vi.fn(async (_params: unknown) => undefined),
   finalizedAttempts: [] as string[],
   cliBackends: new Set<string>(),
+  selectAgentHarness: vi.fn(({ provider }: { provider: string }) => ({
+    id: `${provider}-harness`,
+    contextEngineHostCapabilities: [],
+  })),
 }));
 
 // mock-isolation: The entry fixture observes acceptance without opening the durable outbox.

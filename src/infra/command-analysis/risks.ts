@@ -188,10 +188,6 @@ function scanWrapperPayloadCommandArgv(
   return index < argv.length ? argv.slice(index) : null;
 }
 
-function commandArgvKey(argv: readonly string[]): string {
-  return argv.join("\0");
-}
-
 /** The command argv behind one transparent wrapper level, or null while it stays hidden. */
 function resolveWrapperPayloadCommandArgv(argv: string[]): string[] | null {
   const unwrapped = unwrapKnownDispatchWrapperInvocation(argv);

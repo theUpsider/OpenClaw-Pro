@@ -3,16 +3,10 @@
  *
  * This module resolves configured fallbacks and explicit model selections.
  */
-import {
-  resolveAgentModelFallbackEntries,
-  resolveAgentModelFallbackValues,
-} from "../config/model-input.js";
+import { resolveAgentModelFallbackEntries } from "../config/model-input.js";
 import type { AgentModelChainEntry } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolveAgentModelFallbackEntriesOverride,
-  resolveAgentModelFallbacksOverride,
-} from "./agent-scope.js";
+import { resolveAgentModelFallbackEntriesOverride } from "./agent-scope.js";
 import { type ModelRef, normalizeProviderId } from "./model-ref-shared.js";
 import {
   buildModelAliasIndex,

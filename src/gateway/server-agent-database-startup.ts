@@ -3,10 +3,6 @@ import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.j
 import { isPreparedModelRuntimePluginLifecycleFailure } from "../agents/prepared-model-runtime.errors.js";
 import { getRuntimeConfigSourceSnapshot } from "../config/runtime-snapshot.js";
 import { isGoalWaitEnabled } from "../config/sessions/goal-wait-config.js";
-import {
-  isConfiguredAgentDatabaseTarget,
-  resolveConfiguredAgentDatabaseTargets,
-} from "../config/sessions/targets.js";
 import { assertAgentDatabaseConfiguration } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";

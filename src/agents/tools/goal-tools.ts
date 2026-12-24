@@ -1,9 +1,5 @@
 import { Type } from "typebox";
 import { hasQueuedGoalTurn, recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
-import {
-  bindCreatedGoalContinuation,
-  releaseCompletedGoalContinuation,
-} from "../../auto-reply/reply/goal-continuation-return.js";
 import { armGoalWaitForSession } from "../../auto-reply/reply/goal-wait.js";
 import {
   isGoalVerificationEnabled,
@@ -24,7 +20,6 @@ import {
   clearSessionGoal,
   createSessionGoal,
   getSessionGoal,
-  MODEL_UPDATABLE_SESSION_GOAL_STATUSES,
   setSessionGoalWait,
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
@@ -187,7 +182,6 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         { sessionKey: scope.sessionKey, goalId: goal.id },
         options.pluginExecutionAuthority,
       );
-      bindCreatedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
       return jsonResult({ status: "created", goal: projectSessionGoal(goal) });
     },
   };
@@ -413,9 +407,6 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
           ...(note ? { note } : {}),
         });
         priorAgentGoalUpdate = { id: goal.id, updatedAt: goal.updatedAt };
-        if (goal.status === "complete") {
-          releaseCompletedGoalContinuation({ ...scope, runId: options.runId, goalId: goal.id });
-        }
         return jsonResult({
           status: "updated",
           goal: projectSessionGoal(goal),

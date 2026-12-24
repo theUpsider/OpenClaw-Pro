@@ -300,7 +300,7 @@ export class GatewayProtocolClient<TPlan> {
             // hello (stall, sequence gap, forced reconnect) must keep growing its delay.
             if (
               this.#helloAtMs !== null &&
-              this.nowMs() - this.#helloAtMs >= STABLE_CONNECTION_BACKOFF_RESET_MS
+              this.#requests.nowMs() - this.#helloAtMs >= STABLE_CONNECTION_BACKOFF_RESET_MS
             ) {
               this.reconnectSupervisor.reset();
             }
@@ -425,7 +425,7 @@ export class GatewayProtocolClient<TPlan> {
         this.#clearHandshakeTimer();
         this.#connectFailure = undefined;
         // Backoff resets on close only after a stable window (see handleClose).
-        this.#helloAtMs = this.nowMs();
+        this.#helloAtMs = this.#requests.nowMs();
         this.recordTiming("hello", generation, plan);
         const accepted = this.opts.onConnectHello?.(hello, context);
         if (accepted instanceof Promise) {

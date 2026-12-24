@@ -225,13 +225,13 @@ export interface QuotaSuspension {
 }
 
 export type {
-  SessionGoal,
   SessionGoalAttention,
   SessionGoalStatus,
   SessionGoalVerification,
   SessionGoalVerificationOutcome,
   SessionGoalWait,
 } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+export type SessionGoal = PublicSessionGoal & { budgetWindow?: number };
 
 type SessionEntryCore = SessionEntryProvenance &
   Pick<SessionRow, "permissionMode" | "sandboxMode" | "nativeRuntimeConsent" | "sessionRoot"> & {

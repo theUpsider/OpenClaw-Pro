@@ -2,11 +2,6 @@
 import { render } from "@solidjs/web";
 import type { ControlUiAccessory } from "openclaw/plugin-sdk/control-ui";
 import { createMemo, createSignal, Show } from "solid-js";
-import {
-  isWorkboardReadRefused,
-  workboardReadAccess,
-  type WorkboardReadAccess,
-} from "./api/gateway.ts";
 import { icons } from "./components/icons.tsx";
 import { t } from "./i18n/index.ts";
 import { workboardCardBoardId } from "./lib/workboard/board-filter.ts";

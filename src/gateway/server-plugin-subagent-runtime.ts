@@ -36,7 +36,6 @@ import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
 import {
-  forkPluginSession,
   runPluginForkedTurn,
   type SessionForkSettlementDiagnostics,
 } from "./server-plugin-forked-turn.js";
@@ -401,57 +400,6 @@ export function createGatewaySubagentRuntime(
                     assertCurrent,
                     operatorAuthority: execution.operatorAuthority,
                     opts: { abortSignal: runSignal, timeoutOverrideMs: timeoutMs },
-                    onUsage: recordUsage,
-                    // The session's harness decides who forks: Codex runs its own tool-free
-                    // side question; the built-in runtime forks through `runSessionFork`.
-                    sessionFork: async () => {
-                      let noAnswerDiagnostics: SessionForkNoAnswerDiagnostics | undefined;
-                      const forked = await forkPluginSession({
-                        cfg,
-                        agentId,
-                        pluginId,
-                        session: {
-                          key: target.canonicalKey,
-                          storePath: target.storePath,
-                          sessionId: sessionEntry.sessionId,
-                          entry: sessionEntry,
-                        },
-                        prompt: params.message,
-                        tools: [],
-                        operatorAuthority: execution.operatorAuthority,
-                        runId: randomUUID(),
-                        timeoutMs,
-                        abortSignal: runSignal,
-                        assertCurrent,
-                        run: (work) => work(),
-                        onSettled: (outcome, value) => {
-                          if (!outcome.ok) {
-                            throw outcome.error;
-                          }
-                          recordUsage(value);
-                          if (!outcome.text) {
-                            noAnswerDiagnostics = {
-                              outcome: "empty",
-                              ...(outcome.diagnostics ?? {
-                                payloadCount: 0,
-                                errorPayloadCount: 0,
-                                textPayloadCount: 0,
-                              }),
-                            };
-                          }
-                          return outcome.text ?? "";
-                        },
-                      });
-                      if (forked.status !== "settled") {
-                        noAnswerDiagnostics = {
-                          outcome: "refused",
-                          refusedReason: forked.reason,
-                        };
-                      } else if (forked.value) {
-                        return { text: forked.value };
-                      }
-                      throw new SessionForkNoAnswerError(noAnswerDiagnostics);
-                    },
                   }),
                 );
                 assertCurrent();

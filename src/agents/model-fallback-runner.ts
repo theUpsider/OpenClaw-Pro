@@ -147,6 +147,7 @@ async function runWithModelFallbackInternal<T>(
   }
   const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
+  await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
     !params.skipAuthProfileRuntime &&
@@ -447,10 +448,8 @@ async function runWithModelFallbackInternal<T>(
         captureHarnessPreflight: true,
         options: {
           ...runOptions,
+          ...candidateRunOptionPatch(candidate),
           ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
-          ...(candidate.configuredFallbackProfileId
-            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
-            : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
             requestedProvider: params.provider,

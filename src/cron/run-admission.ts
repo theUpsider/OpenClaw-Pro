@@ -35,10 +35,6 @@ import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
 import { buildCronRunAdmissionError } from "./run-admission-error.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
-import {
-  SCHEDULED_PARENT_UNAVAILABLE_ERROR,
-  type MintedScheduledExecution,
-} from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
 export function prepareCronRunAdmission(params: {
@@ -71,7 +67,6 @@ export function prepareCronRunAdmission(params: {
     // job's failure notice carry this refusal.
     const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
     throw new Error(buildCronRunAdmissionError(cause, { recreateHint: result.status !== "fail" }));
-    throw new Error(result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR);
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =
