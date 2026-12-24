@@ -48,7 +48,12 @@ export type RevisionFacts = {
   byReviewer: boolean;
   applied: number;
   skipped: number;
+  notAccepted?: NotAcceptedReason;
 };
+
+export type NotAcceptedReason =
+  | { reason: "skipped"; count: number; first: string }
+  | { reason: "reopened" | "decided" | "expired" };
 
 export type DocumentStatus = {
   state: ReviewState;
@@ -69,6 +74,7 @@ export type DocumentStatus = {
   /** For a revision by an agent: how many remarks it applied and skipped. */
   applied?: number;
   skipped?: number;
+  notAccepted?: NotAcceptedReason;
   /** An accepted document moves to the archive at this time. */
   archiveAt?: string;
   /** A Workboard attachment nobody asked the reviewer about; listed apart and not counted. */
@@ -202,6 +208,7 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
     input.current.kind === "revision" && !input.current.byReviewer
       ? { applied: input.current.applied, skipped: input.current.skipped }
       : {};
+  const notAccepted = input.current.notAccepted;
   let state: ReviewState;
   let since: string;
   let incorporate: DocumentStatus["incorporate"];
@@ -263,6 +270,7 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
     ...(incorporate ? { incorporate } : {}),
     ...(release ? { release } : {}),
     ...revisionFacts,
+    ...(notAccepted && (state === "revised" || state === "in-review") ? { notAccepted } : {}),
     ...(state === "accepted"
       ? { archiveAt: new Date(Date.parse(since) + input.autoArchiveMs).toISOString() }
       : {}),

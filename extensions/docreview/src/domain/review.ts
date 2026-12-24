@@ -20,7 +20,7 @@ export type ReviewSnapshot = {
     sha256: string;
     createdAt: string;
     appliedAnnotationIds: readonly string[];
-    skipped?: readonly { annotationId: string; reason: string }[];
+    skipped?: readonly { annotationId: string; reason: string; noChange?: boolean }[];
   }[];
   /** The derived review state (see status.ts). */
   status?: DocumentStatus;
@@ -32,8 +32,15 @@ export type ReviewSnapshot = {
  */
 function isTakenOver(annotation: Annotation): boolean {
   return (
-    !annotation.deletedAt && (annotation.triage === "accepted" || annotation.triage === "edited")
+    !annotation.deletedAt &&
+    !annotation.noChange &&
+    (annotation.triage === "accepted" || annotation.triage === "edited")
   );
+}
+
+function noChangeLine(annotation: Annotation): string {
+  const reason = annotation.history.findLast((entry) => entry.action === "resolved")?.note;
+  return `- ${annotation.body.replace(/\n/g, " ")}${reason ? ` (${reason})` : ""}`;
 }
 
 function line(value: string): string {
@@ -150,6 +157,9 @@ export function renderReviewMarkdown(snapshot: ReviewSnapshot): string {
   }
   lines.push("");
   const changes = snapshot.annotations.filter(isTakenOver);
+  const unchanged = snapshot.annotations.filter(
+    (annotation) => !annotation.deletedAt && annotation.noChange,
+  );
   const rejected = snapshot.annotations.filter((annotation) => annotation.triage === "rejected");
   const pending = snapshot.annotations.filter((annotation) => annotation.triage === "pending");
   lines.push("## Uebernommene Aenderungen");
@@ -159,6 +169,10 @@ export function renderReviewMarkdown(snapshot: ReviewSnapshot): string {
       ? "Keine."
       : changes.map((annotation) => annotationBlock(annotation)).join("\n\n"),
   );
+  lines.push("");
+  lines.push("## Keine Aenderung gewuenscht");
+  lines.push("");
+  lines.push(unchanged.length === 0 ? "Keine." : unchanged.map(noChangeLine).join("\n"));
   lines.push("");
   lines.push("## Verworfene Vermerke (nur Protokoll)");
   lines.push("");
@@ -195,6 +209,9 @@ export function buildFeedbackText(input: {
   note?: string;
 }): string {
   const changes = input.annotations.filter(isTakenOver);
+  const unchanged = input.annotations.filter(
+    (annotation) => !annotation.deletedAt && annotation.noChange,
+  );
   const rejected = input.annotations.filter((annotation) => annotation.triage === "rejected");
   // "Still open" means "no triage decision yet"; a decided remark counts as handled even
   // while its resolution flag is untouched.
@@ -207,6 +224,11 @@ export function buildFeedbackText(input: {
   lines.push(`Uebernommen: ${changes.length} Vermerk(e)`);
   for (const annotation of changes) {
     lines.push(`- ${annotation.tool}: ${annotation.body.replace(/\n/g, " ")}`);
+  }
+  if (unchanged.length > 0) {
+    lines.push("");
+    lines.push(`Keine Aenderung gewuenscht: ${unchanged.length}`);
+    lines.push(...unchanged.map(noChangeLine));
   }
   if (rejected.length > 0) {
     lines.push("");

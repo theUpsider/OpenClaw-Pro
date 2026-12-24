@@ -53,6 +53,8 @@ import {
 import { offsetMsAt } from "./domain/session.js";
 import {
   alignSpeechToMarks,
+  isSpeechDebris,
+  stripTimestampMarkers,
   type SpeechGranularity,
   type SpeechMarkRef,
   type SpeechMode,
@@ -63,6 +65,7 @@ import {
   effectiveVerdict,
   type DocumentStatus,
   type LifecycleEntry,
+  type NotAcceptedReason,
   type RevisionFacts,
 } from "./domain/status.js";
 import { createVerdict, type Verdict, type VerdictDecision } from "./domain/verdict.js";
@@ -231,6 +234,8 @@ export type DictationRequest = Pick<
   via: "dictation" | "session-audio";
   capturedAt?: string;
 };
+
+export type DictationIgnored = { ignored: true };
 
 export type ReviewStatus = {
   documentId: string;
@@ -629,7 +634,8 @@ export class DocReviewService {
       createdAt: revision.createdAt,
       byReviewer,
       applied: revision.appliedAnnotationIds.length,
-      skipped: revision.skipped.length,
+      skipped: revision.skipped.filter((entry) => !entry.noChange).length,
+      ...(revision.notAccepted ? { notAccepted: revision.notAccepted } : {}),
     };
   }
 
@@ -1055,6 +1061,26 @@ export class DocReviewService {
       const bytes = new TextEncoder().encode(input.text);
       const sha256 = sha256Hex(bytes);
       const at = this.timestamp();
+      const snapshot = await this.store.readSnapshot(document.id, at);
+      // "Einarbeiten und abnehmen": accepted on its own once every remark was applied or
+      // asked for no change. A request that was reopened, decided or expired does not count.
+      const lifecycle = snapshot.lifecycle ?? [];
+      const asked = lifecycle.findLast(
+        (entry) => entry.type === "incorporate" && entry.baseRevisionId === base.id,
+      );
+      const blocking = skipped.filter((entry) => !entry.noChange);
+      let notAccepted: NotAcceptedReason | undefined;
+      if (asked?.type === "incorporate" && asked.accept) {
+        if (lifecycle.some((entry) => entry.type === "reopened" && entry.at > asked.at)) {
+          notAccepted = { reason: "reopened" };
+        } else if (snapshot.verdicts.some((verdict) => verdict.decidedAt > asked.at)) {
+          notAccepted = { reason: "decided" };
+        } else if (Date.parse(at) - Date.parse(asked.at) > INCORPORATE_TIMEOUT_MS) {
+          notAccepted = { reason: "expired" };
+        } else if (blocking[0]) {
+          notAccepted = { reason: "skipped", count: blocking.length, first: blocking[0].reason };
+        }
+      }
       const revision: RevisionRecord = {
         id: `rev_${sha256.slice(0, 12)}_${newId("r").slice(2, 10)}`,
         documentId: document.id,
@@ -1067,22 +1093,29 @@ export class DocReviewService {
         payloadName: document.name,
         appliedAnnotationIds: applied,
         skipped,
+        ...(notAccepted ? { notAccepted } : {}),
         diff: unifiedDiff(text, input.text, { fromFile: base.id, toFile: document.name }),
         via: "agent",
       };
-      const snapshot = await this.store.readSnapshot(document.id, at);
       const done = new Set(applied);
-      const annotations = snapshot.annotations.map((annotation) =>
-        done.has(annotation.id)
+      const unchanged = new Map(
+        skipped
+          .filter((entry) => entry.noChange)
+          .map((entry) => [entry.annotationId, entry.reason]),
+      );
+      const annotations = snapshot.annotations.map((annotation) => {
+        const reason = unchanged.get(annotation.id);
+        return done.has(annotation.id) || reason !== undefined
           ? setResolution(annotation, {
               resolution: "done",
               origin: "agent",
               by: revision.author,
               at,
-              note: revision.id,
+              note: reason ?? revision.id,
+              ...(reason === undefined ? {} : { noChange: true }),
             })
-          : annotation,
-      );
+          : annotation;
+      });
       await this.store.saveRevision(document.id, revision, bytes);
       await this.store.setCurrentRevision(document.id, revision.id);
       try {
@@ -1100,18 +1133,7 @@ export class DocReviewService {
         applied: applied.length,
         skipped: skipped.length,
       });
-      // "Einarbeiten und abnehmen": accepted on its own once every remark was applied.
-      const lifecycle = snapshot.lifecycle ?? [];
-      const asked = lifecycle.findLast(
-        (entry) => entry.type === "incorporate" && entry.baseRevisionId === base.id,
-      );
-      // Only a request that still counts: not followed by a reopen or a decision, not expired.
-      const overtaken =
-        !asked ||
-        lifecycle.some((entry) => entry.type === "reopened" && entry.at > asked.at) ||
-        snapshot.verdicts.some((verdict) => verdict.decidedAt > asked.at) ||
-        Date.parse(at) - Date.parse(asked.at) > INCORPORATE_TIMEOUT_MS;
-      if (asked?.type === "incorporate" && asked.accept && !overtaken && skipped.length === 0) {
+      if (asked?.type === "incorporate" && asked.accept && !notAccepted) {
         await this.acceptLocked(document.id, { by: asked.by, auto: true });
       }
       return revision;
@@ -1229,10 +1251,11 @@ export class DocReviewService {
    * overwrite an edit and a retried segment is recorded once. The remark must belong to
    * the named document: a late result never lands in another review.
    */
-  async dictate(request: DictationRequest): Promise<Annotation> {
+  async dictate(request: DictationRequest): Promise<Annotation | DictationIgnored> {
     if (request.text.trim().length === 0) {
       throw new DocReviewError("invalid-input", "a spoken segment needs its spoken text");
     }
+    const text = stripTimestampMarkers(request.text);
     const segmentId = asNonEmptyString(request.segmentId);
     if (!segmentId) {
       throw new DocReviewError("invalid-input", "a spoken segment needs its segment id");
@@ -1251,10 +1274,13 @@ export class DocReviewService {
         return replayed;
       }
       if (request.annotationId === undefined) {
+        if (isSpeechDebris(text)) {
+          return { ignored: true };
+        }
         const created = await this.buildAnnotation(document, {
           ...request,
           tool: request.general === true ? "note" : "comment",
-          body: request.text.trim(),
+          body: text,
           origin: "human",
         });
         const [first, ...rest] = created.history;
@@ -1271,8 +1297,11 @@ export class DocReviewService {
           `the remark ${request.annotationId} for this speech is not in this review`,
         );
       }
+      if (text.length === 0 || (target.body.trim().length === 0 && isSpeechDebris(text))) {
+        return { ignored: true };
+      }
       const next = dictateIntoAnnotation(target, {
-        text: request.text,
+        text,
         by: request.author ?? this.defaultAuthor,
         origin: "human",
         at: this.timestamp(),
@@ -2792,7 +2821,11 @@ export class DocReviewService {
       documentId: document.id,
       revisionId: record.revisionId,
       ...(revised
-        ? { applied: revised.appliedAnnotationIds.length, skipped: revised.skipped.length }
+        ? {
+            applied: revised.appliedAnnotationIds.length,
+            skipped: revised.skipped.filter((entry) => !entry.noChange).length,
+            noChange: revised.skipped.filter((entry) => entry.noChange).length,
+          }
         : {}),
       ...(revisionPath ? { newVersionPath: revisionPath } : {}),
       ...(record.reason ? { reason: record.reason } : {}),

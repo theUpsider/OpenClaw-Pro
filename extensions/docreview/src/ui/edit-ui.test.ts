@@ -40,7 +40,14 @@ function remark(id: string, start: number, end: number, extra: Partial<Annotatio
 }
 
 /** Mounts the native page against a fake gateway that applies changes with the real domain rules. */
-function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
+function mount(
+  options: {
+    locale?: string;
+    annotations?: Annotation[];
+    status?: Record<string, unknown>;
+    skipped?: { annotationId: string; reason: string }[];
+  } = {},
+) {
   const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
   const container = dom.window.document.querySelector("main")!;
   const abort = new AbortController();
@@ -67,11 +74,12 @@ function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
           revisionId: "rev1",
           annotations: stored.filter((entry) => !entry.deletedAt),
           revisions: [],
+          ...(options.status ? { status: options.status } : {}),
         };
       case "docreview.document.read":
         return {
           text: "one line of text",
-          currentRevision: { id: "rev1" },
+          currentRevision: { id: "rev1", skipped: options.skipped ?? [] },
           reviewToken: "t1",
           origin: { agentId: "main", fallback: false },
         };
@@ -383,4 +391,50 @@ it("removes empty marks in one step and restores them with one undo", async () =
   ui.key({ key: "z", ctrlKey: true });
   await vi.waitFor(() => expect(ui.$('mark[data-annotation-id="e2"]')).not.toBeNull());
   expect(ui.$('mark[data-annotation-id="e1"]')).not.toBeNull();
+});
+
+it("keeps saying why the document was not accepted after the reviewer touched it again", async () => {
+  const status = {
+    state: "in-review",
+    group: "waiting",
+    openAnnotations: 1,
+    notAccepted: { reason: "skipped", count: 2, first: "Kürzen wurde nicht umgesetzt" },
+  };
+  const en = mount({ status });
+  await en.ready();
+  const why = (ui: ReturnType<typeof mount>) =>
+    ui.$('[data-slot="document-state-why"]')!.textContent;
+  await vi.waitFor(() =>
+    expect(why(en)).toBe(
+      "1 open remarks · Not accepted, not implemented (2): Kürzen wurde nicht umgesetzt",
+    ),
+  );
+  const de = mount({ locale: "de-DE", status });
+  await de.ready();
+  await vi.waitFor(() =>
+    expect(why(de)).toBe(
+      "1 offene Anmerkungen · Nicht abgenommen, nicht umgesetzt (2): Kürzen wurde nicht umgesetzt",
+    ),
+  );
+  const overtaken = mount({
+    status: { ...status, state: "revised", notAccepted: { reason: "reopened" } },
+  });
+  await overtaken.ready();
+  await vi.waitFor(() =>
+    expect(why(overtaken)).toBe("New version from main · Not accepted: reopened meanwhile"),
+  );
+});
+
+it("shows why a one-click accepted remark was not implemented", async () => {
+  const ui = mount({
+    annotations: [remark("q1", 0, 3, { tool: "comment", body: "Cut", queuedAt: "2026-12-24" })],
+    skipped: [{ annotationId: "q1", reason: "conflicts with the style guide" }],
+  });
+  await ui.ready();
+  await vi.waitFor(() =>
+    expect(ui.$('#queued-list .remark[data-annotation-id="q1"]')?.textContent).toContain(
+      "Skipped: conflicts with the style guide",
+    ),
+  );
+  expect((ui.$("#queued") as HTMLDetailsElement).open).toBe(true);
 });

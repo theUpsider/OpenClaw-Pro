@@ -156,3 +156,61 @@ export function alignSpeechToMarks(input: {
   }
   return { granularity: requested, links, unmapped, notes };
 }
+
+const TIMESTAMP_MARKER =
+  /\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\]/g;
+
+const DEBRIS_WORDS: ReadonlySet<string> = new Set([
+  "um",
+  "uhm",
+  "uh",
+  "er",
+  "erm",
+  "ah",
+  "eh",
+  "m",
+  "hm",
+  "mhm",
+  "oh",
+  "äh",
+  "ähm",
+  "öh",
+  "aeh",
+  "aehm",
+  "oeh",
+  "und",
+  "also",
+  "nicht",
+  "so",
+  "der",
+  "die",
+  "das",
+  "den",
+  "dem",
+  "des",
+  "ein",
+  "eine",
+  "einen",
+  "the",
+  "a",
+  "an",
+  "and",
+]);
+
+// "so nicht" or "das nicht" rejects the marked passage, so it is a remark, not debris.
+const REJECTABLE: ReadonlySet<string> = new Set(["so", "der", "die", "das", "den", "dem"]);
+
+export function stripTimestampMarkers(text: string): string {
+  return text.replace(TIMESTAMP_MARKER, " ").replace(/\s+/g, " ").trim();
+}
+
+export function isSpeechDebris(text: string): boolean {
+  const words: string[] =
+    stripTimestampMarkers(text)
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.includes("nicht") && words.some((word) => REJECTABLE.has(word))) {
+    return false;
+  }
+  return words.every((word) => DEBRIS_WORDS.has(word.replace(/(.)\1+/gu, "$1")));
+}

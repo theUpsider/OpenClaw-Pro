@@ -325,23 +325,23 @@ describe("annotation edits (service and gateway)", () => {
 
   it("refuses speech into a deleted remark and still creates a spoken remark on its own", async () => {
     const { documentId } = await ingest();
-    const spoken = await service.dictate({
+    const spoken = (await service.dictate({
       documentId,
       segmentId: "seg-1",
       text: "Hier fehlt das Datum.",
       via: "dictation",
       quote: "Vertrag",
       range: { start: 15, end: 22 },
-    });
+    })) as Annotation;
     expect(spoken.tool).toBe("comment");
-    const replay = await service.dictate({
+    const replay = (await service.dictate({
       documentId,
       segmentId: "seg-1",
       text: "Hier fehlt das Datum.",
       via: "dictation",
       quote: "Vertrag",
       range: { start: 15, end: 22 },
-    });
+    })) as Annotation;
     expect(replay.id).toBe(spoken.id);
     await service.updateAnnotation({ annotationId: spoken.id, patch: { deleted: true } });
     await expect(
