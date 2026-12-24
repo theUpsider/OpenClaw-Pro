@@ -1076,6 +1076,31 @@ describe("model output progress", () => {
     watchdog.close();
   });
 
+  it("does not let capped model output reset the pre-stop assessment", async () => {
+    let signal: AbortSignal | undefined;
+    const assess = vi.fn(({ signal: next }: { signal: AbortSignal }) => {
+      signal = next;
+      return new Promise<ReplyBackendTurnAssessment>(() => {});
+    });
+    const backend = {
+      turnStatus: { capture: () => ({ isCurrent: () => true, assess }) },
+    };
+    const watchdog = watchdogFixture({
+      readBackend: () => backend,
+    });
+    const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+    const capAt = 60 * 60_000;
+    vi.setSystemTime(capAt);
+    expect(attempt.progressModel("model_call:stream_progress")).toBe(true);
+    vi.setSystemTime(capAt + abortMs);
+    expect(await watchdog.tick()).toMatchObject({ action: "observe", reason: "backend" });
+    expect(assess).toHaveBeenCalledOnce();
+    vi.setSystemTime(capAt + abortMs + 1_000);
+    expect(attempt.progressModel("model_call:stream_progress")).toBe(true);
+    expect(signal?.aborted).toBe(false);
+    watchdog.close();
+  });
+
   it("keeps transport progress when running tools reject model output progress", () => {
     const watchdog = watchdogFixture({});
     const attempt = watchdog.attachAttempt({ assertCurrent() {} });

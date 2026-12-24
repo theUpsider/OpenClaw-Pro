@@ -184,14 +184,15 @@ export function createSessionControllerWatchdog(params: {
       return false;
     }
     transportAt = now();
-    semanticAt = Math.min(
-      transportAt,
+    const capAt =
       Math.max(modelOutputAnchorAt, runtimeOwnedThroughAt ?? 0) +
-        SESSION_WATCHDOG_MODEL_OUTPUT_LIMIT_MS,
-    );
-    semanticSequence += 1;
-    assessment.clear();
-    retryAllowanceAt = undefined;
+      SESSION_WATCHDOG_MODEL_OUTPUT_LIMIT_MS;
+    semanticAt = Math.min(transportAt, capAt);
+    if (transportAt < capAt) {
+      semanticSequence += 1;
+      assessment.clear();
+      retryAllowanceAt = undefined;
+    }
     reason = nextReason;
     return true;
   };
