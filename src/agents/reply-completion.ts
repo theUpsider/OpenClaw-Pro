@@ -2,7 +2,7 @@ import { setReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { resolveSilentReplySettings } from "../config/silent-reply.js";
+import { resolveSilentReplySettings, resolveSilentTurnNoticeMode } from "../config/silent-reply.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import {
@@ -255,7 +255,11 @@ export function shouldDeliverMissingReplyNotice(
 export function shouldDeliverSilentTurnNotice(
   params: Parameters<typeof shouldDeliverMissingReplyNotice>[0],
 ): boolean {
-  return isHumanFacingTurnSurface(params) && shouldDeliverMissingReplyNotice(params);
+  return (
+    resolveSilentTurnNoticeMode({ cfg: params.config, surface: params.messageChannel }) === "on" &&
+    isHumanFacingTurnSurface(params) &&
+    shouldDeliverMissingReplyNotice(params)
+  );
 }
 
 /**
