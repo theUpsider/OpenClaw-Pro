@@ -263,9 +263,10 @@ describe("task facts", () => {
     const hosted = new Set(models.flatMap((m) => (m.inference?.decision ? [m.provider] : [])));
     // The Gateway hides hosted rows of runtime/refreshable providers until a live listing
     // publishes them; only these plugins register one. ONNX presets are local artifacts,
-    // Rerank has no fixed list, SubQ retired its only model.
+    // Rerank has no fixed list, SubQ retired its only model. The bundled Example provider
+    // serves a loopback-only vLLM checkpoint and is never hosted either.
     const listed = new Set(["baseten", "clawrouter", "google", "openai", "openrouter"]);
-    const exempt = new Set(["onnx", "rerank", "subq"]);
+    const exempt = new Set(["example", "onnx", "rerank", "subq"]);
     const unhosted = manifests.flatMap(({ manifestPath }) => {
       const loaded = loadPluginManifest(path.dirname(manifestPath));
       if (!loaded.ok) {
