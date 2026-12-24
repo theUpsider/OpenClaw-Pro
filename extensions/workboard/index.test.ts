@@ -3,7 +3,7 @@ import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runti
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./src/store.js", () => ({
-  WorkboardStore: { openSqlite: () => ({}) },
+  WorkboardStore: { openSqlite: () => ({ setWorkerLivenessProbe: () => {} }) },
 }));
 
 import plugin from "./index.js";

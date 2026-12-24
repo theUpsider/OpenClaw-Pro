@@ -21,7 +21,7 @@ import {
   type ResolveAgentWorkspaceRuntime,
 } from "./dispatcher-workspace.js";
 import { workboardSessionKeyForCard } from "./session-link.js";
-import { cardBoardId, latestRunningAttempt } from "./store-card-helpers.js";
+import { cardBoardId, cardSessionKey, latestRunningAttempt } from "./store-card-helpers.js";
 import {
   addWorkboardOwnerSlot,
   cloneWorkboardOwnerSlotUsage,
@@ -411,6 +411,40 @@ async function runWorkboardDispatch(
       continue;
     }
     const sessionKey = workboardSessionKeyForCard(card);
+    // A card returned to the queue may still have its worker waiting. That session
+    // continues by itself; a second start would run the same card twice.
+    // Cards can also link ordinary chats; only a worker session blocks a new start.
+    const linkedSessionKey = cardSessionKey(card);
+    const priorSessionKey =
+      linkedSessionKey &&
+      (linkedSessionKey.includes("subagent:workboard-") ||
+        card.metadata?.attempts?.some((attempt) => attempt.sessionKey === linkedSessionKey))
+        ? linkedSessionKey
+        : undefined;
+    if (priorSessionKey) {
+      let alive: boolean;
+      try {
+        alive = await params.store.isWorkerSessionAlive(priorSessionKey);
+      } catch (error) {
+        startFailures.push({
+          cardId: card.id,
+          title: card.title,
+          error: `Could not verify the card's previous worker session: ${formatErrorMessage(error)}`,
+        });
+        continue;
+      }
+      if (alive) {
+        const message =
+          "Dispatch skipped: the previous worker session is still alive. Stop it to start a new worker.";
+        if (!card.metadata?.workerLogs?.some((entry) => entry.message === message)) {
+          await params.store
+            .addWorkerLog(card.id, { level: "warning", message, sessionKey: priorSessionKey })
+            .catch(() => undefined);
+        }
+        skipped.push({ cardId: card.id, title: card.title, ownerId, reason: "session_alive" });
+        continue;
+      }
+    }
     let claimValue = "";
     let implicitWorkspaceCwd: string | undefined;
     let runStarted = false;
@@ -741,7 +775,9 @@ async function runWorkboardDispatch(
   if (!directCardId) {
     // Report every Ready card still behind a full owner slot, whether the slot was
     // busy before this pass or taken by a card this pass started.
-    const attempted = new Set([...started, ...startFailures].map((entry) => entry.cardId));
+    const attempted = new Set(
+      [...started, ...startFailures, ...skipped].map((entry) => entry.cardId),
+    );
     for (const card of candidates.toSorted(compareWorkboardReadyCards)) {
       const ownerId = ownerOverride || workboardCardSlotOwner(card, now);
       if (
