@@ -81,6 +81,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
   "agents.entries.*.identity.avatar":
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
+  "agents.entries.*.memory.dreaming.enabled":
+    "Set to false to leave this agent out of scheduled Dreaming: the sweep reads none of its sessions or memory, writes nothing to its workspace, and calls no model for it. A workspace shared with other agents is still processed for them. Manual memory commands are unaffected. Default: true.",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
   "agents.defaults.cliLiveSessionMinFreeMiB":

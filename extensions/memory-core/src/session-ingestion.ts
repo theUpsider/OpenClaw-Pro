@@ -104,7 +104,7 @@ export function resolveSessionAgentsForWorkspace(params: {
 }): string[] {
   const { cfg, workspaceDir } = params;
   const target = normalizeMemoryCoreWorkspaceKey(workspaceDir);
-  const workspaces = resolveMemoryDreamingWorkspaces(cfg);
+  const workspaces = resolveMemoryDreamingWorkspaces(cfg, { dreamingAgentsOnly: true });
   const match = workspaces.find(
     (entry) => normalizeMemoryCoreWorkspaceKey(entry.workspaceDir) === target,
   );
