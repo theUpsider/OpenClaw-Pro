@@ -210,10 +210,7 @@ export function startGatewayConfigReloader(
         independentApplied?: true;
       }
     | undefined;
-  const pluginDrain = createConfigPluginDrainTracker({
-    signal: lifecycle.signal,
-    onWorkSettled: () => schedule(),
-  });
+  const pluginDrain = createConfigPluginDrainTracker();
   const readPluginInstallRecords = opts.readPluginInstallRecords ?? readCurrentInstallRecords;
   const appliedRevision = createConfigAppliedRevisionTracker({
     onConfigApplied: (plan, nextConfig) =>
@@ -628,6 +625,7 @@ export function startGatewayConfigReloader(
       if (!pluginLifecycle && isDeferredPluginApplication(error)) {
         deferredPluginApplication = { snapshot: sourceSnapshot, error, pluginInputs };
       }
+      pluginDrain.recordFailure(plan, error, pluginInputs);
       throw error;
     }
     await checkpoint();

@@ -35,7 +35,7 @@ function phone(nodeId: string) {
   const notify = (payload: Record<string, unknown>) =>
     handleNodeEvent(ctx, nodeId, {
       event: "notifications.changed",
-      payloadJSON: JSON.stringify({ change: "posted", key: "ongoing", ...payload }),
+      payloadJSON: JSON.stringify({ change: "posted", key: "ongoing", sessionKey, ...payload }),
     });
   return { notify, warn };
 }

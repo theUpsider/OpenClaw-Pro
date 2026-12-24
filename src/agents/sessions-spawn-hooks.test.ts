@@ -1,6 +1,10 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import {
   createSubagentSpawnTestConfig,
   installSessionStoreCaptureMock,
   loadSubagentSpawnModuleForTest,
@@ -173,11 +177,16 @@ beforeEach(async () => {
       },
     },
   });
+  // Rollback reads the prepared runtime config, as published by Gateway startup.
+  setRuntimeConfigSnapshot(hoisted.configOverride);
   installSessionStoreCaptureMock(hoisted.updateSessionStoreMock);
   setupAcceptedSubagentGatewayMock(hoisted.callGatewayMock);
 });
 
-afterEach(() => resetSubagentRegistryForTests());
+afterEach(async () => {
+  await resetSubagentRegistryForTests();
+  clearRuntimeConfigSnapshot();
+});
 
 it("binds the subagent thread in core and emits subagent_spawned with requester metadata", async () => {
   const requester = { channel: "discord", accountId: "work", to: "channel:123", threadId: 456 };

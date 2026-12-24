@@ -3,11 +3,12 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-computer.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { abortable } from "../../agents/embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { FailoverError, resolveModelFallbackError } from "../../agents/failover-error.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
@@ -77,6 +78,8 @@ function environmentFor(
     ...overrides,
   };
 }
+
+const REMOTE_EXEC_RUNTIME = "remote-exec-computer-test";
 
 describe("worker launch capabilities", () => {
   beforeEach(async () => {
@@ -322,6 +325,7 @@ describe("worker launch capabilities", () => {
       const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, "note.txt");
       const inputTurn = {
         ...fx.turn("run-remote-exec"),
+        agentHarnessRuntimeOverride: REMOTE_EXEC_RUNTIME,
         transcriptPrompt: "Canonical transcript request",
         media: [{ path: saved.path, contentType: "text/plain" }],
       };
@@ -491,7 +495,11 @@ describe("worker launch capabilities", () => {
       const operation = provider.executeTurn(runIdentity("run-remote-exec"), inputTurn, runLocal);
       try {
         if (resourceCleanup) {
-          await resourceCleanup.entered.promise;
+          await awaitGateBeforeSettlement(
+            resourceCleanup.entered.promise,
+            operation,
+            "remote turn settled before skill cleanup",
+          );
           expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
           expect(retainedNodeAuthority).toThrow("placement changed");
           expect(closeComputer).not.toHaveBeenCalled();
@@ -572,6 +580,15 @@ describe("worker launch capabilities", () => {
               meta: { ...localResult.meta, error: result.meta.error, replayInvalid: true },
             });
             expect(JSON.stringify(result)).not.toContain(secret);
+            registerAgentHarness({
+              id: REMOTE_EXEC_RUNTIME,
+              label: REMOTE_EXEC_RUNTIME,
+              cloudPlacement: { mode: "remote-exec" },
+              supports: () => ({ supported: true }),
+              async runAttempt() {
+                throw new Error("settled entry runs through runCandidate");
+              },
+            });
             const runCandidate = vi.fn(async () => result);
             const entry = await runEmbeddedAgentEntry({
               selection,
@@ -580,7 +597,7 @@ describe("worker launch capabilities", () => {
                 workspaceDir: fx.root,
                 sessionKey: fx.SESSION_KEY,
                 preparation: { kind: "direct" },
-                resolveRuntimeOverride: () => "openclaw",
+                resolveRuntimeOverride: () => REMOTE_EXEC_RUNTIME,
               },
               behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
               sessionOverride: { kind: "preserve" },

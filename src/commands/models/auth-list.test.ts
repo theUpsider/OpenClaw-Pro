@@ -38,7 +38,8 @@ vi.mock("../../agents/auth-profiles.js", () => ({
   setAuthProfileOrder: mocks.setAuthProfileOrder,
   externalCliDiscoveryForProviderAuth: mocks.externalCliDiscoveryForProviderAuth,
   resolveAuthProfileDisplayLabel: mocks.resolveAuthProfileDisplayLabel,
-  resolveAuthStatePathForDisplay: mocks.resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync: async (agentDir: string) =>
+    mocks.resolveAuthStatePathForDisplay(agentDir),
 }));
 
 // mock-isolation: Use fixture config without reading host config or resolving its secrets.

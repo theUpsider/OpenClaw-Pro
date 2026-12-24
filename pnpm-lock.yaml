@@ -610,6 +610,9 @@ importers:
       pako:
         specifier: 3.0.3
         version: 3.0.3
+      pdf-lib:
+        specifier: 1.17.1
+        version: 1.17.1
       playwright:
         specifier: 1.64.1
         version: 1.64.1

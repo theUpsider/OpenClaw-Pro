@@ -7735,6 +7735,7 @@ describe("ci workflow guards", () => {
           "check:browser-inspect-script:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
+          "gateway:validators:check",
         ],
       });
       expect(result.status, result.output).toBe(failure ? 1 : 0);
@@ -7769,11 +7770,13 @@ describe("ci workflow guards", () => {
           "check:browser-inspect-script:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
+          "gateway:validators:check",
         ],
       });
       expect(result.status, result.output).toBe(0);
       expect(result.calls).toContain("tool-display:check");
       expect(result.calls).toContain("check:temp-path-guardrails");
+      expect(result.calls).toContain("gateway:validators:check");
       expect(result.calls).toContain("lint:auth:pairing-account-scope");
       expect(result.calls).not.toContain("check:import-cycles");
       expect(result.calls).not.toContain("check:madge-import-cycles");
@@ -7830,6 +7833,7 @@ describe("ci workflow guards", () => {
       "check:doctor-deprecation-registry",
       "check:browser-inspect-script:swift",
       "check:coercion-helpers",
+      "gateway:validators:check",
     ];
     const current = runCheckShardFixture({
       frozenTarget: false,
@@ -7848,6 +7852,7 @@ describe("ci workflow guards", () => {
       "lint:webhook:no-low-level-body-read",
       "lint:auth:no-pairing-store-group",
       "lint:auth:pairing-account-scope",
+      "gateway:validators:check",
       "check:import-cycles",
     ]);
 

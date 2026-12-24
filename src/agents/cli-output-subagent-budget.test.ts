@@ -34,6 +34,7 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
       message: {
         content: [
           { type: "tool_result", tool_use_id: `sub-${index}`, content: unit.repeat(chars) },
+          { type: "text", text: "note" },
         ],
       },
       parent_tool_use_id: parentToolUseId,
@@ -53,19 +54,19 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number,
 }
 
 describe("Claude subagent output budget", () => {
+  // Enough 40 KiB records to cross the raw budget in the parent conversation.
+  const records = Math.ceil(maxTurnRawChars / (40 * 1024)) + 2;
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
-    // 12 MiB of forwarded subagent tool results, which the parser never keeps.
-    const { parser, progress } = runTurn(AGENT_CALL, 300, 40 * 1024);
+    // Forwarded subagent tool results, which the parser never keeps.
+    const { parser, progress } = runTurn(AGENT_CALL, records, 40 * 1024);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");
-    expect(progress.length).toBe(300);
+    expect(progress.length).toBe(records);
     expect(new Set(progress)).toEqual(new Set([AGENT_CALL]));
   });
 
   it("still bounds the same volume in the parent conversation", () => {
-    // Enough 40 KiB records to cross the raw budget in the parent conversation.
-    const parentRecords = Math.ceil(maxTurnRawChars / (40 * 1024)) + 2;
-    const { parser } = runTurn(null, parentRecords, 40 * 1024);
+    const { parser } = runTurn(null, records, 40 * 1024);
     expect(parser.getErrorText()).toContain(`exceeded ${maxTurnRawChars} characters`);
     expect(parser.getOutput()?.text).toBe("");
   });
@@ -90,7 +91,7 @@ describe("Claude subagent output budget", () => {
   });
 
   it("still bounds a subagent flood by frames", () => {
-    const { parser } = runTurn(AGENT_CALL, maxTurnLines + 1, 1);
+    const { parser } = runTurn(AGENT_CALL, maxTurnLines + 1, 1100);
     expect(parser.getErrorText()).toContain(`exceeded ${maxTurnLines} lines`);
   });
 });

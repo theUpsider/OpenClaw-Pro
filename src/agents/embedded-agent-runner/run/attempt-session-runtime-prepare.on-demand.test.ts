@@ -83,7 +83,12 @@ it.each([
           attempt: input.attempt,
           ...tools,
         }).allCustomTools.map((tool) => tool.name);
-        const activeSession = { messages: [], sessionId, agent: { state: { messages: [] } } };
+        const activeSession = {
+          getActiveToolNames: () => seen.sent ?? [],
+          messages: [],
+          sessionId,
+          agent: { state: { messages: [] } },
+        };
         input.onSessionCreated(activeSession);
         return { activeSession, clientToolDefs: [], setActiveSessionSystemPrompt: vi.fn() };
       });

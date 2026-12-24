@@ -24,10 +24,19 @@ describe("mapThinkingLevelToReasoningEffort", () => {
     expect(mapThinkingLevelToReasoningEffort(level)).toBe(level);
   });
 
-  it("maps logical Hyper like Ultra and keeps every other level unchanged", () => {
+  it("rejects persistent turn mode as a fixed reasoning effort", () => {
+    expect(() => mapThinkingLevelToReasoningEffort("persistent")).toThrow(
+      "Persistent is a turn mode, not a fixed reasoning effort.",
+    );
+  });
+
+  it("maps every fixed thinking level, including Hyper and Ultra", () => {
     expect(
       Object.fromEntries(
-        ALL_THINKING_LEVELS.map((level) => [level, mapThinkingLevelToReasoningEffort(level)]),
+        ALL_THINKING_LEVELS.filter((level) => level !== "persistent").map((level) => [
+          level,
+          mapThinkingLevelToReasoningEffort(level),
+        ]),
       ),
     ).toEqual({
       off: "none",

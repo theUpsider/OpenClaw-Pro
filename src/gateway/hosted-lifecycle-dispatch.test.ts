@@ -5,6 +5,10 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { readLatestAssistantReply } from "../agents/run-wait.js";
 import { deleteSubagentSessionForCleanup } from "../agents/subagents/registry/subagent-session-cleanup.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { deleteCronSessionViaGateway } from "../cron/isolated-agent/session-cleanup.js";
 import { resolveQuestionOverGateway } from "../infra/question-gateway-resolver.js";
 import { listSpawnedSessionKeysWithResult } from "../plugin-sdk/session-visibility-internal.js";
@@ -98,9 +102,11 @@ function cleanupChild(
 
 describe("hosted lifecycle Gateway dispatch", () => {
   beforeEach(() => {
+    setRuntimeConfigSnapshot({});
     socketCall.mockReset().mockRejectedValue(new Error("unexpected Gateway socket"));
     deleteGatewaySession.mockReset().mockRejectedValue(new Error("unexpected session deletion"));
   });
+  afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => expect(socketCall.mock.calls.filter(([request]) => !request.url)).toEqual([]));
 
   it("reads cron/subagent history and session ownership without a transport", async () => {

@@ -50,6 +50,7 @@ export type SessionFactsRequest = {
   followLifecycle?: boolean;
   followTranscript?: boolean;
   sessionAccessOnly?: boolean;
+  requireStableRun?: boolean;
   preserveQualifiedAddress?: boolean;
   storageReady?: Promise<void | { assertCurrent(): void }> | SessionEntryDatabasePreparationReceipt;
 };

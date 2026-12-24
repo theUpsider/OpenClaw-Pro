@@ -267,10 +267,7 @@ describe("deny-only native tool delegation", () => {
     const result = resumed.policy;
     expect(result.requesterPolicySource).toBe("completion-handoff");
     expect(result.inheritedToolPolicy).toEqual({ deny: fullDeny });
-    // The replay caps the requester, not the grant: the snapshot does not deny web_fetch.
-    const floor = prepareFloor(resumed);
-    expect(floor?.completionBlocksGrant).toBe(false);
-    expect(select({ config: cfg, floor })?.deny).toEqual([]);
+    expect(select({ config: cfg, floor: prepareFloor(resumed) })?.deny).toEqual(fullDeny);
   });
 
   it("refuses a new delegation when completion replays the requester's tool denials", () => {
@@ -378,7 +375,7 @@ describe("deny-only native tool delegation", () => {
     expect(assertCurrent).toThrow("authorization changed");
   });
 
-  it("rejects a fully blocked completion grant without restricting a fresh request (S-566)", () => {
+  it("delegates without inheriting the requester's own deny from a completion turn (S-566)", () => {
     const cfg = config();
     const store: RequesterParams["preparedSessionCapabilityStore"] = { [child]: entry() };
     const duringCompletion = completionProfile(cfg, child, requester, "requester-id", store);
@@ -389,15 +386,33 @@ describe("deny-only native tool delegation", () => {
     // ...and still keeps the full ceiling for descendants of a spawn in that turn.
     expect(completion.inheritedToolPolicyForSpawn).toEqual({ deny: fullDeny });
 
+    expect(duringCompletion.policy.requesterPolicySource).toBe("completion-handoff");
+    // The grant waives the requester's own deny identically in both turns.
     const ordinaryFloor = prepareFloor(profile(cfg));
     expect(ordinaryFloor).toEqual({ policyAgentId: "front", deny: [] });
-    expect(select({ config: cfg, floor: ordinaryFloor })?.deny).toEqual([]);
-    const floor = prepareFloor(duringCompletion);
-    expect(floor).toEqual({ ...ordinaryFloor, completionBlocksGrant: true });
-    expect(() => select({ config: cfg, floor })).toThrow("couldn't start with the requested tools");
+    expect(prepareFloor(duringCompletion)).toEqual(ordinaryFloor);
   });
 
-  it("rejects a fully blocked completion including plugin patterns (S-566)", () => {
+  it.each(["missing", "duplicate deny"] as const)(
+    "does not waive a completion snapshot with a %s grant",
+    (kind) => {
+      const original = entry();
+      const store = {
+        [child]: {
+          ...original,
+          delegatedToolPolicy:
+            kind === "missing" ? undefined : { ...original.delegatedToolPolicy, deny: ["exec"] },
+        },
+      };
+      const floor = prepareFloor(
+        completionProfile(config(), child, requester, "requester-id", store),
+      );
+      expect(floor?.deny).toEqual(fullDeny);
+      expect(() => select({ floor })).toThrow("couldn't start with the requested tools");
+    },
+  );
+
+  it("keeps a granted target's tools that the requester denies only for itself (S-566)", () => {
     const incidentDeny = ["exec", "sharp-search__search", "paper-search__*"];
     const cfg: OpenClawConfig = {
       agents: {
@@ -423,9 +438,8 @@ describe("deny-only native tool delegation", () => {
       },
     };
     const floor = prepareFloor(completionProfile(cfg, child, requester, "requester-id", store));
-    expect(floor).toEqual({ policyAgentId: "front", deny: [], completionBlocksGrant: true });
-    expect(() => select({ config: cfg, floor })).toThrow("couldn't start with the requested tools");
-    expect(select({ config: cfg, floor: prepareFloor(profile(cfg)) })?.deny).toEqual([]);
+    expect(floor).toEqual({ policyAgentId: "front", deny: [] });
+    expect(select({ config: cfg, floor })?.deny).toEqual([]);
   });
 
   it("keeps a stored nonlocal ceiling while a completion turn replays (S-566)", () => {

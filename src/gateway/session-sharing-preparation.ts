@@ -704,7 +704,9 @@ export async function prepareSessionMutationFacts(
     // time-based backoff; the access scope is the weakest sound scope, so further repetitions
     // cannot add information.
     const readScopes: readonly SessionFactsReadScope[] =
-      readScope === "session-access" ? [readScope] : [readScope, "session-access"];
+      params.requireStableRun || readScope === "session-access"
+        ? [readScope]
+        : [readScope, "session-access"];
     const readCurrent = (cfg: OpenClawConfig) => {
       let failure: { boundary: string; error: SessionMutationFactsUnavailableError } | undefined;
       for (const scope of readScopes) {

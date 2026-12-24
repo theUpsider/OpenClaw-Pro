@@ -251,12 +251,14 @@ it.each([
           `${id}: Selected entry: /plugins/${id}/dist/index.js. Rebuild compiled output after source edits.`,
         );
       }
+      const notice =
+        "New dispatches use the reloaded code; calls already accepted before the reload keep their previous generation's code until they finish.";
       expect(logs).toContain(
         restartRequired
           ? 'Reloaded registrations for plugin "alpha" (generation 2). Gateway restart required to load edited code.'
           : ids.length === 1
-            ? 'Reloaded plugin "alpha" (generation 2).'
-            : 'Reloaded plugins "alpha", "beta" (generation 2).',
+            ? `Reloaded plugin "alpha" (generation 2). ${notice}`
+            : `Reloaded plugins "alpha", "beta" (generation 2). ${notice}`,
       );
     }
     expect(configWriteMock).not.toHaveBeenCalled();

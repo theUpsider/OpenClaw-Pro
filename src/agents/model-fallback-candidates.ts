@@ -430,7 +430,14 @@ function resolveFallbackCandidatesUncached(
       modelKey(requestedCandidate.provider, requestedCandidate.model) ===
         modelKey(primary.provider, primary.model),
     );
-    if (requestedIsConfiguredPrimary && configuredPrimaryEntry.profile) {
+    const inheritedProfileForRequested =
+      Boolean(params.inheritedProfileId?.trim()) &&
+      normalizeProviderId(providerRaw) === requestedCandidate.provider;
+    if (
+      requestedIsConfiguredPrimary &&
+      configuredPrimaryEntry.profile &&
+      !inheritedProfileForRequested
+    ) {
       requestedCandidate = { ...requestedCandidate, profile: configuredPrimaryEntry.profile };
     }
     addCandidate(
