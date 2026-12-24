@@ -791,6 +791,42 @@ it.each([
   },
 );
 
+it("names the admission holder while a contended write is still waiting", async () => {
+  const { options, clock, warnings, entered, release, hold } = fixture();
+  const holder = write(options, hold, false, undefined, undefined, "session-manager.write");
+  try {
+    await entered.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    clock.now = 100;
+    const follower = write(options, async () => {});
+    await Promise.resolve();
+    clock.now = 5_100;
+    vi.advanceTimersByTime(5_000);
+    expect(warnings).toContainEqual([
+      expect.objectContaining({
+        operation: "direct",
+        holderAtEnqueue: {
+          operation: "session-manager.write",
+          threadId,
+          heldMs: 100,
+        },
+        blockingOperation: "direct",
+        blockingCaller: "session-manager.write",
+        elapsedMs: 5_000,
+      }),
+      "agent database write admission wait started",
+    ]);
+    vi.useRealTimers();
+    release.resolve();
+    await holder;
+    await follower;
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await Promise.allSettled([holder]);
+  }
+});
+
 it("attributes a reentrant Worker reservation without letting foreground callbacks borrow it", async () => {
   const { options, clock, warnings, order } = fixture();
   let follower: Promise<void> | undefined;

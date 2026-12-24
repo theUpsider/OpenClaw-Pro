@@ -16,6 +16,7 @@ import { captureAgentRunTerminalPersistence } from "../../../infra/agent-run-ter
 import { chatRef } from "../../../sessions/chat-ref.js";
 /** Prepares the admitted writer context and teardown tracker for one attempt. */
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { IncognitoSessionMissingError } from "../../../state/incognito-session-error.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -135,10 +136,15 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     terminalWriter?.assertCurrent,
     generation?.assertCurrent,
   ]);
-  const withTranscriptWrite: WithOwnedTranscriptWrite = (operation) =>
-    initialWriter
+  const withTranscriptWrite: WithOwnedTranscriptWrite = (operation) => {
+    // A transcript write can wait on agent-database write admission; name that wait
+    // point in the watchdog before entering the admitted writer boundary.
+    markReplyRunStep(replyOperation, "transcript-persist");
+    replyOperation?.watchdog.progress("transport", "session_write:transcript_persist");
+    return initialWriter
       ? initialWriter.withTranscriptWrite(() => transcriptLifecycle.withTranscriptWrite(operation))
       : transcriptLifecycle.withTranscriptWrite(operation);
+  };
   const ownedTranscriptWriteContext: OwnedSessionTranscriptWriteContext & {
     sessionTarget: SessionTranscriptRuntimeTarget;
   } = {
