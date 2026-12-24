@@ -323,6 +323,31 @@ describe("sessions_yield under the tool repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
+  it("claims a child spawned earlier in the same tool batch", async () => {
+    let registered = false;
+    const spawn = {
+      ...makeTool("spawn"),
+      execute: async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
+        registered = true;
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const claims = vi.fn(() => registered);
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent } = captureAgent([spawn, tool], {}, [
+      [makeCall("spawn", "spawn-1"), { ...makeCall("sessions_yield", "yield-1"), arguments: {} }],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
   it("preserves a later tool's repeat streak across mixed-batch result finalization", async () => {
     const claims = vi.fn(() => false);
     const tool = createSessionsYieldTool({ sessionId: "s", onYield: vi.fn(), claimYield: claims });
