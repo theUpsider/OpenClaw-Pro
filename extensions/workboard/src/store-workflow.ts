@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { WORKBOARD_CLAIM_MAX_UNATTENDED_MS, workboardClaimNeedsRenewal } from "./claim-liveness.js";
 import type { WorkboardMover, WorkboardMoveOptions } from "./move-wake.js";
 import {
   appendComment,
@@ -222,17 +223,19 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       }
       const now = Math.max(Date.now(), claim.lastHeartbeatAt + 1);
       assertClaimIdentity(claim, input);
+      const { ttlMs, ...heldClaim } = claim;
       const nextClaim = {
-        ...claim,
+        ...heldClaim,
         lastHeartbeatAt: now,
         expiresAt: claim.expiresAt
           ? addWorkboardDurationMs(
               now,
               Math.max(
                 1,
-                claim.expiresAt > claim.claimedAt
-                  ? claim.expiresAt - claim.lastHeartbeatAt
-                  : DEFAULT_CLAIM_TTL_MS,
+                ttlMs ??
+                  (claim.expiresAt > claim.claimedAt
+                    ? claim.expiresAt - claim.lastHeartbeatAt
+                    : DEFAULT_CLAIM_TTL_MS),
               ),
             )
           : undefined,
@@ -243,6 +246,28 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         claim: nextClaim,
         comments: appendComment(metadata.comments, note, now),
       };
+    });
+  }
+
+  /** Extends the exact observed claim after its worker proved alive; never counts as a heartbeat. */
+  protected async renewClaim(id: string, token: string, now: number): Promise<void> {
+    await this.enqueueMutation(async () => {
+      const card = await this.requireCard(id);
+      const claim = card.metadata?.claim;
+      if (claim?.token !== token || !workboardClaimNeedsRenewal(card, now)) {
+        return;
+      }
+      const ttlMs = claim.ttlMs ?? claim.expiresAt! - claim.lastHeartbeatAt;
+      const expiresAt = Math.min(
+        addWorkboardDurationMs(now, Math.max(1, ttlMs)),
+        claim.lastHeartbeatAt + WORKBOARD_CLAIM_MAX_UNATTENDED_MS,
+      );
+      await this.updateMetadataDirect(id, (existing) => {
+        const current = existing.metadata?.claim;
+        return current?.token === token
+          ? { ...existing.metadata, claim: { ...current, expiresAt, ttlMs } }
+          : { ...existing.metadata };
+      });
     });
   }
 

@@ -162,6 +162,8 @@ export async function prepareGatewaySubagentRun(params: {
               task: params.request.message.trim(),
               requester: params.client?.internal?.pluginSubagentRequester,
               pluginId: normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId),
+              pluginToolGrant: resolveGatewayPluginSubagentToolPolicy(params.client)
+                .runtimePluginToolGrant,
               assertCurrent: params.assertResumeAdmissionCurrent,
               retainAdmission: params.retainPluginSubagentAdmission,
               admittedSession: {

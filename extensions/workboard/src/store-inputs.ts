@@ -233,7 +233,8 @@ export type WorkboardDispatchSkip = {
   cardId: string;
   title: string;
   ownerId: string;
-  reason: "owner_busy";
+  /** session_alive: the card's previous worker session still runs or waits. */
+  reason: "owner_busy" | "session_alive";
 };
 export type WorkboardListOptions = {
   boardId?: unknown;

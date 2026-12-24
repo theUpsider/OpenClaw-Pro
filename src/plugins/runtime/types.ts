@@ -305,6 +305,11 @@ export type PluginRuntime = PluginRuntimeCore & {
      */
     runForkedTurn: <T>(params: SubagentForkedTurnParams<T>) => Promise<SubagentForkedTurnResult<T>>;
     run: (params: SubagentRunParams) => Promise<SubagentRunResult>;
+    /**
+     * True while this plugin's own yielded run in the session can still be woken: a live
+     * descendant, a wake-armed command, or an awaited message. Absent hosts report nothing.
+     */
+    hasPendingWake?: (params: { sessionKey: string }) => Promise<boolean>;
     getCurrentExecution?: (params: {
       sessionKey: string;
       sessionId: string;

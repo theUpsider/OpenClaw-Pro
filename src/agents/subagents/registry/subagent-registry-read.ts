@@ -243,6 +243,16 @@ export function resolveSubagentYieldWaitSource(
   );
 }
 
+/** Plugin-scoped view of the wake reachability of its own yielded run. */
+export function hasPluginSubagentPendingWake(sessionKey: string, pluginId: string): boolean {
+  const run = getLatestLiveSubagentRunByChildSessionKey(sessionKey, isWaitingSubagentRun);
+  return Boolean(
+    run &&
+    run.execution.startedByPluginId === pluginId &&
+    resolveSubagentYieldWaitSource(run) === "waiting",
+  );
+}
+
 /** Yield owners retain their task across restart, without retaining an execution. */
 export function* listYieldWaitingSessions() {
   for (const entry of getSubagentActivationRuns(subagentRuns)) {

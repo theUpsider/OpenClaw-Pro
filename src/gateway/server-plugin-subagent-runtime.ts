@@ -747,6 +747,17 @@ export function createGatewaySubagentRuntime(
       const runtime = normalizePluginSubagentRunRuntime(payload?.runtime);
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
     },
+    async hasPendingWake(request) {
+      const sessionKey = request.sessionKey.trim();
+      runtimeLifetime?.throwIfAborted();
+      const pluginId = normalizeOptionalString(getPluginRuntimeGatewayRequestScope()?.pluginId);
+      if (!pluginId || !sessionKey) {
+        return false;
+      }
+      const { hasPluginSubagentPendingWake } =
+        await import("../agents/subagents/registry/subagent-registry-read.js");
+      return hasPluginSubagentPendingWake(sessionKey, pluginId);
+    },
     async getCurrentExecution(request) {
       const params = { ...request };
       runtimeLifetime?.throwIfAborted();

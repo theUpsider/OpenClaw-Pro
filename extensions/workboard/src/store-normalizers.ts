@@ -935,6 +935,11 @@ function normalizeClaim(record: unknown, fallback?: WorkboardClaim): WorkboardCl
     claimedAt,
     lastHeartbeatAt,
     expiresAt: expiresAt || undefined,
+    // Only a claim without a new heartbeat carries the renewal's original lease.
+    ttlMs:
+      typeof record.ttlMs === "number" && Number.isFinite(record.ttlMs) && record.ttlMs > 0
+        ? record.ttlMs
+        : undefined,
   });
 }
 

@@ -167,6 +167,10 @@ const STATUS_WRITERS: Record<string, StatusWriter> = {
 // Methods that never write a card's status. A new store method fails the coverage test
 // below until it is listed here or, if it can write a status, added to STATUS_WRITERS.
 const NON_STATUS_METHODS = [
+  "isWorkerSessionAlive",
+  "renewClaim",
+  "renewLiveClaims",
+  "setWorkerLivenessProbe",
   // Reads.
   "buildWorkerContext",
   "diagnostics",
