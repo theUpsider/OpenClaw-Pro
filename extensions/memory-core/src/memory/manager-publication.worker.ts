@@ -42,7 +42,12 @@ import {
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { advanceMemoryIndexRevision } from "../memory-index-revision.worker.js";
 import { hasMemorySessionTombstone } from "../memory-session-tombstones.js";
-import { publishMemoryDatabaseTables } from "./manager-db-kernel.js";
+import {
+  finishMemoryDatabasePublication,
+  planMemoryDatabasePublication,
+  publishMemoryDatabaseChunkBatch,
+  publishMemoryDatabaseTables,
+} from "./manager-db-kernel.js";
 import {
   retirePublishedMemoryEmbeddingCacheRows,
   type MemoryEmbeddingCacheRetireCursor,
@@ -72,6 +77,7 @@ import type {
   MemoryEmbeddingCacheHeader,
   MemoryPublicationConnection,
   MemoryPublicationOperations,
+  MemoryPublicationPublishInput,
   MemoryPublicationResult,
 } from "./manager-publication-task.js";
 import {
@@ -633,6 +639,48 @@ function createPublicationBackend(
         );
       }
       loadExtension(command.input.state.extensionPath);
+      type PublicationTransactionHooks = {
+        onBegin: () => void;
+        withCommit: (commit: () => void) => void;
+      };
+      const publicationParams = (
+        hooks: PublicationTransactionHooks,
+        publication: MemoryPublicationPublishInput,
+      ) => ({
+        ...publication,
+        targetDb: db,
+        onBegin: () => {
+          hooks.onBegin();
+          stageOpenClawAgentDatabaseSchemaExtension(db);
+          assertMemoryShadowIdentity(publication.sourcePath, publication.sourceIdentity);
+        },
+        withCommit: hooks.withCommit,
+      });
+      if (command.type === "database.publish.plan") {
+        const publication = command.input;
+        return transact((hooks) =>
+          planMemoryDatabasePublication(publicationParams(hooks, publication)),
+        );
+      }
+      if (command.type === "database.publish.batch") {
+        const publication = command.input;
+        return transact((hooks) =>
+          publishMemoryDatabaseChunkBatch({
+            ...publicationParams(hooks, publication),
+            kind: publication.kind,
+            cursor: publication.cursor,
+            limit: publication.limit,
+          }),
+        );
+      }
+      if (command.type === "database.publish.finish") {
+        const publication = command.input;
+        return withFacts(
+          transact((hooks) => {
+            finishMemoryDatabasePublication(publicationParams(hooks, publication));
+          }),
+        );
+      }
       if (command.type === "database.publish") {
         const publication = command.input;
         return withFacts(

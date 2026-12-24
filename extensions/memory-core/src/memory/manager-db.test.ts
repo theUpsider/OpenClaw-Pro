@@ -14,6 +14,9 @@ import {
   resetMemoryCoreDreamingStateForTests,
 } from "../test-helpers.js";
 import {
+  finishMemoryDatabasePublication,
+  planMemoryDatabasePublication,
+  publishMemoryDatabaseChunkBatch,
   publishMemoryDatabaseTables,
   readMemoryDatabaseRevision,
   MemoryIndexRevisionConflictError,
@@ -27,6 +30,7 @@ import {
 import { observePublishedSql } from "./manager-publication-observer.test-support.js";
 import { bindSqliteWorkerBackend } from "./manager-publication.worker.js";
 import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
+import { readMemoryShadowIdentity } from "./manager-shadow-task.js";
 
 function ensureTestMemorySchema(db: DatabaseSync, cacheEnabled = true, ftsEnabled = false): void {
   ensureMemoryIndexSchema({ db, cacheEnabled, ftsEnabled });
@@ -566,5 +570,227 @@ describe("memory manager database publication", () => {
     await expectPathMissing(`${oldShadow}-wal`);
     await expectPathMissing(`${oldShadow}-journal`);
     await fs.access(youngShadow);
+  });
+
+  it("publishes changed chunks in bounded batches while preserving unchanged rows and FTS", async () => {
+    const { targetDb, sourceDb } = databasePair(true);
+    ensureTestMemorySchema(targetDb, true, true);
+    ensureTestMemorySchema(sourceDb, true, true);
+    const meta = JSON.stringify({ provider: "test", model: "model" });
+    targetDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    const loaded = await loadSqliteVecExtension({ db: sourceDb });
+    if (!loaded.ok) {
+      return;
+    }
+    expect((await loadSqliteVecExtension({ db: targetDb })).ok).toBe(true);
+    const vecSchema =
+      "CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[3])";
+    targetDb.exec(vecSchema);
+    sourceDb.exec(vecSchema);
+    const embedding = encodeMemoryEmbedding([0, 1, 0]);
+    const vecEmbedding = new Uint8Array(new Float32Array([0, 1, 0]).buffer);
+
+    insertSource(targetDb, "a.md", "a");
+    insertSource(targetDb, "b.md", "b");
+    insertChunk(targetDb, "keep", "unchanged lavender", {
+      rowid: 10,
+      path: "a.md",
+      embedding,
+    });
+    insertChunk(targetDb, "drop", "removed crimson", { rowid: 11, path: "b.md", embedding });
+    targetDb
+      .prepare("INSERT INTO memory_index_chunk_recall_metadata VALUES (?, ?, ?, ?)")
+      .run("keep", 5, "note", null);
+    targetDb
+      .prepare("INSERT INTO memory_index_chunk_provenance VALUES (?, ?, ?, ?, ?)")
+      .run("keep", "owner", "interactive", 1, null);
+    targetDb
+      .prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)")
+      .run("drop", vecEmbedding);
+    targetDb
+      .prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)")
+      .run("ghost", vecEmbedding);
+
+    insertSource(sourceDb, "a.md", "a");
+    insertSource(sourceDb, "c.md", "c");
+    insertChunk(sourceDb, "keep", "unchanged lavender", {
+      rowid: 50,
+      path: "a.md",
+      embedding,
+    });
+    insertChunk(sourceDb, "added", "fresh apricot", { rowid: 51, path: "c.md", embedding });
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunk_recall_metadata VALUES (?, ?, ?, ?)")
+      .run("keep", 5, "note", null);
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunk_recall_metadata VALUES (?, ?, ?, ?)")
+      .run("added", 8, "new", null);
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunk_provenance VALUES (?, ?, ?, ?, ?)")
+      .run("keep", "owner", "interactive", 1, null);
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunk_provenance VALUES (?, ?, ?, ?, ?)")
+      .run("added", "owner", "interactive", 2, null);
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)")
+      .run("keep", vecEmbedding);
+    sourceDb
+      .prepare("INSERT INTO memory_index_chunks_vec (id, embedding) VALUES (?, ?)")
+      .run("added", vecEmbedding);
+    const sourceSchema = readSourceSchema(sourceDb);
+    const expectedRevision = readMemoryDatabaseRevision(targetDb);
+    sourceDb.close();
+    const base = {
+      targetDb,
+      sourcePath: path.join(fixtureRoot, "source.sqlite"),
+      sourceSchema,
+      metaKey: "meta",
+      expectedRevision,
+    };
+
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "incremental" });
+    let revision = expectedRevision;
+    let commitCount = 0;
+    for (const kind of [
+      "chunks-delete",
+      "chunks-insert",
+      "vector-delete",
+      "vector-insert",
+    ] as const) {
+      let cursor: string | null = null;
+      for (;;) {
+        const batch = publishMemoryDatabaseChunkBatch({
+          ...base,
+          expectedRevision: revision,
+          kind,
+          cursor,
+          limit: 1,
+        });
+        expect(batch.changed).toBeLessThanOrEqual(1);
+        revision = batch.revision;
+        cursor = batch.nextCursor;
+        commitCount += 1;
+        if (batch.done) {
+          break;
+        }
+      }
+    }
+    expect(commitCount).toBeGreaterThanOrEqual(2);
+    finishMemoryDatabasePublication({ ...base, expectedRevision: revision });
+
+    const chunks = rows(
+      targetDb,
+      "SELECT chunk_rowid, id, text FROM memory_index_chunks ORDER BY id",
+    );
+    expect(chunks).toContainEqual({ chunk_rowid: 10, id: "keep", text: "unchanged lavender" });
+    expect(chunks.map((row) => (row as { id: string }).id)).toEqual(["added", "keep"]);
+    const bodyMatches = (query: string) =>
+      targetDb
+        .prepare(
+          "SELECT id FROM memory_index_chunks_fts WHERE memory_index_chunks_fts MATCH ? ORDER BY id",
+        )
+        .all(query);
+    expect(bodyMatches("lavender")).toEqual([{ id: "keep" }]);
+    expect(bodyMatches("apricot")).toEqual([{ id: "added" }]);
+    expect(bodyMatches("crimson")).toEqual([]);
+    expect(rows(targetDb, "SELECT id FROM memory_index_chunks_vec ORDER BY id")).toEqual([
+      { id: "added" },
+      { id: "keep" },
+    ]);
+    expect(rows(targetDb, "SELECT path FROM memory_index_sources ORDER BY path")).toEqual([
+      { path: "a.md" },
+      { path: "c.md" },
+    ]);
+    expect(
+      rows(
+        targetDb,
+        "SELECT chunk_id, importance FROM memory_index_chunk_recall_metadata ORDER BY chunk_id",
+      ),
+    ).toEqual([
+      { chunk_id: "added", importance: 8 },
+      { chunk_id: "keep", importance: 5 },
+    ]);
+    expect(
+      rows(targetDb, "SELECT chunk_id FROM memory_index_chunk_provenance ORDER BY chunk_id"),
+    ).toEqual([{ chunk_id: "added" }, { chunk_id: "keep" }]);
+    expect(readMemoryDatabaseRevision(targetDb)).toBe(revision + 1);
+  });
+
+  it("falls back to full publication when provider identity or FTS schema changes", async () => {
+    const { targetDb, sourceDb } = databasePair();
+    ensureTestMemorySchema(targetDb);
+    ensureTestMemorySchema(sourceDb);
+    targetDb
+      .prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)")
+      .run("meta", JSON.stringify({ provider: "test", model: "old" }));
+    sourceDb
+      .prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)")
+      .run("meta", JSON.stringify({ provider: "test", model: "new" }));
+    sourceDb.close();
+    const base = {
+      targetDb,
+      sourcePath: path.join(fixtureRoot, "source.sqlite"),
+      sourceSchema: { fts: null, paths: null, vector: null },
+      metaKey: "meta",
+      expectedRevision: readMemoryDatabaseRevision(targetDb),
+    };
+    expect(planMemoryDatabasePublication(base)).toEqual({ mode: "full" });
+  });
+
+  it("routes incremental publication commands through the publication worker backend", async () => {
+    const targetPath = path.join(fixtureRoot, "target.sqlite");
+    const sourcePath = path.join(fixtureRoot, "source.sqlite");
+    const targetDb = open("target.sqlite");
+    const sourceDb = open("source.sqlite");
+    ensureTestMemorySchema(targetDb);
+    ensureTestMemorySchema(sourceDb);
+    const meta = JSON.stringify({ provider: "test", model: "model" });
+    targetDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    sourceDb.prepare("INSERT INTO memory_index_meta (key, value) VALUES (?, ?)").run("meta", meta);
+    insertChunk(sourceDb, "worker-added", "worker apricot");
+    const sourceSchema = readSourceSchema(sourceDb);
+    const sourceIdentity = readMemoryShadowIdentity(sourcePath);
+    sourceDb.close();
+    const input = {
+      sourcePath,
+      sourceIdentity,
+      metaKey: "meta",
+      expectedRevision: readMemoryDatabaseRevision(targetDb),
+      sourceSchema,
+      vectorIndexComplete: false,
+      state: {
+        vector: { enabled: false, available: false },
+        fts: { enabled: false, available: false },
+        hasVectorTable: false,
+      },
+    };
+    const backend = bindSqliteWorkerBackend(
+      { kind: "agent" },
+      { databasePath: targetPath, database: targetDb, admit: () => undefined },
+    );
+    try {
+      expect(backend.execute({ type: "database.publish.plan", input })).toMatchObject({
+        ok: true,
+        value: { mode: "incremental" },
+      });
+      const batch = backend.execute({
+        type: "database.publish.batch",
+        input: { ...input, kind: "chunks-insert", cursor: null, limit: 10 },
+      });
+      expect(batch).toMatchObject({ ok: true, value: { done: true, changed: 1 } });
+      const revision = (batch as { ok: true; value: { revision: number } }).value.revision;
+      expect(
+        backend.execute({
+          type: "database.publish.finish",
+          input: { ...input, expectedRevision: revision },
+        }),
+      ).toMatchObject({ ok: true });
+      expect(rows(targetDb, "SELECT id FROM memory_index_chunks")).toEqual([
+        { id: "worker-added" },
+      ]);
+    } finally {
+      backend.close();
+    }
   });
 });
