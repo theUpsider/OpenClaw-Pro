@@ -11,7 +11,6 @@ import type {
   WorkerTranscriptCommitRequestFrame,
   WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
 import type {
   AssistantHistoryMessage,
@@ -23,6 +22,8 @@ import {
   projectWorkerTextOrImageContent,
   projectWorkerTokenUsage,
 } from "./assistant-message-projection.js";
+import { checkWorkerTranscriptCommitFrame } from "./worker-frame-validation.js";
+import { normalizeWorkerJsonValue } from "./worker-json.js";
 
 const SIZE_FRAME_ID = "00000000-0000-4000-8000-000000000000";
 type WorkerTranscriptAssistantMessage = Extract<WorkerTranscriptMessage, { role: "assistant" }>;
@@ -71,7 +72,9 @@ function redactWorkerDiagnosticText(value: string): string {
 }
 
 function projectWorkerDiagnostic(diagnostic: NonNullable<AssistantMessage["diagnostics"]>[number]) {
-  const details = asOptionalRecord(redactAgentDiagnosticPayload(diagnostic.details));
+  const details = asOptionalRecord(
+    normalizeWorkerJsonValue(redactAgentDiagnosticPayload(diagnostic.details)),
+  );
   const error = diagnostic.error;
   return {
     type: diagnostic.type,
@@ -199,7 +202,15 @@ export function toWorkerTranscriptMessage(
     purpose !== "inference"
   ) {
     const { role, customType, content, display, details, timestamp } = message;
-    const candidate = { role, customType, content, display, details, timestamp };
+    const normalizedDetails = normalizeWorkerJsonValue(details);
+    const candidate = {
+      role,
+      customType,
+      content,
+      display,
+      ...(normalizedDetails === undefined ? {} : { details: normalizedDetails }),
+      timestamp,
+    };
     if (!Value.Check(WorkerRuntimeContextMessageSchema, candidate)) {
       throw new Error("Invalid worker runtime context");
     }
@@ -228,6 +239,10 @@ export function toWorkerTranscriptMessage(
     });
   }
   if (message.role === "toolResult") {
+    const details =
+      message.details === undefined
+        ? undefined
+        : normalizeWorkerJsonValue(redactAgentDiagnosticPayload(message.details));
     return {
       kind: "complete",
       message: {
@@ -235,9 +250,7 @@ export function toWorkerTranscriptMessage(
         toolCallId: message.toolCallId,
         toolName: message.toolName,
         content: message.content.map(projectWorkerTextOrImageContent),
-        ...(message.details === undefined
-          ? {}
-          : { details: redactAgentDiagnosticPayload(message.details) }),
+        ...(details === undefined ? {} : { details }),
         isError: message.isError,
         timestamp: message.timestamp,
       },
@@ -246,6 +259,10 @@ export function toWorkerTranscriptMessage(
   return undefined;
 }
 
+export function workerTranscriptMessageValidation(message: WorkerTranscriptMessage) {
+  return checkWorkerTranscriptCommitFrame(workerTranscriptMessageFrame(message));
+}
+
 export function isWorkerTranscriptMessageFrameSafe(message: WorkerTranscriptMessage): boolean {
-  return isWorkerTranscriptFrameWithinBudget(workerTranscriptMessageFrame(message));
+  return workerTranscriptMessageValidation(message).kind === "valid";
 }

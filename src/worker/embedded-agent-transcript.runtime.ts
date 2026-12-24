@@ -19,11 +19,12 @@ import {
   type WorkerReplayMessageWindowUnavailable,
 } from "./replay-message-window.js";
 import {
-  isWorkerTranscriptMessageFrameSafe,
   toWorkerTranscriptMessage,
+  workerTranscriptMessageValidation,
   type WorkerMessageProjection,
   type WorkerProviderReplayUnavailable,
 } from "./transcript-message.js";
+import { normalizeWorkerJsonValue } from "./worker-json.js";
 
 function toWorkerInferenceMessage(
   message: Message,
@@ -34,13 +35,14 @@ function toWorkerInferenceMessage(
     );
   }
   if (isRuntimeContextMessage(message)) {
+    const retained = readRuntimeContextMetadata(message).retained;
     return {
       kind: "complete",
       message: {
         role: "user",
         content: message.content,
         timestamp: message.timestamp,
-        runtimeContext: readRuntimeContextMetadata(message),
+        runtimeContext: retained === undefined ? {} : { retained },
       },
     };
   }
@@ -98,7 +100,7 @@ export function toWorkerInferenceContext(context: Context): WorkerInferenceConte
             tools: context.tools.map((tool) => ({
               name: tool.name,
               description: tool.description,
-              parameters: tool.parameters,
+              parameters: normalizeWorkerJsonValue(tool.parameters),
             })),
           }
         : {}),
@@ -131,7 +133,13 @@ export function createWorkerTranscriptRuntime(
     if (projected.message.role === "assistant" && itemId) {
       projected.message.itemId = itemId;
     }
-    if (!isWorkerTranscriptMessageFrameSafe(projected.message)) {
+    const validation = workerTranscriptMessageValidation(projected.message);
+    if (validation.kind === "schema") {
+      throw new Error(
+        `Worker transcript message protocol schema validation failed: ${validation.message}`,
+      );
+    }
+    if (validation.kind === "size") {
       throw new Error("Worker transcript message exceeds the protocol payload limit.");
     }
     pendingTranscriptMessages.push(projected.message);

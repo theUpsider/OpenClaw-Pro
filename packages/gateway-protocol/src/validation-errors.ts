@@ -4,8 +4,18 @@ import { hasNonEmptyString, readNonBlankString } from "@openclaw/normalization-c
 /** Normalized validation error shape exposed by every protocol validator. */
 export type ValidationError = TypeBoxValidationError;
 
+function jsonPointerPath(parent: string, key: string): string {
+  return `${parent}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+}
+
+function withInstancePath(error: ValidationError, path: string): ValidationError {
+  return path ? { ...error, instancePath: path } : error;
+}
+
 export function checkProtocolJson(data: unknown, maxDepth: number): ValidationError | undefined {
-  const stack: Array<{ depth: number; value: unknown }> = [{ depth: 0, value: data }];
+  const stack: Array<{ depth: number; value: unknown; path: string }> = [
+    { depth: 0, value: data, path: "" },
+  ];
   const seen = new WeakSet<object>();
   while (stack.length > 0) {
     const current = stack.pop();
@@ -13,11 +23,14 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
       break;
     }
     if (current.depth > maxDepth) {
-      return {
-        keyword: "maxDepth",
-        params: { limit: maxDepth },
-        message: `must not exceed JSON nesting depth ${maxDepth}`,
-      };
+      return withInstancePath(
+        {
+          keyword: "maxDepth",
+          params: { limit: maxDepth },
+          message: `must not exceed JSON nesting depth ${maxDepth}`,
+        },
+        current.path,
+      );
     }
     if (
       current.value === null ||
@@ -28,20 +41,33 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
     }
     if (typeof current.value === "number") {
       if (!Number.isFinite(current.value)) {
-        return { keyword: "finite", message: "must contain only finite JSON numbers" };
+        return withInstancePath(
+          { keyword: "finite", message: "must contain only finite JSON numbers" },
+          current.path,
+        );
       }
       continue;
     }
     if (typeof current.value !== "object") {
-      return { keyword: "jsonValue", message: "must contain only JSON values" };
+      return withInstancePath(
+        { keyword: "jsonValue", message: "must contain only JSON values" },
+        current.path,
+      );
     }
     if (seen.has(current.value)) {
-      return { keyword: "acyclic", message: "must be an acyclic JSON value" };
+      return withInstancePath(
+        { keyword: "acyclic", message: "must be an acyclic JSON value" },
+        current.path,
+      );
     }
     seen.add(current.value);
-    const values = Array.isArray(current.value) ? current.value : Object.values(current.value);
-    for (const value of values) {
-      stack.push({ depth: current.depth + 1, value });
+    const record = current.value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      stack.push({
+        depth: current.depth + 1,
+        value: record[key],
+        path: jsonPointerPath(current.path, key),
+      });
     }
   }
   return undefined;
