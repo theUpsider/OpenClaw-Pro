@@ -395,6 +395,13 @@ export function bindPostgresMemoryPublication(
     if (command.type === "database.publish") {
       throw new Error("PostgreSQL memory publication requires its connection-local stage");
     }
+    if (
+      command.type === "database.publish.plan" ||
+      command.type === "database.publish.batch" ||
+      command.type === "database.publish.finish"
+    ) {
+      throw new Error("PostgreSQL memory has no incremental SQLite publication");
+    }
     if (command.type === "database.stage.start") {
       retainState = stageId !== undefined;
       return write(
