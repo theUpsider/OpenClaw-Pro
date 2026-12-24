@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const latest = vi.hoisted(() => vi.fn());
+// mock-isolation: the helper is judged against one injected run, not the live registry.
 vi.mock("./subagent-registry-read.js", () => ({
   getLatestLiveSubagentRunByChildSessionKey: latest,
 }));

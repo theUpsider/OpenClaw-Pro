@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
 
+// mock-isolation: registration only needs the store handle; no database is opened here.
 vi.mock("./src/store.js", () => ({
   WorkboardStore: { openSqlite: () => ({ setWorkerLivenessProbe: () => {} }) },
 }));
