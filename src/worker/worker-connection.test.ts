@@ -25,6 +25,7 @@ import type {
   WorkerInferenceEventFrame,
   WorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import * as validators from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
@@ -1257,6 +1258,106 @@ it("names the expected and the answered response id on an id mismatch", async ()
     expect.stringContaining("worker admission response rejected: id expected "),
   );
   await admitted;
+});
+
+it("reports worker frame schema failures with field paths and validator messages", async () => {
+  const dispatcher = createFrameDispatcher();
+  const inferenceParams = {
+    runEpoch: 1,
+    sessionId: "session-1",
+    runId: "run-1",
+    turnId: "turn-1",
+    modelRef: { provider: "openai", model: "gpt-5.6-luna" },
+    context: {
+      messages: [
+        {
+          role: "toolResult" as const,
+          toolCallId: "call-1",
+          toolName: "process",
+          content: [],
+          details: { exitCode: undefined, nested: { secret: "SENTINEL_INFERENCE_VALUE" } },
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    },
+    options: {},
+  };
+  const inferenceError = await dispatcher
+    .request("inference-start", inferenceParams)
+    .catch((error: unknown) => error);
+  if (!(inferenceError instanceof Error)) {
+    throw new Error("expected inference validation rejection");
+  }
+  expect(inferenceError.message).toContain(
+    "worker inference protocol schema validation failed: at /params/context/messages/0/details/exitCode: must contain only JSON values",
+  );
+  expect(inferenceError.message).not.toContain("SENTINEL_INFERENCE_VALUE");
+
+  const transcriptError = await dispatcher
+    .request("transcript", {
+      runEpoch: 1,
+      seq: 1,
+      baseLeafId: null,
+      messages: [
+        {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "process",
+          content: [],
+          details: { exitCode: undefined, nested: { secret: "SENTINEL_TRANSCRIPT_VALUE" } },
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    })
+    .catch((error: unknown) => error);
+  if (!(transcriptError instanceof Error)) {
+    throw new Error("expected transcript validation rejection");
+  }
+  expect(transcriptError.message).toContain(
+    "worker transcript protocol schema validation failed: at /params/messages/0/details/exitCode: must contain only JSON values",
+  );
+  expect(transcriptError.message).not.toContain("SENTINEL_TRANSCRIPT_VALUE");
+});
+
+it("keeps payload-limit wording for oversized inference and transcript frames", async () => {
+  const dispatcher = createFrameDispatcher();
+  const image = {
+    type: "image" as const,
+    data: "a".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES),
+    mimeType: "image/png",
+  };
+  await expect(
+    dispatcher.request("transcript", {
+      runEpoch: 1,
+      seq: 1,
+      baseLeafId: null,
+      messages: [{ role: "user", content: [image], timestamp: 1 }],
+    }),
+  ).rejects.toThrow("worker transcript exceeds the protocol payload limit");
+  await expect(
+    dispatcher.request("inference-start", {
+      runEpoch: 1,
+      sessionId: "session-1",
+      runId: "run-1",
+      turnId: "turn-1",
+      modelRef: { provider: "openai", model: "gpt-5.6-luna" },
+      context: {
+        messages: [
+          {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "process",
+            content: [image],
+            isError: false,
+            timestamp: 1,
+          },
+        ],
+      },
+      options: {},
+    }),
+  ).rejects.toThrow("worker inference exceeds the protocol payload limit");
 });
 
 registerWorkerGatewayToolTransportTests(FRAME_CONNECT_PARAMS);
