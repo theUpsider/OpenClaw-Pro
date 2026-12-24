@@ -7,6 +7,7 @@ import type { LifecycleEntry } from "./domain/status.js";
 import type { Verdict } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
 import { sha256Hex } from "./hash.js";
+import { updateIndex } from "./index-file.js";
 import type { DocumentFormat } from "./ingress.js";
 
 export type DocumentSourceKind = "path" | "upload" | "card" | "vault" | "chat" | "attachment";
@@ -184,13 +185,6 @@ export class DocReviewStore {
     return path.join(this.root, "index.json");
   }
 
-  private async writeIndex(documents: DocumentRecord[]): Promise<void> {
-    await writeFileAtomic(
-      this.indexFile(),
-      `${JSON.stringify({ version: 1, documents }, null, 2)}\n`,
-    );
-  }
-
   async listDocuments(): Promise<DocumentRecord[]> {
     const index = await readJson<{ documents?: DocumentRecord[] }>(this.indexFile());
     return index?.documents ?? [];
@@ -225,15 +219,16 @@ export class DocReviewStore {
   }
 
   private async saveDocument(document: DocumentRecord): Promise<void> {
-    const documents = await this.listDocuments();
-    const next = documents.filter((candidate) => candidate.id !== document.id);
-    next.push(document);
-    next.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     await writeFileAtomic(
       path.join(this.documentDir(document.id), "document.json"),
       `${JSON.stringify(document, null, 2)}\n`,
     );
-    await this.writeIndex(next);
+    await updateIndex(this.root, (documents) => {
+      const next = documents.filter((candidate) => candidate.id !== document.id);
+      next.push(document);
+      next.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      return next;
+    });
   }
 
   private async writeOriginalBytes(documentId: string, bytes: Uint8Array): Promise<StoredOriginal> {
