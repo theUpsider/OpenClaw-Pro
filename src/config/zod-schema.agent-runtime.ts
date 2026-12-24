@@ -656,6 +656,7 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   memory: z
     .strictObject({
       search: MemorySearchSchema,
+      dreaming: z.strictObject({ enabled: z.boolean().optional() }).optional(),
     })
     .optional(),
   humanDelay: HumanDelaySchema.optional(),

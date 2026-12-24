@@ -179,3 +179,20 @@ describe("config schema regressions", () => {
     );
   });
 });
+
+describe("per-agent dreaming switch", () => {
+  const validate = (dreaming: unknown) =>
+    validateConfigObject({ agents: { entries: { main: { memory: { dreaming } } } } });
+
+  it("accepts and preserves the switch", () => {
+    const result = validate({ enabled: false });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.config.agents?.entries?.main?.memory?.dreaming).toEqual({ enabled: false });
+    }
+  });
+
+  it.each([{ enabled: "no" }, { disabled: true }])("rejects %j", (dreaming) => {
+    expect(validate(dreaming).ok).toBe(false);
+  });
+});
