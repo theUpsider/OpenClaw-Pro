@@ -77,6 +77,9 @@ function todoGeometry(page: Page) {
     const [first, second] = [...column.querySelectorAll(".workboard-card")].map((item) =>
       item.getBoundingClientRect(),
     );
+    if (!first || !second) {
+      throw new Error("Todo geometry requires at least two cards");
+    }
     const title = column.querySelector(".workboard-card__title h3") as HTMLElement;
     return {
       cardGap: second.top - first.bottom,

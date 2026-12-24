@@ -5,19 +5,14 @@ import { pathToFileURL } from "node:url";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import exampleEntry from "../extensions/example/index.js";
-import {
-  createLobsterRegistry,
-  type DecisionEvaluator,
-} from "../extensions/lobster/test-api.js";
+import { createLobsterRegistry, type DecisionEvaluator } from "../extensions/lobster/test-api.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../src/config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import {
-  evaluateDecisionInRegistry,
-  prepareDecisionProviderReload,
-} from "../src/decisions/runtime.js";
+import { prepareDecisionProviderReload } from "../src/decisions/provider-reload.js";
+import { evaluateDecisionInRegistry } from "../src/decisions/runtime.js";
 import { createPluginRuntimeMock } from "../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { runPluginRegisterSyncInRegistry } from "../src/plugins/loader-module-runtime.js";
 import { createPluginRecord } from "../src/plugins/loader-records.js";

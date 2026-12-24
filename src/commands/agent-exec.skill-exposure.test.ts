@@ -99,7 +99,7 @@ async function run(params: {
             source: { filePath: file },
           },
         ],
-        { modelContextWindowTokens: model.contextWindow },
+        { modelContextWindowTokens: 16_000 },
         opts.skillExposure ? runId : undefined,
       );
       const { emit, subscription } = createSubscribedSessionHarness({

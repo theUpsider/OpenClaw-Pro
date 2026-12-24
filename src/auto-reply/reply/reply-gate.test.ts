@@ -5,8 +5,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../config/zod-schema.agent-defaults-base.js";
+import type { DecisionOutcome } from "../../decisions/host-outcomes.js";
 import type { evaluateDecisionInRegistry } from "../../decisions/runtime.js";
-import type { DecisionOutcome } from "../../decisions/types.js";
 import {
   evaluateReplyGate,
   REPLY_GATE_ACTION_QUESTION_ID,
@@ -205,7 +205,7 @@ describe("resolveReplyGateSettings", () => {
       surface: "discord",
       conversationType: "group",
     }).remit;
-    expect(remit.length).toBeLessThanOrEqual(24);
+    expect(remit).toHaveLength(24);
   });
   it("truncates an over-long entry instead of rejecting the whole list", () => {
     const remit = resolveReplyGateSettings({
@@ -213,8 +213,7 @@ describe("resolveReplyGateSettings", () => {
       surface: "discord",
       conversationType: "group",
     }).remit;
-    expect(remit[0]!.length).toBe(160);
-    expect(remit[1]).toBe("the worker");
+    expect(remit).toEqual(["x".repeat(160), "the worker"]);
   });
 });
 

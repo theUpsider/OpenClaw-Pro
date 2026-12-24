@@ -186,9 +186,9 @@ function createFixture() {
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {
-      getActiveToolNames: () => ["write", "read"],
       messages: [{ role: "user" }, { role: "assistant" }],
       sessionId: "active-session",
+      getActiveToolNames: () => ["write", "read"],
     },
     promptState: { toolResults: { projected: true } },
     abortActiveSession: vi.fn(async () => undefined),
@@ -204,7 +204,7 @@ function createFixture() {
   };
   const agentSession = {
     activeSession: f.activeSession,
-    clientToolDefs: [{ name: "read" }, { name: "write" }],
+    clientToolDefs: [{ name: "client-only" }, { name: "other-client-only" }],
     setActiveSessionSystemPrompt: vi.fn(),
   };
   const promptStateLease = { state: f.promptState, [Symbol.dispose]: vi.fn() };
@@ -297,8 +297,8 @@ function createFixture() {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
       toolSearchRunPlan: {
-        capabilityToolNames: new Set(["read"]),
-        replayAllowedToolNames: new Set(["read"]),
+        replayAllowedToolNames: new Set(["replay-only"]),
+        capabilityToolNames: new Set(["capability-only"]),
       },
     },
     bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
@@ -946,10 +946,12 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         preparedUserTurnMessage: { role: "user", content: "hello" },
       }),
     );
-    // The wire basis comes from the session's post-pin accessor, not the raw catalog.
     expect(fixture.trajectoryRecorder.recordEvent).toHaveBeenCalledWith(
       "session.started",
-      expect.objectContaining({ wireToolNames: ["read", "write"] }),
+      expect.objectContaining({
+        capabilityToolNames: ["capability-only"],
+        wireToolNames: ["read", "write"],
+      }),
     );
     expect(fixture.externalAbortController.setActiveSessionAbort).toHaveBeenCalledWith(
       fixture.abortActiveSession,

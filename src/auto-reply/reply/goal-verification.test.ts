@@ -5,8 +5,8 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../config/zod-schema.agent-defaults-base.js";
+import type { DecisionOutcome } from "../../decisions/host-outcomes.js";
 import type { evaluateDecisionInRegistry } from "../../decisions/runtime.js";
-import type { DecisionOutcome } from "../../decisions/types.js";
 import {
   evaluateGoalClaimPrefilter,
   extractCompletionClaim,

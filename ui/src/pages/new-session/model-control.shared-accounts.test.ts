@@ -2,7 +2,12 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { GatewayAgentRow, ModelAuthStatusResult, ModelCatalogEntry } from "../../api/types.ts";
+import type {
+  GatewayAgentRow,
+  ModelAuthStatusProfile,
+  ModelAuthStatusResult,
+  ModelCatalogEntry,
+} from "../../api/types.ts";
 import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { DraftSharedProfileOwner, renderDraftAccountSection } from "./draft-account-menu.ts";
@@ -204,7 +209,7 @@ it("offers the Gateway's shared accounts in a draft and pins the first turn to o
   expect(draft.control.modelForSubmission()).toBe(`${MODEL}@anthropic:work`);
   expect(draft.control.accountSelectionReady()).toBe(true);
   // Display and submission read the same source: the pin.
-  expect(draft.renderProps().modelOverrides["new-session:main"]).toBe(MODEL);
+  expect(draft.renderProps().modelOverrides?.["new-session:main"]).toBe(MODEL);
 });
 
 it("reopens the draft's account menu after a shared-profile choice", async () => {
@@ -616,7 +621,9 @@ it("builds the page's create parameters with the pinned model and profile", asyn
   const fixture = createRepositoryFixture({ models: [model] });
   const client = fixture.context.gateway.snapshot.client!;
   Object.assign(client, {
-    request: vi.fn(async (...args: [string, ...unknown[]]) => requestFor([model])(...args)),
+    request: vi.fn(async (...args: Parameters<ReturnType<typeof requestFor>>) =>
+      requestFor([model])(...args),
+    ),
   });
   Object.assign(fixture.context.gateway.snapshot, {
     selfUser: { id: "person-a", name: "Person A" },
@@ -628,8 +635,9 @@ it("builds the page's create parameters with the pinned model and profile", asyn
       .renderProps({ agent, agentId: "main", context: fixture.context, sending: false })
       .renderAccountSection?.(MODEL);
   try {
-    await vi.waitFor(() => expect(section()?.viewProps(0).options.length ?? 0).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(section()).toBeDefined());
     section()!.viewProps(0).onToggle();
+    await vi.waitFor(() => expect(section()?.viewProps(0).options.length ?? 0).toBeGreaterThan(1));
     await vi.waitFor(() =>
       expect(
         section()!
@@ -810,7 +818,7 @@ it("offers only the selected provider's shared profiles", async () => {
   onOpenai.setAuthStatus(both);
   onOpenai.emitEvent("chat.metadata.changed", { authChanged: true });
   await vi.waitFor(() =>
-    expect(sharedRowValues(sectionAt(onOpenai, reference)())).toEqual([
+    expect(sharedRowValues(sectionAt(onOpenai, reference)()!)).toEqual([
       "shared:openai:one",
       "shared:openai:two",
     ]),

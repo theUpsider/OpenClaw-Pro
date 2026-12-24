@@ -26,6 +26,8 @@ import {
 } from "./manager-vector-rebuild-state.js";
 
 export const MEMORY_INDEX_META_KEY = "memory_index_meta_v1";
+/** Set before an incremental publication writes live rows and cleared on commit. */
+export const MEMORY_PUBLICATION_PENDING_META_KEY = "memory_publication_pending_v1";
 
 export type MemoryDatabaseFacts = {
   meta: MemoryIndexMeta | null;
@@ -37,6 +39,7 @@ export type MemoryDatabaseFacts = {
   hasVectorTable: boolean;
   vectorState: ReturnType<typeof resolveMemoryVectorIndexState>;
   embeddingRefusal: MemoryEmbeddingRefusal | null;
+  publicationPending: boolean;
 };
 
 const corpusFacts = new WeakMap<
@@ -79,6 +82,14 @@ export function readMemoryDatabaseFacts(
           .select("value")
           .where("key", "=", EMBEDDING_REFUSAL_META_KEY)
           .as("embeddingRefusal"),
+        eb
+          .exists(
+            eb
+              .selectFrom("memory_index_meta")
+              .select("key")
+              .where("key", "=", MEMORY_PUBLICATION_PENDING_META_KEY),
+          )
+          .as("publicationPending"),
         eb.exists(eb.selectFrom("memory_index_chunks").select("model")).as("hasIndexedChunks"),
         ...(
           [
@@ -145,6 +156,7 @@ export function readMemoryDatabaseFacts(
       hasSemanticChunks: Boolean(row.hasSemanticChunks),
     }),
     embeddingRefusal: parseMemoryEmbeddingRefusal(row.embeddingRefusal),
+    publicationPending: Boolean(row.publicationPending),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   resolveAgentModelPrimaryValue,
   resolveSelectedModelFallbacksOverride,
 } from "./model-input.js";
+import type { AgentModelConfig } from "./types.agents-shared.js";
 import { AgentModelSchema } from "./zod-schema.agent-model.js";
 
 describe("AgentModelSchema model chain", () => {
@@ -51,7 +52,7 @@ describe("model chain resolvers", () => {
       { model: "openai/gpt-5.4", thinking: "medium" },
       "deepseek/deepseek-chat",
     ],
-  };
+  } satisfies AgentModelConfig;
 
   it("reads fallback refs in order, dropping the object form to its ref", () => {
     expect(resolveAgentModelFallbackValues(chain)).toEqual([
@@ -109,7 +110,8 @@ describe("model chain resolvers", () => {
   });
 
   it("ignores malformed fallback entries instead of leaking them into the runtime list", () => {
-    const malformed = { fallbacks: ["openai/gpt-5.4", 42, { thinking: "high" }, null] };
+    const malformed = JSON.parse('{"fallbacks":["openai/gpt-5.4",42,{"thinking":"high"},null]}');
+    expect(AgentModelSchema.safeParse(malformed).success).toBe(false);
     expect(resolveAgentModelFallbackValues(malformed)).toEqual(["openai/gpt-5.4"]);
   });
 });

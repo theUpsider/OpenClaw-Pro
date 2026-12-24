@@ -166,7 +166,9 @@ test("names a retained delegated source failure through a derived approval lease
       );
     }
   });
-  onTestFinished(() => releaseAgentRunDelegatedAuthority(root));
+  onTestFinished(() => {
+    releaseAgentRunDelegatedAuthority(root);
+  });
   const worker = claimAgentRunApprovalAuthority(root, [new AbortController().signal]);
   fail = true;
   // The registry retains the failure under the parent authority while refusing the exact source.

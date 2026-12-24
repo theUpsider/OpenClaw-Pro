@@ -40,6 +40,16 @@ export type MemoryPublicationSchema = {
   paths: string | null;
   vector: string | null;
 };
+export type MemoryPublicationPublishInput = {
+  sourcePath: string;
+  sourceIdentity: MemoryShadowConnection["fileIdentity"];
+  metaKey: string;
+  expectedRevision: number;
+  sourceSchema: MemoryPublicationSchema;
+  vectorIndexComplete: boolean;
+  state: MemoryPublicationState;
+};
+export const MEMORY_PUBLISH_CHUNK_BATCH_SIZE = 256;
 export type MemoryEmbeddingCacheEntry = {
   hash: string;
   embedding: number[];
@@ -196,15 +206,28 @@ export type MemoryPublicationOperations = {
     output: MemoryPublicationResult<boolean>;
   };
   "database.publish": {
-    input: {
-      sourcePath: string;
-      sourceIdentity: MemoryShadowConnection["fileIdentity"];
-      metaKey: string;
-      expectedRevision: number;
-      sourceSchema: MemoryPublicationSchema;
-      vectorIndexComplete: boolean;
-      state: MemoryPublicationState;
+    input: MemoryPublicationPublishInput;
+    output: MemoryPublicationResult<void>;
+  };
+  "database.publish.plan": {
+    input: MemoryPublicationPublishInput;
+    output: MemoryPublicationResult<{ mode: "incremental" | "full" }>;
+  };
+  "database.publish.batch": {
+    input: MemoryPublicationPublishInput & {
+      kind: "chunks-delete" | "chunks-insert" | "vector-delete" | "vector-insert";
+      cursor: string | null;
+      limit: number;
     };
+    output: MemoryPublicationResult<{
+      done: boolean;
+      nextCursor: string | null;
+      revision: number;
+      changed: number;
+    }>;
+  };
+  "database.publish.finish": {
+    input: MemoryPublicationPublishInput;
     output: MemoryPublicationResult<void>;
   };
 };

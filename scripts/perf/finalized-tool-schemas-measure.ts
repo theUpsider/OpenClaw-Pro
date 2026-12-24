@@ -142,6 +142,7 @@ if (values.factory === "workboard" || values.factory === "plugin-mix") {
     const { createWhatsAppLoginTool } =
       await import("../../extensions/whatsapp/src/agent-tools-login.js");
     const { createLobsterTool } = await import("../../extensions/lobster/src/lobster-tool.js");
+    const lobsterApi = createTestPluginApi({ id: "lobster", registrationMode: "tool-discovery" });
     factories["plugin-mix"] = () => {
       const context = { config: {}, senderIsOwner: true, assertInvocationCurrent() {} };
       const execute = async () => ({ content: [], details: {} });
@@ -155,7 +156,7 @@ if (values.factory === "workboard" || values.factory === "plugin-mix") {
         createXSearchToolDefinition(execute),
         createCodeExecutionToolDefinition(execute),
         expectDefined(createWhatsAppLoginTool(context), "Owner can discover WhatsApp login"),
-        createLobsterTool(),
+        createLobsterTool(lobsterApi, context),
       ];
     };
   }

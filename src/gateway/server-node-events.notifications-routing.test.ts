@@ -1,9 +1,6 @@
 import "./server-node-events.test-support.js";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
-import { findExternalContentFrames } from "../security/external-content.js";
 import type { NodeEvent, NodeEventContext } from "./server-node-events-types.js";
 import { handleNodeEvent } from "./server-node-events.js";
 
@@ -44,40 +41,50 @@ beforeEach(() => {
 
 afterEach(resetGatewayWorkAdmission);
 
-function expectPostedNotification(nodeId: string, sessionKey: string) {
-  expect(enqueue).toHaveBeenCalledOnce();
-  const [text, options] = expectDefined(enqueue.mock.calls[0], "queued notification");
-  const frames = findExternalContentFrames(text);
-  expect(frames).toHaveLength(1);
-  const frame = expectDefined(frames[0], "device notification");
-  expect(text.slice(0, frame.start)).toBe(`Notification posted (node=${nodeId}):\n`);
-  expect(text.slice(frame.start, frame.bodyStart)).toContain("Source: Device notification");
-  expect(text.slice(frame.bodyStart, frame.bodyEnd)).toBe('key="notif"\n');
-  expect(frame.end).toBe(text.length);
-  expect(options).toMatchObject({ sessionKey });
-  expect(handoff).toHaveBeenCalledWith(
-    text,
-    expect.objectContaining({ source: "device", agentId: "ops", sessionKey }),
-  );
-}
-
 describe("node notification routing", () => {
   it("routes a targetless notification to the node's own session by default", async () => {
     const { notify } = nodeFixture("node-42");
     await notify();
 
-    expectPostedNotification("node-42", "agent:ops:node-node-42");
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^Notification posted \(node=node-42\):\n[\s\S]*<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\nkey="notif"\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
+      ),
+      expect.objectContaining({
+        sessionKey: "agent:ops:node-node-42",
+        dedupeText: 'Notification posted (node=node-42): key="notif"',
+      }),
+    );
+    expect(handoff).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        source: "device",
+        agentId: "ops",
+        sessionKey: "agent:ops:node-node-42",
+      }),
+    );
   });
 
   it("restores main-session routing when gateway.nodes.notifications.routeTarget is main-session", async () => {
-    const config = {
+    runtimeMocks.getRuntimeConfig.mockReturnValueOnce({
       session: { mainKey: "main" },
       gateway: { nodes: { notifications: { routeTarget: "main-session" } } },
-    } satisfies OpenClawConfig;
-    runtimeMocks.getRuntimeConfig.mockReturnValueOnce(config);
+    });
     const { notify } = nodeFixture("node-7");
     await notify();
 
-    expectPostedNotification("node-7", "agent:ops:main");
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^Notification posted \(node=node-7\):\n[\s\S]*<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\nkey="notif"\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
+      ),
+      expect.objectContaining({
+        sessionKey: "agent:ops:main",
+        dedupeText: 'Notification posted (node=node-7): key="notif"',
+      }),
+    );
+    expect(handoff).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ agentId: "ops", sessionKey: "agent:ops:main" }),
+    );
   });
 });

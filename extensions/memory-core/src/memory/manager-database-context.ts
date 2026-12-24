@@ -34,7 +34,10 @@ import type {
   MemoryPublicationSchema,
   MemoryPublicationState,
 } from "./manager-publication-task.js";
-import { MEMORY_INDEX_WRITE_SCOPE } from "./manager-publication-task.js";
+import {
+  MEMORY_INDEX_WRITE_SCOPE,
+  MEMORY_PUBLISH_CHUNK_BATCH_SIZE,
+} from "./manager-publication-task.js";
 import { memoryEmbeddingCacheFitsInline } from "./manager-publication-transfer.js";
 import {
   initializePublishedMemory,
@@ -210,6 +213,7 @@ export class MemoryIndexDatabase {
     hasVectorTable: false,
     vectorState: { state: "empty" },
     embeddingRefusal: null,
+    publicationPending: false,
   };
   searchSchema: MemoryPublicationSchema = { fts: null, paths: null, vector: null };
   vectorDegradedWriteWarningShown = false;
@@ -689,17 +693,70 @@ export class MemoryIndexDatabase {
     },
     assertCurrent: () => void,
   ) {
+    const publication = {
+      ...input,
+      state: {
+        ...this.publicationState(),
+        extensionPath: input.sourceSchema.vector ? input.extensionPath : undefined,
+      },
+    };
+    const plan = await runMemoryPublication({
+      run: () =>
+        this.executePublication(
+          { type: "database.publish.plan", input: publication },
+          assertCurrent,
+        ),
+      prepare: async () => true,
+    });
+    if (!plan || plan.value.mode !== "incremental") {
+      await this.settlePublication(() =>
+        this.executePublication({ type: "database.publish", input: publication }, assertCurrent),
+      );
+      return;
+    }
+    let expectedRevision = input.expectedRevision;
+    const kinds: Array<"chunks-delete" | "chunks-insert" | "vector-delete" | "vector-insert"> = [
+      "chunks-delete",
+      "chunks-insert",
+    ];
+    if (input.sourceSchema.vector) {
+      kinds.push("vector-delete", "vector-insert");
+    }
+    for (const kind of kinds) {
+      let cursor: string | null = null;
+      for (;;) {
+        const batch = await runMemoryPublication({
+          run: () =>
+            this.executePublication(
+              {
+                type: "database.publish.batch",
+                input: {
+                  ...publication,
+                  expectedRevision,
+                  kind,
+                  cursor,
+                  limit: MEMORY_PUBLISH_CHUNK_BATCH_SIZE,
+                },
+              },
+              assertCurrent,
+            ),
+          prepare: async () => true,
+        });
+        if (!batch) {
+          throw new Error("Memory incremental publication batch did not complete");
+        }
+        expectedRevision = batch.value.revision;
+        cursor = batch.value.nextCursor;
+        if (batch.value.done) {
+          break;
+        }
+      }
+    }
     await this.settlePublication(() =>
       this.executePublication(
         {
-          type: "database.publish",
-          input: {
-            ...input,
-            state: {
-              ...this.publicationState(),
-              extensionPath: input.sourceSchema.vector ? input.extensionPath : undefined,
-            },
-          },
+          type: "database.publish.finish",
+          input: { ...publication, expectedRevision },
         },
         assertCurrent,
       ),

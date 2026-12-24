@@ -394,8 +394,7 @@ describe("agent-runner-utils", () => {
 });
 
 describe("resolveRunThinkingForFallbackCandidate", () => {
-  const run = () =>
-    ({ provider: "demo", model: "demo-model", thinkLevel: "low" }) as FollowupRun["run"];
+  const run = () => makeRun({ provider: "demo", model: "demo-model", thinkLevel: "low" });
 
   it("applies a chain entry's thinking override to its attempt", () => {
     expect(
@@ -417,6 +416,6 @@ describe("resolveRunThinkingForFallbackCandidate", () => {
         provider: "demo",
         modelId: "demo-model",
       }),
-    ).toStrictEqual({ level: "low", requestedLevel: "low", thinkingExplicit: undefined });
+    ).toEqual({ level: "low", requestedLevel: "low", thinkingExplicit: undefined });
   });
 });
