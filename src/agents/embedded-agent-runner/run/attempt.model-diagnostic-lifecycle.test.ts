@@ -33,6 +33,7 @@ import {
   resetGlobalHookRunner,
 } from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { createSessionControllerWatchdog } from "../../../sessions/session-controller.watchdog.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
@@ -504,6 +505,92 @@ describe("model diagnostic lifecycle", () => {
       ["text_delta"],
       ["toolcall_delta"],
     ]);
+  });
+
+  it("counts non-empty model output as semantic watchdog progress", async () => {
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: Date.now(),
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "blocked",
+      expireCleanup: () => "blocked",
+    });
+    const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+    const progressModel = vi.spyOn(attempt, "progressModel");
+    const source = createAssistantMessageEventStream();
+    const partial = makeAssistantMessageFixture({
+      content: [{ type: "text", text: "already seen" }],
+    });
+    source.push({ type: "start", partial });
+    for (const type of ["thinking_delta", "text_delta", "toolcall_delta"] as const) {
+      source.push({ type, delta: "", contentIndex: 0, partial });
+      source.push({ type, delta: "private delta", contentIndex: 0, partial });
+    }
+    source.end(partial);
+    const stream = await wrap(() => source, {
+      diagnosticOwner: {
+        generation: {},
+        sessionId: "session-1",
+        workKey: "work-1",
+        watchdogAttempt: attempt,
+      },
+    })(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    await drain(stream);
+    expect(progressModel.mock.calls.map((call) => call[0])).toEqual([
+      "model_call:stream_progress",
+      "model_call:stream_progress",
+      "model_call:stream_progress",
+    ]);
+    watchdog.close();
+  });
+
+  it("keeps transport progress when running tools block model progress", async () => {
+    const watchdog = createSessionControllerWatchdog({
+      startedAtMs: Date.now(),
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "blocked",
+      expireCleanup: () => "blocked",
+    });
+    const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+    attempt.beginTool({ toolName: "read", toolCallId: "tool-1" });
+    const progressModel = vi.spyOn(attempt, "progressModel");
+    const progress = vi.spyOn(attempt, "progress");
+    const source = createAssistantMessageEventStream();
+    const partial = makeAssistantMessageFixture();
+    source.push({ type: "start", partial });
+    source.push({ type: "thinking_delta", delta: "private delta", contentIndex: 0, partial });
+    source.end(partial);
+    const stream = await wrap(() => source, {
+      diagnosticOwner: {
+        generation: {},
+        sessionId: "session-1",
+        workKey: "work-1",
+        watchdogAttempt: attempt,
+      },
+    })(
+      makeProviderModelFixture({
+        id: "synthetic",
+        provider: "synthetic",
+        api: "openai-responses",
+        baseUrl: "https://example.invalid",
+      }),
+      { messages: [] },
+    );
+    await drain(stream);
+    expect(progressModel).toHaveBeenCalledOnce();
+    expect(
+      progress.mock.calls.filter(([kind]) => kind === "transport").length,
+    ).toBeGreaterThanOrEqual(2);
+    watchdog.close();
   });
 
   it("does not assimilate concrete event values as promises", async () => {

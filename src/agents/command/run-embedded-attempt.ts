@@ -1,6 +1,7 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
+import { isSemanticStallReplyOperation } from "../../auto-reply/reply/stalled-turn-recovery.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -14,6 +15,7 @@ import {
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.lifecycle.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -170,6 +172,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     startedAt,
     abortSignal: params.opts.abortSignal,
     state: attemptLifecycleState,
+    resolveRecoveryClassification: () =>
+      isSemanticStallReplyOperation(getCurrentSessionControllerOwner())
+        ? "semantic_stall"
+        : undefined,
   });
   const attemptExecutionRuntime = await measureAgentStartup(
     "attempt-runtime-import",

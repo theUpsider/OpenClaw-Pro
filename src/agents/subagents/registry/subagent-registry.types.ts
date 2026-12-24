@@ -32,6 +32,8 @@ type SubagentRecoveryCurrent = {
 
 export type SubagentCompletionRequest = {
   runId: string;
+  /** The watchdog stopped this run for a semantic stall, not a cancellation. */
+  semanticStall?: true;
   /** Exact in-process owner required after acquiring the terminal completion lock. */
   expectedEntry?: SubagentRunRecord;
   endedAt?: number;
@@ -197,6 +199,8 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   requesterDisplayKey: string;
   task: string;
   taskName?: string;
+  /** One-shot watchdog semantic-stall continuation already scheduled for this task. */
+  semanticStallContinuationAttempted?: true;
   cleanup: "delete" | "keep";
   label?: string;
   agentDir?: string;

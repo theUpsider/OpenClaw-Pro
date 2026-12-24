@@ -234,6 +234,8 @@ export type EmbeddedAgentRunMeta = {
   terminalToolFailure?: EmbeddedRunTerminalToolFailure;
   /** Stop reason for the agent run (e.g., "completed", "tool_calls"). */
   stopReason?: string;
+  /** Watchdog stall classification that interrupted this run. */
+  recoveryClassification?: string;
   /** Pending tool calls when stopReason is "tool_calls". */
   pendingToolCalls?: Array<{
     id: string;

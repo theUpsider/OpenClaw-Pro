@@ -145,6 +145,7 @@ const subagentLifecycleController = new SubagentLifecycleController({
   retireSupersededRun: retireSupersededSubagentRun,
   adoptDescendantReview: (...args): Promise<void> =>
     subagentRunManager.adoptDescendantReview(...args),
+  replaceSubagentRunAfterSteer: (params) => subagentRunManager.replaceSubagentRunAfterSteer(params),
   resumeSubagentRun,
   confirmProvisionalKill: confirmProvisionalSubagentKill,
   callGateway: callSubagentRegistryGateway,

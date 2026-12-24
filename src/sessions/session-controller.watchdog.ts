@@ -11,6 +11,7 @@ import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
   SESSION_WATCHDOG_CLEANUP_MS,
+  SESSION_WATCHDOG_MODEL_OUTPUT_LIMIT_MS,
   SESSION_WATCHDOG_QUIET_TOOL_MS,
   SESSION_WATCHDOG_WARNING_MS,
   type OwnedExecution,
@@ -68,6 +69,7 @@ export function createSessionControllerWatchdog(params: {
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
   let closed = false;
   let semanticAt = params.startedAtMs;
+  let modelOutputAnchorAt = params.startedAtMs;
   let transportAt = params.startedAtMs;
   let reason: string | undefined;
   let semanticSequence = 0;
@@ -164,6 +166,7 @@ export function createSessionControllerWatchdog(params: {
     transportAt = now();
     if (kind === "semantic") {
       semanticAt = transportAt;
+      modelOutputAnchorAt = transportAt;
       semanticSequence += 1;
       assessment.clear();
       retryAllowanceAt = undefined;
@@ -174,6 +177,23 @@ export function createSessionControllerWatchdog(params: {
     } else if (nextReason !== undefined) {
       reason = nextReason;
     }
+    return true;
+  };
+  const progressModel = (nextReason?: string): boolean => {
+    if (!current() || recovery) {
+      return false;
+    }
+    transportAt = now();
+    const capAt =
+      Math.max(modelOutputAnchorAt, runtimeOwnedThroughAt ?? 0) +
+      SESSION_WATCHDOG_MODEL_OUTPUT_LIMIT_MS;
+    semanticAt = Math.min(transportAt, capAt);
+    if (transportAt < capAt) {
+      semanticSequence += 1;
+      assessment.clear();
+      retryAllowanceAt = undefined;
+    }
+    reason = nextReason;
     return true;
   };
   const snapshot = (at = now()): SessionWatchdogSnapshot => {
@@ -586,8 +606,7 @@ export function createSessionControllerWatchdog(params: {
       const next: SessionControllerWatchdogAttempt = {
         isCurrent: valid,
         progress: (kind, nextReason) => valid() && progress(kind, nextReason),
-        progressModel: (nextReason) =>
-          valid() && tools.size === 0 && progress("semantic", nextReason),
+        progressModel: (nextReason) => valid() && tools.size === 0 && progressModel(nextReason),
         progressTool(toolCallId, allowedNames) {
           if (!valid()) {
             return false;

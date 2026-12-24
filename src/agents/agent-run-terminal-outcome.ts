@@ -420,6 +420,7 @@ export function mergeAgentRunTerminalOutcome(
 
 type AgentRunTerminalInput = AgentRunTerminalFactInput & {
   error?: unknown;
+  recoveryClassification?: unknown;
   startedAt?: unknown;
   endedAt?: unknown;
 };
@@ -450,11 +451,12 @@ export function isStickyAgentRunTerminalOutcome(
 
 function formatAgentRunTerminalOutcome(
   facts: AgentRunTerminalFacts,
-  input: Pick<AgentRunTerminalInput, "error" | "startedAt" | "endedAt">,
+  input: Pick<AgentRunTerminalInput, "error" | "recoveryClassification" | "startedAt" | "endedAt">,
 ): AgentRunTerminalOutcome {
   const { reason, status, ...metadata } = facts;
   const startedAt = asFiniteTimestamp(input.startedAt);
   const endedAt = asFiniteTimestamp(input.endedAt);
+  const recoveryClassification = asNonEmptyString(input.recoveryClassification);
   const rawError =
     input.error == null ? undefined : asNonEmptyString(formatErrorMessage(input.error));
   const error =
@@ -473,6 +475,7 @@ function formatAgentRunTerminalOutcome(
     reason,
     status,
     ...(error ? { error } : {}),
+    ...(recoveryClassification ? { recoveryClassification } : {}),
     ...metadata,
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(endedAt !== undefined ? { endedAt } : {}),
@@ -500,6 +503,7 @@ export function buildAgentRunTerminalOutcomeFromLifecycleEvent(input: {
   const facts = resolveAgentRunLifecycleTerminalFacts({ phase: input.phase, data, abortFields });
   return formatAgentRunTerminalOutcome(facts, {
     error: data?.error,
+    recoveryClassification: data?.recoveryClassification,
     startedAt: input.startedAt ?? data?.startedAt,
     endedAt: input.endedAt ?? data?.endedAt,
   });

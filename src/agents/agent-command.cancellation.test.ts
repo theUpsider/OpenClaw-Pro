@@ -158,3 +158,127 @@ it("cancels a nested command without aborting its outer turn", async () => {
     }
   });
 });
+
+const SEMANTIC_STALL_SESSION_ID = "semantic-stall-producer";
+const SEMANTIC_STALL_SESSION_KEY = `agent:main:explicit:${SEMANTIC_STALL_SESSION_ID}`;
+
+function semanticStallLifecycleEvents() {
+  return state.emitAgentEventMock.mock.calls
+    .map(([event]) => event as { stream?: string; data?: Record<string, unknown> })
+    .filter((event) => event.stream === "lifecycle");
+}
+
+function makeSemanticStallAttemptResult(sessionId: string, extraMeta: Record<string, unknown>) {
+  return {
+    payloads: [],
+    meta: {
+      durationMs: 1,
+      ...extraMeta,
+      executionTrace: {
+        runner: "embedded",
+        fallbackUsed: false,
+        winnerProvider: "openai",
+        winnerModel: "gpt-5.5",
+      },
+      agentMeta: { sessionId, provider: "openai", model: "gpt-5.5" },
+    },
+  };
+}
+
+async function runSemanticStallProducer(
+  endAttempt: (params: { sessionId: string; abortReason: unknown }) => Promise<unknown>,
+) {
+  await runtime.replaceSessionEntry(
+    {
+      sessionKey: SEMANTIC_STALL_SESSION_KEY,
+      agentId: "main",
+      storePath: requireCompactionStorePath(),
+    },
+    { sessionId: SEMANTIC_STALL_SESSION_ID, updatedAt: Date.now() },
+  );
+  const entered = createDeferred();
+  state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+    const operation = expectDefined(currentOwner(), "reply operation");
+    entered.resolve(operation);
+    await new Promise<void>((resolve) => {
+      params.opts.abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+    return await endAttempt({
+      sessionId: params.sessionId,
+      abortReason: params.opts.abortSignal?.reason,
+    });
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const command = agentCommand({
+    message: "run until the watchdog stops it",
+    sessionId: SEMANTIC_STALL_SESSION_ID,
+    sessionKey: SEMANTIC_STALL_SESSION_KEY,
+  });
+  const outcome = command.then(
+    (value) => ({ kind: "resolved" as const, value }),
+    (error: unknown) => ({ kind: "rejected" as const, error }),
+  );
+  try {
+    const operation = await awaitGateBeforeSettlement(
+      entered.promise,
+      command,
+      "Embedded attempt did not start",
+    );
+    vi.setSystemTime(operation.watchdog.snapshot().semanticDeadlineAtMs);
+    await operation.watchdog.tick();
+    expect(operation.result).toEqual({ kind: "failed", code: "run_stalled" });
+    expect(operation.recoveryClassification).toBe("semantic_stall");
+    return await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it("classifies a semantic watchdog stall when the embedded producer returns cleanly", async () => {
+  const settled = await runSemanticStallProducer(async ({ sessionId }) =>
+    makeSemanticStallAttemptResult(sessionId, {
+      aborted: true,
+      stopReason: "aborted",
+      recoveryClassification: "semantic_stall",
+    }),
+  );
+  expect(settled.kind).toBe("resolved");
+  const terminal = semanticStallLifecycleEvents().find(
+    (event) =>
+      event.data?.phase === "end" ||
+      event.data?.phase === "finishing" ||
+      event.data?.phase === "error",
+  );
+  expect(terminal?.data).toMatchObject({
+    aborted: true,
+    stopReason: "aborted",
+    recoveryClassification: "semantic_stall",
+  });
+});
+
+it("classifies a semantic watchdog stall when the embedded producer throws its abort error", async () => {
+  const settled = await runSemanticStallProducer(async ({ abortReason }) => {
+    const error = new Error(
+      abortReason instanceof Error ? abortReason.message : "Reply operation stalled",
+    );
+    error.name = "AbortError";
+    throw error;
+  });
+  expect(settled.kind).toBe("rejected");
+  const errorEvent = semanticStallLifecycleEvents().find((event) => event.data?.phase === "error");
+  expect(errorEvent?.data).toMatchObject({ recoveryClassification: "semantic_stall" });
+});
+
+it("derives semantic stall classification from the reply operation on a clean return", async () => {
+  const settled = await runSemanticStallProducer(async ({ sessionId }) =>
+    makeSemanticStallAttemptResult(sessionId, { aborted: true, stopReason: "aborted" }),
+  );
+  expect(settled.kind).toBe("resolved");
+  const terminal = semanticStallLifecycleEvents().find(
+    (event) =>
+      event.data?.phase === "end" ||
+      event.data?.phase === "finishing" ||
+      event.data?.phase === "error",
+  );
+  expect(terminal?.data).toMatchObject({ recoveryClassification: "semantic_stall" });
+});
