@@ -243,13 +243,14 @@ describe("workboard voice board binding", () => {
     await store.archive(archived.id, true);
     const before = await store.list();
 
-    for (const detail of [
+    const details: Record<string, string>[] = [
       { boardId: "alpha", boardKind: "cards" },
       { boardId: "alpha", boardKind: "cards", cardId: "gone" },
       { boardId: "alpha", boardKind: "cards", cardId: foreign.id },
       { boardId: "alpha", boardKind: "cards", cardId: archived.id },
       { boardId: "alpha", boardKind: "sessions", cardId: only.id },
-    ]) {
+    ];
+    for (const detail of details) {
       const tools = new Map(
         createWorkboardTools({
           store,

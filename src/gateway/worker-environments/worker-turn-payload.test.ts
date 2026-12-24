@@ -311,9 +311,8 @@ describe("fitLaunchDescriptor", () => {
   it.each(["residual", "non-image"] as const)(
     "reserves the managed wrapper and maximal typed endpoint for the %s budget",
     async (budget) => {
-      const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
       const projected = windowInitialMessages([
-        assistantMessage(1, true),
+        assistantMessage(1),
         ...(budget === "non-image"
           ? Array.from({ length: 8 }, (_, index) =>
               userMessage(
@@ -345,8 +344,7 @@ describe("fitLaunchDescriptor", () => {
         },
       };
       const endpointBytes = Buffer.byteLength(JSON.stringify(endpoint));
-      const build = (token: string, history: typeof messages) =>
-        buildDescriptor(history, token, operationalRunInstance);
+      const build = (token: string, history: typeof messages) => buildDescriptor(history, token);
       const frame = () => ({
         type: "turn",
         turnId: "turn",
@@ -373,7 +371,7 @@ describe("fitLaunchDescriptor", () => {
             (WORKER_CONNECTION_ENDPOINT_MAX_JSON_BYTES - endpointBytes),
         );
       }
-      const fit = () =>
+      const fitEndpoint = () =>
         fitLaunchDescriptorWithRuntimeIdentity({
           build,
           measure: measureLaunch,
@@ -382,10 +380,10 @@ describe("fitLaunchDescriptor", () => {
           runtimeIdentity: {
             agentId: "main",
             sessionKey: "worker:session",
-            operationalRunInstance,
+            operationalRunInstance: runInstance,
           },
         });
-      const fitted = await fit();
+      const fitted = await fitEndpoint();
       expect(fitted.kind).toBe("launch");
       if (fitted.kind !== "launch") {
         throw new Error("expected fitted plan");
@@ -401,7 +399,7 @@ describe("fitLaunchDescriptor", () => {
         );
       }
       expect(() => parseWorkerProcessRequest(frame())).toThrow();
-      await expect(fit()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
+      await expect(fitEndpoint()).resolves.toMatchObject({ kind: "provider-replay-unavailable" });
     },
   );
   it("returns the measured plan after pruning two processed images", async () => {
@@ -441,29 +439,27 @@ describe("fitLaunchDescriptor", () => {
   });
 
   it.each([0, 1])("fits the complete transport bound at cap %+i byte(s)", async (delta) => {
-    const projected = windowInitialMessages([
-      assistantMessage(1, true),
-      toolResultMessage({ payload: "" }, 2),
-    ]);
-    if (projected.kind !== "complete" || projected.messages[1]?.role !== "toolResult") {
-      throw new Error("expected replay context");
-    }
-    const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
-    const build = (token: string, messages: typeof projected.messages) =>
-      parseWorkerLaunchPlan(buildDescriptor(messages, token, operationalRunInstance));
+    const messages = replayPayload();
+    const result = toolResultAt(messages, 1);
+    const build = (token: string, history: Messages) =>
+      parseWorkerLaunchPlan(buildDescriptor(history, token));
     const image = { type: "image" as const, mimeType: "image/png", data: "AA==" };
-    projected.messages[1].content.push(image);
+    result.content.push(image);
     const targetBytes = MAX_BYTES + delta;
-    const emptyBytes = measureLaunch(build(runtimeIdentityToken.value, projected.messages));
+    const emptyBytes = measureLaunch(build(runtimeIdentityToken.value, messages));
     image.data += "x".repeat(targetBytes - emptyBytes);
-    const candidate = build(runtimeIdentityToken.value, projected.messages);
+    const candidate = build(runtimeIdentityToken.value, messages);
     expect(measureLaunch(candidate)).toBe(targetBytes);
     const fitted = await fitLaunchDescriptorWithRuntimeIdentity({
       build,
       measure: measureLaunch,
-      messages: projected.messages,
+      messages,
       mintToken: runtimeIdentityToken.mint,
-      runtimeIdentity: { agentId: "main", sessionKey: "worker:session", operationalRunInstance },
+      runtimeIdentity: {
+        agentId: "main",
+        sessionKey: "worker:session",
+        operationalRunInstance: runInstance,
+      },
     });
     expect(fitted.kind).toBe(delta > 0 ? "provider-replay-unavailable" : "launch");
     expect(runtimeIdentityToken.mint).toHaveBeenCalledTimes(delta > 0 ? 0 : 1);
@@ -483,9 +479,8 @@ describe("fitLaunchDescriptor", () => {
   it.each(["nested escaping", "maximal endpoint"])(
     "fits the actual near-ceiling launch transport: %s",
     async (scenario) => {
-      const operationalRunInstance = createTestAdmittedRunContext("run").operationalRunInstance;
       const projected = windowInitialMessages([
-        assistantMessage(1, true),
+        assistantMessage(1),
         toolResultMessage({ payload: "" }, 2),
       ]);
       if (projected.kind !== "complete") {
@@ -497,7 +492,7 @@ describe("fitLaunchDescriptor", () => {
         throw new Error("expected tool result");
       }
       const build = (identityToken: string, initialMessages: typeof messages) =>
-        buildDescriptor(initialMessages, identityToken, operationalRunInstance);
+        buildDescriptor(initialMessages, identityToken);
       const image = { type: "image" as const, mimeType: "image/png", data: "" };
       result.content.push(image);
       const owner = messages[0];

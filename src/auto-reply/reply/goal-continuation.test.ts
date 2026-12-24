@@ -859,7 +859,7 @@ describe("Goal wait cancellation", () => {
 
   it("never cancels the wait on an internal session-event wake turn", async () => {
     const f = armWait(fixture(), 100);
-    f.params.base.run.internalEventExecution = {};
+    f.params.base.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn() };
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(goalStore.clearWait).not.toHaveBeenCalled();
   });
@@ -874,7 +874,7 @@ describe("Goal wait cancellation", () => {
   it("classifies the turn, not the clock, for internal and automatic turns", () => {
     const f = fixture();
     expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(true);
-    f.params.base.run.internalEventExecution = {};
+    f.params.base.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn() };
     expect(doesTurnSupersedeGoalWait(f.params.base, waitFor(900))).toBe(false);
     delete f.params.base.run.internalEventExecution;
     f.params.base.goalContinuation = { ...identity };

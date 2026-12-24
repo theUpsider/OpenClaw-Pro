@@ -22,6 +22,17 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type CatalogDecisions = ReturnType<typeof createModelCatalogDecisions>;
 
+export function projectModelRuntimeAccess(
+  registry: CatalogDecisions["pluginRegistry"],
+  runtimeId: string,
+): Pick<ModelRuntimeChoice, "requiresFullAccess"> {
+  const harness = registry?.agentHarnesses.find((entry) => entry.harness.id === runtimeId)?.harness;
+  return harness?.executionEnvironment === "host-only" &&
+    harness.conversationToolPolicySupport !== "exact"
+    ? { requiresFullAccess: true }
+    : {};
+}
+
 type PickerRuntimeProjectionInput = {
   cfg: OpenClawConfig;
   entry: ModelCatalogEntry;
@@ -43,6 +54,7 @@ function prepareModelPickerRuntimeChoices(
     AgentRuntimePolicyScope & {
       requestedRuntimes: readonly string[];
       baseEvaluation: ModelAuthAvailabilityEvaluation;
+      workerSubscription?: ModelAuthAvailabilityEvaluation;
     },
 ): () => ModelRuntimeChoice[] {
   const {
@@ -93,6 +105,17 @@ function prepareModelPickerRuntimeChoices(
         );
       return (availableRuntimes: readonly string[] | undefined) => {
         const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
+        if (
+          runtimeId === "openclaw" &&
+          params.workerSubscription &&
+          !matchesWorkerSubscription(evaluateNative(entry, params.workerSubscription), evaluation)
+        ) {
+          return {
+            agentRuntime: { id: runtimeId, source: "model" as const },
+            available: false,
+            unavailableReason: "unsupported-runtime" as const,
+          };
+        }
         const projected = runtimeView.readProjection(
           runtimeEntry,
           resolveLogicalModelCatalogEntryState({
@@ -122,6 +145,7 @@ function prepareModelPickerRuntimeChoices(
           return {
             agentRuntime: runtime,
             available: false,
+            ...(capabilities.requiresFullAccess ? { requiresFullAccess: true } : {}),
             ...(unavailableReason ? { unavailableReason } : {}),
             ...(evaluation.unavailableUntil === undefined
               ? {}
@@ -190,15 +214,47 @@ function prepareDefaultModelPickerRuntimes(
       return undefined;
     }
     return {
-      base: { agentRuntime: base, available },
+      base: {
+        agentRuntime: base,
+        available,
+        ...projectModelRuntimeAccess(decisions.pluginRegistry, base.id),
+      },
       alternatives:
-        alternatives?.().map(({ agentRuntime, available: ready, manualSelectionAllowed }) => ({
-          agentRuntime,
-          available: ready,
-          manualSelectionAllowed,
-        })) ?? [],
+        alternatives?.().map(
+          ({ agentRuntime, available: ready, manualSelectionAllowed, requiresFullAccess }) => {
+            const choice: ModelRuntimeChoice = {
+              agentRuntime,
+              available: ready,
+              manualSelectionAllowed,
+            };
+            if (requiresFullAccess) {
+              choice.requiresFullAccess = true;
+            }
+            return choice;
+          },
+        ) ?? [],
     };
   };
+}
+
+/** A placement alternative must not turn a native login into a different billing route. */
+export function matchesWorkerSubscription(
+  base: Pick<
+    ModelAuthAvailabilityEvaluation,
+    "availability" | "selectedProfileId" | "runtimeAuth"
+  > & { selectedRoute?: { authRequirement?: string } },
+  worker: typeof base,
+): boolean {
+  return (
+    base.availability === true &&
+    worker.availability === true &&
+    !base.runtimeAuth &&
+    !worker.runtimeAuth &&
+    base.selectedRoute?.authRequirement === "subscription" &&
+    worker.selectedRoute?.authRequirement === "subscription" &&
+    Boolean(base.selectedProfileId) &&
+    base.selectedProfileId === worker.selectedProfileId
+  );
 }
 
 export function prepareModelPickerRuntimeProjection(
@@ -237,10 +293,29 @@ export function prepareModelPickerRuntimeProjection(
   const baseRuntime = requestedRuntimes?.length ? scopedRuntime : undefined;
   const preparedHost = decisions.evaluateEntry(entry, variants, baseRuntime);
   const host = baseRuntime ? { ...preparedHost, requestedRuntimeId: undefined } : preparedHost;
+  // Do not change the configured base row or synthesize an embedded route for
+  // native-only logins. Recheck account identity on every prepared catalog read.
+  const workerSubscription =
+    host.selectedRoute?.authRequirement === "subscription" &&
+    (requestedRuntimes?.includes("openclaw") ||
+      (!requestedRuntimes &&
+        host.selectedProfileId &&
+        host.selectedRoute.runtimePolicy?.compatibleIds.includes("openclaw") &&
+        host.selectedRoute.runtimePolicy.compatibleIds.length > 1))
+      ? host
+      : undefined;
   const readScoped = requestedRuntimes?.length
     ? prepareModelPickerRuntimeChoices({
         ...params,
         requestedRuntimes,
+        baseEvaluation: evaluateNative(entry, host),
+      })
+    : undefined;
+  const readWorker = workerSubscription
+    ? prepareModelPickerRuntimeChoices({
+        ...params,
+        requestedRuntimes: ["openclaw"],
+        workerSubscription,
         baseEvaluation: evaluateNative(entry, host),
       })
     : undefined;
@@ -261,10 +336,14 @@ export function prepareModelPickerRuntimeProjection(
       : undefined;
   return {
     host,
-    ...(readScoped || readDefaults
+    ...(readScoped || readWorker || readDefaults
       ? {
           project: (model: ModelChoice) => {
             const choices = readScoped?.();
+            const worker = readWorker?.()[0];
+            if (worker) {
+              model.workerRuntime = worker;
+            }
             if (choices?.length) {
               model.runtimeChoices = choices;
             }

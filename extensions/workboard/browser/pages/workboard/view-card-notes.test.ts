@@ -1,6 +1,6 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createWorkboardCard,
   createWorkboardTestClient,
@@ -23,21 +23,23 @@ const unstructured = [
 
 /** The mounts whose container sits inside the notes block, not the waiting line above it. */
 function notesMounts() {
-  return workboardTestHost().host.components.mountMarkdown.mock.calls.filter(
-    ([container]) => container instanceof Element && container.closest(".workboard-notes"),
-  );
+  return vi
+    .mocked(workboardTestHost().host.components.mountMarkdown)
+    .mock.calls.filter(
+      ([container]) => container instanceof Element && container.closest(".workboard-notes"),
+    );
 }
 
 function notesSources() {
-  return notesMounts().map(([, props]) => (props as { markdown: string }).markdown);
+  return notesMounts().map(([, props]) => props.markdown);
 }
 
 function notesClasses() {
-  return notesMounts().map(([, props]) => (props as { class?: string }).class);
+  return notesMounts().map(([, props]) => props.class);
 }
 
 function renderNotes(notes: string, options: { writable?: boolean; archived?: boolean } = {}) {
-  workboardTestHost().host.components.mountMarkdown.mockClear();
+  vi.mocked(workboardTestHost().host.components.mountMarkdown).mockClear();
   const card = createWorkboardCard({
     notes,
     ...(options.archived ? { metadata: { archivedAt: 10 } } : {}),

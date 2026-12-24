@@ -18,11 +18,14 @@ export type ChatModelPickerOption = {
   disabled?: boolean;
   unavailableReason?: ModelCatalogEntry["unavailableReason"];
   unavailableUntil?: number;
+  /** Present only on routes blocked by the current placement. */
+  placementMode?: "worker-turn" | "remote-exec" | "unknown";
   isDefault: boolean;
   resetsHiddenModel?: boolean;
   label: string;
   provider: string;
   recommended?: boolean;
+  accessWarning?: string;
   supportsTools?: boolean;
   value: string;
 };

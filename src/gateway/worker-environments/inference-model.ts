@@ -1,4 +1,5 @@
 import type { WorkerInferenceModelRef } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
@@ -17,6 +18,7 @@ import { projectProviderModelRouteConfig } from "../../agents/provider-model-rou
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import { prepareSimpleCompletionModel } from "../../agents/simple-completion-runtime.js";
 import { resolveTranscriptPolicy } from "../../agents/transcript-policy.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
@@ -134,10 +136,19 @@ export async function resolveApprovedWorkerModel(params: ResolveApprovedWorkerMo
     }
     const { lifecycleConfig, agentDir, workspaceDir, resolved, harnessPolicy } = approved;
     const sessionEntry = { ...approved.sessionEntry };
+    // Match the explicit worker-turn selection admitted by placement, not the
+    // provider's default harness (which can use a different credential route).
     const agentRuntimeId =
-      harnessPolicy.runtimeSource !== "implicit" ||
-      lifecycleConfig.plugins?.entries?.codex?.enabled === true
-        ? harnessPolicy.runtime
+      sessionEntry.agentRuntimeOverride === OPENCLAW_AGENT_RUNTIME_ID &&
+      !harnessPolicy.forcedByEnvironment
+        ? OPENCLAW_AGENT_RUNTIME_ID
+        : harnessPolicy.runtimeSource !== "implicit" ||
+            lifecycleConfig.plugins?.entries?.codex?.enabled === true
+          ? harnessPolicy.runtime
+          : undefined;
+    const pinnedAccount =
+      resolveCollapsedSessionAuthPinSource(sessionEntry) === "user"
+        ? sessionEntry.authProfileOverride?.trim()
         : undefined;
     const sessionSelection = await resolveSessionAuthSelection({
       cfg: lifecycleConfig,
@@ -148,12 +159,17 @@ export async function resolveApprovedWorkerModel(params: ResolveApprovedWorkerMo
       sessionEntry,
       sessionStore: { [target.sessionKey]: sessionEntry },
       sessionKey: target.sessionKey,
-      storePath: target.storePath,
+      // Resolve pins against the private copy: incompatible profile cleanup
+      // must not erase the durable choice before this attempt rejects it.
+      storePath: pinnedAccount ? undefined : target.storePath,
       assertCommitAllowed: params.assertCurrent,
       isNewSession: false,
     });
     params.assertCurrent();
     const selectedProfileId = sessionSelection?.profileId;
+    if (pinnedAccount && selectedProfileId !== pinnedAccount) {
+      return { error: "Worker inference cannot use the selected account for this model." };
+    }
     const routeRequirement = sessionSelection?.routeRequirement;
     let modelConfig = lifecycleConfig;
     const routeResolution = routeRequirement

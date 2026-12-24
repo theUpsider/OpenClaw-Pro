@@ -238,6 +238,7 @@ function createFixture() {
     activeSession: {
       messages: [{ role: "user" }, { role: "assistant" }],
       sessionId: "active-session",
+      getActiveToolNames: () => ["write", "read"],
     },
     promptState: { toolResults: { projected: true } },
     abortActiveSession: vi.fn(async () => undefined),
@@ -253,10 +254,8 @@ function createFixture() {
   };
   const agentSession = {
     activeSession: f.activeSession,
-    clientToolDefs: [{ name: "read" }, { name: "write" }],
+    clientToolDefs: [{ name: "client-only" }, { name: "other-client-only" }],
     setActiveSessionSystemPrompt: vi.fn(),
-    // The trajectory call site reads the post-pin session surface from here.
-    getActiveToolNames: () => ["read", "write"],
   };
   const promptStateLease = { state: f.promptState, [Symbol.dispose]: vi.fn() };
   const transport = {
@@ -349,7 +348,10 @@ function createFixture() {
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
-      toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
+      toolSearchRunPlan: {
+        replayAllowedToolNames: new Set(["replay-only"]),
+        capabilityToolNames: new Set(["capability-only"]),
+      },
     },
     bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
     prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
@@ -1388,9 +1390,12 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         preparedUserTurnMessage: { role: "user", content: "hello" },
       }),
     );
-    // The wire basis comes from the session's post-pin accessor, not the raw catalog.
-    expect(mocks.prepareTrajectory).toHaveBeenCalledWith(
-      expect.objectContaining({ wireToolNames: ["read", "write"] }),
+    expect(fixture.trajectoryRecorder.recordEvent).toHaveBeenCalledWith(
+      "session.started",
+      expect.objectContaining({
+        capabilityToolNames: ["capability-only"],
+        wireToolNames: ["read", "write"],
+      }),
     );
     expect(fixture.externalAbortController.setActiveSessionAbort).toHaveBeenCalledWith(
       fixture.abortActiveSession,

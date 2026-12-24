@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { nativeRuntime } from "../../test-helpers/chat-model.ts";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
+import { controlQueries } from "./model-control-view-queries.test-support.ts";
 import {
   hostedRuntime,
   mountPlacement,
@@ -402,3 +403,79 @@ describe("worker inference New Session scope", () => {
     expect(flow.canSubmit()).toBe(true);
   });
 });
+
+it.each(["device", "profile"] as const)(
+  "selects only the same model's admitted worker route on a chosen %s",
+  async (destination) => {
+    const base = { ...model(), available: true, unavailableReason: undefined };
+    const alternative = {
+      id: "shared",
+      name: "Shared",
+      provider: "example",
+      available: true,
+      agentRuntime: {
+        id: "codex",
+        source: "implicit" as const,
+        cloudPlacementExecutionMode: "remote-exec" as const,
+      },
+      ...(destination === "device"
+        ? { workerRuntime: { agentRuntime: runtime, available: true } }
+        : { runtimeChoices: [{ agentRuntime: runtime, available: true }] }),
+    };
+    const blocked = {
+      ...alternative,
+      provider: "other",
+      workerRuntime: undefined,
+      runtimeChoices: [
+        { agentRuntime: runtime, available: false, unavailableReason: "missing-auth" as const },
+      ],
+    };
+    const { place, context, gateway } = placementFixture(base, {
+      methods: ["environments.list", "sessions.create", "sessions.dispatch"],
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      modelCatalog: async () => ({ models: [base, alternative, blocked] }),
+      request: async () => ({ environments: [placementDevice("paired")], profiles: [profile] }),
+    });
+    onTestFinished(() => {
+      place.modelControl.reset();
+      gateway.disconnect();
+    });
+    await Promise.all([
+      gateway.refreshCloudProfiles(),
+      loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" }),
+    ]);
+    if (destination === "device") {
+      place.selectDevice("paired");
+    } else {
+      place.selectCloudProfile(profile.id);
+    }
+    const target =
+      destination === "device" ? { deviceId: "paired" } : { cloudProfileId: profile.id };
+    expect(place).toMatchObject(target);
+    const control = place.modelControl;
+    const { find } = controlQueries(control, context, "main", place.selectedAgent());
+    await vi.waitFor(() => expect(find("model-provider-toggle", "other")).not.toBeNull());
+    find("model-provider-toggle", "other")!.click();
+    await vi.waitFor(() =>
+      expect(find("model-option", "other/shared")?.getAttribute("aria-disabled")).toBe("true"),
+    );
+    const disabled = find("model-option", "other/shared")!;
+    expect(disabled.getAttribute("aria-label")).toContain("unavailable");
+    disabled.click();
+    expect(control.selected).toBe("");
+    find("model-provider-toggle", "example")!.click();
+    await vi.waitFor(() => expect(find("model-option", "example/shared")).not.toBeNull());
+    find("model-option", "example/shared")!.click();
+    expect(control).toMatchObject({ selected: "example/shared", agentRuntime: "openclaw" });
+    expect(place).toMatchObject(target);
+    expect(control.resolveAgentRuntime()?.id).toBe("openclaw");
+    control.selectModel("example/shared", "codex");
+    expect(control.agentRuntime).toBe("codex");
+    expect(place).toMatchObject(target);
+    control.selectModel("openai/default");
+    expect(control).toMatchObject({ selected: "example/shared", agentRuntime: "codex" });
+    place.selectDevice("");
+    control.selectModel("openai/default");
+    expect(control.agentRuntime).toBeUndefined();
+  },
+);

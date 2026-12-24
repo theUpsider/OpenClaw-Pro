@@ -50,6 +50,7 @@ it.each([false, true])(
       id: "model",
       name: "Fixture",
       ...runtime("unsupported-fixture"),
+      workerRuntime: runtime("unsupported-fixture"),
       runtimeChoices: [
         runtime("unsupported-fixture"),
         runtime("exact-fixture"),
@@ -58,6 +59,11 @@ it.each([false, true])(
     };
     const result = presentation.forAgent("main").catalog({ models: [model] }).models[0];
     expect(result).toMatchObject({ available: false, unavailableReason: "unsupported-runtime" });
+    expect(result?.workerRuntime).toMatchObject({
+      available: false,
+      unavailableReason: "unsupported-runtime",
+    });
+    expect(model.workerRuntime?.available).toBe(true);
     expect(result?.runtimeChoices).toMatchObject([
       { available: false, unavailableReason: "unsupported-runtime" },
       { available: true },

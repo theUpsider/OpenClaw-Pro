@@ -5,49 +5,33 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
+import type { OpenClawStateWorkerLease } from "../../state/openclaw-state-worker-store.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
 import { createCronServiceWithStateForTest } from "../service.test-harness.js";
 import { saveCronStore } from "../store.js";
-import { cronStoreKey } from "../store/key.js";
 import { waitForCronRunQueue } from "./run-queue.js";
 
-// Route scheduler leases through the real owner while capturing the owner's
-// native-loss callback, the same signal a terminated shared-state worker sends.
-const leases = vi.hoisted(() => ({ nativeLoss: [] as Array<() => void>, failAcquire: false }));
+const leases = vi.hoisted(() => {
+  const active: OpenClawStateWorkerLease[] = [];
+  return { active, failAcquire: false };
+});
 vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../state/openclaw-state-worker-store.js")>();
-  const { retainOpenClawStateWorkerLease } =
-    await import("../../state/openclaw-state-worker-lease.js");
-  const { getOpenClawStateWorkerOwner } =
-    await import("../../state/openclaw-state-worker-owner.js");
   return {
     ...actual,
     createOpenClawStateWorkerLease: (
-      ...[context, finalize, onNativeLost]: Parameters<typeof actual.createOpenClawStateWorkerLease>
+      ...args: Parameters<typeof actual.createOpenClawStateWorkerLease>
     ) => {
       if (leases.failAcquire) {
         throw new Error("injected lease acquisition failure");
       }
-      return retainOpenClawStateWorkerLease(
-        context,
-        {
-          open: (captured) => getOpenClawStateWorkerOwner().open(captured),
-          retainOperation: (store, lost) => {
-            if (lost) {
-              leases.nativeLoss.push(lost);
-            }
-            return getOpenClawStateWorkerOwner().retainOperation(store, lost);
-          },
-        },
-        finalize,
-        onNativeLost,
-      );
+      const lease = actual.createOpenClawStateWorkerLease(...args);
+      leases.active.push(lease);
+      return lease;
     },
   };
 });
@@ -55,7 +39,7 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-lease-loss-" });
 
 async function startScheduler() {
-  leases.nativeLoss.length = 0;
+  leases.active.length = 0;
   leases.failAcquire = false;
   const { storePath } = fixtures.makeStorePath();
   const now = Date.now();
@@ -80,7 +64,7 @@ async function startScheduler() {
     }
     EventTarget.prototype.addEventListener.call(this, type, listener, options);
   });
-  const enqueueSystemEvent = vi.fn();
+  const runSessionEvent = vi.fn(async (_params: { text: string }) => ({ status: "ok" as const }));
   const log = { ...noopLogger, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const clock = createGatewaySchedulerClock(now);
   const scheduler = createTestGatewayScheduler(clock.clock);
@@ -89,27 +73,26 @@ async function startScheduler() {
     storePath,
     cronEnabled: true,
     log,
-    enqueueSystemEvent,
-    requestHeartbeat: vi.fn(),
+    defaultAgentId: "main",
+    enqueueSystemEvent: vi.fn(),
+    runSessionEvent,
     runIsolatedAgentJob: vi.fn(),
   });
   await cron.start();
-  expect(leases.nativeLoss).toHaveLength(1);
+  expect(leases.active).toHaveLength(1);
   expect(channels).toHaveLength(1);
-  const enqueued = () => enqueueSystemEvent.mock.calls.map(([text]) => text);
-  /** Terminate the worker-side actor like an OOM'd worker, then signal the lease. */
+  const enqueued = () => runSessionEvent.mock.calls.map(([{ text }]) => text);
   const loseWorker = async () => {
-    const lost = channels.at(-1)!;
-    await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
-      type: "cron.schedulerStop",
-      input: { storeKey: cronStoreKey(storePath), channelName: lost.name },
-    });
-    leases.nativeLoss.at(-1)!();
+    // Native loss reconnects immediately (scheduler-native-loss.test.ts).
+    // Only a closed lease observed by a tick exercises bounded re-arming.
+    await leases.active.at(-1)!.release();
+    channels.at(-1)!.dispatchEvent(new MessageEvent("message"));
+    await vi.waitFor(() => expect(scheduler.nextWakeAtMs).not.toBeNull());
   };
   return { cron, state, clock, scheduler, log, channels, enqueued, loseWorker };
 }
 
-it("re-arms the scheduler after its worker lease is natively lost", async () => {
+it("re-arms the scheduler after its worker lease closes during a tick", async () => {
   const { cron, state, clock, scheduler, log, channels, enqueued, loseWorker } =
     await startScheduler();
   try {
@@ -143,13 +126,12 @@ it("gives up loudly after bounded re-arm attempts", async () => {
   try {
     leases.failAcquire = true;
     await loseWorker();
-    await vi.waitFor(
-      async () => {
-        await clock.advanceBy(60_000);
-        expect(log.error).toHaveBeenCalledTimes(1);
-      },
-      { timeout: 5_000 },
-    );
+    for (const delay of [1_000, 5_000, 30_000, 120_000, 600_000]) {
+      expect(scheduler.nextWakeAtMs).toBe(clock.clock.now() + delay);
+      expect(log.error).not.toHaveBeenCalled();
+      await clock.advanceBy(delay);
+    }
+    expect(log.error).toHaveBeenCalledTimes(1);
     const attempts = () =>
       log.warn.mock.calls.filter(
         ([, message]) => message === "cron: scheduler re-arm attempt failed",
@@ -170,7 +152,6 @@ it("does not re-arm a scheduler stopped during backoff", async () => {
   const { cron, state, clock, scheduler, log, loseWorker } = await startScheduler();
   try {
     await loseWorker();
-    await vi.waitFor(() => expect(scheduler.nextWakeAtMs).not.toBeNull());
     cron.stop();
     await state.schedulerDrain;
     await clock.advanceBy(700_000);

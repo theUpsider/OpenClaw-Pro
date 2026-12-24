@@ -159,6 +159,10 @@ export async function prepareTsgoCommand(
   };
 }
 
+function formatProbeError(error: NodeJS.ErrnoException): string {
+  return error.code ?? error.message;
+}
+
 /**
  * Probe the containment backend before a capped run starts.
  *
@@ -193,7 +197,7 @@ export function probeLocalTsgoMemoryCap(env: NodeJS.ProcessEnv): string | undefi
     spawnOptions,
   );
   if (manager.error) {
-    return `systemctl probe failed (${manager.error.code ?? manager.error.message})`;
+    return `systemctl probe failed (${formatProbeError(manager.error)})`;
   }
   if (!manager.stdout?.includes("LoadState=not-found")) {
     return "cgroup-v2 systemd user manager did not answer";
@@ -224,7 +228,7 @@ export function probeLocalTsgoMemoryCap(env: NodeJS.ProcessEnv): string | undefi
     spawnOptions,
   );
   if (enforcement.error) {
-    return `systemd-run probe failed (${enforcement.error.code ?? enforcement.error.message})`;
+    return `systemd-run probe failed (${formatProbeError(enforcement.error)})`;
   }
   if (enforcement.status !== 0) {
     return "cgroup-v2 systemd user manager cannot enforce a memory scope";

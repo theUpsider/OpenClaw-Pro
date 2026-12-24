@@ -128,7 +128,8 @@ type ModelPresentationProps = Omit<ChatModelPickerOptionProps, "onSelect" | "ind
 function optionBlocksSelection(entry: ModelPresentationProps["entry"]) {
   return (
     entry.disabled &&
-    (entry.unavailableReason === "missing-auth" ||
+    (entry.placementMode !== undefined ||
+      entry.unavailableReason === "missing-auth" ||
       entry.unavailableReason === "auth-failed" ||
       entry.unavailableReason === "cooldown")
   );
@@ -144,13 +145,18 @@ function optionPresentation(options: ModelPresentationProps) {
   const runtime = formatModelRuntimeLabel(options.entry.provider, options.entry.agentRuntimeId, t);
   const runtimeLabel = runtime?.label ?? "";
   const routeDetail = runtime?.detail ?? "";
-  const chatOnlyHelp =
-    options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "";
-  const detail = [routeDetail, chatOnlyHelp].filter(Boolean).join(" ");
+  const modelHelp = [
+    options.entry.accessWarning,
+    options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const detail = [routeDetail, modelHelp].filter(Boolean).join(" ");
+  // A missing default may still reset a recorded pin; auth and cooldown blocks stay inert.
   const resetsPin = options.entry.isDefault && options.sessionModelPinned;
   const blocked = optionBlocksSelection(options.entry);
   const coolingDown = blocked && options.entry.unavailableReason === "cooldown";
-  const needsAuth = blocked && !coolingDown;
+  const needsAuth = blocked && !coolingDown && !options.entry.placementMode;
   const cooldownUntil =
     coolingDown && !options.hideCooldown ? options.entry.unavailableUntil : undefined;
   const context =
@@ -164,14 +170,19 @@ function optionPresentation(options: ModelPresentationProps) {
     : needsAuth
       ? t("modelSetup.candidates.signInNeeded")
       : options.entry.unavailableReason === "unsupported-runtime"
-        ? t("chat.modelControls.runtimeUnavailable")
+        ? [
+            t("chat.modelControls.runtimeUnavailable"),
+            options.entry.placementMode === "unknown" ? undefined : options.entry.placementMode,
+          ]
+            .filter(Boolean)
+            .join(" ")
         : "";
   return {
     selected,
     context: contextOption ? context : undefined,
     modelLabel,
     runtimeLabel,
-    chatOnlyHelp,
+    modelHelp,
     detail,
     resetsPin,
     needsAuth,
@@ -396,7 +407,7 @@ function ModelOptionButton(
         props.presentation.modelLabel,
         props.presentation.runtimeLabel,
         props.presentation.accessibleStatus,
-        props.presentation.chatOnlyHelp,
+        props.presentation.modelHelp,
       ]
         .filter(Boolean)
         .join(". ")}
@@ -443,6 +454,9 @@ function ModelOptionButton(
             <span class="chat-controls__model-state-label chat-controls__model-state-label--default">
               {defaultLabel()}
             </span>
+          </Show>
+          <Show when={props.entry.accessWarning}>
+            <Icon name="alertTriangle" class="chat-controls__model-access-warning" />
           </Show>
           <Show when={props.entry.supportsTools === false}>
             <span class="chat-controls__model-chat-only-info" aria-hidden="true">
@@ -491,9 +505,18 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
     >
       <Tooltip
         class="chat-controls__model-tooltip"
-        content={[presentation().modelLabel, presentation().detail].filter(Boolean).join(". ")}
+        content={[
+          presentation().modelLabel,
+          props.entry.unavailableReason === "unsupported-runtime" &&
+            presentation().accessibleStatus,
+          presentation().detail,
+        ]
+          .filter(Boolean)
+          .join(". ")}
         delay={800}
-        describe={Boolean(presentation().detail)}
+        describe={Boolean(
+          props.entry.unavailableReason === "unsupported-runtime" || presentation().detail,
+        )}
       >
         <ModelOptionButton {...props} presentation={presentation()} />
       </Tooltip>

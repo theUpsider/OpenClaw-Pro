@@ -282,7 +282,7 @@ it("routes card dictation to the card's agent in the card's own conversation", a
     }),
   ]);
   const create = vi.mocked(page.fixture.host.sessions.create);
-  create.mockImplementation(async ({ agentId }) => `agent:${agentId}:voice`);
+  create.mockImplementation(async (params) => `agent:${params?.agentId}:voice`);
   await afterWorkboardUpdate(() => expect(page.workboard.state.cards).toHaveLength(1));
   // The operator last chatted with main, so main is the application-selected agent.
   expect(page.fixture.host.agents.selectedId).toBe("main");
@@ -328,7 +328,7 @@ it("routes card dictation to the card's agent in the card's own conversation", a
     "agent:writer:voice",
     "agent:main:voice",
   ]);
-  expect(create.mock.calls.map(([params]) => params.agentId)).toEqual(["main", "writer"]);
+  expect(create.mock.calls.map(([params]) => params?.agentId)).toEqual(["main", "writer"]);
 });
 
 it("records from the card detail on a read-only connection but sends nothing", async () => {

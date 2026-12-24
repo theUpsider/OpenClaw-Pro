@@ -100,6 +100,88 @@ async function controls(overrides: Partial<Props>) {
   };
 }
 
+it.each(["new-session:main", "main"])(
+  "warns only on full-access models and keeps keyboard selection in %s",
+  async (sessionKey) => {
+    const { container, option, onModelSelect } = await controls({
+      sessionKey,
+      ...(sessionKey === "main"
+        ? {}
+        : { selectedSession: undefined, agentDefaultModel: "example/primary" }),
+      modelCatalog: [
+        { id: "primary", name: "Primary", provider: "example", supportsFastMode: true },
+        {
+          id: "other",
+          name: "Other",
+          provider: "example",
+          agentRuntime: { id: "acp-opencode", source: "implicit" },
+          requiresFullAccess: true,
+        },
+      ],
+    });
+    const warning =
+      "OpenCode requires full access without the OpenClaw sandbox and can’t enforce this chat’s tool restrictions.";
+    const normal = expectDefined(
+      container.querySelector('[data-chat-model-option="example/primary"]'),
+      "ordinary model",
+    );
+    expect(normal.querySelector(".chat-controls__model-access-warning")).toBeNull();
+    expect(normal.closest("openclaw-tooltip")?.content).not.toContain(warning);
+    expect(option.querySelector("svg.chat-controls__model-access-warning")).not.toBeNull();
+    expect(option.closest("openclaw-tooltip")?.content).toContain(warning);
+    expect(option.getAttribute("aria-label")).toContain(warning);
+    expect(option.tabIndex).toBe(0);
+    option.focus();
+    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(onModelSelect).toHaveBeenCalledExactlyOnceWith("example/other", sessionKey, undefined);
+  },
+);
+
+it.each([true, false])(
+  "warns only on the full-access alternative and preserves availability (%s)",
+  async (available) => {
+    const { container, onModelSelect } = await controls({
+      agentDefaultModel: "example/primary",
+      modelCatalog: [
+        {
+          id: "primary",
+          name: "Primary",
+          provider: "example",
+          supportsFastMode: true,
+          agentRuntime: { id: "openclaw", source: "model" },
+          runtimeChoices: [
+            {
+              agentRuntime: { id: "native", source: "model" },
+              available,
+              requiresFullAccess: true,
+            },
+          ],
+        },
+        { id: "other", name: "Other", provider: "example" },
+      ],
+    });
+    const alternate = expectDefined(
+      container.querySelector<HTMLButtonElement>('button[data-chat-model-runtime="native"]'),
+      "alternate runtime",
+    );
+    expect(
+      container.querySelector(
+        '[data-chat-model-runtime="openclaw"] .chat-controls__model-access-warning',
+      ),
+    ).toBeNull();
+    expect(alternate.querySelector("svg.chat-controls__model-access-warning")).not.toBeNull();
+    expect(alternate.closest("openclaw-tooltip")?.content).toContain("Native requires full access");
+    expect(alternate.getAttribute("aria-description")).toContain("Native requires full access");
+    expect(alternate.getAttribute("aria-disabled")).toBe(String(!available));
+    alternate.click();
+    if (available) {
+      expect(onModelSelect).toHaveBeenCalledExactlyOnceWith("example/primary", "main", "native");
+    } else {
+      expect(onModelSelect).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it.each([
   { name: "sending", sending: true },
   { name: "preparing", activeRunId: "active-run" },

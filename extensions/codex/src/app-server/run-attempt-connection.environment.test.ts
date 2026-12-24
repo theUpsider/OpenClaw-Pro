@@ -500,7 +500,7 @@ it("uses isolated agent home and prepared agent-scoped OpenAI auth for remote-ex
       "openai:device": { type: "api_key", provider: "openai", key: "synthetic-device-key" },
     },
   };
-  params.sandbox = {
+  const sandbox = {
     ...createSandboxContext({}),
     backendId: "node",
     placementExecutionMode: "remote-exec",
@@ -509,6 +509,7 @@ it("uses isolated agent home and prepared agent-scoped OpenAI auth for remote-ex
     placementSessionId: params.sessionId,
     placementOwnerEpoch: 1,
   };
+  params.sandbox = sandbox;
   const connection = await prepareCodexAttemptConnection({
     params,
     options: {

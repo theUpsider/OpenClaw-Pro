@@ -70,17 +70,13 @@ describe("registerWorkboardCli", () => {
 
   beforeEach(() => {
     store = createWorkboardSqliteTestStore();
-    program = new Command().exitOverride().configureOutput({ writeErr() {}, writeOut() {} });
-    registerWorkboardCli({ program, withStore: async (action) => action(store) });
+    program = createProgram(store);
     gatewayRuntime.callGatewayFromCli.mockReset();
     gatewayRuntime.isImplicitLocalGatewayTargetFromCli.mockReset().mockResolvedValue(false);
     delete process.env.OPENCLAW_GATEWAY_URL;
   });
 
   it("records full-host authority on locally created cards", async () => {
-    const store = createWorkboardSqliteTestStore();
-    const program = createProgram(store);
-
     await program.parseAsync(["workboard", "create", "Host card"], { from: "user" });
 
     await expect(store.list()).resolves.toEqual([
@@ -93,9 +89,6 @@ describe("registerWorkboardCli", () => {
   });
 
   it("lets the CLI opt a card into parallel owner slots", async () => {
-    const store = createWorkboardSqliteTestStore();
-    const program = createProgram(store);
-
     await program.parseAsync(
       [
         "workboard",
@@ -123,21 +116,17 @@ describe("registerWorkboardCli", () => {
   });
 
   it("keeps a CLI-created card at the single owner slot without the opt-in", async () => {
-    const store = createWorkboardSqliteTestStore();
-    const program = createProgram(store);
-
     await program.parseAsync(["workboard", "create", "Serial host card"], { from: "user" });
 
     const [card] = await store.list();
+    assert.isDefined(card);
     expect(card.labels).toEqual([]);
     expect(card.metadata?.automation?.maxConcurrentPerOwner).toBeUndefined();
   });
 
   it("redacts claim tokens from card JSON output", async () => {
-    const store = createWorkboardSqliteTestStore();
     const card = await store.create({ title: "Claimed worker", status: "running" });
     await store.claim(card.id, { ownerId: "worker", token: "secret-token" });
-    const program = createProgram(store);
 
     const listOutput = await captureStdout(async () => {
       await program.parseAsync(["workboard", "list", "--json"], { from: "user" });
@@ -153,11 +142,9 @@ describe("registerWorkboardCli", () => {
   });
 
   it("hides archived cards from text output by default and reveals them with --include-archived", async () => {
-    const store = createWorkboardSqliteTestStore();
     await store.create({ title: "Active card" });
     const archived = await store.create({ title: "Archived card" });
     await store.archive(archived.id, true);
-    const program = createProgram(store);
 
     const defaultOutput = await captureStdout(async () => {
       await program.parseAsync(["workboard", "list"], { from: "user" });

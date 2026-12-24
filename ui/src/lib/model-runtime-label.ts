@@ -8,6 +8,7 @@ registerModelControlsEnglish();
 
 const AGENT_RUNTIME_LABELS = new Map([
   ["acp-vibe", "Vibe"],
+  ["acp-opencode", "OpenCode"],
   ["agentsapi", "Agents API"],
   ["claude-cli", "Claude CLI"],
   ["codex", "Codex"],

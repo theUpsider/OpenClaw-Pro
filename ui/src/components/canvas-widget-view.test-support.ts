@@ -109,7 +109,7 @@ export function mount(
     },
   };
   gateways.set(view, gateway);
-  view.addEventListener("context-request", (event) => {
+  view.addEventListener("context-request", (event: Event) => {
     // SAFETY: This listener handles the native application context protocol.
     const contextRequest = event as ApplicationContextRequest;
     if (contextRequest.context === applicationContext) {

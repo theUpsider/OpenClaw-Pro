@@ -1,6 +1,7 @@
 import { createMemo, type Accessor } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
 import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
+import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
@@ -15,8 +16,10 @@ import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import {
   isSessionRuntimePinned,
+  withWorkerRuntime,
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
+import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
@@ -69,7 +72,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   effort: ChatEffortPickerParams;
   showEffort: boolean;
 }> {
-  const catalogEntries = createMemo(() => props.modelCatalog);
+  const placed = createMemo(() => props.selectedSession?.placement?.state === "active");
+  const catalogEntries = createMemo(() =>
+    placed() ? props.modelCatalog.map(withWorkerRuntime) : props.modelCatalog,
+  );
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
   const selectionInputs = createMemo(
@@ -98,6 +104,11 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         session?.contextTokens,
         session?.agentRuntime?.id,
         isSessionRuntimePinned(session?.agentRuntime),
+        session?.placement?.state === "active"
+          ? (session.agentRuntime?.cloudPlacementExecutionMode ?? "unknown")
+          : undefined,
+        session?.placement?.state === "active" && !session.placement.profileId,
+        session?.agentRuntime?.source === "env",
         defaults?.model,
         defaults?.modelProvider,
         defaults?.agentRuntime?.id,
@@ -132,6 +143,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       sessionContextTokens,
       sessionRuntimeId,
       sessionRuntimePinned,
+      placementMode,
+      devicePlacement,
+      runtimeForced,
       defaultsModel,
       defaultsProvider,
       defaultsRuntimeId,
@@ -193,6 +207,17 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
     const normalizedDefaultModel = defaultModel.trim().toLowerCase();
+    const accessWarning = (
+      provider: string,
+      entry?: Pick<ModelCatalogEntry, "requiresFullAccess" | "agentRuntime">,
+    ) =>
+      entry?.requiresFullAccess && entry.agentRuntime
+        ? translate("chat.modelControls.fullAccessWarning", {
+            runtime:
+              formatModelRuntimeLabel(provider, entry.agentRuntime.id)?.label ??
+              entry.agentRuntime.id,
+          })
+        : undefined;
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
       const isDefault =
@@ -219,6 +244,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
         contextTokens: catalogEntry?.contextTokens,
         contextWindow: catalogEntry?.contextWindow,
+        accessWarning: accessWarning(catalogEntry?.provider ?? "", catalogEntry),
         supportsTools: catalogEntry?.supportsTools,
         recommended: catalogEntry?.recommended,
         disabled: option.disabled,
@@ -262,6 +288,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           agentRuntimeId: choice.agentRuntime.id,
           contextTokens: choice.contextTokens,
           contextWindow: choice.contextWindow,
+          accessWarning: accessWarning(pickerOption.provider, choice),
           supportsTools: choice.supportsTools,
           disabled: choice.available === false,
           unavailableReason: choice.unavailableReason,
@@ -285,6 +312,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         isDefault: true,
         value: defaultModel,
         label: formatPickerModelLabel(pickerDefaultLabel),
+        accessWarning: accessWarning(defaultCatalogEntry?.provider ?? "", defaultCatalogEntry),
         provider: catalog.provider(defaultModel, defaultProviderHint),
       });
     }
@@ -300,6 +328,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         commitValue: currentOverride,
         contextTokens: currentCatalogEntry?.contextTokens,
         contextWindow: currentCatalogEntry?.contextWindow,
+        accessWarning: accessWarning(currentCatalogEntry?.provider ?? "", currentCatalogEntry),
         supportsTools: currentCatalogEntry?.supportsTools,
         disabled: currentCatalogEntry?.available === false,
         unavailableReason:
@@ -315,6 +344,40 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
     }
+    if (placementMode) {
+      // Only project admitted routes, never infer a provider or a new execution mode.
+      // Keep incompatible rows for search and explanations, including a pinned Default.
+      for (const option of modelOptions) {
+        const route = resolveModelRuntimeEntry(catalog.entry(option.value), option.agentRuntime);
+        const runtime = route?.agentRuntime;
+        if (
+          !runtime ||
+          (option.isDefault && defaultsRuntimeId && defaultsRuntimeId !== runtime.id) ||
+          runtime.workspaceEnvironment ||
+          (devicePlacement
+            ? runtime.devicePlacementSupported === false
+            : runtime.cloudPlacementSupported === false) ||
+          (option.runtimeOverride && route?.available !== true && !route?.unavailableReason) ||
+          runtime.cloudPlacementExecutionMode !== placementMode ||
+          (placementMode === "worker-turn" && runtime.id !== "openclaw") ||
+          ((sessionRuntimePinned || runtimeSelectionLocked || runtimeForced) &&
+            runtime.id !== sessionRuntimeId)
+        ) {
+          option.disabled = true;
+          option.unavailableReason = "unsupported-runtime";
+          option.unavailableUntil = undefined;
+          option.placementMode = placementMode;
+        } else if (
+          !runtimeSelectionLocked &&
+          !option.isDefault &&
+          (placementMode === "worker-turn" || sessionRuntimePinned)
+        ) {
+          // A model-only patch can otherwise clear the pin and re-enter the local harness.
+          option.runtimeOverride = runtime.id;
+        }
+      }
+    }
+    // A persisted pin can match a changed default; equality cannot establish inheritance.
     const selectedAgentRuntime =
       selectedRuntimeOverride ?? sessionRuntimeId ?? selectedEntry?.agentRuntime?.id;
     const defaultRuntime = defaultCatalogEntry?.agentRuntime?.id ?? defaultsRuntimeId;

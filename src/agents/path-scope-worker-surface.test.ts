@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { WorkerToolSurfaceSchema } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { prepareAgentToolSurfacePresentation } from "./tool-surface-plan.js";
+import { prepareAgentToolSurfacePresentation } from "./tool-surface-model-plan.js";
 
 /**
  * The worker placement sends this policy through a closed-object schema, so an unconditionally
@@ -35,7 +35,7 @@ describe("prepared core tool policy in the worker surface", () => {
     expect(
       Value.Check(WorkerToolSurfaceSchema, {
         generation: "gen-1",
-        presentation: { ...workerPresentation(), forceDirectMessageTool: false },
+        presentation: workerPresentation(),
         tools: [],
         policy,
       }),
@@ -54,7 +54,7 @@ function workerPresentation() {
     sessionKey: "agent:b:main",
     toolsEnabled: true,
     isRawModelRun: false,
-    modelToolsEnabled: true,
+    forceDirectMessageTool: false,
   });
 }
 

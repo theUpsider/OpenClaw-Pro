@@ -506,27 +506,28 @@ describe("trajectory runtime", () => {
     expect(parsed.data.truncated).toBeUndefined();
   });
 
-  // The attempt-side recorder tests mock createTrajectoryRuntimeRecorder, so they
-  // can only see the pre-limiter payload. This exercises the real limiter: a
-  // 100-name wire surface records as a plain 64-item array (the limiter's marker
-  // at index 64 is dropped by the following diagnostic projection), while the
-  // count and digest keep the full pre-truncation set.
-  it("caps a 100-name wire surface at the 64-item array limit while count and digest keep the full set", async () => {
-    const writes: string[] = [];
-    const recorder = await createCapturedRuntimeRecorder(writes);
+  // The attempt-side recorder is mocked. Check the real limiter's marker as
+  // well as the names, count, and digest written to the runtime sink.
+  it("captures 64 wire names plus a truncation marker while count and digest cover all 100", async () => {
     const sorted = Array.from({ length: 100 }, (_value, index) => `tool_${index}`).toSorted();
 
-    expectTrajectoryRuntimeRecorder(recorder).recordEvent("session.started", {
+    const parsed = await captureEvent("session.started", {
       wireToolNames: sorted,
       wireToolNamesCount: sorted.length,
       wireToolNamesHash: sha256Hex(JSON.stringify(sorted)),
     });
 
-    expect(writes).toHaveLength(1);
-    const parsed = JSON.parse(expectDefined(writes[0], "writes[0] test invariant"));
+    expectBoundedCapture();
     expect(parsed.type).toBe("session.started");
-    expect(parsed.data.wireToolNames).toHaveLength(64);
-    expect(parsed.data.wireToolNames).toEqual(sorted.slice(0, 64));
+    expect(parsed.data.wireToolNames).toEqual([
+      ...sorted.slice(0, 64),
+      {
+        truncated: true,
+        reason: "trajectory-array-size-limit",
+        originalLength: 100,
+        limitItems: 64,
+      },
+    ]);
     expect(parsed.data.wireToolNamesCount).toBe(100);
     expect(parsed.data.wireToolNamesHash).toBe(sha256Hex(JSON.stringify(sorted)));
   });

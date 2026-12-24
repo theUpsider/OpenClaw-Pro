@@ -323,10 +323,10 @@ it("restores the ordered global fallback chain editor with a profile per entry a
   // second account of a model is a first-class entry with its own auth profile.
   const rows = [...chain.querySelectorAll<HTMLElement>(".model-chain__row")];
   expect(rows.length).toBe(2);
-  expect(rows[0].querySelector(".picker-select__trigger")?.getAttribute("title")).toBe(
+  expect(rows[0]?.querySelector(".picker-select__trigger")?.getAttribute("title")).toBe(
     "anthropic/second",
   );
-  expect(rows[0].querySelector<HTMLSelectElement>(".model-chain__profile")?.value).toBe(
+  expect(rows[0]?.querySelector<HTMLSelectElement>(".model-chain__profile")?.value).toBe(
     "anthropic:work",
   );
   // Adding an entry stages the whole ordered chain through the single defaults writer.

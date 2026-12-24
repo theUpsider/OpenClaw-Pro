@@ -185,6 +185,13 @@ export class DraftPlaceState {
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
         }),
+      () => {
+        if (this.deviceId || this.autoDevice) {
+          return "device";
+        }
+        const id = this.cloudProfileId;
+        return id ? this.gateway.cloudProfiles.find((profile) => profile.id === id) : undefined;
+      },
     );
   }
 
@@ -199,7 +206,11 @@ export class DraftPlaceState {
   get hostedEnvironment() {
     return this.requiredPlacement || catalog.isTarget(this.read().data)
       ? undefined
-      : this.modelControl.resolveAgentRuntime()?.workspaceEnvironment;
+      : this.modelControl.resolveAgentRuntime({
+          context: this.read().context,
+          agent: this.selectedAgent(),
+          localCatalog: true,
+        })?.workspaceEnvironment;
   }
 
   selectHostedEnvironment(runtimeId: string) {

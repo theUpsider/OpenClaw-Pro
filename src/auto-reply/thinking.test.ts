@@ -12,7 +12,6 @@ import { restoreProfileDefaultBindings } from "../plugins/provider-manifest-defa
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
 import {
   ALL_THINKING_LEVELS,
-  normalizeThinkLevel,
   THINKING_LEVEL_RANKS,
   type ThinkingCatalogEntry,
   type ThinkLevel,

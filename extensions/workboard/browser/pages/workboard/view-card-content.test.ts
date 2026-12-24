@@ -100,8 +100,10 @@ it("remeasures labels only when their contents, order, width, or locale change",
         get card() {
           return card();
         },
+        get classification() {
+          return resolveCardClassification(card().labels, [], () => "");
+        },
         archived: false,
-        classification: resolveCardClassification(["alpha", "beta"], [], () => ""),
       }),
     container,
   );
@@ -233,6 +235,7 @@ it("shares label resize observation and retires targets independently", () => {
         Array.from({ length: count }, (_, index) =>
           createComponent(CardMeta, {
             card: createWorkboardCard({ id: `label-${index}`, labels: ["alpha", "beta"] }),
+            classification: resolveCardClassification(["alpha", "beta"], [], () => ""),
             archived: false,
           }),
         ),
@@ -288,6 +291,9 @@ it("ignores a repeated retired ref cleanup after a sibling creates the next pool
         get card() {
           return card();
         },
+        get classification() {
+          return resolveCardClassification(card().labels, [], () => "");
+        },
         archived: false,
       }),
     containers[0]!,
@@ -304,6 +310,7 @@ it("ignores a repeated retired ref cleanup after a sibling creates the next pool
         () =>
           createComponent(CardMeta, {
             card: createWorkboardCard({ labels: ["surviving"] }),
+            classification: resolveCardClassification(["surviving"], [], () => ""),
             archived: false,
           }),
         containers[1]!,
@@ -317,6 +324,7 @@ it("ignores a repeated retired ref cleanup after a sibling creates the next pool
         () =>
           createComponent(CardMeta, {
             card: createWorkboardCard({ labels: ["new sibling"] }),
+            classification: resolveCardClassification(["new sibling"], [], () => ""),
             archived: false,
           }),
         containers[2]!,

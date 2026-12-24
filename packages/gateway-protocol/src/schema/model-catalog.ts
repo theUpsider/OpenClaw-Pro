@@ -58,6 +58,7 @@ const ModelServiceTierObservationSchema = closedObject({
 });
 
 const ModelRuntimeProperties = {
+  requiresFullAccess: Type.Optional(Type.Boolean()),
   available: Type.Optional(Type.Boolean()),
   manualSelectionAllowed: Type.Optional(Type.Boolean()),
   unavailableReason: Type.Optional(ModelUnavailableReasonSchema),
@@ -130,6 +131,7 @@ export const ModelChoiceSchema = closedObject({
   ...ModelRuntimeProperties,
   agentRuntime: Type.Optional(GatewayAgentRuntimeSchema),
   apiKeySupported: Type.Optional(Type.Boolean()),
+  workerRuntime: Type.Optional(ModelRuntimeChoiceSchema),
   runtimeChoices: Type.Optional(Type.Array(ModelRuntimeChoiceSchema, { maxItems: 8 })),
   defaultModelRuntimes: Type.Optional(
     closedObject({

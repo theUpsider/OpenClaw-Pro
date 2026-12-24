@@ -6,12 +6,15 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createUsageProps, projectUsageData, usageSession } from "./view.test-support.ts";
 import { renderUsage } from "./view.tsx";
 
+// Simulate the extended wire payload for an interrupted response.
+const unavailableUsage = { usageReport: { state: "unavailable" } } as const;
+
 it("shows lower-bound totals after interruption while keeping completed session usage exact", () => {
   const base = createUsageProps();
   const interrupted = usageSession("interrupted", "interrupted", "ollama", {
     totalTokens: 0,
     totalCost: 0,
-    usageReport: { state: "unavailable" },
+    ...unavailableUsage,
   });
   const completeTotals = {
     ...createEmptyCostUsageTotals(),
@@ -81,7 +84,7 @@ it("shows lower-bound totals after interruption while keeping completed session 
 it("keeps the lower-bound note for full-session charts when only the selected day is complete", () => {
   const session = usageSession("mixed-days", "main", "ollama", {
     totalTokens: 100,
-    usageReport: { state: "unavailable" },
+    ...unavailableUsage,
   });
   session.usage!.activityDates = ["2026-05-14", "2026-05-15"];
   session.usage!.dailyBreakdown = [
@@ -91,7 +94,7 @@ it("keeps the lower-bound note for full-session charts when only the selected da
       date: "2026-05-15",
       tokens: 0,
       cost: 0,
-      usageReport: { state: "unavailable" },
+      ...unavailableUsage,
     },
   ];
   const base = createUsageProps();

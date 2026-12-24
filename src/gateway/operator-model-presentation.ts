@@ -260,9 +260,12 @@ export function prepareOperatorModelPolicyPresentation(params: {
       const projected = projectRuntime(model);
       const defaults = model.defaultModelRuntimes;
       visible.push(
-        model.runtimeChoices || defaults
+        model.workerRuntime || model.runtimeChoices || defaults
           ? {
               ...projected,
+              ...(model.workerRuntime
+                ? { workerRuntime: projectRuntime(model.workerRuntime) }
+                : {}),
               ...(model.runtimeChoices
                 ? { runtimeChoices: model.runtimeChoices.map(projectRuntime) }
                 : {}),

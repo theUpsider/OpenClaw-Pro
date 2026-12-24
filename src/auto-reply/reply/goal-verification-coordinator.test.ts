@@ -9,8 +9,8 @@ import {
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../config/zod-schema.agent-defaults-base.js";
+import type { DecisionOutcome } from "../../decisions/host-outcomes.js";
 import type { evaluateDecisionInRegistry } from "../../decisions/runtime.js";
-import type { DecisionOutcome } from "../../decisions/types.js";
 import { decideGoalTurnEndContinuation } from "./goal-verification-coordinator.js";
 import type { GoalVerificationVerdict } from "./goal-verification.js";
 import { GOAL_CLAIM_QUESTION_ID } from "./goal-verification.js";

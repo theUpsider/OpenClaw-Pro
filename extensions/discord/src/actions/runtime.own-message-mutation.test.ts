@@ -12,8 +12,8 @@ const DISCORD_OWN_BOT_TOKEN = "MTIzNDU2Nzg5MDEyMzQ1Njc4.discord.bot";
 
 const { discordSendMocks } = vi.hoisted(() => ({
   discordSendMocks: {
-    deleteMessageDiscord: vi.fn(async () => ({})),
-    editMessageDiscord: vi.fn(async () => ({})),
+    deleteMessageDiscord: vi.fn(async (_channelId: string, _messageId: string) => ({})),
+    editMessageDiscord: vi.fn(async (_channelId: string, _messageId: string) => ({})),
     fetchChannelInfoDiscord: vi.fn(async (channelId: string): Promise<DiscordChannelInfoTest> => ({
       id: channelId,
       type: ChannelType.DM,
