@@ -65,6 +65,7 @@ type RequesterToolPolicyResolution = {
   sessionInheritedToolPolicy?: SandboxToolPolicy;
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
+  completionGrantPolicy?: SandboxToolPolicy;
   inheritedToolPolicySource?: "sender";
 };
 
@@ -174,6 +175,7 @@ function resolveDelegatedPolicy(
       sessionPolicy?: SandboxToolPolicy;
       policyForSpawn?: SandboxToolPolicy;
       delegatedToolPolicy?: DelegatedToolPolicy;
+      completionGrantPolicy?: SandboxToolPolicy;
       inheritedToolPolicySource?: "sender";
     } {
   const provenance = normalizeInputProvenance(params.inputProvenance);
@@ -268,6 +270,12 @@ function resolveDelegatedPolicy(
       ? {
           delegated: true,
           source: "completion-handoff",
+          completionGrantPolicy:
+            !settleBatch &&
+            envelope.spawnedBy === targetSessionKey &&
+            envelope.delegatedToolPolicy?.requesterSessionKey === targetSessionKey
+              ? resolveDelegatedExecutionToolPolicy({ config, ...envelope })
+              : undefined,
           sessionPolicy:
             targetExecutionPolicy ??
             policyFromEnvelope(targetEnvelope) ??
@@ -524,6 +532,7 @@ export function resolveRequesterToolPolicies(
           : delegatedPolicy.policy,
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
+      completionGrantPolicy: delegatedPolicy.completionGrantPolicy,
       inheritedToolPolicySource:
         toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
           ? "sender"

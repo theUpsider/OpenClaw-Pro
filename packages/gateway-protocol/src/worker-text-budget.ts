@@ -50,11 +50,16 @@ function leafBytes(text: string): number {
 export function isWorkerTextFrameWithinBudget(
   frame: unknown,
   context: WorkerTextContext,
-  transport: { additionalBytes?: number; residualMetadataBytes?: number } = {},
+  transport: {
+    additionalBytes?: number;
+    residualMetadataBytes?: number;
+    frameBytes?: number;
+  } = {},
 ): boolean {
   try {
     const bytes =
-      Buffer.byteLength(JSON.stringify(frame), "utf8") + (transport.additionalBytes ?? 0);
+      (transport.frameBytes ?? Buffer.byteLength(JSON.stringify(frame), "utf8")) +
+      (transport.additionalBytes ?? 0);
     if (bytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
       return false;
     }

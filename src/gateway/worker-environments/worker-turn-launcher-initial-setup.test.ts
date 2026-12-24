@@ -161,7 +161,11 @@ describe("initial worker setup admission", () => {
       const admitted = vi.fn();
       await using held = startHeldTurn(
         fixture,
-        { ...turn("initial-input"), abortSignal: signal },
+        {
+          ...turn("initial-input"),
+          ...(mode === "remote-exec" ? { agentHarnessRuntimeOverride: "codex" } : {}),
+          abortSignal: signal,
+        },
         {
           environments: mode === "worker-turn" ? unusedEnvironments() : readyEnvironment(),
           onAdmitted: admitted,

@@ -128,6 +128,7 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
+  const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -135,7 +136,7 @@ async function runWithModelFallbackInternal<T>(
     model: params.model,
     fallbacksOverride: params.fallbacksOverride,
     requestedRouteResolution: params.requestedRouteResolution,
-    inheritedProfileId: params.inheritedProfileId,
+    inheritedProfileId: params.inheritedProfileId ?? userLockedAuthProfileId,
     manifestPlugins: params.manifestPlugins,
   });
   const operatorModelPolicy = operatorAuthority?.modelPolicy;
@@ -148,7 +149,6 @@ async function runWithModelFallbackInternal<T>(
   const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
-  const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =
     !params.skipAuthProfileRuntime &&
     params.cfg &&

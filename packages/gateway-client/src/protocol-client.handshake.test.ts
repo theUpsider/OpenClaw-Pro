@@ -163,7 +163,7 @@ it.each(["before response", "before publication"])(
     expect(onHello).toHaveBeenCalledExactlyOnceWith({ type: "hello-ok" });
     expect(onConnectHello).toHaveBeenCalledOnce();
     expect(client).toMatchObject({ connecting: false, connected: true });
-    await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(STABLE_CONNECTION_BACKOFF_RESET_MS);
     expect(replacement.close).not.toHaveBeenCalled();
     replacement.close(1012, "restart");
     replacement.handlers.close(1012, "restart");

@@ -225,7 +225,11 @@ function measureClaudeSubagentRecord(parsed: Record<string, unknown>): number | 
     return undefined;
   }
   const parentToolUseId = readClaudeAttributedSubagentProgressId(parsed);
-  if (!parentToolUseId || parentToolUseId.length > 128) {
+  if (
+    !parentToolUseId ||
+    typeof parsed.parent_tool_use_id !== "string" ||
+    parsed.parent_tool_use_id.length > 128
+  ) {
     return undefined;
   }
   return CLAUDE_SUBAGENT_RECORD_CHARS;

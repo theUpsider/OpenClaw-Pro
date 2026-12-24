@@ -9,6 +9,7 @@ import { killPidIfAlive } from "../../../test-utils/process-tree.js";
 import { mockProcessPlatform } from "../../../test-utils/vitest-spies.js";
 import { runExec } from "../../exec.js";
 import * as relayIntegration from "../../spawn-broker/relay-integration.js";
+import * as relayProtocol from "../service-child-protocol.js";
 import { createProcessSupervisor } from "../supervisor.js";
 import { createChildAdapter } from "./child.js";
 import {
@@ -195,14 +196,14 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
     },
   );
 
-  it("preserves construction cleanup uncertainty while the real command self-cleans", async ({
-    signal,
-  }) => {
-    process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
-    const cwd = tempDirs.make("openclaw-service-secret-construction-");
-    const pidPath = path.join(cwd, "command.pid");
-    const termPath = path.join(cwd, "command.term.pid");
-    const command = `
+  it.for(["confirmed", "unconfirmed"] as const)(
+    "tracks construction cleanup with %s start delivery",
+    async (delivery, { signal }) => {
+      process.env.OPENCLAW_SERVICE_MARKER = "openclaw";
+      const cwd = tempDirs.make("openclaw-service-secret-construction-");
+      const pidPath = path.join(cwd, "command.pid");
+      const termPath = path.join(cwd, "command.term.pid");
+      const command = `
       process.on("SIGTERM", () => {
         require("node:fs").writeFileSync(${JSON.stringify(termPath)}, String(process.pid));
         process.exit(0);
@@ -210,45 +211,66 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
       setInterval(() => {}, 1000);
     `;
-    const supervisor = createProcessSupervisor();
-    const runId = "service-secret-construction";
-    const cleanupScope = supervisor.acquireScopeCleanup(runId, { processTree: "required-all" });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const pendingRun = supervisor.spawn({
-      runId,
-      scopeKey: runId,
-      mode: "child",
-      argv: [process.execPath, "-e", command],
-      stdinMode: "pipe-closed",
-      timeoutMs: 500,
-      secretInput: secretInput(() => Buffer.alloc(8 * 1024 * 1024, 97)),
-    });
-    let commandPid: number | undefined;
-    try {
-      commandPid = await waitForPidFile(pidPath, signal, realDelay);
-      activePids.add(commandPid);
-      expect(isAlive(commandPid)).toBe(true);
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.advanceTimersToNextTimerAsync();
-      const run = await pendingRun;
-      await expect(run.wait()).resolves.toMatchObject({
-        reason: "overall-timeout",
-        timedOut: true,
+      const supervisor = createProcessSupervisor();
+      const runId = "service-secret-construction";
+      const cleanupScope = supervisor.acquireScopeCleanup(runId, { processTree: "required-all" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const startAcknowledgement = createDeferred();
+      const send = relayProtocol.sendServiceChildMessage;
+      const delayedStart =
+        delivery === "unconfirmed"
+          ? vi
+              .spyOn(relayProtocol, "sendServiceChildMessage")
+              .mockImplementationOnce(async (child, message) => {
+                await send(child, message);
+                await startAcknowledgement.promise;
+              })
+          : undefined;
+      const pendingRun = supervisor.spawn({
+        runId,
+        scopeKey: runId,
+        mode: "child",
+        argv: [process.execPath, "-e", command],
+        stdinMode: "pipe-closed",
+        timeoutMs: 500,
+        secretInput: secretInput(() => Buffer.alloc(8 * 1024 * 1024, 97)),
       });
-      await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
-      await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
-      await expect(supervisor.shutdown()).resolves.toBeUndefined();
-      await waitForPidFile(termPath, signal, realDelay);
-      const pid = commandPid;
-      await waitFor(() => !isAlive(pid));
-    } finally {
-      vi.useRealTimers();
-      supervisor.cancel(runId);
-      killPidIfAlive(commandPid);
-      await pendingRun.catch(() => {});
-      await supervisor.shutdown().catch(() => {});
-    }
-  });
+      let commandPid: number | undefined;
+      try {
+        commandPid = await waitForPidFile(pidPath, signal, realDelay);
+        activePids.add(commandPid);
+        expect(isAlive(commandPid)).toBe(true);
+        await vi.advanceTimersByTimeAsync(500);
+        // Let the deferred construction deadline decide before awaiting startup settlement.
+        await vi.advanceTimersToNextTimerAsync();
+        const run = await pendingRun;
+        await expect(run.wait()).resolves.toMatchObject({
+          reason: "overall-timeout",
+          timedOut: true,
+        });
+        if (delivery === "unconfirmed") {
+          await expect(cleanupScope()).rejects.toThrow("cleanup identity lost");
+          await expect(run.waitForExtinction?.()).rejects.toThrow("cleanup identity lost");
+          await expect(waitForPidFile(termPath, signal, realDelay)).resolves.toBe(commandPid);
+        } else {
+          await expect(cleanupScope()).resolves.toBeUndefined();
+          await expect(run.waitForExtinction?.()).resolves.toBeUndefined();
+          expect(isAlive(commandPid)).toBe(false);
+        }
+        await expect(supervisor.shutdown()).resolves.toBeUndefined();
+        const pid = commandPid;
+        await waitFor(() => !isAlive(pid));
+      } finally {
+        startAcknowledgement.resolve();
+        delayedStart?.mockRestore();
+        vi.useRealTimers();
+        supervisor.cancel(runId);
+        killPidIfAlive(commandPid);
+        await pendingRun.catch(() => {});
+        await supervisor.shutdown().catch(() => {});
+      }
+    },
+  );
 });
 
 describeSpawnTransports(

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot } from "../config/io.js";
+import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
@@ -11,7 +12,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { isConfigReloadSuperseded } from "./config-reload-plugin-drain.js";
+import { isConfigReloadSuperseded } from "./config-reload-candidates.js";
 import { createPluginReloadRecoveryFixture } from "./server-plugin-reload.recovery.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -68,12 +69,14 @@ function createFixture(options: Parameters<typeof createPluginReloadRecoveryFixt
 it("publishes the staged generation in one synchronous block inside commit", async () => {
   let observed: Record<string, boolean> | undefined;
   const fixture = await createFixture({
+    // Called without an await after `publish()` returns; an async publication would still be
+    // pending here, with the publication, registry, or snapshot not yet switched.
     afterPublish: async () => {
       const candidate = fixture.candidates[0]?.registry;
-      const services = fixture.owner.currentServices();
       observed = {
         registry: candidate !== undefined && fixture.registryOwner.registry === candidate,
-        services: services !== null && services !== servicesBefore,
+        published:
+          getProcessGatewayPluginMetadataSnapshot() === fixture.runtime.pluginMetadataSnapshot,
         snapshot: fixture.runtime.pluginMetadataSnapshot !== snapshotBefore,
         logged: mocks.log.info.mock.calls.some(
           ([message]) => message === "Plugin replacement applied: first",
@@ -81,12 +84,11 @@ it("publishes the staged generation in one synchronous block inside commit", asy
       };
     },
   });
-  const servicesBefore = fixture.owner.currentServices();
   const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
 
   await fixture.reload();
 
-  expect(observed).toEqual({ registry: true, services: true, snapshot: true, logged: true });
+  expect(observed).toEqual({ registry: true, published: true, snapshot: true, logged: true });
 });
 
 it("keeps the previous registry object when the operation is superseded before old owners stop", async () => {
@@ -97,7 +99,7 @@ it("keeps the previous registry object when the operation is superseded before o
       return { retire: () => {}, rollback: async () => {} };
     },
   });
-  const servicesBefore = fixture.owner.currentServices();
+  const publishedBefore = getProcessGatewayPluginMetadataSnapshot();
   const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
 
   const result = await fixture
@@ -109,7 +111,7 @@ it("keeps the previous registry object when the operation is superseded before o
   expect(isConfigReloadSuperseded(result)).toBe(true);
   expect(fixture.candidates).toHaveLength(0);
   expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
-  expect(fixture.owner.currentServices()).toBe(servicesBefore);
+  expect(getProcessGatewayPluginMetadataSnapshot()).toBe(publishedBefore);
   expect(fixture.runtime.pluginMetadataSnapshot).toBe(snapshotBefore);
   expect(fixture.firstStop).not.toHaveBeenCalled();
   expect(fixture.firstStart).toHaveBeenCalledOnce();
@@ -122,7 +124,6 @@ it.each(["superseded", "invoker closed", "commit failed"] as const)(
     const commitFailure = new Error("commit owner refused publication");
     const fixture = await createFixture({
       beforePublish: async () => {
-        expect(fixture.owner.currentServices()).toBe(servicesBefore);
         if (boundary === "commit failed") {
           throw commitFailure;
         }
@@ -134,7 +135,7 @@ it.each(["superseded", "invoker closed", "commit failed"] as const)(
         }
       },
     });
-    const servicesBefore = fixture.owner.currentServices();
+    const publishedBefore = getProcessGatewayPluginMetadataSnapshot();
     const snapshotBefore = fixture.runtime.pluginMetadataSnapshot;
     const retainedSibling = fixture.previousRegistry.plugins.find(
       (record) => record.id === "sibling",
@@ -160,8 +161,7 @@ it.each(["superseded", "invoker closed", "commit failed"] as const)(
     expect(fixture.candidateStop).toHaveBeenCalledOnce();
     expect(getPluginInstance(candidateFirst)?.acceptingCalls).toBe(false);
     expect(fixture.registryOwner.registry).not.toBe(candidate);
-    expect(fixture.owner.currentServices()).not.toBeNull();
-    expect(fixture.owner.currentServices()).not.toBe(servicesBefore);
+    expect(getProcessGatewayPluginMetadataSnapshot()).toBe(publishedBefore);
     expect(fixture.runtime.pluginMetadataSnapshot).toBe(snapshotBefore);
     // Stopped owners cannot reopen, so recovery re-registers the captured old code; the
     // untouched sibling keeps serving from the same record.

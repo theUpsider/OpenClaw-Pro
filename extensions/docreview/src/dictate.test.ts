@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { Annotation } from "./domain/model.js";
+import { isSpeechDebris } from "./domain/speech.js";
 import { DocReviewService } from "./service.js";
 
 let base: string;
@@ -36,33 +38,33 @@ const highlight = () =>
 
 it("appends spoken segments to a highlight, turns it into a comment and keeps its triage", async () => {
   const mark = await highlight();
-  const first = await service.dictate({
+  const first = (await service.dictate({
     documentId,
     annotationId: mark.id,
     segmentId: "seg-1",
     text: " Shorten this. ",
     via: "session-audio",
-  });
+  })) as Annotation;
   expect(first).toMatchObject({ id: mark.id, tool: "comment", body: "Shorten this." });
-  const second = await service.dictate({
+  const second = (await service.dictate({
     documentId,
     annotationId: mark.id,
     segmentId: "seg-2",
     text: "Maybe merge it.",
     via: "session-audio",
-  });
+  })) as Annotation;
   expect(second.body).toBe("Shorten this. Maybe merge it.");
   expect(second.triage).toBe("accepted");
   expect(second.anchor).toMatchObject({ kind: "text-quote", range: { start: 24, end: 38 } });
   expect(second.history.map((entry) => entry.action)).toEqual(["created", "dictated", "dictated"]);
   // A replayed segment (a retried request) is recorded once.
-  const replay = await service.dictate({
+  const replay = (await service.dictate({
     documentId,
     annotationId: mark.id,
     segmentId: "seg-2",
     text: "Maybe merge it.",
     via: "session-audio",
-  });
+  })) as Annotation;
   expect(replay.body).toBe("Shorten this. Maybe merge it.");
   expect((await service.listAnnotations(documentId)).map((entry) => entry.body)).toEqual([
     "Shorten this. Maybe merge it.",
@@ -70,13 +72,13 @@ it("appends spoken segments to a highlight, turns it into a comment and keeps it
 });
 
 it("records general notes without a passage and reports them as unplaceable on write-back", async () => {
-  const note = await service.dictate({
+  const note = (await service.dictate({
     documentId,
     general: true,
     segmentId: "seg-g1",
     text: "Overall the tone is fine.",
     via: "session-audio",
-  });
+  })) as Annotation;
   expect(note).toMatchObject({
     triage: "accepted",
     tool: "note",
@@ -84,13 +86,13 @@ it("records general notes without a passage and reports them as unplaceable on w
     via: "session-audio",
     origin: "human",
   });
-  const appended = await service.dictate({
+  const appended = (await service.dictate({
     documentId,
     annotationId: note.id,
     segmentId: "seg-g2",
     text: "Check the dates.",
     via: "session-audio",
-  });
+  })) as Annotation;
   expect(appended.body).toBe("Overall the tone is fine. Check the dates.");
   const revision = await service.prepareRevision({ documentId });
   expect(revision.skipped).toEqual([
@@ -102,14 +104,14 @@ it("records general notes without a passage and reports them as unplaceable on w
 });
 
 it("creates a comment for a passage when no highlight exists and never writes across documents", async () => {
-  const comment = await service.dictate({
+  const comment = (await service.dictate({
     documentId,
     quote: "The term ends.",
     range: { start: 9, end: 23 },
     segmentId: "seg-p",
     text: "First sentence.",
     via: "dictation",
-  });
+  })) as Annotation;
   expect(comment).toMatchObject({
     tool: "comment",
     body: "First sentence.",
@@ -171,4 +173,70 @@ it("keeps speech that arrived while a remark was being edited and refuses a lost
   expect((await service.listAnnotations(documentId))[0]?.body).toBe(
     "Shorten this sentence. And cite the clause.",
   );
+});
+
+it("never turns dictation debris into a remark and strips timestamp markers", async () => {
+  const debris = { documentId, via: "dictation" as const, general: true };
+  expect(
+    await service.dictate({
+      ...debris,
+      segmentId: "d1",
+      text: "[00:00.000 --> 00:02.180]  Um, nicht",
+    }),
+  ).toEqual({ ignored: true });
+  expect(await service.dictate({ ...debris, segmentId: "d2", text: "Ähm, also so." })).toEqual({
+    ignored: true,
+  });
+  expect(await service.listAnnotations(documentId)).toEqual([]);
+
+  const kept = (await service.dictate({
+    ...debris,
+    segmentId: "d3",
+    text: "[00:03.000 --> 00:04.000]  Weg damit",
+  })) as Annotation;
+  expect(kept).toMatchObject({ body: "Weg damit" });
+  for (const word of [
+    "Ja",
+    "Nein",
+    "Genau",
+    "Streichen",
+    "Kürzer",
+    "nicht gut",
+    "So nicht",
+    "Das nicht",
+  ]) {
+    expect(isSpeechDebris(word)).toBe(false);
+  }
+
+  const mark = await highlight();
+  expect(
+    await service.dictate({
+      documentId,
+      annotationId: mark.id,
+      segmentId: "d4",
+      text: "Äh, nicht",
+      via: "dictation",
+    }),
+  ).toEqual({ ignored: true });
+  expect(
+    (await service.listAnnotations(documentId)).find((entry) => entry.id === mark.id),
+  ).toMatchObject({
+    body: "",
+    tool: "highlight",
+  });
+  await service.dictate({
+    documentId,
+    annotationId: mark.id,
+    segmentId: "d5",
+    text: "Kürzer",
+    via: "dictation",
+  });
+  const appended = (await service.dictate({
+    documentId,
+    annotationId: mark.id,
+    segmentId: "d6",
+    text: "und nicht",
+    via: "dictation",
+  })) as Annotation;
+  expect(appended).toMatchObject({ body: "Kürzer und nicht" });
 });

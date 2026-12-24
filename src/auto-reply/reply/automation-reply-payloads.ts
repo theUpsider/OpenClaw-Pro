@@ -51,7 +51,10 @@ export function resolveAutomationReplyState(
       if (blocked) {
         return resolveReplyCompletion(claimed, "blocked");
       }
-      if (delivery !== "missing" && (!authoredSilence || expectation === "result-required")) {
+      if (
+        delivery !== "missing" &&
+        (!authoredSilence || delivery === "delivered" || expectation === "result-required")
+      ) {
         return resolveReplyCompletion(claimed, delivery);
       }
       return resolveReplyCompletion(

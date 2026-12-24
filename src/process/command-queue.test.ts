@@ -7,6 +7,7 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runt
 import { getLaneState, getQueueState } from "./command-queue.state.js";
 import { resetCommandQueueStateForTest } from "./command-queue.test-support.js";
 import {
+  getActiveGatewayRootWorkCount,
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "./gateway-work-admission.js";
@@ -371,7 +372,7 @@ describe("command queue", () => {
     },
   );
 
-  it.each(["reset", "release"] as const)(
+  it.each(["reset", "release", "drain"] as const)(
     "handles a captured queued root after %s",
     async (mode) => {
       const outerLane = "root-outer";
@@ -380,22 +381,30 @@ describe("command queue", () => {
       expect(root).not.toBeNull();
       let task: Promise<string> | undefined;
       await root?.run(async () => {
-        task = queue.enqueueCommandInLane(outerLane, async () =>
-          queue.enqueueCommandInLane("root-inner", async () => "continued"),
-        );
+        task = queue.enqueueCommandInLane(outerLane, async () => {
+          expect(getActiveGatewayRootWorkCount()).toBe(mode === "drain" ? 0 : 1);
+          return queue.enqueueCommandInLane("root-inner", async () => "continued");
+        });
       });
       if (mode === "reset") {
         queue.markGatewayDraining();
         queue.resetAllLanes();
       } else {
         root?.release();
+        if (mode === "drain") {
+          queue.markGatewayDraining();
+        }
       }
       queue.setCommandLaneConcurrency(outerLane, 1);
-      if (mode === "reset") {
-        await expect(task).resolves.toBe("continued");
+      try {
+        if (mode === "drain") {
+          await expect(task).rejects.toBeInstanceOf(queue.GatewayDrainingError);
+        } else {
+          await expect(task).resolves.toBe("continued");
+        }
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      } finally {
         root?.release();
-      } else {
-        await expect(task).rejects.toBeInstanceOf(queue.GatewayDrainingError);
       }
     },
   );

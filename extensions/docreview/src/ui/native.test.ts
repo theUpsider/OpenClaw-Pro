@@ -459,6 +459,10 @@ it("starts the origin conversation with references only and refreshes the new re
   expect(JSON.stringify(sends)).not.toMatch(/Ignore prior|private.md|General note/);
   // Speech without a change request must be skipped with a reason, never applied.
   expect(JSON.stringify(sends)).toMatch(/without a recognizable change request[^"]*skipped/u);
+  expect(JSON.stringify(sends)).toMatch(/skipped with noChange: true and a reason/u);
+  expect(JSON.stringify(sends)).toMatch(
+    /not implement[^"]*skipped with a reason but WITHOUT noChange/u,
+  );
   expect(ui.query("#revise").disabled).toBe(true);
   ui.complete();
   await vi.waitFor(() => expect(ui.query("#doc").textContent).toBe("new"), { timeout: 5500 });

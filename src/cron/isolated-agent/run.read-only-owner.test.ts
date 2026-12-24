@@ -80,7 +80,8 @@ it.each([
   "a $target automation scheduled from a $mode conversation runs with $expected",
   async (scenario) => {
     const { target, mode, expected } = scenario;
-    const agentId = "retarget" in scenario ? "worker" : "main";
+    // A refused retarget leaves the job with its owning agent.
+    const agentId = "main";
     const creatorDepth = "creatorDepth" in scenario ? scenario.creatorDepth : undefined;
     const creatorLineageParentDepth =
       "creatorLineageParentDepth" in scenario ? scenario.creatorLineageParentDepth : undefined;
@@ -100,7 +101,7 @@ it.each([
       },
       tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
     });
-    if (agentId === "worker") {
+    if ("retarget" in scenario) {
       config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
     }
     if (creatorLineageParentDepth !== undefined) {
@@ -165,8 +166,11 @@ it.each([
     const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
     await execution.start();
     try {
-      if (agentId === "worker") {
-        await execution.update(job.id, { agentId });
+      if ("retarget" in scenario) {
+        await expect(execution.update(job.id, { agentId: "worker" })).rejects.toThrow(
+          /owned by agent main's conversation but runs as agent worker/,
+        );
+        expect(execution.getJob(job.id)?.agentId).toBe(job.agentId);
       }
       await execution.run(job.id, "force");
       const state = execution.getJob(job.id)?.state;

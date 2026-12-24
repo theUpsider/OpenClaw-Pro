@@ -655,12 +655,18 @@ export function createHookRunner(
             }
           }
         } catch (err) {
-          const failOpen = !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName);
+          const failOpen =
+            !(err instanceof HookIsolationError) && shouldCatchHookErrors(hookName, current);
           policy.onHandlerError?.(current, failOpen);
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            failurePolicy: current.failurePolicy,
+          });
         }
         assertActive();
       }

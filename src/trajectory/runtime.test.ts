@@ -506,9 +506,11 @@ describe("trajectory runtime", () => {
     expect(parsed.data.truncated).toBeUndefined();
   });
 
-  // The attempt-side recorder is mocked. Check the real limiter's marker as
-  // well as the names, count, and digest written to the runtime sink.
-  it("captures 64 wire names plus a truncation marker while count and digest cover all 100", async () => {
+  // The attempt-side recorder tests mock createTrajectoryRuntimeRecorder, so they
+  // can only see the pre-limiter payload. This exercises the real limiter and the
+  // diagnostic projection: a 100-name wire surface records as the 64 names plus
+  // the explicit truncation marker, while count and digest keep the full set.
+  it("caps a 100-name wire surface at the 64-item array limit while count and digest keep the full set", async () => {
     const sorted = Array.from({ length: 100 }, (_value, index) => `tool_${index}`).toSorted();
 
     const parsed = await captureEvent("session.started", {
@@ -519,15 +521,14 @@ describe("trajectory runtime", () => {
 
     expectBoundedCapture();
     expect(parsed.type).toBe("session.started");
-    expect(parsed.data.wireToolNames).toEqual([
-      ...sorted.slice(0, 64),
-      {
-        truncated: true,
-        reason: "trajectory-array-size-limit",
-        originalLength: 100,
-        limitItems: 64,
-      },
-    ]);
+    expect(parsed.data.wireToolNames).toHaveLength(65);
+    expect(parsed.data.wireToolNames.slice(0, 64)).toEqual(sorted.slice(0, 64));
+    expect(parsed.data.wireToolNames[64]).toMatchObject({
+      truncated: true,
+      reason: "trajectory-array-size-limit",
+      originalLength: sorted.length,
+      limitItems: 64,
+    });
     expect(parsed.data.wireToolNamesCount).toBe(100);
     expect(parsed.data.wireToolNamesHash).toBe(sha256Hex(JSON.stringify(sorted)));
   });

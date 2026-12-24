@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { archiveDocuments, listArchived, restoreDocument, withHygieneLock } from "./archive.js";
+import { buildFeedbackText, renderReviewMarkdown } from "./domain/review.js";
 import { deriveStatus } from "./domain/status.js";
 import type { CardFacts, CardFeedbackInput, FeedbackPorts } from "./lifecycle.js";
 import { cleanFileName, displayTitle } from "./lifecycle.js";
@@ -578,5 +579,132 @@ describe("readable titles and technical attachments", () => {
     clock = new Date(clock.getTime() + 61_000);
     await svc.deliverFeedback();
     expect(sent.wakes).toHaveLength(0);
+  });
+});
+
+describe("Einarbeiten und abnehmen with remarks that ask for no change", () => {
+  async function asked(svc: DocReviewService, text: string, reference = "chat:one") {
+    await svc.init();
+    const { document } = await ingest(svc, text, { agentId: "writer" }, reference);
+    const change = await svc.createAnnotation({
+      documentId: document.id,
+      tool: "comment",
+      body: "Beta gross",
+      quote: "beta",
+      range: { start: 6, end: 10 },
+    });
+    const agreement = await svc.createAnnotation({
+      documentId: document.id,
+      tool: "note",
+      body: "Ja, das passt so.",
+      general: true,
+    });
+    await svc.incorporate({ documentId: document.id, accept: true });
+    const read = await svc.readDocument(document.id);
+    const submit = (
+      skipped: { annotationId: string; reason: string; noChange?: boolean }[],
+      appliedAnnotationIds: string[],
+    ) =>
+      svc.revise(
+        {
+          documentId: document.id,
+          revisionId: read.currentRevision.id,
+          reviewToken: read.reviewToken,
+          text: appliedAnnotationIds.length ? "Alpha Beta" : "Alpha beta",
+          appliedAnnotationIds,
+          skipped,
+        },
+        "writer",
+      );
+    return { document, change, agreement, submit };
+  }
+
+  it("accepts after an agreement was skipped with noChange and does not present it as applied", async () => {
+    const svc = service({ cards: [], wakes: [] });
+    const { document, change, agreement, submit } = await asked(svc, "Alpha beta");
+    await expect(
+      submit(
+        [{ annotationId: agreement.id, reason: "agrees", noChange: "yes" as never }],
+        [change.id],
+      ),
+    ).rejects.toThrow(/noChange/);
+    await submit([{ annotationId: agreement.id, reason: "agrees", noChange: true }], [change.id]);
+    expect(await svc.reviewStatus(document.id)).toMatchObject({
+      state: "accepted",
+      verdict: { auto: true },
+    });
+    const stored = (await svc.listAnnotations(document.id)).find((a) => a.id === agreement.id)!;
+    expect(stored).toMatchObject({ resolution: "done", noChange: true });
+    expect(stored.history.at(-1)).toMatchObject({ action: "resolved", note: "agrees" });
+    const next = await svc.readDocument(document.id);
+    expect(next.remarks).toEqual([]);
+    const review = await svc.snapshot(document.id);
+    const markdown = renderReviewMarkdown(review);
+    expect(markdown).toMatch(/## Keine Aenderung gewuenscht\n\n- Ja, das passt so\. \(agrees\)/u);
+    expect(markdown.split("## Uebernommene Aenderungen")[1]!.split("##")[0]).not.toContain(
+      "Ja, das",
+    );
+    const feedback = buildFeedbackText({
+      documentName: "a.md",
+      decision: "accept",
+      annotations: review.annotations,
+    });
+    expect(feedback).toContain("Uebernommen: 1 Vermerk(e)");
+    expect(feedback).toContain("Keine Aenderung gewuenscht: 1\n- Ja, das passt so. (agrees)");
+    const reopened = await svc.resolve({ annotationId: agreement.id, resolution: "open" });
+    expect(reopened.noChange).toBeUndefined();
+  });
+
+  it("keeps a rejected change request open and tells the reviewer why it was not accepted", async () => {
+    const svc = service({ cards: [], wakes: [] });
+    const { document, change, agreement, submit } = await asked(svc, "Alpha beta");
+    advance(1000);
+    await submit(
+      [
+        { annotationId: change.id, reason: "conflicts with the style guide" },
+        { annotationId: agreement.id, reason: "agrees", noChange: true },
+      ],
+      [],
+    );
+    const status = await svc.reviewStatus(document.id);
+    expect(status).toMatchObject({
+      state: "revised",
+      skipped: 1,
+      notAccepted: { reason: "skipped", count: 1, first: "conflicts with the style guide" },
+    });
+    const open = (await svc.listAnnotations(document.id)).filter((a) => a.resolution === "open");
+    expect(open.map((a) => a.id)).toEqual([change.id]);
+    advance(1000);
+    await svc.createAnnotation({
+      documentId: document.id,
+      tool: "note",
+      body: "Noch etwas",
+      general: true,
+    });
+    expect(await svc.reviewStatus(document.id)).toMatchObject({
+      state: "in-review",
+      notAccepted: { reason: "skipped", count: 1 },
+    });
+    await svc.accept({ documentId: document.id });
+    expect((await svc.reviewStatus(document.id)).notAccepted).toBeUndefined();
+  });
+
+  it("records a request that was reopened or expired before the agent answered", async () => {
+    const svc = service({ cards: [], wakes: [] });
+    const first = await asked(svc, "Alpha beta");
+    advance(1000);
+    await svc.reopen({ documentId: first.document.id });
+    await first.submit([], [first.change.id, first.agreement.id]);
+    expect(await svc.reviewStatus(first.document.id)).toMatchObject({
+      notAccepted: { reason: "reopened" },
+    });
+    const second = service({ cards: [], wakes: [] });
+    const late = await asked(second, "Alpha beta two", "chat:two");
+    advance(7 * 3_600_000);
+    await late.submit([], [late.change.id, late.agreement.id]);
+    expect(await second.reviewStatus(late.document.id)).toMatchObject({
+      state: "revised",
+      notAccepted: { reason: "expired" },
+    });
   });
 });

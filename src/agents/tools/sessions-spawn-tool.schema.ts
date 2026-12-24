@@ -31,6 +31,9 @@ function buildSessionsSpawnToolSchema(params: {
   const spawnModes = params.threadAvailable ? SUBAGENT_SPAWN_MODES : (["run"] as const);
   const schema = {
     task: Type.String(),
+    allowMessaging: Type.Optional(
+      Type.Boolean({ description: SESSIONS_SPAWN_ALLOW_MESSAGING_DESCRIPTION }),
+    ),
     user: requesterProfileSchema({ defaultToTurnOwner: true }),
     taskName: Type.Optional(
       Type.String({

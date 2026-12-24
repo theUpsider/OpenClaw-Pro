@@ -396,13 +396,20 @@ export function setResolution(
     origin: AnnotationOrigin;
     at?: string;
     note?: string;
+    noChange?: boolean;
   },
 ): Annotation {
   const by = requireNonEmpty(change.by, "author");
   const origin = parseOrigin(change.origin);
   const action = change.resolution === "done" ? "resolved" : "reopened";
+  const next: Annotation = { ...annotation, resolution: change.resolution };
+  if (change.resolution === "done" && change.noChange) {
+    next.noChange = true;
+  } else {
+    delete next.noChange;
+  }
   return withHistory(
-    { ...annotation, resolution: change.resolution },
+    next,
     historyEntry({
       at: change.at ?? new Date().toISOString(),
       by,

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Annotation } from "./domain/model.js";
 import { DocReviewError } from "./errors.js";
 import { createDocReviewService, type DocReviewService } from "./service.js";
 import { createDocReviewTools } from "./tools.js";
@@ -93,13 +94,13 @@ describe("OpenReview service", () => {
         quote: "Long greeting.",
         body: "Shorter",
       });
-      const note = await service.dictate({
+      const note = (await service.dictate({
         documentId,
         general: true,
         text: "Check date",
         via: "dictation",
         segmentId: "spoken",
-      });
+      })) as Annotation;
       const pending = await service.createAnnotation({
         documentId,
         tool: "highlight",

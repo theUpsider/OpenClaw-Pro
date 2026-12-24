@@ -1,4 +1,5 @@
 import type { ViteUserConfig } from "vitest/config";
+import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
 import { gatewayMethodsIsolatedTestFiles } from "./vitest.gateway-server-paths.mjs";
 import { matchesVitestGlob } from "./vitest.pattern-file.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
@@ -27,6 +28,7 @@ export function createGatewayMethodsIsolatedVitestConfig(
     ...config,
     plugins: [
       ...(config.plugins ?? []),
+      controlUiLocaleModulesPlugin(),
       import("../../ui/config/control-ui-solid.ts").then(({ controlUiSolidPlugin }) =>
         controlUiSolidPlugin(),
       ),

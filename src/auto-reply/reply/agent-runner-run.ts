@@ -572,10 +572,7 @@ export async function runReplyAgent(
     try {
       if (preparation.kind === "observed") {
         if (replyOperationRunState) {
-          replyOperationRunState.replyCompletion = resolveReplyCompletion(
-            replyExpectation,
-            "silent",
-          );
+          replyOperationRunState.replyCompletion = resolveReplyCompletion("optional", "silent");
         }
         return returnWithQueuedFollowupDrain(undefined);
       }

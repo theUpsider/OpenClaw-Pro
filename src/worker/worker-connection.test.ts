@@ -14,6 +14,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import {
+  type WorkerAdmissionResponseFrame,
   type WorkerConnectParams,
   WorkerConnectRequestFrameSchema,
   WORKER_PROTOCOL_FEATURES,
@@ -24,6 +25,7 @@ import type {
   WorkerInferenceEventFrame,
   WorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import * as validators from "../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
@@ -1196,32 +1198,43 @@ it("rejects a hello even when the rejection record cannot be written", async () 
   expect(await closed).toEqual({ code: 1008, reason: "invalid-frame" });
 });
 
-it("records the lagging key of a schema-valid hello the compiled predicate rejects", async () => {
+it("admits a schema-valid hello with path scope policy without dropping the policy", async () => {
   const { server, endpoint } = await listen();
-  const admitted = acceptHello(server, { toolSurface: toolSurfaceWithPathScopePolicy() });
+  const toolSurface = toolSurfaceWithPathScopePolicy();
+  const admitted = acceptHello(server, { toolSurface });
   using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
   using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const connection = makeConnection({ endpoint });
-  const error = await connection.start().catch((cause: unknown) => cause);
-  expect(error).toBeInstanceOf(WorkerAdmissionError);
-  expect(error).toMatchObject({ reason: "invalid-handshake" });
-  expect(rejectionRecords(stderr.mock.calls)).toEqual([
-    expect.objectContaining({
-      record: "worker-admission-rejection",
-      reason: "predicate-schema-drift",
-      field: "payload.toolSurface.policy.pathScopePolicy",
-      comparison: {
-        schemaAccepted: true,
-        predicateAccepted: false,
-        laggingKey: "payload.toolSurface.policy.pathScopePolicy",
-      },
-    }),
-  ]);
-  // The human warning is unchanged: the drift was never diagnosable from it, only from the record.
+  const [hello] = await Promise.all([connection.start(), admitted]);
+  expect(connection.state.kind).toBe("ready");
+  expect(hello.toolSurface).toEqual(toolSurface);
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([]);
+  expect(warning).not.toHaveBeenCalled();
+});
+
+it("warns about predicate drift on the wire without rejecting a schema-valid policy", async () => {
+  const { server, endpoint } = await listen();
+  const toolSurface = toolSurfaceWithPathScopePolicy();
+  const current = validators.validateWorkerAdmissionResponseFrame;
+  using lagging = vi
+    .spyOn(validators, "validateWorkerAdmissionResponseFrame")
+    .mockImplementation(
+      (candidate): candidate is WorkerAdmissionResponseFrame =>
+        current(candidate) &&
+        (!candidate.ok || candidate.payload.toolSurface?.policy.pathScopePolicy === undefined),
+    );
+  const admitted = acceptHello(server, { toolSurface });
+  using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const connection = makeConnection({ endpoint });
+  const [hello] = await Promise.all([connection.start(), admitted]);
+  expect(lagging).toHaveReturnedWith(false);
+  expect(connection.state.kind).toBe("ready");
+  expect(hello.toolSurface).toEqual(toolSurface);
   expect(warning).toHaveBeenCalledWith(
-    "worker admission response rejected without a diagnosable field",
+    "worker admission response carried unknown hello fields: payload.toolSurface.policy.pathScopePolicy",
   );
-  await admitted;
+  expect(rejectionRecords(stderr.mock.calls)).toEqual([]);
 });
 
 it("names the expected and the answered response id on an id mismatch", async () => {

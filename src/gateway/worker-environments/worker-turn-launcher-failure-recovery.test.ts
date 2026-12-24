@@ -71,6 +71,18 @@ import * as fx from "./worker-turn-launcher.test-support.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
 import { workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
 
+function executeRemoteTurn(
+  provider: ReturnType<typeof createLauncher>,
+  runId: string,
+  runLocal: Parameters<typeof provider.executeTurn>[2],
+) {
+  return provider.executeTurn(
+    runIdentity(runId),
+    { ...fx.turn(runId), agentHarnessRuntimeOverride: "codex" },
+    runLocal,
+  );
+}
+
 async function startLoopbackProbeNode(nodeId: string) {
   const connId = `probe-connection-${randomUUID()}`;
   const { nodeRegistry, nodeWorkerSupervisorTransport } = createNodeRegistryRuntime(
@@ -806,7 +818,7 @@ describe("worker turn launcher failure recovery", () => {
     });
 
     await expect(
-      executeTurn(provider, "run-remote-exec-reconcile-failure", async () => ({
+      executeRemoteTurn(provider, "run-remote-exec-reconcile-failure", async () => ({
         payloads: [{ text: "remote work completed" }],
         meta: {
           durationMs: 1,
@@ -865,7 +877,7 @@ describe("worker turn launcher failure recovery", () => {
     const executionFailure = "Codex paired execution device disconnected; start a fresh attempt";
 
     await expect(
-      executeTurn(provider, "run-paired-device-disconnected", async () => {
+      executeRemoteTurn(provider, "run-paired-device-disconnected", async () => {
         connected = false;
         throw new Error(executionFailure);
       }),
@@ -891,7 +903,7 @@ describe("worker turn launcher failure recovery", () => {
 
     connected = true;
     await expect(
-      executeTurn(provider, "run-paired-device-fresh-attempt", async () => ({
+      executeRemoteTurn(provider, "run-paired-device-fresh-attempt", async () => ({
         payloads: [{ text: "fresh node attempt" }],
         meta: { durationMs: 1 },
       })),

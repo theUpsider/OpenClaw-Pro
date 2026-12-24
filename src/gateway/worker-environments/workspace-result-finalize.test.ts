@@ -343,7 +343,7 @@ it("reports cleanup failure and reclaims the inputs before the next turn without
           placement,
           placements,
           workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
-          turn: input,
+          turn: { ...input, agentHarnessRuntimeOverride: "codex" },
           turnClaim,
           workspace: { kind: "local", path: root },
           runLocal,

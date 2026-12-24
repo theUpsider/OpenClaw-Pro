@@ -47,7 +47,8 @@ async function review(maxTokens: number, thinking?: Thinking, reasoning = true) 
     });
   });
   const decision = await createModelExecAutoReviewer({ cfg: {}, reviewer: { thinking } })(input);
-  return { decision, complete, budget: complete.mock.calls[0]?.[0].options?.maxTokens };
+  const options = complete.mock.calls[0]?.[0].options;
+  return { decision, budget: options?.maxTokens, reasoning: options?.reasoning };
 }
 
 it.each<{ thinking?: Thinking; maxTokens: number; expected: number }>([
@@ -78,11 +79,11 @@ it.each([500, 8_192, Number.NaN])(
 );
 
 it("keeps the ultra level on the request while budgeting it as max", async () => {
-  const { decision, complete } = await review(65_536, "ultra");
+  const { decision, budget, reasoning } = await review(65_536, "ultra");
   expect(decision).toMatchObject({ decision: "allow-once", risk: "low" });
-  expect(complete.mock.calls[0]?.[0].options?.maxTokens).toBe(33_792);
-  expect(complete.mock.calls[0]?.[0].options?.reasoning).toBe("ultra");
-  expect(Number.isFinite(complete.mock.calls[0]?.[0].options?.maxTokens ?? Number.NaN)).toBe(true);
+  expect(budget).toBe(33_792);
+  expect(reasoning).toBe("ultra");
+  expect(Number.isFinite(budget)).toBe(true);
 });
 
 it("defers to human approval when the model cap cannot fit thinking and a verdict", async () => {

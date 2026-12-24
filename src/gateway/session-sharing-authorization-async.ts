@@ -544,6 +544,7 @@ export async function resolveSessionMutationAuthorizationAsync({
         followLifecycle: params.method === "chat.send",
         followTranscript: params.method === "chat.send",
         sessionAccessOnly,
+        requireStableRun: params.method === "sessions.abort",
       });
       reads.push(retained);
       preparationSignal?.throwIfAborted();

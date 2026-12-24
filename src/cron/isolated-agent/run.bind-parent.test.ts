@@ -42,6 +42,7 @@ import { readScheduledMemoryParent } from "../execution-context-registry.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { createAccountCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
+import { saveCronStore } from "../store.js";
 import type { CronStoredJob } from "../types.js";
 import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
 import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
@@ -110,13 +111,13 @@ afterEach(() => {
 async function seedKeyOnlyJob(
   cron: ReturnType<typeof createCronFixture>["context"]["cron"],
   parentSessionKey = SESSION,
-  options: { omitAgentId?: boolean; agentId?: string } = {},
+  options: { omitAgentId?: boolean } = {},
 ) {
   const created = await cron.add(
     {
       name: "Check the deploy",
       enabled: true,
-      ...(options.omitAgentId ? {} : { agentId: options.agentId ?? "main" }),
+      ...(options.omitAgentId ? {} : { agentId: "main" }),
       owner: { agentId: "main", sessionKey: parentSessionKey, accountId: "default" },
       schedule: { kind: "every", everyMs: 180_000 },
       sessionTarget: "isolated",
@@ -406,25 +407,31 @@ it.each([
   const job =
     scenario === "another conversation's job"
       ? await seedKeyOnlyJob(context.cron, "agent:main:telegram:group:other")
-      : scenario === "a job that runs as another agent"
-        ? await seedKeyOnlyJob(context.cron, SESSION, { agentId: "worker" })
-        : scenario === "a trusted operator job"
-          ? await context.cron.add(
-              {
-                name: "Operator job",
-                enabled: true,
-                agentId: "main",
-                owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
-                schedule: { kind: "every", everyMs: 180_000 },
-                sessionTarget: "isolated",
-                wakeMode: "now",
-                payload: { kind: "agentTurn", message: "Check", toolsAllow: ["read"] },
-                delivery: { mode: "none" },
-              },
-              { scheduledToolPolicy: { version: 1, mode: "trusted" } },
-            )
-          : await seedKeyOnlyJob(context.cron);
+      : scenario === "a trusted operator job"
+        ? await context.cron.add(
+            {
+              name: "Operator job",
+              enabled: true,
+              agentId: "main",
+              owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+              schedule: { kind: "every", everyMs: 180_000 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              payload: { kind: "agentTurn", message: "Check", toolsAllow: ["read"] },
+              delivery: { mode: "none" },
+            },
+            { scheduledToolPolicy: { version: 1, mode: "trusted" } },
+          )
+        : await seedKeyOnlyJob(context.cron);
   const jobId = "job" in job ? job.job.id : job.id;
+  if (scenario === "a job that runs as another agent") {
+    const jobs = await fixture.read();
+    await saveCronStore(context.cronStorePath, {
+      version: 1,
+      jobs: jobs.map((entry) => (entry.id === jobId ? { ...entry, agentId: "worker" } : entry)),
+    });
+    expect((await context.cron.readJob(jobId))?.agentId).toBe("worker");
+  }
   if (scenario === "an already bound job") {
     await context.cron.update(
       jobId,

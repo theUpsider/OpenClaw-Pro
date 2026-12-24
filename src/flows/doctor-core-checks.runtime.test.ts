@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => {
       readPreparedModelCatalog: handles.catalog,
     },
     "../agents/agent-bundle-mcp-tools.js": { createBundleMcpToolRuntime: handles.mcpRuntime },
-    "../agents/agent-tools.js": { createOpenClawCodingTools: handles.codingTools },
+    "../agents/agent-tools.js": { createOpenClawCodingToolsAsync: handles.codingTools },
     "../gateway/call.js": {
       buildGatewayProbeConnectionDetails: handles.connectionDetails,
       callGateway: handles.callGateway,

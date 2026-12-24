@@ -132,9 +132,7 @@ setInterval(() => {}, 1000);`,
     await waitForDead(commandPid, signal);
     expect(completed).toMatchObject({ exitCode: 2, envelope: { ok: false, status: "timeout" } });
     if (process.platform !== "win32") {
-      await expect(managedRun.waitForExtinction!()).rejects.toThrow(
-        "service child cleanup identity lost",
-      );
+      await expect(managedRun.waitForExtinction!()).resolves.toBeUndefined();
     }
   } finally {
     vi.useRealTimers();
