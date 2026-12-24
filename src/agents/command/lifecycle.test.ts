@@ -617,4 +617,24 @@ describe("createAgentCommandLifecycle", () => {
       expect(event.data).not.toHaveProperty(field);
     }
   });
+
+  it("publishes the owning reply operation's recovery classification on error events", () => {
+    const lifecycle = createLifecycle({
+      resolveRecoveryClassification: () => "semantic_stall",
+    });
+
+    lifecycle.emitBasicError(new Error("Reply operation stalled"));
+
+    expectEvent({ phase: "error", recoveryClassification: "semantic_stall" });
+  });
+
+  it("omits the recovery classification when the reply operation is not a semantic stall", () => {
+    const lifecycle = createLifecycle({
+      resolveRecoveryClassification: () => undefined,
+    });
+
+    lifecycle.emitBasicError(new Error("stopped"));
+
+    expect(emittedEvent().data).not.toHaveProperty("recoveryClassification");
+  });
 });

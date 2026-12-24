@@ -1,15 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  readSessionTranscriptRunId,
-  resolveTerminalAssistantTranscriptRunId,
-} from "../../sessions/transcript-events.js";
 import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js";
 import type {
   SessionActorMemoryReportsReads,
   SessionActorMemoryReportsWrites,
 } from "./session-actor-memory-reports-contract.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
+import { matchesAssistantRewriteTarget } from "./session-message-rewrite-target.js";
 import { transcriptRewritePreservesAdmission } from "./session-transcript-rewrite-effects.js";
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
@@ -50,13 +47,7 @@ export function prepareSessionActorMemoryMessageRewrite(
   const row =
     target.kind === "anchor"
       ? state.events.find((candidate) => candidate.rawSeq === target.anchor.rawSeq)
-      : state.events.findLast(
-          ({ event }) =>
-            isRecord(event) &&
-            isRecord(event.message) &&
-            readSessionTranscriptRunId(event.message) === target.runId &&
-            resolveTerminalAssistantTranscriptRunId(event.message, target.runId) !== undefined,
-        );
+      : state.events.findLast(({ event }) => matchesAssistantRewriteTarget(event, target));
   if (
     !row ||
     !isRecord(row.event) ||

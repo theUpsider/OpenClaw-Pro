@@ -17,6 +17,7 @@ import {
   resolveProviderRequestCapabilities as resolveModelProviderRequestCapabilities,
 } from "./host-policy.js";
 import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
+import { resolveOpenAINumericReasoningEfforts } from "./openai-reasoning-compat.js";
 
 type OpenAICompletionsSessionAffinity = "none" | "openai" | "openrouter";
 
@@ -359,7 +360,7 @@ export function resolveOpenAICompletionsCompat(
       configured?.supportsReasoningEffort ?? defaults.supportsReasoningEffort,
     supportedReasoningEfforts: configured?.supportedReasoningEfforts,
     reasoningEffortMap: configured?.reasoningEffortMap,
-    numericReasoningEfforts: configured?.numericReasoningEfforts,
+    numericReasoningEfforts: resolveOpenAINumericReasoningEfforts(model),
     thinkingOffControlUndeclared,
     supportsUsageInStreaming:
       configured?.supportsUsageInStreaming ?? defaults.supportsUsageInStreaming,

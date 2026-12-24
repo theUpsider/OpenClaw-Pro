@@ -52,6 +52,7 @@ const { beginDiscordActiveTurnThreadRoute } = await loadBundledPluginFacade<{
   ) => () => void;
 }>({ pluginId: "discord", artifactBasename: "test-api.ts" });
 
+const botId = "423456789012345678";
 const parentId = "123456789012345678";
 const sourceMessageId = "223456789012345678";
 const guildId = "323456789012345678";
@@ -77,24 +78,23 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
         const body = JSON.parse((await readText(request)) || "{}") as Record<string, unknown>;
         const url = request.url ?? "";
         let result: Record<string, unknown>;
-        if (request.method === "GET") {
-          const messageId = url.match(/\/messages\/(\d+)(?:\?|$)/)?.[1];
-          if (messageId) {
-            const post = posts.find((entry) => entry.id === messageId);
-            if (!post) {
-              response.writeHead(404).end();
-              return;
-            }
-            result = {
-              id: post.id,
-              channel_id: post.channelId,
-              content: post.text,
-              author: { id: parentId },
-            };
-          } else {
-            const id = url.includes(threadId) ? threadId : parentId;
-            result = { id, type: id === threadId ? 11 : 0, guild_id: guildId, parent_id: parentId };
+        if (request.method === "GET" && url.includes("/messages/")) {
+          const post = posts.find((entry) =>
+            url.endsWith(`/channels/${entry.channelId}/messages/${entry.id}`),
+          );
+          if (!post || post.deleted) {
+            response.writeHead(404).end();
+            return;
           }
+          result = {
+            id: post.id,
+            channel_id: post.channelId,
+            content: post.text,
+            author: { id: botId },
+          };
+        } else if (request.method === "GET") {
+          const id = url.includes(threadId) ? threadId : parentId;
+          result = { id, type: id === threadId ? 11 : 0, guild_id: guildId, parent_id: parentId };
         } else if (request.method === "POST" && url.endsWith("/threads")) {
           result = { id: threadId, type: 11, parent_id: parentId, message_count: 0 };
         } else if (request.method === "POST" && url.endsWith("/messages")) {
@@ -147,7 +147,7 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
             channels: {
               discord: {
                 enabled: true,
-                token: "MTIzNDU2Nzg5MDEyMzQ1Njc4.synthetic.thread-test-token",
+                token: `${Buffer.from(botId).toString("base64")}.synthetic.fixture`,
                 groupPolicy: "open",
                 actions: { threads: true },
               },

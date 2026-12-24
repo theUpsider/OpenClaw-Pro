@@ -236,15 +236,18 @@ export async function createWorkerTurnRunOwner(params: {
             deadlineAtMs: executionDeadlineAtMs,
           });
         } else {
-          diagnosticOwner.watchdogAttempt?.progress(
-            event.kind === "assistant" ? "semantic" : "transport",
-            `worker:${event.kind}`,
-          );
+          const reason = `worker:${event.kind}`;
+          const hasModelOutput =
+            (event.kind === "assistant" || event.kind === "thinking") &&
+            (event.payload.text.length > 0 || event.payload.delta.length > 0);
+          if (!hasModelOutput || !diagnosticOwner.watchdogAttempt?.progressModel(reason)) {
+            diagnosticOwner.watchdogAttempt?.progress("transport", reason);
+          }
           markDiagnosticRunProgress({
             sessionId: claim.sessionId,
             sessionKey,
             runId: claim.runId,
-            reason: `worker:${event.kind}`,
+            reason,
           });
         }
       },

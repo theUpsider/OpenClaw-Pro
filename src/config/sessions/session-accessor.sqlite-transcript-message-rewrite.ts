@@ -1,10 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
-import {
-  readSessionTranscriptRunId,
-  resolveTerminalAssistantTranscriptRunId,
-} from "../../sessions/transcript-events.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import {
@@ -23,6 +19,8 @@ import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import type { SessionTranscriptAccessScope } from "./session-accessor.types.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
+import { matchesAssistantRewriteTarget } from "./session-message-rewrite-target.js";
+import type { AssistantRewriteTarget } from "./session-transcript-mutation.types.js";
 import type { SessionLifecycleRevisionExpectation } from "./session-transcript-turn-lifecycle.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -89,7 +87,7 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
 export async function rewriteNativeAssistantTranscriptMessageForRun(
   params: {
     scope: SessionTranscriptAccessScope;
-    runId: string;
+    target: AssistantRewriteTarget;
     expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
     rewriteMessage: (message: Record<string, unknown>) => Record<string, unknown>;
   },
@@ -123,15 +121,9 @@ export async function rewriteNativeAssistantTranscriptMessageForRun(
           ) {
             throw new SessionTranscriptWriterClaimReboundError();
           }
-          const found = findTranscriptEventInDatabase(database, resolved.sessionId, (event) => {
-            if (!isRecord(event) || !isRecord(event.message)) {
-              return false;
-            }
-            return (
-              readSessionTranscriptRunId(event.message) === params.runId &&
-              resolveTerminalAssistantTranscriptRunId(event.message, params.runId) !== undefined
-            );
-          });
+          const found = findTranscriptEventInDatabase(database, resolved.sessionId, (event) =>
+            matchesAssistantRewriteTarget(event, params.target),
+          );
           const event = found?.event;
           if (!isRecord(event) || typeof event.id !== "string" || !isRecord(event.message)) {
             return null;
@@ -151,7 +143,9 @@ export async function rewriteNativeAssistantTranscriptMessageForRun(
               },
             ]);
           }
-          return { messageId: event.id };
+          return changed || params.target.kind === "terminal-assistant"
+            ? { messageId: event.id }
+            : null;
         },
         toDatabaseOptions(resolved),
         { operationLabel: "session.transcript.assistant-rewrite" },

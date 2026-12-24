@@ -1235,6 +1235,32 @@ describe("agentCommand", () => {
     runtime,
   });
 
+  it.each([
+    { name: "a clean yield", meta: { yielded: true }, expected: true },
+    { name: "an aborted yield", meta: { yielded: true, aborted: true }, expected: undefined },
+    {
+      name: "a timed-out yield",
+      meta: { yielded: true, aborted: false, stopReason: "timeout" },
+      expected: undefined,
+    },
+    { name: "an ordinary completion", meta: {}, expected: undefined },
+  ])("reports $name to the terminal media owner", async ({ meta, expected }) => {
+    const result = createDefaultAgentResult();
+    vi.mocked(runEmbeddedAgent).mockResolvedValueOnce({
+      ...result,
+      meta: { ...result.meta, ...meta },
+    });
+    const beforeTerminalDelivery = vi.fn<NonNullable<CommandOpts["beforeTerminalDelivery"]>>(
+      async () => {},
+    );
+
+    await runCommand({ to: "+1555", thinking: "low", beforeTerminalDelivery });
+
+    const reply = beforeTerminalDelivery.mock.calls[0]?.[0];
+    expect(reply?.payloads).toEqual(result.payloads);
+    expect(reply?.yielded).toBe(expected);
+  });
+
   it("does not duplicate agent events from embedded runs", async ({ cfg: _cfg }) => {
     const assistantEvents: Array<{ runId: string; text?: string }> = [];
     const stop = onAgentEvent((evt) => {

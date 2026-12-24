@@ -2,10 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
-import {
-  readSessionTranscriptRunId,
-  resolveTerminalAssistantTranscriptRunId,
-} from "../../sessions/transcript-events.js";
 import { prepareModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
@@ -78,6 +74,7 @@ import {
   compactManualTranscript,
   type ManualCompactInput,
 } from "./session-manual-compact.worker.js";
+import { matchesAssistantRewriteTarget } from "./session-message-rewrite-target.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
 import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-authority.kernel.js";
@@ -580,14 +577,8 @@ function prepareMessageRewrite(
   if (target.kind === "anchor") {
     seq = target.anchor.rawSeq;
   } else {
-    const found = findTranscriptEventInDatabase(
-      database,
-      scope.sessionId,
-      (event) =>
-        isRecord(event) &&
-        isRecord(event.message) &&
-        readSessionTranscriptRunId(event.message) === target.runId &&
-        resolveTerminalAssistantTranscriptRunId(event.message, target.runId) !== undefined,
+    const found = findTranscriptEventInDatabase(database, scope.sessionId, (event) =>
+      matchesAssistantRewriteTarget(event, target),
     );
     const event = found?.event;
     if (!isRecord(event) || typeof event.id !== "string") {

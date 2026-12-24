@@ -8,6 +8,8 @@ export type AgentRunTerminalOutcome = AgentRunTerminalFacts & {
     reason?: string;
   };
   error?: string;
+  /** Watchdog stall classification carried from the owning reply operation. */
+  recoveryClassification?: string;
   startedAt?: number;
   endedAt?: number;
 };

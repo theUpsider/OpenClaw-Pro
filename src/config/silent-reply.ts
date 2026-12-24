@@ -7,6 +7,8 @@ import {
 } from "../shared/silent-reply-policy.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
+export type SilentTurnNoticeMode = "on" | "off";
+
 /** Resolves the effective silent-reply settings for a routed conversation. */
 export function resolveSilentReplySettings(params: {
   cfg?: OpenClawConfig;
@@ -27,4 +29,13 @@ export function resolveSilentReplySettings(params: {
       surfacePolicy: surface?.silentReply,
     }),
   };
+}
+
+export function resolveSilentTurnNoticeMode(params: {
+  cfg?: OpenClawConfig;
+  surface?: string;
+}): SilentTurnNoticeMode {
+  const normalizedSurface = normalizeLowercaseStringOrEmpty(params.surface);
+  const surface = normalizedSurface ? params.cfg?.surfaces?.[normalizedSurface] : undefined;
+  return surface?.silentTurnNotice ?? params.cfg?.agents?.defaults?.silentTurnNotice ?? "on";
 }

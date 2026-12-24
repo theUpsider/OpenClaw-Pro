@@ -282,16 +282,14 @@ it("keeps finite numeric reasoning efforts and drops non-numbers, blanks, and em
               xhigh: Number.NaN,
               max: Number.POSITIVE_INFINITY,
               "  ": 60,
-            } as unknown as Record<string, number>,
+            },
           },
         },
         { id: "empty", reasoning: true, compat: { numericReasoningEfforts: {} } },
         {
           id: "non-number-only",
           reasoning: true,
-          compat: {
-            numericReasoningEfforts: { medium: "50" } as unknown as Record<string, number>,
-          },
+          compat: { numericReasoningEfforts: { medium: "50" } },
         },
       ],
     },

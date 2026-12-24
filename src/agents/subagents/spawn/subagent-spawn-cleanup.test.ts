@@ -15,12 +15,9 @@ import {
   terminateAcceptedCollectorRun,
 } from "./subagent-spawn-cleanup.js";
 
-beforeEach(() => {
-  setRuntimeConfigSnapshot({});
-});
-afterEach(() => {
-  clearRuntimeConfigSnapshot();
-});
+// The cleanup retention check reads the prepared host config before dispatching deletion.
+beforeEach(() => setRuntimeConfigSnapshot({}));
+afterEach(clearRuntimeConfigSnapshot);
 
 function sessionChangedError(): Error {
   return Object.assign(new Error("session changed"), {

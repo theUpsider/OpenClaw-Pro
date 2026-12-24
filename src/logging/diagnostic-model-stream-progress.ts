@@ -21,14 +21,14 @@ export function createModelCallStreamProgressReporter({
   config,
   target,
 }: {
-  recordProgress?: () => boolean;
+  recordProgress?: (modelProgress: boolean) => boolean;
   config?: OpenClawConfig;
   target: {
     runId: string;
     sessionKey?: string;
     sessionId?: string;
   };
-}): (callId?: string) => void {
+}): (callId?: string, modelProgress?: boolean) => void {
   const fields = {
     runId: target.runId,
     ...(target.sessionKey ? { sessionKey: target.sessionKey } : {}),
@@ -36,8 +36,8 @@ export function createModelCallStreamProgressReporter({
     reason: MODEL_CALL_STREAM_PROGRESS_REASON,
   };
   let lastEmittedAtMs: number | undefined;
-  return (callId) => {
-    if (recordProgress && !recordProgress()) {
+  return (callId, modelProgress = false) => {
+    if (recordProgress && !recordProgress(modelProgress)) {
       return;
     }
     const diagnosticsEnabled = areDiagnosticsEnabledForProcess();

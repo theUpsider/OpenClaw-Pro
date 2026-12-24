@@ -36,6 +36,8 @@ export const SilentReplyPolicyConfigSchema = z.strictObject({
   group: z.union([z.literal("allow"), z.literal("disallow")]).optional(),
 });
 
+export const SilentTurnNoticeConfigSchema = z.union([z.literal("on"), z.literal("off")]);
+
 const AgentOwnerTargetSchema = z
   .strictObject({
     agentId: z.string().trim().min(1).optional(),
@@ -68,6 +70,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   cwd: z.string().optional(),
   skills: z.array(z.string()).optional(),
   silentReply: SilentReplyPolicyConfigSchema.optional(),
+  silentTurnNotice: SilentTurnNoticeConfigSchema.optional(),
   repoRoot: z.string().optional(),
   skipBootstrap: z.boolean().optional(),
   skipOptionalBootstrapFiles: z

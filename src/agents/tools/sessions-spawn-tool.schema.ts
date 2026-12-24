@@ -177,5 +177,10 @@ function buildSessionsSpawnToolSchema(params: {
         }
       : {}),
   };
-  return Type.Object(schema);
+  return Type.Object({
+    ...schema,
+    allowMessaging: Type.Optional(
+      Type.Boolean({ description: SESSIONS_SPAWN_ALLOW_MESSAGING_DESCRIPTION }),
+    ),
+  });
 }

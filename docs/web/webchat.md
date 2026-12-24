@@ -166,6 +166,8 @@ Who hears about a turn that ended without visible text:
 | WebChat, dashboard, direct message, addressed group turn | Prompt asks for one short status line first; a turn that still ends silent shows the finished-turn marker `This turn finished without a reply.` | Missing-answer notice with retry guidance |
 | Board, collector, subagent, cron, unaddressed group room | Stays silent                                                                                                                                    | Stays silent                              |
 
+Set `agents.defaults.silentTurnNotice` to `"off"` (or a specific `surfaces.<id>.silentTurnNotice: "off"`) to remove the status-line request and the finished-turn marker. Explicit silence then ends quietly on those surfaces; missing-answer recovery keeps its notice. The default is `"on"`.
+
 The finished-turn marker is a status notice, not an error, and never claims that an answer is missing. It is the last resort: on a surface where a person is waiting, the prompt requires at least a short status line instead of a bare silent token, so `NO_REPLY` no longer ends a human turn invisibly. The WebChat working indicator also ends with the terminal run event, including the silent terminal event that carries no message payload.
 
 WebChat turns honor explicit silence without retrying it into an acknowledgment. Internal tasks and private child runs still require their result.

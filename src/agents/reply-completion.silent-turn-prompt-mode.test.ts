@@ -60,4 +60,43 @@ describe("resolveHumanSilentTurnPromptMode", () => {
       "generic",
     );
   });
+
+  it.each([
+    [
+      "a WebChat direct turn",
+      webchatDirect,
+      {
+        cfg: { agents: { defaults: { silentTurnNotice: "off" } } },
+        sessionKey: "agent:main:webchat:direct:user1",
+      },
+    ],
+    [
+      "a Telegram direct turn",
+      { Provider: "telegram", Surface: "telegram" },
+      {
+        cfg: { agents: { defaults: { silentTurnNotice: "off" } } },
+        sessionKey: "agent:main:telegram:direct:user1",
+      },
+    ],
+    [
+      "an addressed Discord channel turn",
+      { Provider: "discord", Surface: "discord" },
+      {
+        cfg: { agents: { defaults: { silentTurnNotice: "off" } } },
+        sessionKey: "agent:main:discord:channel:1567670540322349172",
+      },
+    ],
+    [
+      "a surface opt-out over an on default",
+      { Provider: "discord", Surface: "discord" },
+      {
+        cfg: { surfaces: { discord: { silentTurnNotice: "off" } } },
+        sessionKey: "agent:main:discord:channel:1567670540322349172",
+      },
+    ],
+  ] as const)("keeps the generic contract with the marker off on %s", (_name, promptCtx, run) => {
+    expect(resolveHumanSilentTurnPromptMode(run as never, promptCtx as never, "required")).toBe(
+      "generic",
+    );
+  });
 });

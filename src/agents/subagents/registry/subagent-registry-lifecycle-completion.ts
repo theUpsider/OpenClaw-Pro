@@ -26,6 +26,7 @@ import {
 import { completeTerminalEffects } from "./subagent-registry-terminal-effects.js";
 import type { SubagentCompletionRequest } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { resumeSemanticStalledSubagentRun } from "./subagent-stall-resume.js";
 
 const browserCleanupLoader = createLazyImportLoader(
   () => import("../../../browser-lifecycle-cleanup.js"),
@@ -48,6 +49,7 @@ export async function completeSubagentRunAttempt(
     selectedOwner.runId,
   );
   let collectorSession: SubagentKillSession | undefined;
+  let skipTerminalEffects = false;
   const selected = getCurrentSubagentRunOwner(params.runs, selectedOwner);
   if (!selected) {
     releaseCompletionLock();
@@ -213,12 +215,33 @@ export async function completeSubagentRunAttempt(
         if (published) {
           params.clearPendingLifecycleError(published.runId);
         }
+        if (settled.resumeSemanticStall) {
+          const replaceSubagentRunAfterSteer = context.options.replaceSubagentRunAfterSteer;
+          if (replaceSubagentRunAfterSteer) {
+            const current = published ?? settled.entry;
+            skipTerminalEffects = await resumeSemanticStalledSubagentRun({
+              entry: current,
+              replaceSubagentRunAfterSteer,
+              isCurrent: () => {
+                if (context.newerGenerationOwnsSession(current)) {
+                  return false;
+                }
+                try {
+                  assertCurrent();
+                } catch {
+                  return false;
+                }
+                return getCurrentSubagentRunOwner(params.runs, current) !== undefined;
+              },
+            });
+          }
+        }
       }
     } finally {
       releaseCompletionLock?.();
       releaseCompletionLock = undefined;
     }
-    if (!settled) {
+    if (!settled || skipTerminalEffects) {
       return;
     }
     await completeTerminalEffects(context, {

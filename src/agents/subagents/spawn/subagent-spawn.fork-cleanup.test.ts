@@ -10,8 +10,6 @@ type ForkSession =
   typeof import("../../../auto-reply/reply/session-fork.js").forkSessionEntryFromParent;
 type SpawnSubagent = typeof import("./subagent-spawn.js").spawnSubagentDirect;
 
-let runtimeSnapshot: typeof import("../../../config/runtime-snapshot.js");
-
 describe("subagent fork context through SQLite and tool boundaries", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-fork-cleanup-");
   const parentKey = "agent:main:main";
@@ -147,10 +145,9 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     ({ finalizeAgentToolAvailability } = await import("../../agent-tool-availability.js"));
     identityAdmission = await import("../../../audit/execution-identity-admission.js");
     callerContext = await import("../../tools/gateway-caller-context.js");
-    runtimeSnapshot = await import("../../../config/runtime-snapshot.js");
   });
 
-  beforeEach(async () => {
+  beforeEach(async ({ onTestFinished }) => {
     schedulerWork = observeSwarmSchedulerWork();
     tempDir = sessionDirs.make();
     storePath = path.join(tempDir, "sessions.json");
@@ -161,7 +158,10 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
         defaults: { workspace: tempDir, model: { primary: "openai/gpt-5.6-luna" } },
       },
     };
-    runtimeSnapshot.setRuntimeConfigSnapshot(config);
+    // Spawn resets the module graph; prepare the same config for the real cleanup retention check.
+    const runtime = await import("../../../config/runtime-snapshot.js");
+    onTestFinished(runtime.clearRuntimeConfigSnapshot);
+    runtime.setRuntimeConfigSnapshot(config);
     threadBindingAvailable = false;
     forkedEntry = undefined;
     initialForkVisibility = undefined;
@@ -222,10 +222,7 @@ describe("subagent fork context through SQLite and tool boundaries", () => {
     }
   });
 
-  afterEach(async () => {
-    await schedulerWork.close();
-    runtimeSnapshot.clearRuntimeConfigSnapshot();
-  });
+  afterEach(() => schedulerWork.close());
 
   afterAll(() => {
     restoreUpsert();

@@ -5,7 +5,10 @@ import { UI_PREFERENCE_DEFAULTS } from "../../packages/gateway-protocol/src/sche
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { isValidCronExpression } from "../cron/expression.js";
 import { REPOSITORY_BRANCH_PREFIX_PATTERN } from "./repository-branch-prefix.js";
-import { SilentReplyPolicyConfigSchema } from "./zod-schema.agent-defaults.js";
+import {
+  SilentReplyPolicyConfigSchema,
+  SilentTurnNoticeConfigSchema,
+} from "./zod-schema.agent-defaults.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
 import {
   addDuplicateAgentIdKeyIssues,
@@ -676,6 +679,7 @@ export const OpenClawSchemaShape = {
       z.string(),
       z.strictObject({
         silentReply: SilentReplyPolicyConfigSchema.optional(),
+        silentTurnNotice: SilentTurnNoticeConfigSchema.optional(),
         /** Opt-in: ask the decision model whether a group reply is needed before running the turn. */
         replyGate: z
           .strictObject({
