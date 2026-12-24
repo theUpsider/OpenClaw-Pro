@@ -186,6 +186,8 @@ function scanWrapperPayloadCommandArgv(
     index += step;
   }
   return index < argv.length ? argv.slice(index) : null;
+}
+
 function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
