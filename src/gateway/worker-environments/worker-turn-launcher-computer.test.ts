@@ -79,6 +79,8 @@ function environmentFor(
   };
 }
 
+const REMOTE_EXEC_RUNTIME = "remote-exec-computer-test";
+
 describe("worker launch capabilities", () => {
   beforeEach(async () => {
     await fx.setupWorkerTurnLauncherTest();
@@ -323,7 +325,7 @@ describe("worker launch capabilities", () => {
       const saved = await saveMediaBuffer(bytes, "text/plain", "inbound", bytes.length, "note.txt");
       const inputTurn = {
         ...fx.turn("run-remote-exec"),
-        agentHarnessRuntimeOverride: "codex",
+        agentHarnessRuntimeOverride: REMOTE_EXEC_RUNTIME,
         transcriptPrompt: "Canonical transcript request",
         media: [{ path: saved.path, contentType: "text/plain" }],
       };
@@ -579,8 +581,9 @@ describe("worker launch capabilities", () => {
             });
             expect(JSON.stringify(result)).not.toContain(secret);
             registerAgentHarness({
-              id: "codex",
-              label: "codex",
+              id: REMOTE_EXEC_RUNTIME,
+              label: REMOTE_EXEC_RUNTIME,
+              cloudPlacement: { mode: "remote-exec" },
               supports: () => ({ supported: true }),
               async runAttempt() {
                 throw new Error("settled entry runs through runCandidate");
@@ -594,7 +597,7 @@ describe("worker launch capabilities", () => {
                 workspaceDir: fx.root,
                 sessionKey: fx.SESSION_KEY,
                 preparation: { kind: "direct" },
-                resolveRuntimeOverride: () => "codex",
+                resolveRuntimeOverride: () => REMOTE_EXEC_RUNTIME,
               },
               behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
               sessionOverride: { kind: "preserve" },
