@@ -33,6 +33,7 @@ export type ChatModelPickerOption = {
   provider: string;
   /** Hosted-catalog recommendation; the rest of its provider collapses under "All models". */
   recommended?: boolean;
+  accessWarning?: string;
   supportsTools?: boolean;
   value: string;
 };

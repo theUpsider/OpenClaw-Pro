@@ -404,7 +404,7 @@ it.each([true, false])(
           entries: [native],
           routeVariants: [native, ...(hostDonor ? [host] : [])],
         };
-        const pluginRegistry = registryFor(nativeRuntime);
+        const pluginRegistry = registryFor(nativeRuntime, { executionEnvironment: "host-only" });
         const { params: listParams, loadGatewayModelCatalogSnapshot } = preparePicker(
           cfg,
           snapshot,
@@ -417,6 +417,7 @@ it.each([true, false])(
           id: "model",
           provider,
           agentRuntime: { id: nativeRuntime },
+          requiresFullAccess: true,
           contextWindow: 128_000,
         });
         expect(row?.runtimeChoices).toHaveLength(1);
@@ -435,7 +436,7 @@ it.each([true, false])(
         } else {
           expectMissing(choice, "contextWindow", "reasoning", "thinkingLevels", "input");
         }
-        expectMissing(choice, "contextWindows", "contextWindowDefault");
+        expectMissing(choice, "contextWindows", "contextWindowDefault", "requiresFullAccess");
         expect(row).not.toHaveProperty("manualSelectionAllowed");
         expect(choice).not.toHaveProperty("manualSelectionAllowed");
         const scoped = await prepareModelsListResult({
@@ -456,6 +457,70 @@ it.each([true, false])(
     );
   },
 );
+
+it("projects Full access per selected harness, independent of provider and readiness", async () => {
+  await withModelsListState(
+    async (state) => {
+      const provider = "picker-fixture";
+      const ref = `${provider}/model`;
+      const runtime = "picker-native";
+      const cfg = pickerConfig(state.workspaceDir, ref, runtime, ["openclaw"]);
+      cfg.agents!.entries = {
+        main: {
+          models: {
+            [ref]: {
+              agentRuntime: { id: "openclaw" },
+              pickerRuntimes: [runtime, "exact-native", "missing-runtime", "offline-native"],
+            },
+          },
+        },
+      };
+      const host = modelEntry(provider);
+      const native = nativeModel(host, runtime, "native-only");
+      const pluginRegistry = registryFor(runtime, {
+        executionEnvironment: "host-only",
+        conversationToolPolicyNativeTools: ["exec"],
+      });
+      pluginRegistry.agentHarnesses.push(
+        ...registryFor("exact-native", {
+          executionEnvironment: "host-only",
+          conversationToolPolicySupport: "exact",
+        }).agentHarnesses,
+        ...registryFor("offline-native", {
+          executionEnvironment: "host-only",
+          supports: () => ({ supported: false, reason: "Offline" }),
+        }).agentHarnesses,
+      );
+      const { params } = preparePicker(
+        cfg,
+        { entries: [host], routeVariants: [host, native] },
+        { pluginRegistry },
+        provider,
+      );
+      const row = (await prepareModelsListResult(params)).read().models[0];
+      expect(row?.agentRuntime?.id).toBe("openclaw");
+      expectMissing(row, "requiresFullAccess");
+      expect(row?.runtimeChoices?.[0]).toMatchObject({
+        agentRuntime: { id: runtime },
+        requiresFullAccess: true,
+      });
+      expectMissing(row?.runtimeChoices?.[1], "requiresFullAccess");
+      expectMissing(row?.runtimeChoices?.[2], "requiresFullAccess");
+      expect(row?.runtimeChoices?.[3]).toMatchObject({
+        agentRuntime: { id: "offline-native" },
+        available: false,
+        requiresFullAccess: true,
+      });
+      expect(row?.defaultModelRuntimes?.base).toMatchObject({
+        agentRuntime: { id: runtime },
+        requiresFullAccess: true,
+      });
+      expectMissing(row?.defaultModelRuntimes?.alternatives[0], "requiresFullAccess");
+      expect(Value.Check(ModelChoiceSchema, row)).toBe(true);
+    },
+    { agentEnv: "main" },
+  );
+});
 
 it.each(["alternatives", "base-only", "matching-base"] as const)(
   "projects global Settings harness readiness separately from the credential agent (%s)",

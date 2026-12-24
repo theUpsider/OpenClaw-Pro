@@ -2778,6 +2778,15 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding-inline-start: 6px;
 }
 
+.chat-controls__model-menu .chat-controls__model-access-warning {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: 6px;
+  color: var(--warn);
+  vertical-align: middle;
+}
+
 .chat-controls__model-chat-only-info {
   display: inline-flex;
   align-items: center;

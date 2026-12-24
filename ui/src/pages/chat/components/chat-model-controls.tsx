@@ -1,5 +1,6 @@
 import { createMemo, type Accessor } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
+import type { ModelCatalogEntry } from "../../../api/types.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
@@ -17,6 +18,7 @@ import {
   withWorkerRuntime,
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
+import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatEffortPicker, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import {
@@ -212,6 +214,17 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ? translate("chat.modelControls.defaultWithModel", { model: canonicalDefaultLabel })
         : defaultLabel;
     const normalizedDefaultModel = defaultModel.trim().toLowerCase();
+    const accessWarning = (
+      provider: string,
+      entry?: Pick<ModelCatalogEntry, "requiresFullAccess" | "agentRuntime">,
+    ) =>
+      entry?.requiresFullAccess && entry.agentRuntime
+        ? translate("chat.modelControls.fullAccessWarning", {
+            runtime:
+              formatModelRuntimeLabel(provider, entry.agentRuntime.id)?.label ??
+              entry.agentRuntime.id,
+          })
+        : undefined;
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
       const isDefault =
@@ -238,6 +251,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         label: resolveChatModelPickerLabel(catalogEntry, option.label),
         contextTokens: catalogEntry?.contextTokens,
         contextWindow: catalogEntry?.contextWindow,
+        accessWarning: accessWarning(catalogEntry?.provider ?? "", catalogEntry),
         supportsTools: catalogEntry?.supportsTools,
         recommended: catalogEntry?.recommended,
         disabled: option.disabled,
@@ -280,6 +294,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           agentRuntimeId: choice.agentRuntime.id,
           contextTokens: choice.contextTokens,
           contextWindow: choice.contextWindow,
+          accessWarning: accessWarning(pickerOption.provider, choice),
           supportsTools: choice.supportsTools,
           disabled: choice.available === false,
           unavailableReason: choice.unavailableReason,
@@ -308,6 +323,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         isDefault: true,
         value: defaultModel,
         label: formatPickerModelLabel(pickerDefaultLabel),
+        accessWarning: accessWarning(defaultCatalogEntry?.provider ?? "", defaultCatalogEntry),
         provider: catalog.provider(defaultModel, defaultProviderHint),
       });
     }
@@ -323,6 +339,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         commitValue: currentOverride,
         contextTokens: currentCatalogEntry?.contextTokens,
         contextWindow: currentCatalogEntry?.contextWindow,
+        accessWarning: accessWarning(currentCatalogEntry?.provider ?? "", currentCatalogEntry),
         supportsTools: currentCatalogEntry?.supportsTools,
         disabled: currentCatalogEntry?.available === false,
         unavailableReason:

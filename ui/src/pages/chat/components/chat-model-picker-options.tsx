@@ -118,9 +118,13 @@ function optionPresentation(options: ModelPresentationProps) {
   const runtime = formatModelRuntimeLabel(options.entry.provider, options.entry.agentRuntimeId, t);
   const runtimeLabel = runtime?.label ?? "";
   const routeDetail = runtime?.detail ?? "";
-  const chatOnlyHelp =
-    options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "";
-  const detail = [routeDetail, chatOnlyHelp].filter(Boolean).join(" ");
+  const modelHelp = [
+    options.entry.accessWarning,
+    options.entry.supportsTools === false ? t("chat.modelControls.chatOnlyHelp") : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const detail = [routeDetail, modelHelp].filter(Boolean).join(" ");
   // A missing default may still reset a recorded pin; auth and cooldown blocks stay inert.
   const resetsPin = options.entry.isDefault && options.sessionModelPinned;
   const blocked = optionBlocksSelection(options.entry);
@@ -153,7 +157,7 @@ function optionPresentation(options: ModelPresentationProps) {
     context: contextOption ? context : undefined,
     modelLabel,
     runtimeLabel,
-    chatOnlyHelp,
+    modelHelp,
     detail,
     resetsPin,
     needsAuth,
@@ -383,7 +387,7 @@ function ModelOptionButton(
         props.presentation.modelLabel,
         props.presentation.runtimeLabel,
         props.presentation.accessibleStatus,
-        props.presentation.chatOnlyHelp,
+        props.presentation.modelHelp,
       ]
         .filter(Boolean)
         .join(". ")}
@@ -429,6 +433,9 @@ function ModelOptionButton(
             <span class="chat-controls__model-state-label chat-controls__model-state-label--default">
               {defaultLabel()}
             </span>
+          </Show>
+          <Show when={props.entry.accessWarning}>
+            <Icon name="alertTriangle" class="chat-controls__model-access-warning" />
           </Show>
           <Show when={props.entry.supportsTools === false}>
             <span class="chat-controls__model-chat-only-info" aria-hidden="true">
