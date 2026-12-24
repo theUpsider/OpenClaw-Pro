@@ -109,7 +109,15 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
       return modelRuntimeId(selected);
     }
     const overrides = runtimeOverrides();
-    return provider in overrides ? overrides[provider]! : modelRuntimeId(options[0]!);
+    if (provider in overrides) {
+      return overrides[provider]!;
+    }
+    const first = options[0]!;
+    const workerRoute =
+      first.placementMode === "worker-turn"
+        ? options.find((option) => !option.disabled && option.runtimeOverride === "openclaw")
+        : undefined;
+    return modelRuntimeId(workerRoute ?? first);
   };
   const runtimeModelOptions = createMemo(() =>
     [...providerOptions()].flatMap(([provider, options]) =>
@@ -301,7 +309,12 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     event.stopPropagation();
     // Resetting a pin does not require the inherited model to be available.
     const resetsPin = entry.isDefault && sessionModelPinned();
-    if (disabled() || modelSelectionLocked() || (entry.disabled && !resetsPin)) {
+    if (
+      disabled() ||
+      modelSelectionLocked() ||
+      entry.placementMode ||
+      (entry.disabled && !resetsPin)
+    ) {
       event.preventDefault();
       return;
     }

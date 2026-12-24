@@ -7,6 +7,8 @@ import type { Model } from "../../llm/types.js";
 import { resolveApprovedWorkerLocalModel, resolveApprovedWorkerModel } from "./inference-model.js";
 import {
   config,
+  MODEL,
+  PROVIDER,
   logicalModel,
   params,
   request,
@@ -174,3 +176,55 @@ it("approves a worker-local configured model without resolving Gateway credentia
   expect(fixture.runtime.resolveAuthSelection).not.toHaveBeenCalled();
   expect(fixture.runtime.prepareModel).not.toHaveBeenCalled();
 });
+
+it("prepares the worker's explicit OpenClaw runtime and the same session account together", async () => {
+  const runtime = setup(
+    { ...sessionEntry, agentRuntimeOverride: "openclaw" },
+    {
+      config: {
+        agents: {
+          defaults: config.agents.defaults,
+          entries: {
+            "runtime-agent": {
+              models: {
+                [`${PROVIDER}/${MODEL}`]: {
+                  ...config.agents.entries["runtime-agent"].models[`${PROVIDER}/${MODEL}`],
+                  agentRuntime: { id: "codex" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  );
+  await runtime.withPreparedInference(async () => {});
+  expect(runtime.prepareModel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      agentRuntimeId: "openclaw",
+      profileId: sessionEntry.authProfileOverride,
+      bindAuthOwner: true,
+    }),
+  );
+});
+
+it.each([undefined, "fixture:other"])(
+  "rejects a lost worker account pin before provider preparation (%s)",
+  async (replacement) => {
+    const runtime = setup(sessionEntry);
+    runtime.resolveAuthSelection.mockResolvedValue(
+      replacement
+        ? { profileId: replacement, source: "auto", routeRequirement: undefined }
+        : undefined,
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(runtime.withPreparedInference(async () => {})).rejects.toThrow(
+        "selected account",
+      );
+      const input = runtime.resolveAuthSelection.mock.calls[attempt]?.[0];
+      expect(input?.storePath).toBeUndefined();
+      expect(input?.sessionEntry?.authProfileOverride).toBe(sessionEntry.authProfileOverride);
+    }
+    expect(runtime.prepareModel).not.toHaveBeenCalled();
+  },
+);

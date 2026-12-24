@@ -35,6 +35,10 @@ export function NewSessionModelControlView(props: {
   const agentId = createMemo(() => props.options.agentId);
   const context = createMemo(() => props.options.context);
   const sending = createMemo(() => props.options.sending);
+  const placement = createMemo(() => {
+    void props.options;
+    return control().placement();
+  });
   const updates = createMemo(() =>
     projectSource(
       { control: control(), context: context() },
@@ -79,6 +83,7 @@ export function NewSessionModelControlView(props: {
   const controls = createMemo(() => {
     updates().revision();
     defaults().revision();
+    placement();
     return control().renderProps({
       agent: agent(),
       agentId: agentId(),

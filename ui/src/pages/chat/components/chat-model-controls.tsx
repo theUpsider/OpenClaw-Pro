@@ -14,6 +14,7 @@ import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import {
   isSessionRuntimePinned,
+  withWorkerRuntime,
   resolveModelRuntimeEntry,
 } from "../../../lib/model-runtime-choice.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -68,7 +69,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
   effort: ChatEffortPickerParams;
   showEffort: boolean;
 }> {
-  const catalogEntries = createMemo(() => props.modelCatalog);
+  const placed = createMemo(() => props.selectedSession?.placement?.state === "active");
+  const catalogEntries = createMemo(() =>
+    placed() ? props.modelCatalog.map(withWorkerRuntime) : props.modelCatalog,
+  );
   const catalogIndex = createMemo(() => prepareChatModelCatalog(catalogEntries()));
   const selectCatalog = createMemo(() => prepareChatModelSelectCatalog(catalogEntries()));
   // Spread props change with the whole frame; only model facts rebuild the choices.
@@ -98,6 +102,11 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         session?.contextTokens,
         session?.agentRuntime?.id,
         isSessionRuntimePinned(session?.agentRuntime),
+        session?.placement?.state === "active"
+          ? (session.agentRuntime?.cloudPlacementExecutionMode ?? "unknown")
+          : undefined,
+        session?.placement?.state === "active" && !session.placement.profileId,
+        session?.agentRuntime?.source === "env",
         defaults?.model,
         defaults?.modelProvider,
         defaults?.agentRuntime?.id,
@@ -135,6 +144,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       sessionContextTokens,
       sessionRuntimeId,
       sessionRuntimePinned,
+      placementMode,
+      devicePlacement,
+      runtimeForced,
       defaultsModel,
       defaultsProvider,
       defaultsRuntimeId,
@@ -325,6 +337,39 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ),
         provider: catalog.provider(currentOverride, currentProviderHint),
       });
+    }
+    if (placementMode) {
+      // Only project admitted routes, never infer a provider or a new execution mode.
+      // Keep incompatible rows for search and explanations, including a pinned Default.
+      for (const option of modelOptions) {
+        const route = resolveModelRuntimeEntry(catalog.entry(option.value), option.agentRuntime);
+        const runtime = route?.agentRuntime;
+        if (
+          !runtime ||
+          (option.isDefault && defaultsRuntimeId && defaultsRuntimeId !== runtime.id) ||
+          runtime.workspaceEnvironment ||
+          (devicePlacement
+            ? runtime.devicePlacementSupported === false
+            : runtime.cloudPlacementSupported === false) ||
+          (option.runtimeOverride && route?.available !== true && !route?.unavailableReason) ||
+          runtime.cloudPlacementExecutionMode !== placementMode ||
+          (placementMode === "worker-turn" && runtime.id !== "openclaw") ||
+          ((sessionRuntimePinned || runtimeSelectionLocked || runtimeForced) &&
+            runtime.id !== sessionRuntimeId)
+        ) {
+          option.disabled = true;
+          option.unavailableReason = "unsupported-runtime";
+          option.unavailableUntil = undefined;
+          option.placementMode = placementMode;
+        } else if (
+          !runtimeSelectionLocked &&
+          !option.isDefault &&
+          (placementMode === "worker-turn" || sessionRuntimePinned)
+        ) {
+          // A model-only patch can otherwise clear the pin and re-enter the local harness.
+          option.runtimeOverride = runtime.id;
+        }
+      }
     }
     // A persisted pin can match a changed default; equality cannot establish inheritance.
     const selectedAgentRuntime =
