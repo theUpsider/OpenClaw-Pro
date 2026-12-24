@@ -197,6 +197,9 @@ const DEBRIS_WORDS: ReadonlySet<string> = new Set([
   "and",
 ]);
 
+// "so nicht" or "das nicht" rejects the marked passage, so it is a remark, not debris.
+const REJECTABLE: ReadonlySet<string> = new Set(["so", "der", "die", "das", "den", "dem"]);
+
 export function stripTimestampMarkers(text: string): string {
   return text.replace(TIMESTAMP_MARKER, " ").replace(/\s+/g, " ").trim();
 }
@@ -206,5 +209,8 @@ export function isSpeechDebris(text: string): boolean {
     stripTimestampMarkers(text)
       .toLowerCase()
       .match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.includes("nicht") && words.some((word) => REJECTABLE.has(word))) {
+    return false;
+  }
   return words.every((word) => DEBRIS_WORDS.has(word.replace(/(.)\1+/gu, "$1")));
 }

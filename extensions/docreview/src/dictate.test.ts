@@ -195,7 +195,16 @@ it("never turns dictation debris into a remark and strips timestamp markers", as
     text: "[00:03.000 --> 00:04.000]  Weg damit",
   })) as Annotation;
   expect(kept).toMatchObject({ body: "Weg damit" });
-  for (const word of ["Ja", "Nein", "Genau", "Streichen", "Kürzer", "nicht gut"]) {
+  for (const word of [
+    "Ja",
+    "Nein",
+    "Genau",
+    "Streichen",
+    "Kürzer",
+    "nicht gut",
+    "So nicht",
+    "Das nicht",
+  ]) {
     expect(isSpeechDebris(word)).toBe(false);
   }
 
