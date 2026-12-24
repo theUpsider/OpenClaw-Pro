@@ -8,6 +8,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { abortable } from "../../agents/embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { FailoverError, resolveModelFallbackError } from "../../agents/failover-error.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
@@ -577,6 +578,14 @@ describe("worker launch capabilities", () => {
               meta: { ...localResult.meta, error: result.meta.error, replayInvalid: true },
             });
             expect(JSON.stringify(result)).not.toContain(secret);
+            registerAgentHarness({
+              id: "codex",
+              label: "codex",
+              supports: () => ({ supported: true }),
+              async runAttempt() {
+                throw new Error("settled entry runs through runCandidate");
+              },
+            });
             const runCandidate = vi.fn(async () => result);
             const entry = await runEmbeddedAgentEntry({
               selection,
