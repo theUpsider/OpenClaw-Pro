@@ -39,6 +39,38 @@ describe("Workboard dispatcher starts each attempt once", () => {
     ).toHaveLength(1);
   });
 
+  it("holds a scheduled card until its time, then starts it once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const now = Date.UTC(2026, 11, 25, 10);
+      const scheduledAt = now + 60_000;
+      vi.setSystemTime(now);
+      const store = createWorkboardSqliteTestStore();
+      const input = { title: "Later", agentId: "main", workspaceAccess: { unrestricted: true } };
+      // Epoch seconds would read as 1970 and start the card immediately.
+      await expect(store.create({ ...input, scheduledAt: scheduledAt / 1000 })).rejects.toThrow(
+        /milliseconds/,
+      );
+      const card = await store.create({ ...input, status: "scheduled", scheduledAt });
+      await expect(store.update(card.id, { scheduledAt: scheduledAt / 1000 })).rejects.toThrow(
+        /milliseconds/,
+      );
+      const run = startedRun();
+      const dispatch = () => dispatchAndStartWorkboardCards({ store, subagent: { run }, options });
+
+      await dispatch();
+      expect(run).not.toHaveBeenCalled();
+      expect((await store.get(card.id))?.status).toBe("scheduled");
+
+      vi.setSystemTime(scheduledAt);
+      await dispatch();
+      await dispatch();
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refuses a new attempt while the previous one is still open, even with a free slot", async () => {
     const store = createWorkboardSqliteTestStore();
     const card = await store.create({

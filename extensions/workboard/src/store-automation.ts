@@ -68,7 +68,17 @@ export function addressableWakeSessionKey(sessionKey: string | undefined): strin
     : undefined;
 }
 
+// `scheduledAt` is epoch milliseconds. A current date in epoch seconds reads as
+// January 1970, so the card would count as due at once and be started early.
+function assertScheduledAtUnit(value: unknown) {
+  const numeric = Number(value);
+  if (numeric >= 1e9 && numeric < 1e11) {
+    throw new Error("scheduledAt must be Unix epoch milliseconds, not seconds.");
+  }
+}
+
 export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {
+  assertScheduledAtUnit(input.scheduledAt);
   const workspaceAccess = normalizeTrustedWorkspaceAccess(input.workspaceAccess);
   const wakeSessionKey = normalizeWakeSessionKey(input.wakeSessionKey);
   return normalizeAutomation(
@@ -100,6 +110,7 @@ export function normalizeAutomationPatch(
   patch: Record<string, unknown>,
   current?: WorkboardAutomation,
 ) {
+  assertScheduledAtUnit(patch.scheduledAt);
   const workspaceAccess = Object.hasOwn(patch, "workspaceAccess")
     ? normalizeTrustedWorkspaceAccess(patch.workspaceAccess, current?.workspaceAccess)
     : current?.workspaceAccess;
