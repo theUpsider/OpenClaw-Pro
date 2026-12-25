@@ -9,7 +9,7 @@ import { createOwnedSqliteDatabase } from "../infra/backup-create-family.test-su
 import { withIsolatedBackupState } from "../infra/backup-create.test-support.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { backupRestoreCommand } from "./backup-restore.js";
+import { backupRestoreCommand, probeBackupRestoreCaseCollisionSupport } from "./backup-restore.js";
 import { encodeTarEntry } from "./backup-tar.test-support.js";
 import type { BackupManifest } from "./backup-verify-manifest.js";
 import { verifyBackupArchive } from "./backup-verify.js";
@@ -123,6 +123,13 @@ function manifestCollisionGroups(manifest: BackupManifest): string[][] {
   return (manifest.caseCollisionGroups ?? []).map((group) => group.paths.toSorted());
 }
 
+async function ownedGlobalSqliteBytes(state: OpenClawTestState, name: string): Promise<Uint8Array> {
+  const fixture = state.path(`sqlite-fixtures/${name}`);
+  await fs.mkdir(path.dirname(fixture), { recursive: true });
+  createOwnedSqliteDatabase({ sqlitePath: fixture, role: "global" });
+  return await fs.readFile(fixture);
+}
+
 describe("backup case collisions", () => {
   it("creates, verifies, and restores a case-colliding file pair when allowed", async () => {
     if (process.platform === "win32") {
@@ -221,12 +228,16 @@ describe("backup case collisions", () => {
         buildBackupArchivePath(created.archiveRoot, sourcePath);
       for (const pair of [
         [upperDir, lowerDir],
-        [upperSame, lowerSame],
-        [opaqueUpperDb, opaqueLowerDb],
         [agentUpperDir, agentLowerDir],
-        [agentUpperDb, agentLowerDb],
       ]) {
         expect(groups).toContainEqual(pair.map(archivePathFor).toSorted());
+      }
+      for (const pair of [
+        [upperSame, lowerSame],
+        [opaqueUpperDb, opaqueLowerDb],
+        [agentUpperDb, agentLowerDb],
+      ]) {
+        expect(groups).not.toContainEqual(pair.map(archivePathFor).toSorted());
       }
       await expect(verifyBackupArchive(created.archivePath)).resolves.toMatchObject({ ok: true });
 
@@ -320,15 +331,17 @@ describe("backup case collisions", () => {
   it("restore aborts before extraction when the target filesystem cannot keep colliding paths distinct", async () => {
     await withState(async (state) => {
       const archivePath = state.path("colliding.tar.gz");
-      const upperPath = `${STATE_ARCHIVE_ROOT}/Folder/a.txt`;
-      const lowerPath = `${STATE_ARCHIVE_ROOT}/folder/a.txt`;
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      const upperPath = `${upperDir}/a.txt`;
+      const lowerPath = `${lowerDir}/a.txt`;
       await writeArchiveFixture({
         archivePath,
         entries: [
           { path: upperPath, contents: "upper\n" },
           { path: lowerPath, contents: "lower\n" },
         ],
-        manifest: { caseCollisionGroups: [{ paths: [upperPath, lowerPath] }] },
+        manifest: { caseCollisionGroups: [{ paths: [upperDir, lowerDir] }] },
       });
 
       const target = state.path("unsuitable-restore");
@@ -344,11 +357,9 @@ describe("backup case collisions", () => {
             return groups[0];
           },
         }),
-      ).rejects.toThrow(
-        /cannot keep colliding archive paths distinct.*Folder\/a\.txt.*folder\/a\.txt/iu,
-      );
+      ).rejects.toThrow(/cannot keep colliding archive paths distinct.*Folder.*folder/iu);
       expect(probedTargetIsDirectory).toBe(true);
-      expect(probedGroups).toEqual([[upperPath, lowerPath].toSorted()]);
+      expect(probedGroups).toEqual([[upperDir, lowerDir].toSorted()]);
       await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
 
       const existingTarget = state.path("unsuitable-existing-restore");
@@ -361,6 +372,383 @@ describe("backup case collisions", () => {
         }),
       ).rejects.toThrow(/cannot keep colliding archive paths distinct/i);
       expect(await fs.readdir(existingTarget)).toEqual([]);
+    });
+  });
+});
+
+describe("backup case collision edge cases", () => {
+  it("accepts a declared twin of an owned global SQLite database", async () => {
+    await withState(async (state) => {
+      const sqliteBytes = await ownedGlobalSqliteBytes(state, "global.sqlite");
+      const archivePath = state.path("sqlite-twin.tar.gz");
+      const ownerPath = `${STATE_ARCHIVE_ROOT}/state/openclaw.sqlite`;
+      const twinPath = `${STATE_ARCHIVE_ROOT}/state/OpenClaw.sqlite`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: ownerPath, contents: sqliteBytes },
+          { path: twinPath, contents: "opaque twin\n" },
+        ],
+        manifest: {
+          paths: { stateDir: STATE_DIR },
+          sqliteSnapshots: [{ sourcePath: `${STATE_DIR}/state/openclaw.sqlite`, role: "global" }],
+          caseCollisionGroups: [{ paths: [twinPath, ownerPath] }],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("accepts a declared stray case variant of an owned global SQLite database", async () => {
+    await withState(async (state) => {
+      const sqliteBytes = await ownedGlobalSqliteBytes(state, "global-stray.sqlite");
+      const archivePath = state.path("sqlite-stray.tar.gz");
+      const ownerPath = `${STATE_ARCHIVE_ROOT}/state/openclaw.sqlite`;
+      const strayPath = `${STATE_ARCHIVE_ROOT}/State/openclaw.sqlite`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: ownerPath, contents: sqliteBytes },
+          { path: strayPath, contents: "opaque stray twin\n" },
+        ],
+        manifest: {
+          paths: { stateDir: STATE_DIR },
+          sqliteSnapshots: [{ sourcePath: `${STATE_DIR}/state/openclaw.sqlite`, role: "global" }],
+          caseCollisionGroups: [
+            { paths: [`${STATE_ARCHIVE_ROOT}/State`, `${STATE_ARCHIVE_ROOT}/state`] },
+          ],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("rejects a declared mis-cased SQLite path without the exact owner entry", async () => {
+    await withState(async (state) => {
+      const sqliteBytes = await ownedGlobalSqliteBytes(state, "global-missing.sqlite");
+      const archivePath = state.path("sqlite-mis-cased.tar.gz");
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: `${STATE_ARCHIVE_ROOT}/State/openclaw.sqlite`, contents: sqliteBytes },
+          { path: `${STATE_ARCHIVE_ROOT}/state/other.txt`, contents: "other\n" },
+        ],
+        manifest: {
+          paths: { stateDir: STATE_DIR },
+          sqliteSnapshots: [{ sourcePath: `${STATE_DIR}/state/openclaw.sqlite`, role: "global" }],
+          caseCollisionGroups: [
+            { paths: [`${STATE_ARCHIVE_ROOT}/State`, `${STATE_ARCHIVE_ROOT}/state`] },
+          ],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(
+        /SQLite path with incorrect letter casing.*State\/openclaw\.sqlite/u,
+      );
+    });
+  });
+
+  it("rejects an owned SQLite sidecar beside a declared twin", async () => {
+    await withState(async (state) => {
+      const sqliteBytes = await ownedGlobalSqliteBytes(state, "global-sidecar.sqlite");
+      const archivePath = state.path("sqlite-twin-owner-sidecar.tar.gz");
+      const ownerPath = `${STATE_ARCHIVE_ROOT}/state/openclaw.sqlite`;
+      const twinPath = `${STATE_ARCHIVE_ROOT}/state/OpenClaw.sqlite`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: ownerPath, contents: sqliteBytes },
+          { path: twinPath, contents: "opaque twin\n" },
+          { path: `${ownerPath}-wal`, contents: "wal\n" },
+        ],
+        manifest: {
+          paths: { stateDir: STATE_DIR },
+          sqliteSnapshots: [{ sourcePath: `${STATE_DIR}/state/openclaw.sqlite`, role: "global" }],
+          caseCollisionGroups: [{ paths: [twinPath, ownerPath] }],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(
+        /SQLite snapshot sidecar.*state\/openclaw\.sqlite-wal/u,
+      );
+    });
+  });
+
+  it("rejects a case-mangled SQLite sidecar without an exact twin entry", async () => {
+    await withState(async (state) => {
+      const sqliteBytes = await ownedGlobalSqliteBytes(state, "global-mangled-sidecar.sqlite");
+      const archivePath = state.path("sqlite-mangled-sidecar.tar.gz");
+      const ownerPath = `${STATE_ARCHIVE_ROOT}/state/openclaw.sqlite`;
+      const sidecarPath = `${STATE_ARCHIVE_ROOT}/State/openclaw.sqlite-wal`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: ownerPath, contents: sqliteBytes },
+          { path: sidecarPath, contents: "wal\n" },
+        ],
+        manifest: {
+          paths: { stateDir: STATE_DIR },
+          sqliteSnapshots: [{ sourcePath: `${STATE_DIR}/state/openclaw.sqlite`, role: "global" }],
+          caseCollisionGroups: [
+            { paths: [`${STATE_ARCHIVE_ROOT}/state`, `${STATE_ARCHIVE_ROOT}/State`] },
+          ],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(
+        /SQLite snapshot sidecar.*State\/openclaw\.sqlite-wal/u,
+      );
+    });
+  });
+
+  it("verifies a state-root twin without a directory header", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("state-root-twin.tar.gz");
+      const stateRoot = buildBackupArchivePath(ARCHIVE_ROOT, "/h/.openclaw");
+      const stateAliasRoot = buildBackupArchivePath(ARCHIVE_ROOT, "/h/.OpenClaw");
+      const workspaceRoot = buildBackupArchivePath(ARCHIVE_ROOT, "/h/.OpenClaw/workspace");
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: `${stateRoot}/payload.txt`, contents: "state\n" },
+          { path: `${workspaceRoot}/note.txt`, contents: "workspace\n" },
+        ],
+        manifest: {
+          paths: { stateDir: "/h/.openclaw" },
+          assets: [
+            { kind: "state", sourcePath: "/h/.openclaw", archivePath: stateRoot },
+            { kind: "workspace", sourcePath: "/h/.OpenClaw/workspace", archivePath: workspaceRoot },
+          ],
+          caseCollisionGroups: [{ paths: [stateAliasRoot, stateRoot] }],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("records implicit ancestor collisions for a case-variant workspace and probes them on restore", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      await fs.writeFile(state.statePath("state.txt"), "state file\n");
+      const workspaceRoot = path.join(state.root, "State");
+      const workspaceDir = path.join(workspaceRoot, "workspace");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(workspaceDir, "workspace.txt"), "workspace file\n");
+      await state.writeConfig({ agents: { entries: { main: { workspace: workspaceDir } } } });
+
+      const created = await backupCreateCommand(createTestRuntime(), {
+        output: state.path("workspace-twin.tar.gz"),
+        verify: true,
+        allowCaseCollisions: true,
+      });
+      const manifest = await readArchiveManifest(created.archivePath);
+      const expectedGroup = [
+        buildBackupArchivePath(created.archiveRoot, state.stateDir),
+        buildBackupArchivePath(created.archiveRoot, workspaceRoot),
+      ].toSorted();
+      expect(manifestCollisionGroups(manifest)).toContainEqual(expectedGroup);
+
+      const target = state.path("restored-workspace-twin");
+      const probedGroups: string[][] = [];
+      await backupRestoreCommand(createTestRuntime(), {
+        archive: created.archivePath,
+        target,
+        probeCaseCollisions: async (targetPath, groups) => {
+          probedGroups.push(...groups.map((group) => group.paths.toSorted()));
+          return await probeBackupRestoreCaseCollisionSupport(targetPath, groups);
+        },
+      });
+      expect(probedGroups).toContainEqual(expectedGroup);
+      await expect(
+        fs.readFile(
+          path.join(
+            target,
+            buildBackupArchivePath(created.archiveRoot, state.statePath("state.txt")),
+          ),
+          "utf8",
+        ),
+      ).resolves.toBe("state file\n");
+      await expect(
+        fs.readFile(
+          path.join(
+            target,
+            buildBackupArchivePath(created.archiveRoot, path.join(workspaceDir, "workspace.txt")),
+          ),
+          "utf8",
+        ),
+      ).resolves.toBe("workspace file\n");
+    });
+  });
+
+  it("rejects archive entries beneath a symbolic-link twin even with a directory twin declared", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const archivePath = state.path("symlink-twin-escape.tar.gz");
+      const linkPath = `${STATE_ARCHIVE_ROOT}/Linked`;
+      const dirPath = `${STATE_ARCHIVE_ROOT}/linked`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: linkPath, type: "SymbolicLink", linkpath: "target" },
+          { path: `${STATE_ARCHIVE_ROOT}/target`, type: "Directory" },
+          { path: dirPath, type: "Directory" },
+          { path: `${dirPath}/ok.txt`, contents: "ok\n" },
+          { path: `${linkPath}/escape.txt`, contents: "escape\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [dirPath, linkPath] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(/beneath a symbolic link/iu);
+    });
+  });
+
+  it("rejects entries beneath a folded symlink twin when no exact directory twin entry exists", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const archivePath = state.path("symlink-implicit-twin.tar.gz");
+      const linkPath = `${STATE_ARCHIVE_ROOT}/Linked`;
+      const foldedDirPath = `${STATE_ARCHIVE_ROOT}/linked`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: linkPath, type: "SymbolicLink", linkpath: "target" },
+          { path: `${STATE_ARCHIVE_ROOT}/target`, type: "Directory" },
+          { path: `${foldedDirPath}/ok.txt`, contents: "ok\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [foldedDirPath, linkPath] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(/beneath a symbolic link/iu);
+    });
+  });
+
+  it("allows a declared directory twin beside a symlink without following the symlink on restore", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const archivePath = state.path("symlink-dir-twin.tar.gz");
+      const linkPath = `${STATE_ARCHIVE_ROOT}/Linked`;
+      const dirPath = `${STATE_ARCHIVE_ROOT}/linked`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: linkPath, type: "SymbolicLink", linkpath: "target" },
+          { path: `${STATE_ARCHIVE_ROOT}/target`, type: "Directory" },
+          { path: dirPath, type: "Directory" },
+          { path: `${dirPath}/ok.txt`, contents: "ok\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [dirPath, linkPath] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+      const target = state.path("restored-symlink-dir-twin");
+      await backupRestoreCommand(createTestRuntime(), { archive: archivePath, target });
+      expect((await fs.lstat(path.join(target, linkPath))).isSymbolicLink()).toBe(true);
+      await expect(fs.readFile(path.join(target, dirPath, "ok.txt"), "utf8")).resolves.toBe("ok\n");
+      await expect(fs.lstat(path.join(target, linkPath, "ok.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+  });
+
+  it("records only the topmost collision for large colliding directory trees", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const upperDir = state.statePath("Project");
+      const lowerDir = state.statePath("project");
+      await fs.mkdir(upperDir, { recursive: true });
+      await fs.mkdir(lowerDir, { recursive: true });
+      const names = Array.from(
+        { length: 3500 },
+        (_, index) => `shared-collision-${String(index).padStart(4, "0")}-${"x".repeat(40)}.txt`,
+      );
+      for (const directory of [upperDir, lowerDir]) {
+        for (let index = 0; index < names.length; index += 200) {
+          await Promise.all(
+            names
+              .slice(index, index + 200)
+              .map((name) => fs.writeFile(path.join(directory, name), "payload\n")),
+          );
+        }
+      }
+      const created = await backupCreateCommand(createTestRuntime(), {
+        output: state.path("large-collision.tar.gz"),
+        includeWorkspace: false,
+        verify: true,
+        allowCaseCollisions: true,
+      });
+      const manifest = await readArchiveManifest(created.archivePath);
+      const expectedGroup = [
+        buildBackupArchivePath(created.archiveRoot, upperDir),
+        buildBackupArchivePath(created.archiveRoot, lowerDir),
+      ].toSorted();
+      expect(manifestCollisionGroups(manifest)).toEqual([expectedGroup]);
+      await expect(verifyBackupArchive(created.archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("accepts descendants covered by a declared topmost collision without listing each descendant", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("topmost-descendants.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: upperDir, type: "Directory" },
+          { path: lowerDir, type: "Directory" },
+          { path: `${upperDir}/same.txt`, contents: "upper same\n" },
+          { path: `${lowerDir}/same.txt`, contents: "lower same\n" },
+          { path: `${upperDir}/Only.txt`, contents: "upper only\n" },
+          { path: `${lowerDir}/only.txt`, contents: "lower only\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [upperDir, lowerDir] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("derives implicit ancestor collisions identically at verify", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("implicit-ancestor.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Project`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/project`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: `${upperDir}/a.txt`, contents: "upper\n" },
+          { path: `${lowerDir}/a.txt`, contents: "lower\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [upperDir, lowerDir] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("rejects a non-topmost declared collision group alongside the topmost group", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("non-topmost-group.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: upperDir, type: "Directory" },
+          { path: lowerDir, type: "Directory" },
+          { path: `${upperDir}/a.txt`, contents: "upper\n" },
+          { path: `${lowerDir}/a.txt`, contents: "lower\n" },
+        ],
+        manifest: {
+          caseCollisionGroups: [
+            { paths: [upperDir, lowerDir] },
+            { paths: [`${upperDir}/a.txt`, `${lowerDir}/a.txt`] },
+          ],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(/not topmost/iu);
     });
   });
 });

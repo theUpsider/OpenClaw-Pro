@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   arePortableArchivePathsDeclaredCollisions,
+  arePortableArchivePathsExplainedCollisions,
   buildBackupArchivePath,
   buildPortableArchivePathCollisionLookup,
   findPortableArchiveEntryPathCollision,
@@ -104,6 +105,7 @@ function listSqliteSnapshotEntries(
   owners: SqliteSnapshotOwner[],
   postgresAnchors: ReadonlySet<string>,
   companionAnchors: ReadonlySet<string>,
+  collisionLookup: ReadonlyMap<string, number>,
 ): SqliteSnapshotEntry[] {
   const entryLookup = buildBackupArchiveEntryPathLookup(entries);
   const ownersByExactPath = new Map(owners.map((owner) => [owner.archivePath, owner]));
@@ -127,7 +129,21 @@ function listSqliteSnapshotEntries(
   for (const entry of entries) {
     const owner = ownersByExactPath.get(entry.normalized);
     if (!owner) {
-      if (ownersByPortablePath.has(resolvePortableArchivePathKey(entry.normalized))) {
+      const foldedOwners = ownersByPortablePath.get(
+        resolvePortableArchivePathKey(entry.normalized),
+      );
+      if (
+        foldedOwners &&
+        !foldedOwners.some(
+          (candidate) =>
+            entryLookup.byExactPath.has(candidate.archivePath) &&
+            arePortableArchivePathsExplainedCollisions(
+              collisionLookup,
+              candidate.archivePath,
+              entry.normalized,
+            ),
+        )
+      ) {
         throw new Error(
           `Backup contains a SQLite path with incorrect letter casing: ${entry.normalized}`,
         );
@@ -150,6 +166,33 @@ function listSqliteSnapshotEntries(
     snapshots.push({ ...image, ...owner });
   }
   return snapshots;
+}
+
+function verifyStateAssetRootAliases(
+  entries: NormalizedArchiveEntry[],
+  manifest: BackupManifest,
+): void {
+  const stateDir =
+    manifest.paths?.stateDir ?? manifest.assets.find((asset) => asset.kind === "state")?.sourcePath;
+  if (!stateDir) {
+    return;
+  }
+  const stateAssetRoot = buildBackupArchivePath(manifest.archiveRoot, stateDir);
+  const portableStateRoot = resolvePortableArchivePathKey(stateAssetRoot);
+  const collisionLookup = buildPortableArchivePathCollisionLookup(manifest.caseCollisionGroups);
+  for (const entry of entries) {
+    if (
+      isArchivePathWithin(resolvePortableArchivePathKey(entry.normalized), portableStateRoot) &&
+      !isArchivePathWithin(entry.normalized, stateAssetRoot) &&
+      !isDeclaredCollisionStateAlias({
+        entryPath: entry.normalized,
+        stateAssetRoot,
+        collisionLookup,
+      })
+    ) {
+      throw new Error(`Backup contains a case-mangled state asset path: ${entry.normalized}`);
+    }
+  }
 }
 
 function isDeclaredCollisionStateAlias(params: {
@@ -239,19 +282,38 @@ async function verifyPostgresSnapshots(
     postgres: true,
     spool,
   });
-  const tempDir = await prepareDatabaseArtifacts(archivePath, spool, artifacts);
+  const destinations = new Map<string, string>();
+  for (const [index, { directoryPath, anchorPath }] of captures.entries()) {
+    const captureDirectory = path.posix.join(
+      "captures",
+      String(index),
+      path.posix.basename(directoryPath),
+    );
+    for (const name of ["manifest.json", "anchor.sqlite", "database.sqlite", ".pending"]) {
+      destinations.set(`${directoryPath}/${name}`, path.posix.join(captureDirectory, name));
+    }
+    destinations.set(
+      anchorPath,
+      path.posix.join("anchors", String(index), path.posix.basename(anchorPath)),
+    );
+  }
+  const materialized = await prepareDatabaseArtifacts(archivePath, spool, artifacts, destinations);
   const { readBackupEngineImage, verifyMatchedPostgresBackup } =
     await import("../snapshot/database-backup.js");
   for (const { directoryPath, anchorPath, manifestSha256 } of captures) {
-    const manifestPath = path.join(tempDir, directoryPath, "manifest.json");
+    const manifestPath = materialized.get(`${directoryPath}/manifest.json`);
+    const anchorPathOnDisk = materialized.get(anchorPath);
+    if (!manifestPath || !anchorPathOnDisk) {
+      throw new Error(`PostgreSQL backup is missing materialized artifacts: ${directoryPath}`);
+    }
     if (manifestSha256 && (await sha256File(manifestPath)).digest !== manifestSha256) {
       throw new Error(`PostgreSQL capsule does not match its capture inventory: ${directoryPath}`);
     }
-    const anchor = readBackupEngineImage(path.join(tempDir, anchorPath), anchorPath);
+    const anchor = readBackupEngineImage(anchorPathOnDisk, anchorPath);
     if (anchor.engine !== "postgres") {
       throw new Error(`PostgreSQL backup has an invalid outer anchor: ${anchorPath}`);
     }
-    await verifyMatchedPostgresBackup(path.join(tempDir, directoryPath), "user-backup", anchor);
+    await verifyMatchedPostgresBackup(path.dirname(manifestPath), "user-backup", anchor);
   }
 }
 
@@ -293,10 +355,13 @@ async function verifyLocalCompanionAnchors(
   }
   assertCanonicalStateAssetRoot(manifest);
   await assertSnapshotExtractionBudget({ entries: artifacts, tempRoot: spool.tempRoot, spool });
-  const tempDir = await prepareDatabaseArtifacts(archivePath, spool, artifacts);
+  const materialized = await prepareDatabaseArtifacts(archivePath, spool, artifacts);
   const verified: SqliteSnapshotOwner[] = [];
   for (const [index, anchor] of anchors.entries()) {
-    const imagePath = path.join(tempDir, anchor.archivePath);
+    const imagePath = materialized.get(anchor.archivePath);
+    if (!imagePath) {
+      throw new Error(`Local-companion anchor was not materialized: ${anchor.archivePath}`);
+    }
     await assertSqliteSnapshotFileShape(imagePath, anchor.archivePath, artifacts[index]!.size!);
     using database = openNodeSqliteDatabase(imagePath, { readOnly: true });
     configureSqliteReadOnlyPragmas(database);
@@ -336,23 +401,9 @@ async function verifySqliteSnapshots(params: {
     return verifiedOwners;
   }
   const stateAssetRoot = buildBackupArchivePath(params.manifest.archiveRoot, stateDir);
-  const portableStateRoot = resolvePortableArchivePathKey(stateAssetRoot);
   const collisionLookup = buildPortableArchivePathCollisionLookup(
     params.manifest.caseCollisionGroups,
   );
-  for (const entry of params.entries) {
-    if (
-      isArchivePathWithin(resolvePortableArchivePathKey(entry.normalized), portableStateRoot) &&
-      !isArchivePathWithin(entry.normalized, stateAssetRoot) &&
-      !isDeclaredCollisionStateAlias({
-        entryPath: entry.normalized,
-        stateAssetRoot,
-        collisionLookup,
-      })
-    ) {
-      throw new Error(`Backup contains a case-mangled state asset path: ${entry.normalized}`);
-    }
-  }
   const globalOwner: SqliteSnapshotOwner = {
     archivePath: path.posix.join(stateAssetRoot, "state/openclaw.sqlite"),
     role: "global",
@@ -372,6 +423,7 @@ async function verifySqliteSnapshots(params: {
     declaredOwners,
     params.postgresAnchors,
     params.companionAnchors,
+    collisionLookup,
   );
   if (initialEntries.length === 0) {
     return verifiedOwners;
@@ -390,13 +442,19 @@ async function verifySqliteSnapshots(params: {
       tempRoot,
       spool: params.spool,
     });
-    const tempDir = await prepareDatabaseArtifacts(params.archivePath, params.spool, sqliteEntries);
+    const materialized = await prepareDatabaseArtifacts(
+      params.archivePath,
+      params.spool,
+      sqliteEntries,
+    );
 
     for (const entry of sqliteEntries) {
-      const extractedPath = path.join(tempDir, ...entry.normalized.split("/"));
-
+      const extractedPath = materialized.get(entry.normalized);
       let database: DatabaseSync | undefined;
       try {
+        if (!extractedPath) {
+          throw new Error(`SQLite snapshot was not materialized: ${entry.normalized}`);
+        }
         await assertSqliteSnapshotFileShape(extractedPath, entry.normalized, entry.size!);
         database = openNodeSqliteDatabase(extractedPath, {
           allowExtension: true,
@@ -447,7 +505,7 @@ async function verifySqliteSnapshots(params: {
               if (
                 resolvePortableArchivePathKey(pathname) ===
                   resolvePortableArchivePathKey(owner.archivePath) &&
-                !arePortableArchivePathsDeclaredCollisions(
+                !arePortableArchivePathsExplainedCollisions(
                   collisionLookup,
                   pathname,
                   owner.archivePath,
@@ -465,6 +523,7 @@ async function verifySqliteSnapshots(params: {
             agentOwners,
             params.postgresAnchors,
             params.companionAnchors,
+            collisionLookup,
           ).filter(
             (candidate) => !extractedEntries.some((extracted) => extracted.raw === candidate.raw),
           );
@@ -575,6 +634,7 @@ async function verifyResolvedBackupArchive(
     }
     throw error;
   }
+  verifyStateAssetRootAliases(entries, manifest);
   verifyBackupCaseCollisionGroups(entries, manifest.caseCollisionGroups);
   verifyBackupManifestEntries(manifest, normalizedEntrySet);
   const archiveRoot = normalizeArchiveRoot(manifest.archiveRoot);

@@ -7,10 +7,10 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import * as tar from "tar/raw";
 import { z } from "zod";
 import {
-  arePortableArchivePathsDeclaredCollisions,
+  analyzePortableArchivePathCollisions,
+  arePortableArchivePathsExplainedCollisions,
   buildBackupArchivePath,
   buildPortableArchivePathCollisionLookup,
-  collectPortableArchivePathCollisionGroups,
   isArchivePathWithin,
   normalizeArchivePath,
   normalizeArchiveRoot,
@@ -242,7 +242,7 @@ function recordUniqueFoldedArchivePath(params: {
     previous.some(
       (existing) =>
         existing === params.archivePath ||
-        !arePortableArchivePathsDeclaredCollisions(
+        !arePortableArchivePathsExplainedCollisions(
           params.collisionLookup,
           existing,
           params.archivePath,
@@ -802,34 +802,44 @@ export function verifyBackupCaseCollisionGroups(
   entries: readonly { normalized: string }[],
   declaredGroups: readonly BackupArchivePathCollisionGroup[] | undefined,
 ): void {
-  const actualGroups = collectPortableArchivePathCollisionGroups(
+  const { all, topmost } = analyzePortableArchivePathCollisions(
     entries.map((entry) => entry.normalized),
   );
-  const declaredByKey = new Map<string, { paths: string[]; matched: boolean }>();
+  const allByKey = new Map(
+    all.map((group) => [
+      resolvePortableArchivePathKey(group.paths[0] ?? ""),
+      group.paths.toSorted(),
+    ]),
+  );
+  const topmostKeys = new Set(
+    topmost.map((group) => resolvePortableArchivePathKey(group.paths[0] ?? "")),
+  );
+  const declaredByKey = new Map<string, string[]>();
   for (const group of declaredGroups ?? []) {
-    const first = group.paths[0] ?? "";
-    declaredByKey.set(resolvePortableArchivePathKey(first), {
-      paths: group.paths.toSorted(),
-      matched: false,
-    });
+    declaredByKey.set(resolvePortableArchivePathKey(group.paths[0] ?? ""), group.paths.toSorted());
   }
-  for (const group of actualGroups) {
-    const first = group.paths[0] ?? "";
-    const second = group.paths[1] ?? "";
-    const declared = declaredByKey.get(resolvePortableArchivePathKey(first));
+  for (const [key, declaredPaths] of declaredByKey) {
+    const actualPaths = allByKey.get(key);
     if (
-      !declared ||
-      declared.paths.length !== group.paths.length ||
-      declared.paths.some((pathname, index) => pathname !== group.paths[index])
+      !actualPaths ||
+      declaredPaths.length !== actualPaths.length ||
+      declaredPaths.some((pathname, index) => pathname !== actualPaths[index])
     ) {
-      throw new Error(`Archive contains a portable path collision: ${first} and ${second}`);
-    }
-    declared.matched = true;
-  }
-  for (const declared of declaredByKey.values()) {
-    if (!declared.matched) {
       throw new Error(
-        `Backup manifest case collision group does not match archive entries: ${declared.paths.join(", ")}`,
+        `Backup manifest case collision group does not match archive entries: ${declaredPaths.join(", ")}`,
+      );
+    }
+    if (!topmostKeys.has(key)) {
+      throw new Error(
+        `Backup manifest case collision group is not topmost: ${declaredPaths.join(", ")}`,
+      );
+    }
+  }
+  for (const group of topmost) {
+    const key = resolvePortableArchivePathKey(group.paths[0] ?? "");
+    if (!declaredByKey.has(key)) {
+      throw new Error(
+        `Archive contains a portable path collision: ${group.paths[0]} and ${group.paths[1]}`,
       );
     }
   }

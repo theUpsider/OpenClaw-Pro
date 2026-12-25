@@ -119,12 +119,26 @@ export async function assertSqliteSnapshotFileShape(
   }
 }
 
+export type BackupArchiveSpoolMaterialization = {
+  directory: string;
+  missing: NormalizedArchiveEntry[];
+  missingDestinations: ReadonlyMap<string, string>;
+};
+
 export async function prepareDatabaseArtifacts(
   archivePath: string,
   spool: BackupArchiveSpool,
   entries: NormalizedArchiveEntry[],
-): Promise<string> {
-  const { directory: tempDir, missing } = await spool.materialize(entries);
+  destinations?: ReadonlyMap<string, string>,
+): Promise<ReadonlyMap<string, string>> {
+  const {
+    directory: tempDir,
+    missing,
+    missingDestinations,
+  } = await spool.materialize(
+    entries,
+    destinations ? (entry) => destinations.get(entry.normalized) : undefined,
+  );
   const byRawPath = new Map(missing.map((entry) => [entry.raw, entry]));
   if (missing.length) {
     await tar.x({
@@ -143,16 +157,30 @@ export async function prepareDatabaseArtifacts(
         }
         return true;
       },
+      onEntry: (archiveEntry) => {
+        const expected = byRawPath.get(archiveEntry.path);
+        if (!expected) {
+          throw new Error(`Unexpected database artifact during verification: ${archiveEntry.path}`);
+        }
+        const relative = missingDestinations.get(expected.normalized);
+        if (!relative) {
+          throw new Error(`Database artifact destination is missing: ${expected.normalized}`);
+        }
+        archiveEntry.path = relative;
+      },
     });
+    spool.recordExtracted(missing, tempDir, missingDestinations);
   }
-  spool.recordExtracted(missing, tempDir);
+  const materialized = new Map<string, string>();
   for (const entry of entries) {
-    const stat = await fs.lstat(path.join(tempDir, ...entry.normalized.split("/")));
+    const extractedPath = spool.materializedPath(entry);
+    const stat = await fs.lstat(extractedPath);
     if (!stat.isFile() || stat.size !== entry.size) {
       throw new Error(`Extracted database artifact does not match archive: ${entry.normalized}`);
     }
+    materialized.set(entry.normalized, extractedPath);
   }
-  return tempDir;
+  return materialized;
 }
 
 export class BackupArchiveSpool {
@@ -161,6 +189,7 @@ export class BackupArchiveSpool {
   private scratch: Promise<BackupScratch> | undefined;
   private disabled = false;
   private nextFileId = 0;
+  private nextMaterializedId = 0;
   private capturedBytes = 0;
   private readonly files = new Map<string, string>();
   private readonly materialized = new Map<string, string>();
@@ -253,19 +282,28 @@ export class BackupArchiveSpool {
 
   async materialize(
     entries: NormalizedArchiveEntry[],
-  ): Promise<{ directory: string; missing: NormalizedArchiveEntry[] }> {
+    destinationFor?: (entry: NormalizedArchiveEntry) => string | undefined,
+  ): Promise<BackupArchiveSpoolMaterialization> {
     const directory = path.join(await this.root(), "payload");
     const missing: NormalizedArchiveEntry[] = [];
+    const missingDestinations = new Map<string, string>();
+    const allocated = new Set<string>();
     for (const entry of entries) {
       if (this.materialized.has(entry.normalized)) {
         continue;
       }
       const source = this.files.get(entry.normalized);
+      const relative = destinationFor?.(entry) ?? `artifact-${this.nextMaterializedId++}`;
+      if (allocated.has(relative)) {
+        throw new Error(`Duplicate database artifact destination: ${relative}`);
+      }
+      allocated.add(relative);
       if (!source) {
         missing.push(entry);
+        missingDestinations.set(entry.normalized, relative);
         continue;
       }
-      const destination = path.join(directory, ...entry.normalized.split("/"));
+      const destination = path.join(directory, ...relative.split("/"));
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
       await fs.rename(source, destination);
       this.files.delete(entry.normalized);
@@ -274,7 +312,15 @@ export class BackupArchiveSpool {
     if (missing.length) {
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     }
-    return { directory, missing };
+    return { directory, missing, missingDestinations };
+  }
+
+  materializedPath(entry: NormalizedArchiveEntry): string {
+    const materializedPath = this.materialized.get(entry.normalized);
+    if (!materializedPath) {
+      throw new Error(`Database artifact was not materialized: ${entry.normalized}`);
+    }
+    return materializedPath;
   }
 
   retainedBytes(entries: NormalizedArchiveEntry[]): number {
@@ -300,9 +346,17 @@ export class BackupArchiveSpool {
     }
   }
 
-  recordExtracted(entries: NormalizedArchiveEntry[], directory: string): void {
+  recordExtracted(
+    entries: NormalizedArchiveEntry[],
+    directory: string,
+    destinations: ReadonlyMap<string, string>,
+  ): void {
     for (const entry of entries) {
-      this.materialized.set(entry.normalized, path.join(directory, ...entry.normalized.split("/")));
+      const relative = destinations.get(entry.normalized);
+      if (!relative) {
+        throw new Error(`Database artifact destination is missing: ${entry.normalized}`);
+      }
+      this.materialized.set(entry.normalized, path.join(directory, ...relative.split("/")));
     }
   }
 

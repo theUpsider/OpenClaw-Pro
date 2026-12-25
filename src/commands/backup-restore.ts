@@ -57,6 +57,7 @@ export async function probeBackupRestoreCaseCollisionSupport(
   const probeRoot = await fsProbe.mkdtemp(path.join(targetPath, ".openclaw-case-collision-probe-"));
   let unsupported: BackupArchivePathCollisionGroup | undefined;
   let probeIndex = 0;
+  const probedVariants = new Set<string>();
   try {
     for (const group of groups) {
       const segmentsByPath = group.paths.map((entryPath) => entryPath.split("/"));
@@ -68,6 +69,11 @@ export async function probeBackupRestoreCaseCollisionSupport(
         if (variants.length < 2) {
           continue;
         }
+        const variantKey = variants.toSorted().join("\u0000");
+        if (probedVariants.has(variantKey)) {
+          continue;
+        }
+        probedVariants.add(variantKey);
         const probeDir = path.join(probeRoot, `segment-${probeIndex}`);
         probeIndex += 1;
         await fsProbe.mkdir(probeDir, { mode: 0o700 });

@@ -79,24 +79,77 @@ export function resolvePortableArchivePathKey(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 
-export function collectPortableArchivePathCollisionGroups(
+export type PortableArchivePathCollisionAnalysis = {
+  all: BackupArchivePathCollisionGroup[];
+  topmost: BackupArchivePathCollisionGroup[];
+};
+
+export function analyzePortableArchivePathCollisions(
   normalizedEntryPaths: Iterable<string>,
-): BackupArchivePathCollisionGroup[] {
+): PortableArchivePathCollisionAnalysis {
   const groups = new Map<string, Set<string>>();
-  for (const normalized of normalizedEntryPaths) {
-    const key = resolvePortableArchivePathKey(normalized);
+  const seen = new Set<string>();
+  const register = (value: string) => {
+    seen.add(value);
+    const key = resolvePortableArchivePathKey(value);
     let paths = groups.get(key);
     if (!paths) {
       paths = new Set();
       groups.set(key, paths);
     }
-    paths.add(normalized);
+    paths.add(value);
+  };
+  for (const normalized of normalizedEntryPaths) {
+    let pathname = normalized;
+    while (pathname.length > 0 && !seen.has(pathname)) {
+      register(pathname);
+      const separator = pathname.lastIndexOf("/");
+      if (separator === -1) {
+        break;
+      }
+      pathname = pathname.slice(0, separator);
+    }
   }
-  return [...groups.entries()]
-    .filter(([, paths]) => paths.size > 1)
-    .map(([key, paths]) => ({ key, paths: [...paths].toSorted() }))
-    .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
-    .map(({ paths }) => ({ paths }));
+  const collidingKeys = new Set<string>();
+  for (const [key, paths] of groups.entries()) {
+    if (paths.size > 1) {
+      collidingKeys.add(key);
+    }
+  }
+  const all: BackupArchivePathCollisionGroup[] = [];
+  const topmost: BackupArchivePathCollisionGroup[] = [];
+  for (const key of collidingKeys) {
+    const paths = [...(groups.get(key) ?? [])].toSorted();
+    all.push({ paths });
+    const covered = paths.some((pathname) => {
+      let prefix = pathname;
+      for (;;) {
+        const separator = prefix.lastIndexOf("/");
+        if (separator === -1) {
+          return false;
+        }
+        prefix = prefix.slice(0, separator);
+        if (collidingKeys.has(resolvePortableArchivePathKey(prefix))) {
+          return true;
+        }
+      }
+    });
+    if (!covered) {
+      topmost.push({ paths });
+    }
+  }
+  const byKey = (left: { paths: string[] }, right: { paths: string[] }) => {
+    const leftKey = resolvePortableArchivePathKey(left.paths[0] ?? "");
+    const rightKey = resolvePortableArchivePathKey(right.paths[0] ?? "");
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  };
+  return { all: all.toSorted(byKey), topmost: topmost.toSorted(byKey) };
+}
+
+export function collectPortableArchivePathCollisionGroups(
+  normalizedEntryPaths: Iterable<string>,
+): BackupArchivePathCollisionGroup[] {
+  return analyzePortableArchivePathCollisions(normalizedEntryPaths).topmost;
 }
 
 export function buildPortableArchivePathCollisionLookup(
@@ -121,6 +174,30 @@ export function arePortableArchivePathsDeclaredCollisions(
   }
   const group = lookup.get(first);
   return group !== undefined && group === lookup.get(second);
+}
+
+export function arePortableArchivePathsExplainedCollisions(
+  lookup: ReadonlyMap<string, number>,
+  first: string,
+  second: string,
+): boolean {
+  if (first === second) {
+    return false;
+  }
+  const firstParts = first.split("/");
+  const secondParts = second.split("/");
+  if (firstParts.length !== secondParts.length) {
+    return false;
+  }
+  for (let index = 0; index < firstParts.length; index += 1) {
+    const firstPrefix = firstParts.slice(0, index + 1).join("/");
+    const secondPrefix = secondParts.slice(0, index + 1).join("/");
+    if (firstPrefix === secondPrefix) {
+      continue;
+    }
+    return arePortableArchivePathsDeclaredCollisions(lookup, firstPrefix, secondPrefix);
+  }
+  return false;
 }
 
 export function findPortableArchiveEntryPathCollision(
