@@ -628,6 +628,7 @@ async function runWorkboardDispatch(
       }
       // Persist the workspace only inside the same claim-checked mutation that
       // prepares launch. A materialization await can outlive a claim handoff.
+      startingCardByStore.set(params.store, card.id);
       const prepared = await params.store.prepareExecutionLaunch(card.id, {
         requestedSessionKey: sessionKey,
         now,
