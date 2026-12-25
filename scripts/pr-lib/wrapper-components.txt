@@ -2106,6 +2106,7 @@ src/process/supervisor/service-child-group-anchor.ts
 src/process/supervisor/service-child-group-ownership.ts
 src/process/supervisor/service-child-output-relay.ts
 src/process/supervisor/service-child-protocol.ts
+src/process/supervisor/service-child-relay-diagnostics.ts
 src/process/supervisor/service-child-relay-hand-off.ts
 src/process/supervisor/service-child-relay-host.ts
 src/process/supervisor/service-child-relay-preparation.ts

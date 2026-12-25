@@ -58,6 +58,7 @@ async function materializeDependencies() {
     : undefined;
   const markdownDependencies = markdownManifest
     ? [
+        "markdown-it",
         "mdast-util-from-markdown",
         "mdast-util-gfm-table",
         "micromark",

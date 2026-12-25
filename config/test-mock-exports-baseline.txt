@@ -1290,6 +1290,7 @@
 ["src/agents/embedded-agent-runner/run-entry.custody.test.ts","../model-fallback-runner.js","e1ffd9aa45266c53aa7626e1139bcc46c51359c677e156d71af2f9b93c142427",1]
 ["src/agents/embedded-agent-runner/run-entry.cyber-failover.test.ts","../harness/runtime-plugin.js","4fedd955bd06ba156cf8e27ba244b1acf38eef402dcfc37dc299ee16d01448a9",1]
 ["src/agents/embedded-agent-runner/run-entry.test-harness.ts","../harness/runtime-plugin.js","96e0fd9dd8cb55b66f046f8efb1ffc175436846564ca6aa6553eb597277f1fb4",1]
+["src/agents/embedded-agent-runner/run-entry.test-harness.ts","../harness/selection.js","6230308508544d06f63d2064961aa3fed94ce26cb3cbe62eca4014c42f339c66",1]
 ["src/agents/embedded-agent-runner/run-entry.test-harness.ts","../model-fallback-runner.js","09db4429cc55a59b1f76379097d48af3cf7ccc0c60f4d44f3096d18e8dd4a2a7",1]
 ["src/agents/embedded-agent-runner/run-orchestrator.cleanup-resources.test.ts","./run-loop.js","2552facfb2cebef262e00902fd264e3c4ab5d982342973fffb9bbd358976e383",1]
 ["src/agents/embedded-agent-runner/run-orchestrator.projection.test.ts","../models-config.js","d0040f74dd829cd0cd29dcda7eabc9f35f48837c78ab4aa205e5b2f52d7ca97b",1]
