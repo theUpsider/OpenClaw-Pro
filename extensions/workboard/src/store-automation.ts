@@ -2,7 +2,11 @@ import type { WorkboardAutomation, WorkboardWorkspaceAccess } from "@openclaw/wo
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 // Workboard automation helpers normalize trusted host-issued workspace provenance.
 import type { WorkboardLinkedCreateInput } from "./store-inputs.js";
-import { normalizeAutomation, normalizeBoundedString } from "./store-normalizers.js";
+import {
+  normalizeAutomation,
+  normalizeBoundedString,
+  assertScheduledAtUnit,
+} from "./store-normalizers.js";
 import { isAbsoluteWorkspacePath } from "./workspace-path.js";
 
 function normalizeTrustedWorkspaceAccess(
@@ -69,6 +73,7 @@ export function addressableWakeSessionKey(sessionKey: string | undefined): strin
 }
 
 export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {
+  assertScheduledAtUnit(input.scheduledAt);
   const workspaceAccess = normalizeTrustedWorkspaceAccess(input.workspaceAccess);
   const wakeSessionKey = normalizeWakeSessionKey(input.wakeSessionKey);
   return normalizeAutomation(
@@ -100,6 +105,7 @@ export function normalizeAutomationPatch(
   patch: Record<string, unknown>,
   current?: WorkboardAutomation,
 ) {
+  assertScheduledAtUnit(patch.scheduledAt);
   const workspaceAccess = Object.hasOwn(patch, "workspaceAccess")
     ? normalizeTrustedWorkspaceAccess(patch.workspaceAccess, current?.workspaceAccess)
     : current?.workspaceAccess;

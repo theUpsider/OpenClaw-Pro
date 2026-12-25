@@ -516,6 +516,15 @@ export function normalizeDecisionOptions(
   return choices;
 }
 
+// `scheduledAt` is epoch milliseconds. A current date in epoch seconds reads as
+// January 1970, so the card would count as due at once and be started early.
+export function assertScheduledAtUnit(value: unknown) {
+  const numeric = Number(value);
+  if (numeric >= 1e9 && numeric < 1e11) {
+    throw new Error("scheduledAt must be Unix epoch milliseconds, not seconds.");
+  }
+}
+
 export function normalizeAutomation(
   value: unknown,
   fallback: WorkboardAutomation = {},
@@ -1098,6 +1107,14 @@ export function normalizeMetadata(
     });
   }
   const record = isRecord(value) ? value : {};
+  // Raw metadata is a second way to write the schedule. An unchanged stored value passes,
+  // so a card that already holds seconds stays writable.
+  if (
+    isRecord(record.automation) &&
+    record.automation.scheduledAt !== fallback.automation?.scheduledAt
+  ) {
+    assertScheduledAtUnit(record.automation.scheduledAt);
+  }
   // The review family owns its own validation and bounds in `store-review.ts`; both
   // card writers funnel through here, so its two rules sit at the write path. The
   // resolved flag says whether *this write* introduced review data - the budget guard is
