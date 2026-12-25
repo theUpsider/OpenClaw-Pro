@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core";
 import type {
   AssistantMessage,
   HistoryUsage,
@@ -5,6 +6,7 @@ import type {
   TextContent,
   Usage,
 } from "../llm/types.js";
+import { normalizeWorkerJsonValue } from "./worker-json.js";
 
 function projectWorkerTextContent(part: TextContent) {
   return {
@@ -32,11 +34,12 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
       ...(part.redacted !== undefined ? { redacted: part.redacted } : {}),
     };
   }
+  const normalizedArguments = normalizeWorkerJsonValue(part.arguments);
   return {
     type: "toolCall" as const,
     id: part.id,
     name: part.name,
-    arguments: structuredClone(part.arguments),
+    arguments: isRecord(normalizedArguments) ? normalizedArguments : part.arguments,
     ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
     ...(part.thoughtSignatureFormat ? { thoughtSignatureFormat: part.thoughtSignatureFormat } : {}),
     ...(part.executionMode ? { executionMode: part.executionMode } : {}),

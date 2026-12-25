@@ -30,7 +30,6 @@ import {
   type WorkerInferenceTerminalFrame,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   validateWorkerInferenceEventFrame,
-  validateWorkerInferenceStartRequestFrame,
   validateWorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
@@ -75,7 +74,6 @@ import {
   validateWorkerInferenceStartResponseFrame,
   validateWorkerInferenceCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/worker-response-validators.js";
-import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
@@ -83,6 +81,10 @@ import {
   type PendingRequestEntry,
 } from "../shared/pending-request-registry.js";
 import { WorkerConnectionInterruptedError } from "./worker-connection-contract.js";
+import {
+  checkWorkerInferenceStartRequestFrame,
+  checkWorkerTranscriptCommitFrame,
+} from "./worker-frame-validation.js";
 
 const log = createSubsystemLogger("worker/connection");
 
@@ -379,20 +381,33 @@ export class WorkerConnectionFrameDispatcher {
     const id = randomUUID();
     const spec = WORKER_REQUEST_SPECS[kind];
     const frame = { type: "req", id, method: spec.method, params };
-    if (
-      kind === "transcript" &&
-      !isWorkerTranscriptFrameWithinBudget({
+    if (kind === "transcript") {
+      const validation = checkWorkerTranscriptCommitFrame({
         type: "req",
         id,
         method: "worker.transcript.commit",
         // SAFETY: The generic request kind selects its matching WorkerRequestParams member.
         params: params as WorkerTranscriptCommitParams,
-      })
-    ) {
-      return Promise.reject(new Error("worker transcript exceeds the protocol payload limit"));
+      });
+      if (validation.kind === "schema") {
+        return Promise.reject(
+          new Error(`worker transcript protocol schema validation failed: ${validation.message}`),
+        );
+      }
+      if (validation.kind === "size") {
+        return Promise.reject(new Error("worker transcript exceeds the protocol payload limit"));
+      }
     }
-    if (kind === "inference-start" && !validateWorkerInferenceStartRequestFrame(frame)) {
-      return Promise.reject(new Error("worker inference exceeds the protocol payload limit"));
+    if (kind === "inference-start") {
+      const validation = checkWorkerInferenceStartRequestFrame(frame);
+      if (validation.kind === "schema") {
+        return Promise.reject(
+          new Error(`worker inference protocol schema validation failed: ${validation.message}`),
+        );
+      }
+      if (validation.kind === "size") {
+        return Promise.reject(new Error("worker inference exceeds the protocol payload limit"));
+      }
     }
     const ready = this.options.isReady();
     const readySocket = ready ? this.options.socket() : undefined;

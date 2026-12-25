@@ -3,8 +3,29 @@ import { hasNonEmptyString, readNonBlankString } from "@openclaw/normalization-c
 
 export type ValidationError = TypeBoxValidationError;
 
+const MAX_PATH_SEGMENT_CHARS = 64;
+const MAX_PATH_CHARS = 256;
+
+type JsonPathNode = { key: string; parent: JsonPathNode | undefined };
+
+// Built only on failure. Object keys can carry content, so segments and the total are bounded.
+function withInstancePath(error: ValidationError, node: JsonPathNode | undefined): ValidationError {
+  const segments: string[] = [];
+  for (let current = node; current; current = current.parent) {
+    const key = current.key.slice(0, MAX_PATH_SEGMENT_CHARS);
+    segments.push(key.replaceAll("~", "~0").replaceAll("/", "~1"));
+  }
+  if (segments.length === 0) {
+    return error;
+  }
+  const path = `/${segments.toReversed().join("/")}`;
+  return { ...error, instancePath: path.slice(0, MAX_PATH_CHARS) };
+}
+
 export function checkProtocolJson(data: unknown, maxDepth: number): ValidationError | undefined {
-  const stack: Array<{ depth: number; value: unknown }> = [{ depth: 0, value: data }];
+  const stack: Array<{ depth: number; value: unknown; path: JsonPathNode | undefined }> = [
+    { depth: 0, value: data, path: undefined },
+  ];
   const seen = new WeakSet<object>();
   while (stack.length > 0) {
     const current = stack.pop();
@@ -12,11 +33,14 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
       break;
     }
     if (current.depth > maxDepth) {
-      return {
-        keyword: "maxDepth",
-        params: { limit: maxDepth },
-        message: `must not exceed JSON nesting depth ${maxDepth}`,
-      };
+      return withInstancePath(
+        {
+          keyword: "maxDepth",
+          params: { limit: maxDepth },
+          message: `must not exceed JSON nesting depth ${maxDepth}`,
+        },
+        current.path,
+      );
     }
     if (
       current.value === null ||
@@ -27,20 +51,38 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
     }
     if (typeof current.value === "number") {
       if (!Number.isFinite(current.value)) {
-        return { keyword: "finite", message: "must contain only finite JSON numbers" };
+        return withInstancePath(
+          { keyword: "finite", message: "must contain only finite JSON numbers" },
+          current.path,
+        );
       }
       continue;
     }
     if (typeof current.value !== "object") {
-      return { keyword: "jsonValue", message: "must contain only JSON values" };
+      return withInstancePath(
+        { keyword: "jsonValue", message: "must contain only JSON values" },
+        current.path,
+      );
     }
     if (seen.has(current.value)) {
-      return { keyword: "acyclic", message: "must be an acyclic JSON value" };
+      return withInstancePath(
+        { keyword: "acyclic", message: "must be an acyclic JSON value" },
+        current.path,
+      );
     }
     seen.add(current.value);
-    const values = Array.isArray(current.value) ? current.value : Object.values(current.value);
-    for (const value of values) {
-      stack.push({ depth: current.depth + 1, value });
+    // SAFETY: null and non-objects were handled above; index reads on arrays are valid record reads.
+    const record = current.value as Record<string, unknown>;
+    // Arrays are walked by index so that holes are rejected like explicit undefined.
+    const keys = Array.isArray(current.value)
+      ? Array.from(current.value, (_, index) => String(index))
+      : Object.keys(record);
+    for (const key of keys) {
+      stack.push({
+        depth: current.depth + 1,
+        value: record[key],
+        path: { key, parent: current.path },
+      });
     }
   }
   return undefined;
