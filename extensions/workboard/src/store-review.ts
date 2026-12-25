@@ -21,7 +21,7 @@ import { definedFields } from "../record-fields.js";
 /**
  * Bounds of the review family. A review over them is *refused by name*, never trimmed:
  * `trimMetadataToBudget` does not know this family and would otherwise drop a comment or
- * a proof to make room for review data (R27/A9). The byte bound stays well below
+ * an artifact to make room for review data (R27/A9). The byte bound stays well below
  * `MAX_CARD_METADATA_BYTES`, so a within-bounds review leaves that trim its room.
  *
  * Precisely (R27/A9), the rule holds for a *review-bearing* write: a write that carries
@@ -414,7 +414,7 @@ export function reviewWrittenInPatch(
 /**
  * The guard that the metadata trim runs for a *review-bearing* write only: a review that
  * does not fit *alongside* card data that fits on its own is refused by name. Otherwise
- * the trim would be free to drop a comment or a proof to make room for review data, which
+ * the trim would be free to drop a comment or an artifact to make room for review data, which
  * R27 forbids. When the rest of the metadata is over budget on its own the review is not
  * to blame, so the normal trim order runs unchanged.
  *
@@ -440,6 +440,6 @@ export function assertReviewFitsMetadataBudget(
   }
   throw new Error(
     "review does not fit the card metadata budget alongside the card's other data; " +
-      "store fewer or shorter annotations rather than displacing a comment, proof or artifact.",
+      "store fewer or shorter annotations rather than displacing a comment or an artifact.",
   );
 }

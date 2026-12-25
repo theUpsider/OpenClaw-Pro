@@ -242,7 +242,7 @@ export function assertReviewRequestsFitMetadataBudget(
   }
   throw new Error(
     "review requests do not fit the card metadata budget alongside the card's other data; " +
-      "store fewer or shorter review requests rather than displacing a comment, proof or artifact.",
+      "store fewer or shorter review requests rather than displacing a comment or an artifact.",
   );
 }
 
