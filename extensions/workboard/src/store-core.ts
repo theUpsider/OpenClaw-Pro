@@ -498,7 +498,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const classificationChange = await classified.commit();
     options.onClassifications?.(classificationChange);
     for (const parentId of resolvedParentIds) {
-      card = await this.linkCardsDirect(parentId, card.id, now, {        allowStatusOnlyActiveChild: true,
+      card = await this.linkCardsDirect(parentId, card.id, now, {
+        allowStatusOnlyActiveChild: true,
         scope,
       });
     }
