@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import * as tar from "tar/raw";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { createBackupArchive } from "../infra/backup-create.js";
 import { withIsolatedBackupState } from "../infra/backup-create.test-support.js";
@@ -14,7 +14,7 @@ import {
   closeOpenClawStateDatabase,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { backupRestoreCommand } from "./backup-restore.js";
+import { backupRestoreCommand, probeBackupRestoreCaseCollisionSupport } from "./backup-restore.js";
 import { encodeTarEntry } from "./backup-tar.test-support.js";
 import type { BackupManifest } from "./backup-verify-manifest.js";
 import { prepareBackupArchive, verifyBackupArchive } from "./backup-verify.js";
@@ -772,6 +772,115 @@ describe("backupRestoreCommand", () => {
         (restoreError as Error).cause,
         cleanupError,
       ]);
+    });
+  });
+});
+
+describe("probeBackupRestoreCaseCollisionSupport", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const groups = [{ paths: ["backup/Folder/a.txt", "backup/folder/a.txt"] }];
+
+  it("probes a real target filesystem and removes its probe directory", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const target = state.path("probe-target");
+      await fs.mkdir(target);
+      await expect(probeBackupRestoreCaseCollisionSupport(target, groups)).resolves.toBeUndefined();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
+    });
+  });
+
+  it("detects EEXIST while probing variants", async () => {
+    await withState(async (state) => {
+      const target = state.path("probe-eexist");
+      await fs.mkdir(target);
+      const realWrite = fs.writeFile.bind(fs);
+      let writes = 0;
+      vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+        writes += 1;
+        if (writes === 2) {
+          throw Object.assign(new Error("file already exists"), { code: "EEXIST" });
+        }
+        await realWrite(...args);
+      });
+      await expect(probeBackupRestoreCaseCollisionSupport(target, groups)).resolves.toBe(groups[0]);
+      expect(writes).toBe(2);
+      vi.restoreAllMocks();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
+    });
+  });
+
+  it("detects ambiguous directory listings while probing variants", async () => {
+    await withState(async (state) => {
+      const target = state.path("probe-readdir");
+      await fs.mkdir(target);
+      const realReaddir = fs.readdir.bind(fs);
+      vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
+        if (typeof args[0] === "string" && args[0].includes("segment-")) {
+          return [];
+        }
+        return await realReaddir(...args);
+      });
+      await expect(probeBackupRestoreCaseCollisionSupport(target, groups)).resolves.toBe(groups[0]);
+      vi.restoreAllMocks();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
+    });
+  });
+
+  it("detects shared file identities across probed variants", async () => {
+    await withState(async (state) => {
+      const target = state.path("probe-identity");
+      await fs.mkdir(target);
+      const sharedFile = state.path("probe-shared-stat");
+      await fs.writeFile(sharedFile, "");
+      const sharedStat = await fs.lstat(sharedFile, { bigint: true });
+      vi.spyOn(fs, "lstat").mockImplementation(async () => sharedStat);
+      await expect(probeBackupRestoreCaseCollisionSupport(target, groups)).resolves.toBe(groups[0]);
+      vi.restoreAllMocks();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
+      await fs.rm(sharedFile, { force: true });
+    });
+  });
+
+  it("removes its probe directory when probing fails", async () => {
+    await withState(async (state) => {
+      const target = state.path("probe-error");
+      await fs.mkdir(target);
+      const error = Object.assign(new Error("permission denied"), { code: "EACCES" });
+      vi.spyOn(fs, "writeFile").mockRejectedValue(error);
+      await expect(probeBackupRestoreCaseCollisionSupport(target, groups)).rejects.toBe(error);
+      vi.restoreAllMocks();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
+    });
+  });
+
+  it("probes each identical variant set only once", async () => {
+    await withState(async (state) => {
+      const target = state.path("probe-dedupe");
+      await fs.mkdir(target);
+      const realWrite = fs.writeFile.bind(fs);
+      const written: string[] = [];
+      vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+        if (typeof args[0] === "string") {
+          written.push(args[0]);
+        }
+        await realWrite(...args);
+      });
+      const duplicateVariants = [
+        { paths: ["backup/one/Folder/a.txt", "backup/one/folder/a.txt"] },
+        { paths: ["backup/two/Folder/b.txt", "backup/two/folder/b.txt"] },
+      ];
+      await expect(
+        probeBackupRestoreCaseCollisionSupport(target, duplicateVariants),
+      ).resolves.toBeUndefined();
+      expect(written).toHaveLength(2);
+      vi.restoreAllMocks();
+      await expect(fs.readdir(target)).resolves.toEqual([]);
     });
   });
 });

@@ -658,6 +658,30 @@ describe("backupVerifyCommand", () => {
     );
   });
 
+  it("keeps entry-only collision checks when no case collision groups are declared", async () => {
+    const stateArchivePath = buildBackupArchivePath(TEST_ARCHIVE_ROOT, "/data/Projects/state");
+    const workspaceArchivePath = buildBackupArchivePath(TEST_ARCHIVE_ROOT, "/data/projects/ws");
+    const manifest = createBackupManifest(
+      stateArchivePath,
+      TEST_ARCHIVE_ROOT,
+      "/data/Projects/state",
+    );
+    manifest.assets.push({
+      kind: "workspace",
+      sourcePath: "/data/projects/ws",
+      archivePath: workspaceArchivePath,
+    });
+    const archivePath = await createArchiveFixture({
+      manifest,
+      payloads: [
+        archivePayload(`${stateArchivePath}/state.txt`, "state\n"),
+        archivePayload(`${workspaceArchivePath}/workspace.txt`, "workspace\n"),
+      ],
+    });
+
+    await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+  });
+
   it.each([
     {
       name: "wrong database role",
