@@ -117,7 +117,7 @@ function normalizeEntry(value: unknown): WorkboardReviewRequest | undefined {
 /**
  * Normalize one `metadata.reviewRequests` list. Bounds are refused by name, never
  * trimmed: the metadata trim does not know this family and would otherwise drop a
- * comment or a proof to make room for review requests. The list is also what makes the
+ * comment or an artifact to make room for review requests. The list is also what makes the
  * "keyed by document" upsert true, so a repeated document id or entry id is refused.
  */
 export function normalizeWorkboardReviewRequests(value: unknown): WorkboardReviewRequest[] {
@@ -221,7 +221,7 @@ export function reviewRequestsWrittenInPatch(
 /**
  * The guard the metadata trim runs for a *review-request-bearing* write only: a list that
  * does not fit *alongside* card data that fits on its own is refused by name, so the trim
- * never displaces a comment or a proof to make room for it. A write that carries no
+ * never displaces a comment or an artifact to make room for it. A write that carries no
  * review requests passes `reviewRequestsWritten: false` and keeps the ordinary trim.
  */
 export function assertReviewRequestsFitMetadataBudget(
