@@ -37,7 +37,8 @@ vi.mock("../../../infra/outbound/conversation-id.js", async (importOriginal) => 
   ...(await importOriginal<typeof import("../../../infra/outbound/conversation-id.js")>()),
   resolveConversationIdFromTargets: () => "",
 }));
-vi.mock("../announce/subagent-announce-delivery.js", () => ({
+vi.mock("../announce/subagent-announce-delivery.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../announce/subagent-announce-delivery.js")>()),
   deliverSubagentAnnouncement: async (params: DeliveryParams) => {
     if (params.isSourceSessionEffectsAllowed?.() === false) {
       return { delivered: false, path: "none", reason: "source_owner_changed" };
@@ -54,7 +55,8 @@ vi.mock("../announce/subagent-announce-delivery.js", () => ({
   }),
   loadSessionEntryByKey: () => childIdentity,
 }));
-vi.mock("../registry/subagent-registry-read.js", () => ({
+vi.mock("../registry/subagent-registry-read.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../registry/subagent-registry-read.js")>()),
   shouldIgnorePostCompletionAnnounceForSession: vi.fn(() => false),
   isSubagentSessionRunActive: vi.fn(() => true),
   countPendingDescendantRuns: vi.fn(() => 0),
@@ -63,7 +65,8 @@ vi.mock("../registry/subagent-registry-read.js", () => ({
   replaceSubagentRunAfterSteerCore: vi.fn(() => true),
   resolveRequesterForChildSession: vi.fn(() => null),
 }));
-vi.mock("../registry/subagent-registry.js", () => ({
+vi.mock("../registry/subagent-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../registry/subagent-registry.js")>()),
   shouldIgnorePostCompletionAnnounceForSession: vi.fn(() => false),
   isSubagentSessionRunActive: vi.fn(() => true),
   countPendingDescendantRuns: vi.fn(() => 0),

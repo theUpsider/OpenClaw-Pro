@@ -54,6 +54,7 @@ export function CardDecision(props: {
       decision,
       made,
     });
+    props.workboard.onRequestUpdate?.();
     if (!recorded) {
       return;
     }

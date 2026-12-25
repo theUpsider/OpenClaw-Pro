@@ -9,6 +9,7 @@ import {
 import type { WorkboardDecisionOption } from "../../lib/workboard/types.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import { createWorkboardView, requireButton, textButton } from "./view.test-support.ts";
+import { mountPage } from "./workboard-page.test-support.ts";
 
 describe("decision card", () => {
   function decisionView(
@@ -99,13 +100,41 @@ describe("decision card", () => {
   });
 
   it("reports a decision whose move a dispatch refused, and lets the operator decide again", async () => {
-    let dispatchStarted = false;
-    const view = decisionView("Pick a store", () => {
-      // A dispatch run starts while the first comment is in flight.
-      view.state.dispatching = !dispatchStarted;
-      dispatchStarted = true;
+    const card = createWorkboardCard({
+      status: "blocked",
+      labels: ["decision"],
+      notes: "Pick a store",
     });
-    const { container, content, client, card, state } = view;
+    const page = mountPage({ connected: true, cardId: card.id });
+    page.cards([card]);
+    const { state } = page.workboard;
+    const { container } = page;
+    const content = await waitForFast(() =>
+      expectDefined(
+        container.querySelector<HTMLElement>(".workboard-detail__content"),
+        "detail content",
+      ),
+    );
+    const request = expectDefined(page.request.getMockImplementation(), "request");
+    let dispatchStarted = false;
+    page.request.mockImplementation(async (method, params) => {
+      if (method === "workboard.cards.comment") {
+        state.dispatching = !dispatchStarted;
+        dispatchStarted = true;
+        return {
+          card: {
+            ...card,
+            updatedAt: 2,
+            metadata: { comments: [{ id: "c1", body: "Decision: Use SQLite", createdAt: 2 }] },
+          },
+        };
+      }
+      if (method === "workboard.cards.move") {
+        return { card: { ...card, status: "ready", labels: [], updatedAt: 3 } };
+      }
+      return request(method, params);
+    });
+    page.request.mockClear();
     const input = typeDecision(content, "Use SQLite");
     textButton(content, "Decision made").click();
     await waitForFast(() =>
@@ -113,24 +142,35 @@ describe("decision card", () => {
         "Your decision comment was saved, but the card could not move to Ready. Deciding again records a second comment.",
       ),
     );
-    expect(vi.mocked(client.request).mock.calls.map(([method]) => method)).toEqual([
-      "workboard.cards.comment",
-    ]);
+    expect(page.request.mock.calls.map(([method]) => method)).toEqual(["workboard.cards.comment"]);
     expect(state.cards[0]).toMatchObject({ status: "blocked", labels: ["decision"] });
     await waitForFast(() =>
-      expect(
-        container.querySelector("openclaw-workboard-toast:not([hidden]) [role='alert']")
-          ?.textContent,
-      ).toBe(state.error),
+      expect(page.activeNotices()).toContainEqual(
+        expect.objectContaining({
+          placement: "action",
+          severity: "error",
+          message: state.error,
+        }),
+      ),
     );
     expect(container.querySelector(".workboard-decision")).not.toBeNull();
     expect(input.value).toBe("Use SQLite");
 
     state.dispatching = false;
-    view.renderView();
+    page.workboard.notify();
+    await waitForFast(() => expect(textButton(content, "Decision made").disabled).toBe(false));
+    expect(input.isConnected).toBe(true);
+    expect(input.value).toBe("Use SQLite");
     textButton(content, "Decision made").click();
+    await waitForFast(() =>
+      expect(page.request.mock.calls.map(([method]) => method)).toEqual([
+        "workboard.cards.comment",
+        "workboard.cards.comment",
+        "workboard.cards.move",
+      ]),
+    );
     await waitForFast(() => expect(state.cards[0]?.status).toBe("ready"));
-    expect(client.request).toHaveBeenLastCalledWith("workboard.cards.move", {
+    expect(page.request).toHaveBeenLastCalledWith("workboard.cards.move", {
       id: card.id,
       status: "ready",
       position: expect.any(Number),

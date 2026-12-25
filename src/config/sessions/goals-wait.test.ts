@@ -36,8 +36,8 @@ describe("session goal waits", () => {
     return createSessionGoal({ ...scope(), objective });
   };
 
-  beforeEach(() => {
-    seed();
+  beforeEach(async () => {
+    await seed();
   });
 
   it("persists the wait on the goal and returns it from get_goal", async () => {

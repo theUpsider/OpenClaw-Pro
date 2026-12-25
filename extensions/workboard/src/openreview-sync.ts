@@ -491,7 +491,7 @@ async function ingestViaGateway(
   params: Record<string, unknown>,
 ): Promise<OpenReviewIngestOutcome> {
   try {
-    const payload = await gateway.request<unknown>(method, params, {
+    const payload = await gateway.request(method, params, {
       scopes: ["operator.write"],
     });
     return readIngested(payload);
@@ -839,7 +839,7 @@ export async function backfillWorkboardReviewLinks(params: {
         ...(params.controlUiBasePath === undefined
           ? {}
           : { controlUiBasePath: params.controlUiBasePath }),
-      }).catch((error) => failedReferenceSync(card.id, reference, error));
+      }).catch((error: unknown) => failedReferenceSync(card.id, reference, error));
       cardItems.push(referenceItem(result));
     }
     if (cardItems.length > 0) {

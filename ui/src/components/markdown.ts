@@ -371,7 +371,7 @@ function prepareSanitizedMarkdown(
 function stripInlineMarkdownControls(html: string): string {
   const template = document.createElement("template");
   template.innerHTML = html;
-  for (const element of [...template.content.querySelectorAll("a, button, input")]) {
+  for (const element of template.content.querySelectorAll("a, button, input")) {
     if (element instanceof HTMLInputElement) {
       element.remove();
       continue;

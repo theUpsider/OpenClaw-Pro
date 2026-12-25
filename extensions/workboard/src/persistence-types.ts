@@ -8,7 +8,12 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
-import type { SessionReferenceEdits } from "./sessions-board-references.js";
+
+export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
+export type SessionReferenceEdits = {
+  added: readonly string[];
+  removable: Partial<Record<(typeof SESSION_REFERENCE_FIELDS)[number], readonly string[]>>;
+};
 
 export type WorkboardWriteAuthority = <T>(
   assertCurrent: () => void,

@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { DocumentRecord } from "./store.js";
 
-type IndexFile = { version?: number; documents?: DocumentRecord[] };
+type IndexFile<T = unknown> = { version?: number; documents?: T[] };
 
 const indexQueues = new Map<string, Promise<void>>();
 
@@ -32,7 +31,7 @@ export async function withFileQueue<T>(file: string, work: () => Promise<T>): Pr
 }
 
 /** Only an absent file means an empty index; any other read error stops before writing. */
-async function readIndex(file: string): Promise<IndexFile | undefined> {
+async function readIndex<T>(file: string): Promise<IndexFile<T> | undefined> {
   let raw: string;
   try {
     raw = await fs.readFile(file, "utf8");
@@ -42,7 +41,7 @@ async function readIndex(file: string): Promise<IndexFile | undefined> {
     }
     throw error;
   }
-  return JSON.parse(raw) as IndexFile;
+  return JSON.parse(raw) as IndexFile<T>;
 }
 
 async function writeIndexAtomic(file: string, value: IndexFile): Promise<void> {
@@ -57,13 +56,10 @@ async function writeIndexAtomic(file: string, value: IndexFile): Promise<void> {
  * current documents after any earlier writer finished, so parallel inserts and
  * removals merge instead of overwriting each other.
  */
-export async function updateIndex(
-  root: string,
-  update: (documents: DocumentRecord[]) => DocumentRecord[],
-): Promise<DocumentRecord[]> {
+export async function updateIndex<T>(root: string, update: (documents: T[]) => T[]): Promise<T[]> {
   const indexFile = path.join(root, "index.json");
   return withFileQueue(indexFile, async () => {
-    const index = (await readIndex(indexFile)) ?? { version: 1, documents: [] };
+    const index = (await readIndex<T>(indexFile)) ?? { version: 1, documents: [] };
     const documents = index.documents ?? [];
     const next = update(documents);
     if (next === documents) {

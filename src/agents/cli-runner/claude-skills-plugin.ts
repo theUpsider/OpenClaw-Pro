@@ -10,7 +10,7 @@ import type { SkillSnapshot } from "../../skills/types.js";
 import { cliBackendLog } from "./log.js";
 
 const CLAUDE_CLI_BACKEND_ID = "claude-cli";
-const OPENCLAW_CLAUDE_PLUGIN_NAME = "openclaw-skills";
+const CLAUDE_SKILLS_PLUGIN_NAME = "openclaw-skills";
 const NODE_SKILL_LOCATOR_PREFIX = "node://";
 const REMOTE_SKILL_FILE_NAME = "SKILL.md";
 
@@ -146,7 +146,7 @@ export async function prepareClaudeCliSkillsPlugin(params: {
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-claude-skills-"),
   );
   const cleanup = () => fs.rm(tempDir, { recursive: true, force: true });
-  const pluginDir = path.join(tempDir, OPENCLAW_CLAUDE_PLUGIN_NAME);
+  const pluginDir = path.join(tempDir, CLAUDE_SKILLS_PLUGIN_NAME);
   const manifestDir = path.join(pluginDir, ".claude-plugin");
   const skillsDir = path.join(pluginDir, "skills");
   try {
@@ -154,7 +154,7 @@ export async function prepareClaudeCliSkillsPlugin(params: {
     await fs.mkdir(skillsDir, { recursive: true, mode: 0o700 });
 
     const manifest = {
-      name: OPENCLAW_CLAUDE_PLUGIN_NAME,
+      name: CLAUDE_SKILLS_PLUGIN_NAME,
       version: "0.0.0",
       description: "Session-scoped OpenClaw skills selected for this agent run.",
       skills: "./skills",
@@ -172,10 +172,7 @@ export async function prepareClaudeCliSkillsPlugin(params: {
     for (const prepared of skills) {
       try {
         await deliverPluginSkill({ prepared, skillsDir });
-        skillCommands.set(
-          `${OPENCLAW_CLAUDE_PLUGIN_NAME}:${prepared.targetDirName}`,
-          prepared.skill,
-        );
+        skillCommands.set(`${CLAUDE_SKILLS_PLUGIN_NAME}:${prepared.targetDirName}`, prepared.skill);
       } catch (error) {
         cliBackendLog.warn(
           `claude skill plugin skipped ${prepared.name}: ${error instanceof Error ? error.message : String(error)}`,

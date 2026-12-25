@@ -376,7 +376,7 @@ export function createLiveSpeech<T>(
   function segment(target: T): Segment<T> {
     return {
       // Unique per capture; the server records each segment once even when a save is retried.
-      id: `seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
+      id: `seg_${crypto.randomUUID()}`,
       target,
       capturedAt: new Date().toISOString(),
       samples: 0,

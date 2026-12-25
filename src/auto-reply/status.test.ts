@@ -306,7 +306,12 @@ it.each([false, true])("renders configured fallbacks with a pinned model=%s", (p
   const text = normalizedStatus({
     ...modelArgs("google", pinned ? "small" : "primary"),
     configuredDefaultModelLabel: "google/primary",
-    agent: { model: { primary: "google/primary", fallbacks: ["google/small", "openai/other"] } },
+    agent: {
+      model: {
+        primary: "google/primary",
+        fallbacks: ["google/small", { model: "openai/other", thinking: "high" }],
+      },
+    },
     sessionEntry: pinned
       ? {
           modelProvider: "google",

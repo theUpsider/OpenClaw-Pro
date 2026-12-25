@@ -1,4 +1,4 @@
-import { workboardOperatorAskKind } from "../../../src/workboard-operator-ask.ts";
+import { workboardOperatorAskKind } from "../../../browser-api.js";
 import { isActiveWorkboardCard } from "./card-state.ts";
 import type { WorkboardCard, WorkboardPriority, WorkboardStatus } from "./types.ts";
 

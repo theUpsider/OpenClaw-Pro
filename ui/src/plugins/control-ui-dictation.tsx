@@ -58,13 +58,19 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
       if (!alive) {
         return;
       }
-      setRevision({});
+      // Catalog synchronization can emit during prepare(), inside the memo.
+      queueMicrotask(() => {
+        if (alive) {
+          setRevision({});
+        }
+      });
       if (control.active !== active) {
         active = control.active;
         props.onStateChange({ active });
       }
     },
-    idleLabel: () => props.accessibleLabel,
+    idleLabel: () =>
+      !props.enabled && props.disabledReason ? props.disabledReason : props.accessibleLabel,
   });
   onCleanup(() => {
     alive = false;
@@ -79,10 +85,8 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
     <span class="plugin-dictation-control">
       <ComposerVoiceButton
         {...presentation().voice}
-        // Upstream 12.6 dropped the voice button's submitDisabledReason; a disabled host gate
-        // now only disables the button.
         disabled={presentation().voice.disabled || !props.enabled}
-        microphonePicker={microphonePicker}
+        microphonePicker={props.enabled ? microphonePicker : undefined}
       />
       <NewSessionDictationStatus control={control} renderRevision={revision()} />
     </span>

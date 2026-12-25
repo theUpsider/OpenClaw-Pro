@@ -35,10 +35,8 @@ import {
   type Annotation,
   type AnnotationAnchor,
   type AnnotationOrigin,
-  type AnnotationProposal,
   type AnnotationSeverity,
   type AnnotationTool,
-  type AnnotationVia,
   type ResolutionState,
   type TriageState,
 } from "./domain/model.js";
@@ -127,9 +125,16 @@ import {
   type DocumentSourceKind,
   type IngestOrigin,
 } from "./store.js";
-import { createDocReviewTools } from "./tools.js";
+import {
+  createDocReviewTools,
+  type CreateAnnotationRequest,
+  type TriageRequest,
+  type VerdictRequest,
+} from "./tools.js";
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
+
+export type { CreateAnnotationRequest };
 
 /** Standalone HTTP mount point (see registerHttpRoute in index.ts). */
 export const REVIEW_UI_PATH = "/plugins/docreview";
@@ -196,31 +201,6 @@ export type ReviewActionResult = {
   documentId: string;
   status: DocumentStatus;
   feedback?: FeedbackSummary;
-};
-
-export type CreateAnnotationRequest = {
-  documentId: string;
-  tool: string;
-  /** A general note: no passage, the whole document. */
-  general?: boolean;
-  body?: string;
-  color?: string;
-  stamp?: string;
-  quote?: string;
-  range?: { start: number; end: number };
-  page?: number;
-  rect?: { x: number; y: number; width: number; height: number };
-  quadPoints?: number[];
-  part?: string;
-  start?: number;
-  end?: number;
-  severity?: string;
-  proposal?: { replacement: string; note?: string };
-  author?: string;
-  origin?: AnnotationOrigin;
-  via?: AnnotationVia;
-  agentRunId?: string;
-  at?: string;
 };
 
 /** One spoken segment for a remark: appended to `annotationId`, or a new remark at the anchor. */
@@ -1370,17 +1350,7 @@ export class DocReviewService {
     });
   }
 
-  async triage(input: {
-    annotationId: string;
-    state: TriageState;
-    by?: string;
-    origin?: AnnotationOrigin;
-    note?: string;
-    body?: string;
-    /** The text the edit started from; speech appended since then is kept after the edit. */
-    baseBody?: string;
-    proposal?: AnnotationProposal;
-  }): Promise<Annotation> {
+  async triage(input: TriageRequest): Promise<Annotation> {
     return this.serialize(async () => {
       const { document, annotation } = await this.findLiveAnnotation(input.annotationId);
       const by = input.by ?? (input.origin === "agent" ? "agent" : this.defaultAuthor);
@@ -1576,14 +1546,7 @@ export class DocReviewService {
     throw new DocReviewError("not-found", `no annotation ${annotationId}`);
   }
 
-  async recordVerdict(input: {
-    documentId: string;
-    decision: VerdictDecision;
-    decidedBy?: string;
-    acknowledgedOpenAnnotations?: boolean;
-    note?: string;
-    feedback?: string;
-  }): Promise<Verdict> {
+  async recordVerdict(input: VerdictRequest): Promise<Verdict> {
     return this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
       const annotations = await this.listAnnotations(document.id);

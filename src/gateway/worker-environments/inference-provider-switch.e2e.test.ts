@@ -350,7 +350,7 @@ it(
                     let message = await infer("initial");
                     if (mode === "second") {
                       const call = message.content[0];
-                      if (call.type !== "toolCall" || call.name !== read.name) {
+                      if (call?.type !== "toolCall" || call.name !== read.name) {
                         throw new Error("missing read call");
                       }
                       const result = await read.execute(call.id, call.arguments, signal);

@@ -224,7 +224,7 @@ export class DocReviewStore {
       path.join(this.documentDir(document.id), "document.json"),
       `${JSON.stringify(document, null, 2)}\n`,
     );
-    await updateIndex(this.root, (documents) => {
+    await updateIndex<DocumentRecord>(this.root, (documents) => {
       const next = documents.filter((candidate) => candidate.id !== document.id);
       next.push(document);
       next.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));

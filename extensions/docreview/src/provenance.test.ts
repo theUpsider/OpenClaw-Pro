@@ -39,7 +39,7 @@ it("registers the revision and ingestion tools in a context-bound factory", () =
   expect(factory(caller).map((tool: { name: string }) => tool.name)).toEqual(options.names);
 });
 
-async function request(method: string, params: Record<string, unknown>, internal = {}) {
+async function rpcResponse(method: string, params: Record<string, unknown>, internal = {}) {
   const registerGatewayMethod = vi.fn();
   registerDocReviewMethods(
     createTestPluginApi({ id: "docreview", registerGatewayMethod }),
@@ -48,8 +48,13 @@ async function request(method: string, params: Record<string, unknown>, internal
   const handler = registerGatewayMethod.mock.calls.find(([name]) => name === method)?.[1];
   const respond = vi.fn();
   await handler({ params, client: { internal }, respond });
-  expect(respond.mock.calls[0]?.[0]).toBe(true);
-  return respond.mock.calls[0]?.[1];
+  return respond.mock.calls[0]!;
+}
+
+async function request(method: string, params: Record<string, unknown>, internal = {}) {
+  const [ok, result] = await rpcResponse(method, params, internal);
+  expect(ok).toBe(true);
+  return result;
 }
 
 it("takes the ingest tool origin from its session, not model input", async () => {
@@ -114,4 +119,36 @@ it("associates a later card request without redirecting the original session", a
   const stored = await storedDocument();
   expect(stored.sources).toHaveLength(2);
   expect(reviewOrigin(stored)).toEqual({ ...caller, cardId: spoof.cardId, fallback: false });
+});
+
+it("checks annotation wire fields before writing and preserves empty replacements", async () => {
+  const create = vi
+    .spyOn(service, "createAnnotation")
+    .mockRejectedValue(new Error("stop before writing"));
+  const valid = {
+    documentId: "doc",
+    tool: "highlight",
+    origin: "human",
+    via: "ui",
+    quote: "draft",
+    range: { start: 10, end: 15 },
+    proposal: { replacement: "", note: "delete" },
+  };
+  const method = "docreview.annotations.create";
+  for (const invalid of [
+    { tool: 1 },
+    { general: "false" },
+    { origin: "system" },
+    { via: "unknown" },
+    { range: { start: "10", end: 15 } },
+    { rect: { x: 0, y: 0, width: 1 } },
+    { quadPoints: [0, "1"] },
+    { proposal: { replacement: 42 } },
+  ]) {
+    const [ok] = await rpcResponse(method, { ...valid, ...invalid });
+    expect(ok).toBe(false);
+  }
+  expect(create).not.toHaveBeenCalled();
+  await rpcResponse(method, valid);
+  expect(create).toHaveBeenCalledWith(valid);
 });

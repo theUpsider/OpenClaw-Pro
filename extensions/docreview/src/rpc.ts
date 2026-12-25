@@ -1,7 +1,14 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseExpectation as expectParam } from "./domain/annotations.js";
-import type { AnnotationOrigin, ResolutionState, TriageState } from "./domain/model.js";
+import {
+  ANNOTATION_ORIGINS,
+  ANNOTATION_VIA,
+  type AnnotationOrigin,
+  type ResolutionState,
+  type TriageState,
+} from "./domain/model.js";
 import {
   parseSpeechMode,
   type SpeechGranularity,
@@ -10,7 +17,6 @@ import {
 } from "./domain/speech.js";
 import type { VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
-import { asRecord } from "./json.js";
 import { ingestOrigin } from "./origin.js";
 import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
 import type { IngestOrigin } from "./store.js";
@@ -25,7 +31,7 @@ function gatewayOrigin(params: Record<string, unknown>, client: GatewayClient): 
   // Only the in-process Workboard bridge may supply card context. Wire parameters
   // are not evidence of the session that sent the request.
   if (internal?.pluginRuntimeOwnerId === "workboard") {
-    const origin = asRecord(params.origin) ?? {};
+    const origin = asOptionalRecord(params.origin) ?? {};
     return ingestOrigin(
       {
         agentId: optionalStringParam(origin, "agentId"),
@@ -38,7 +44,7 @@ function gatewayOrigin(params: Record<string, unknown>, client: GatewayClient): 
 }
 
 function paramsOf(params: unknown): Record<string, unknown> {
-  return asRecord(params) ?? {};
+  return asOptionalRecord(params) ?? {};
 }
 
 function stringParam(params: Record<string, unknown>, field: string): string {
@@ -52,6 +58,99 @@ function stringParam(params: Record<string, unknown>, field: string): string {
 function optionalStringParam(params: Record<string, unknown>, field: string): string | undefined {
   const value = params[field];
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function annotationRequest(params: Record<string, unknown>): CreateAnnotationRequest {
+  const request: CreateAnnotationRequest = {
+    documentId: stringParam(params, "documentId"),
+    tool: stringParam(params, "tool"),
+  };
+  for (const key of [
+    "body",
+    "color",
+    "stamp",
+    "quote",
+    "part",
+    "severity",
+    "author",
+    "agentRunId",
+    "at",
+  ] as const) {
+    const value = params[key];
+    if (value !== undefined) {
+      if (typeof value !== "string") {
+        throw new Error(`${key} must be a string`);
+      }
+      request[key] = value;
+    }
+  }
+  if (params.general !== undefined) {
+    if (typeof params.general !== "boolean") {
+      throw new Error("general must be a boolean");
+    }
+    request.general = params.general;
+  }
+  if (params.origin !== undefined) {
+    const origin = ANNOTATION_ORIGINS.find((value) => value === params.origin);
+    if (!origin) {
+      throw new Error("invalid annotation origin");
+    }
+    request.origin = origin;
+  }
+  if (params.via !== undefined) {
+    const via = ANNOTATION_VIA.find((value) => value === params.via);
+    if (!via) {
+      throw new Error("invalid annotation via");
+    }
+    request.via = via;
+  }
+  const number = (value: unknown, field: string): number => {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(`${field} must be a finite number`);
+    }
+    return value;
+  };
+  for (const key of ["page", "start", "end"] as const) {
+    if (params[key] !== undefined) {
+      request[key] = number(params[key], key);
+    }
+  }
+  if (params.range !== undefined) {
+    const range = asOptionalRecord(params.range);
+    request.range = {
+      start: number(range?.start, "range.start"),
+      end: number(range?.end, "range.end"),
+    };
+  }
+  if (params.rect !== undefined) {
+    const rect = asOptionalRecord(params.rect);
+    request.rect = {
+      x: number(rect?.x, "rect.x"),
+      y: number(rect?.y, "rect.y"),
+      width: number(rect?.width, "rect.width"),
+      height: number(rect?.height, "rect.height"),
+    };
+  }
+  if (params.quadPoints !== undefined) {
+    if (!Array.isArray(params.quadPoints)) {
+      throw new Error("quadPoints must be an array");
+    }
+    request.quadPoints = params.quadPoints.map((value) => number(value, "quadPoints"));
+  }
+  if (params.proposal !== undefined) {
+    const proposal = asOptionalRecord(params.proposal);
+    if (
+      typeof proposal?.replacement !== "string" ||
+      (proposal.note !== undefined && typeof proposal.note !== "string")
+    ) {
+      throw new Error("invalid annotation proposal");
+    }
+    request.proposal = {
+      replacement: proposal.replacement,
+      ...(proposal.note === undefined ? {} : { note: proposal.note }),
+    };
+  }
+  return request;
 }
 
 /**
@@ -187,7 +286,7 @@ export function registerDocReviewMethods(
     return { linked: true };
   });
   write("docreview.annotations.create", async (params) =>
-    service().createAnnotation(params as unknown as CreateAnnotationRequest),
+    service().createAnnotation(annotationRequest(params)),
   );
   write("docreview.annotations.triage", async (params) =>
     service().triage({
@@ -214,7 +313,7 @@ export function registerDocReviewMethods(
       documentId: stringParam(params, "documentId"),
       changes: Array.isArray(params.changes)
         ? params.changes.map((entry) => {
-            const change = asRecord(entry) ?? {};
+            const change = asOptionalRecord(entry) ?? {};
             return {
               annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
               patch: change.patch,
@@ -231,7 +330,7 @@ export function registerDocReviewMethods(
     if (via !== "dictation" && via !== "session-audio") {
       throw new Error("via must be one of dictation, session-audio");
     }
-    const range = asRecord(params.range);
+    const range = asOptionalRecord(params.range);
     return service().dictate({
       documentId: stringParam(params, "documentId"),
       segmentId: stringParam(params, "segmentId"),
@@ -431,7 +530,7 @@ export function registerDocReviewMethods(
       documentId: stringParam(params, "documentId"),
       recipients: recipients.filter(
         (entry): entry is { channel: string; address: string } =>
-          asRecord(entry) !== undefined &&
+          asOptionalRecord(entry) !== undefined &&
           typeof (entry as { channel?: unknown }).channel === "string" &&
           typeof (entry as { address?: unknown }).address === "string",
       ),

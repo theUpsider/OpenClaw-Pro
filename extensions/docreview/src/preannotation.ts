@@ -1,9 +1,9 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { PreAnnotationConfig } from "./config.js";
 import { newId } from "./domain/ids.js";
 import { ANNOTATION_SEVERITIES, type Annotation } from "./domain/model.js";
 import { docReviewErrorMessage } from "./errors.js";
 import type { DocumentFormat } from "./ingress.js";
-import { asRecord } from "./json.js";
 
 /**
  * Automatic pre-review. One model pass reads a document and returns suggestions as data;
@@ -145,13 +145,13 @@ export function parseSuggestions(raw: string): Suggestion[] {
   } catch {
     throw new Error("The model answer was not valid JSON.");
   }
-  const list = Array.isArray(parsed) ? parsed : asRecord(parsed)?.suggestions;
+  const list = Array.isArray(parsed) ? parsed : asOptionalRecord(parsed)?.suggestions;
   if (!Array.isArray(list)) {
     throw new Error("The model answer had no suggestions list.");
   }
   const suggestions: Suggestion[] = [];
   for (const item of list) {
-    const row = asRecord(item);
+    const row = asOptionalRecord(item);
     const quote = typeof row?.quote === "string" ? row.quote : "";
     const comment =
       typeof row?.comment === "string"
@@ -269,7 +269,7 @@ export function planAnnotations(input: {
 }
 
 function errorCode(error: unknown): string | undefined {
-  const code = asRecord(error)?.code;
+  const code = asOptionalRecord(error)?.code;
   return typeof code === "string" ? code : undefined;
 }
 

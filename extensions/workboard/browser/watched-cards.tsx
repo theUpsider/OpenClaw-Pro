@@ -3,7 +3,7 @@ import { render } from "@solidjs/web";
 import type { ControlUiAccessory, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { workboardOperatorAskKind } from "../src/workboard-operator-ask.ts";
+import { workboardOperatorAskKind } from "../browser-api.js";
 import { icons } from "./components/icons.tsx";
 import { t } from "./i18n/index.ts";
 import { workboardCardBoardId } from "./lib/workboard/board-filter.ts";

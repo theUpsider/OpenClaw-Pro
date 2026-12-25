@@ -4,7 +4,6 @@ import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-sessio
 import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import { resolveModelRuntimeEntry } from "../../lib/model-runtime-choice.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
-import type { NewSessionModelSelection } from "./model-selection.ts";
 import {
   resolveDraftModelTarget,
   resolveDraftDevicePlacementUnsupportedReason,
@@ -75,18 +74,24 @@ export function resolveHostEnvironmentChoice(
     : undefined;
 }
 
-export function environmentPlacementRuntime(control: NewSessionModelSelection) {
+type EnvironmentControl = {
+  hostEnvironmentRuntime(): ReturnType<typeof draftHostEnvironmentRuntime>;
+  hostEnvironmentDisabledReason(): string | undefined;
+  resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
+};
+
+export function environmentPlacementRuntime(control: EnvironmentControl) {
   return control.hostEnvironmentRuntime()?.runtime ?? control.resolveAgentRuntime();
 }
 
-export function environmentDeviceDisabledReason(control: NewSessionModelSelection) {
+export function environmentDeviceDisabledReason(control: EnvironmentControl) {
   return (
     control.hostEnvironmentDisabledReason() ??
     resolveDraftDevicePlacementUnsupportedReason(environmentPlacementRuntime(control))
   );
 }
 export function environmentCloudDisabledReason(
-  control: NewSessionModelSelection,
+  control: EnvironmentControl,
   profile?: DraftCloudProfile,
 ) {
   return (

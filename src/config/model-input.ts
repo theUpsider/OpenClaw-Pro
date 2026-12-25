@@ -222,6 +222,14 @@ export function normalizeProviderCatalogModelIdForConfig(provider: string, model
   return provider === "together" ? normalizeTogetherModelId(model) : model;
 }
 
+export function normalizeAgentModelFallbackForConfig<T extends { model: string }>(
+  entry: string | T,
+): string | T {
+  return typeof entry === "string"
+    ? normalizeAgentModelRefForConfig(entry)
+    : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) };
+}
+
 export function normalizeAgentModelRefForConfig(model: string): string {
   const trimmed = model.trim();
   const parsed = parseModelCatalogRef(trimmed);

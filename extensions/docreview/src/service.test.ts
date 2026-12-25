@@ -21,6 +21,7 @@ describe("OpenReview service", () => {
   });
 
   afterEach(async () => {
+    await service.settlePreAnnotation();
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 

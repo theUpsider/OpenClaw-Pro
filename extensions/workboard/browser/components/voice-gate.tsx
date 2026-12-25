@@ -109,6 +109,11 @@ export function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTu
   );
 }
 
+export function createTranscriptState(text: string) {
+  // A card change remounts the controls, not the pending turn.
+  return { draft: createSignal(text), sending: createSignal(false), error: createSignal<string>() };
+}
+
 /**
  * Confirms one transcript before it becomes a turn. Sending reuses the
  * microphone's captured binding; discarding or a failed send executes nothing.
@@ -117,13 +122,14 @@ export function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTu
 export function VoiceTranscriptGate(props: {
   host: ControlUiHost;
   turn: VoiceTurn;
-  text: string;
+  state: ReturnType<typeof createTranscriptState>;
   onClose: (notice: string) => void;
 }) {
-  // The transcript seeds the field once; later edits belong to the operator.
-  const [draft, setDraft] = createSignal(untrack(() => props.text));
-  const [sending, setSending] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const {
+    draft: [draft, setDraft],
+    sending: [sending, setSending],
+    error: [error, setError],
+  } = untrack(() => props.state);
   const messageId = createUniqueId();
   // sendVoiceBoardTurn rechecks write access at the send; this only explains the disabled button.
   const readOnly = () => !props.host.connection.canWrite;

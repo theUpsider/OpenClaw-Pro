@@ -5,7 +5,7 @@ import {
   workboardCardSlotOwner,
   workboardOwnerSlotAdmitsCard,
   workboardOwnerSlotLimit,
-} from "../../../src/store-constants.ts";
+} from "../../../browser-api.js";
 import type { WorkboardCard, WorkboardStatus } from "./types.ts";
 
 /** How many cards ahead in the lane the UI names; the position still counts all of them. */
