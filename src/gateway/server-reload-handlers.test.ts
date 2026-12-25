@@ -27,10 +27,8 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { applyConfigEnvVars, prepareConfigRuntimeEnv } from "../config/config-env-vars.js";
 import type { ConfigWriteNotification } from "../config/config.js";
 import { applyModelDefaults } from "../config/defaults.js";
-import {
-  createConfigResolutionFacts,
-  setConfigResolutionFacts,
-} from "../config/resolution-facts.js";
+import { resolveConfigForRead } from "../config/io.read-helpers.js";
+import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigAppliedHash,
@@ -114,6 +112,7 @@ import {
 } from "./config-reload.test-support.js";
 import { installWatcherMock } from "./config-reload.watcher.test-support.js";
 import { applyHookMappings, commitHookTransformMappingReload } from "./hooks-mapping.js";
+import { UnresolvedHooksTokenError } from "./hooks.js";
 import { createChannelManager } from "./server-channels.js";
 import { createLazyGatewayCronState } from "./server-cron-lazy.js";
 import {
@@ -2082,7 +2081,7 @@ describe("gateway hot reload commit policy", () => {
     }
   });
 
-  it("does not publish a hooks reload with an unresolved credential", async () => {
+  it("rejects a hooks reload with an unresolved env token, hints restart, and keeps the active hooks config", async () => {
     const { applyHotReload, setState } = createReloadHandlersForTest();
     const plan = createHotTailPlan({
       changedPaths: ["hooks.token"],
@@ -2093,16 +2092,50 @@ describe("gateway hot reload commit policy", () => {
     const activeState = setState.mock.calls.at(-1)?.[0];
     expect(activeState?.hooksConfig?.token).toBe("synthetic-active-secret");
     setState.mockClear();
-    const candidate: OpenClawConfig = { hooks: { enabled: true, token: "pending-secret-value" } };
-    setConfigResolutionFacts(
-      candidate,
-      createConfigResolutionFacts([{ varName: "MISSING_HOOK_SECRET", configPath: "hooks.token" }]),
+    const resolution = resolveConfigForRead(
+      { hooks: { enabled: true, token: "${MISSING_HOOK_SECRET}" } },
+      { MISSING_HOOK_SECRET: undefined },
     );
-    await expect(applyHotReload(plan, candidate)).rejects.toThrow(
-      "hooks.token has an unresolved environment reference",
+    const candidate = resolution.resolvedConfigRaw as OpenClawConfig;
+    setConfigResolutionFacts(candidate, resolution.resolutionFacts);
+    const error = await applyHotReload(plan, candidate).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(UnresolvedHooksTokenError);
+    const message = error instanceof Error ? error.message : "";
+    expect(message).toContain("hooks.token has an unresolved environment reference");
+    expect(message).toContain("config hot reload rejected");
+    expect(message).toContain("previous config stays active");
+    expect(message).toContain(
+      "later config changes do not apply while the reference is unresolved",
     );
+    expect(message).toContain(
+      "Provide the variable in the Gateway environment (e.g. state .env) and restart the Gateway",
+    );
+    expect(message).toContain("fix/disable hooks");
+    expect(message).not.toContain("synthetic-active-secret");
+    expect(message).not.toContain("MISSING_HOOK_SECRET");
     expect(setState).not.toHaveBeenCalled();
     expect(activeState?.hooksConfig?.token).toBe("synthetic-active-secret");
+  });
+
+  it("applies a hooks reload with a resolved env token", async () => {
+    const { applyHotReload, setState } = createReloadHandlersForTest();
+    const plan = createHotTailPlan({
+      changedPaths: ["hooks.token"],
+      hotReasons: ["hooks.token"],
+      reloadHooks: true,
+    });
+    const resolution = resolveConfigForRead(
+      { hooks: { enabled: true, token: "${HOOK_TOKEN}" } },
+      { HOOK_TOKEN: "synthetic-resolved-secret" },
+    );
+    const candidate = resolution.resolvedConfigRaw as OpenClawConfig;
+    setConfigResolutionFacts(candidate, resolution.resolutionFacts);
+    await expect(applyHotReload(plan, candidate)).resolves.toBe("applied");
+    const activeState = setState.mock.calls.at(-1)?.[0];
+    expect(activeState?.hooksConfig).toMatchObject({
+      token: "synthetic-resolved-secret",
+      tokenEnvKey: "HOOK_TOKEN",
+    });
   });
 
   it("preserves the active hook transform cache across rejected and policy-only reloads", async () => {

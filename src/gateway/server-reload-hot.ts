@@ -25,7 +25,7 @@ import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
 import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
-import { resolveHooksConfig } from "./hooks.js";
+import { resolveHooksConfig, UnresolvedHooksTokenError } from "./hooks.js";
 import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
 import { reconcileOrphanedMemoryDreamingJobs } from "./server-cron-memory-dreaming-jobs.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
@@ -55,6 +55,8 @@ import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
 import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
+const UNRESOLVED_HOOKS_TOKEN_RELOAD_MESSAGE =
+  "hooks.token has an unresolved environment reference; config hot reload rejected. The previous config stays active and later config changes do not apply while the reference is unresolved. Provide the variable in the Gateway environment (e.g. state .env) and restart the Gateway, or fix/disable hooks.";
 
 export function createGatewayReloadHandlers(
   params: GatewayReloadHandlerParams & {
@@ -112,7 +114,14 @@ export function createGatewayReloadHandlers(
       );
 
     if (plan.reloadHooks || plan.refreshHooksPolicy) {
-      nextState.hooksConfig = resolveHooksConfig(nextConfig);
+      try {
+        nextState.hooksConfig = resolveHooksConfig(nextConfig);
+      } catch (error) {
+        if (error instanceof UnresolvedHooksTokenError) {
+          throw new UnresolvedHooksTokenError(UNRESOLVED_HOOKS_TOKEN_RELOAD_MESSAGE);
+        }
+        throw error;
+      }
     }
     nextState.hookClientIpConfig = resolveHookClientIpConfig(nextConfig);
     const internalHooks =
