@@ -48,13 +48,13 @@ export function CardDecision(props: {
   const save = async (decision: string, made: boolean) => {
     const recorded = await recordWorkboardDecision({
       ...workboardMutationContext(props.workboard),
-      requestUpdate: props.workboard.onRequestUpdate,
       connected: props.workboard.connected,
       ...(props.workboard.canWrite !== undefined ? { canWrite: props.workboard.canWrite } : {}),
       cardId: props.card.id,
       decision,
       made,
     });
+    props.workboard.onRequestUpdate?.();
     if (!recorded) {
       return;
     }
