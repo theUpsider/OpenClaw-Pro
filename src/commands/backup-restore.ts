@@ -12,7 +12,7 @@ import {
 } from "../infra/backup-archive-path-policy.js";
 import { prepareRestoredClientCredentials } from "../infra/client-credential-restore.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 import {
@@ -83,7 +83,7 @@ export async function probeBackupRestoreCaseCollisionSupport(
           try {
             await fsProbe.writeFile(probeFile, "", { flag: "wx", mode: 0o600 });
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            if (hasErrnoCode(error, "EEXIST")) {
               unsupported = group;
               break;
             }
