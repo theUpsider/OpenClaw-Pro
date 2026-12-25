@@ -797,6 +797,7 @@ src/config/sessions/artifacts.ts
 src/config/sessions/main-session-key.ts
 src/config/sessions/main-session.ts
 src/config/sessions/session-member-access-facts.ts
+src/config/sessions/session-message-rewrite-target.ts
 src/config/sessions/session-worker-execution-source.ts
 src/config/sessions/transcript-file-names.ts
 src/config/sessions/auth-profile-override-provenance.ts
@@ -1660,7 +1661,9 @@ src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
+src/media/media-reference-comparison.ts
 src/media/parse-output.ts
+src/media/parse.ts
 src/media/staged-inputs.ts
 src/memory-host-sdk/host/config-utils.ts
 src/memory/root-memory-files.ts
@@ -2807,6 +2810,8 @@ packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
 packages/markdown-core/src/fences.ts
+packages/markdown-core/src/image-spans.ts
+packages/markdown-core/src/link-spans.ts
 packages/markdown-core/src/markdown-code-regions.ts
 packages/markdown-core/src/reasoning-tag-parser.ts
 packages/markdown-core/src/reasoning-tag-syntax.ts

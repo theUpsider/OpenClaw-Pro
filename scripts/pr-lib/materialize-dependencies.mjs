@@ -41,6 +41,7 @@ const markdownManifest = existsSync(markdownManifestPath)
   : undefined;
 const markdownDependencies = markdownManifest
   ? [
+      "markdown-it",
       "mdast-util-from-markdown",
       "mdast-util-gfm-table",
       "micromark",

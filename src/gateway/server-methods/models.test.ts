@@ -866,6 +866,13 @@ describe("models.list", () => {
               cyberAccessProgramDefault: "standard",
               local: false,
               available: true,
+              workerRuntime: {
+                agentRuntime: { ...EXPECTED_IMPLICIT_OPENCLAW_RUNTIME, source: "model" },
+                available: true,
+                cyberAccessProgramDefault: "standard",
+                local: false,
+                supportsFastMode: true,
+              },
             },
           ],
         );
