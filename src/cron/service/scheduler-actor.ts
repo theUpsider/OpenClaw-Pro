@@ -532,7 +532,7 @@ function recoverLostCronSchedulerLease(
   lease: OpenClawStateWorkerLease,
 ): void {
   const connection = connections.get(state);
-  if (connection?.lease !== lease || !connection.armed || state.stopped) {
+  if (connection?.lease !== lease || !connection.armed || connection.nativeLost || state.stopped) {
     return;
   }
   const generation = state.lifecycleGeneration;
