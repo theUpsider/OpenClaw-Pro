@@ -71,7 +71,12 @@ function withRemoteExecAgentHomeScope(
   pluginConfig: CodexPluginConfig,
   remoteExec: boolean,
 ): CodexPluginConfig {
-  if (!remoteExec || pluginConfig.appServer?.homeScope !== "user") {
+  // Worker-hosted clients own their native provider and auth selection.
+  if (
+    !remoteExec ||
+    pluginConfig.appServer?.workerHostedCloud === true ||
+    pluginConfig.appServer?.homeScope !== "user"
+  ) {
     return pluginConfig;
   }
   return { ...pluginConfig, appServer: { ...pluginConfig.appServer, homeScope: "agent" } };
