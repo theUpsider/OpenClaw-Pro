@@ -96,7 +96,9 @@ it.each(["interrupted", "failed", "cancelled"] as const)(
     expect(result).toMatchObject({
       code: 1,
       stderr: "same diagnostic",
-      ...(state === "interrupted" ? { nodeLoss: { code: "node-lost" } } : {}),
+      ...(state === "interrupted"
+        ? { nodeLoss: { code: "node-lost", path: "node-receipt-interrupted" } }
+        : {}),
     });
     if (state !== "interrupted") {
       expect(result).not.toHaveProperty("nodeLoss");
@@ -659,6 +661,24 @@ describe("node worker launch adapter", () => {
     expect(invoke.mock.calls.at(-1)?.[0].node.workerHost.capacity).toEqual({
       total: 2,
       available: cause === "hosting withdrawn" ? 0 : 2,
+    });
+  });
+
+  it("names the transport path when the node disconnects and cancellation fails", async () => {
+    let authorized = true;
+    replyAfterDispatch(
+      () => {
+        authorized = false;
+        return wireError("DISCONNECTED", "node disconnected");
+      },
+      () => wireError("INVALID_REQUEST", "owner is gone"),
+    );
+    configure({ sleep: async () => {} });
+
+    await expect(launch({ isDispatchAuthorized: () => authorized })).rejects.toMatchObject({
+      code: "node-lost",
+      path: "node-transport-disconnected",
+      detail: expect.stringContaining("DISCONNECTED"),
     });
   });
 

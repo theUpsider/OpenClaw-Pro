@@ -235,6 +235,8 @@ describe("worker turn launcher failure recovery", () => {
     async (source) => {
       await fx.seedActivePlacement();
       const loss = new WorkerNodeLostError();
+      const warning = vi.spyOn(rootLogger, "logWarn").mockImplementation(() => {});
+      onTestFinished(() => warning.mockRestore());
       const environment = fx.attachedEnvironment();
       assert(environment.bootstrapReceipt);
       environment.bootstrapReceipt.protocolFeatures.push(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
@@ -271,6 +273,10 @@ describe("worker turn launcher failure recovery", () => {
       });
       const attempt = executeTurn(provider, "node-loss", vi.fn());
       await expect(attempt).rejects.toBeInstanceOf(WorkerNodeLostError);
+      const lossPath = source === "runtime" ? "worker-readmission-deadline" : "unspecified";
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(`Cloud worker node lost: path=${lossPath} `),
+      );
       expect(recovered).toHaveBeenCalledOnce();
       expectPlacement({ state: "failed", turnClaim: null });
     },

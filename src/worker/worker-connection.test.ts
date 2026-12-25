@@ -915,6 +915,54 @@ it("backs off repeatedly admitted but disconnected sockets within one retry budg
   expect(peers).toHaveLength(3);
 });
 
+it.each([
+  ["keeps an admitted worker while the Gateway stalls past the first-admission deadline", true],
+  ["still gives up a first admission the Gateway never answers", false],
+])("%s", async (_name, admitted) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const { server, endpoint } = await listen();
+  let stalled = !admitted;
+  const peers: WebSocket[] = [];
+  server.on("connection", (peer) => {
+    peers.push(peer);
+    peer.once("message", (data) => {
+      const frame = JSON.parse(rawDataToString(data)) as { id: string };
+      if (!stalled) {
+        sendWorkerHello(peer, frame.id, FRAME_CONNECT_PARAMS.admission);
+      }
+    });
+  });
+  const connection = makeConnection({ endpoint });
+  const started = connection.start();
+  started.catch(() => {});
+  if (admitted) {
+    await started;
+    stalled = true;
+    await interruptReadyPeer(connection, peers.at(-1)!);
+  }
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+  };
+
+  await advance(200_000);
+  if (!admitted) {
+    await expect(connection.waitForExit()).resolves.toMatchObject({
+      kind: "failed",
+      error: expect.any(WorkerAdmissionDeadlineExceededError),
+    });
+    return;
+  }
+  expect(connection.state.kind).not.toBe("failed");
+  stalled = false;
+  await advance(60_000);
+  expect(connection.state.kind).toBe("ready");
+});
+
 it("clears an unstable reconnect streak after a successful heartbeat", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const { server, endpoint } = await listen();
