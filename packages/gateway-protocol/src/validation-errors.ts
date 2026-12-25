@@ -4,17 +4,28 @@ import { hasNonEmptyString, readNonBlankString } from "@openclaw/normalization-c
 /** Normalized validation error shape exposed by every protocol validator. */
 export type ValidationError = TypeBoxValidationError;
 
-function jsonPointerPath(parent: string, key: string): string {
-  return `${parent}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
-}
+const MAX_PATH_SEGMENT_CHARS = 64;
+const MAX_PATH_CHARS = 256;
 
-function withInstancePath(error: ValidationError, path: string): ValidationError {
-  return path ? { ...error, instancePath: path } : error;
+type JsonPathNode = { key: string; parent: JsonPathNode | undefined };
+
+// Built only on failure. Object keys can carry content, so segments and the total are bounded.
+function withInstancePath(error: ValidationError, node: JsonPathNode | undefined): ValidationError {
+  const segments: string[] = [];
+  for (let current = node; current; current = current.parent) {
+    const key = current.key.slice(0, MAX_PATH_SEGMENT_CHARS);
+    segments.push(key.replaceAll("~", "~0").replaceAll("/", "~1"));
+  }
+  if (segments.length === 0) {
+    return error;
+  }
+  const path = `/${segments.toReversed().join("/")}`;
+  return { ...error, instancePath: path.slice(0, MAX_PATH_CHARS) };
 }
 
 export function checkProtocolJson(data: unknown, maxDepth: number): ValidationError | undefined {
-  const stack: Array<{ depth: number; value: unknown; path: string }> = [
-    { depth: 0, value: data, path: "" },
+  const stack: Array<{ depth: number; value: unknown; path: JsonPathNode | undefined }> = [
+    { depth: 0, value: data, path: undefined },
   ];
   const seen = new WeakSet<object>();
   while (stack.length > 0) {
@@ -62,11 +73,15 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
     }
     seen.add(current.value);
     const record = current.value as Record<string, unknown>;
-    for (const key of Object.keys(record)) {
+    // Arrays are walked by index so that holes are rejected like explicit undefined.
+    const keys = Array.isArray(current.value)
+      ? Array.from(current.value, (_, index) => String(index))
+      : Object.keys(record);
+    for (const key of keys) {
       stack.push({
         depth: current.depth + 1,
         value: record[key],
-        path: jsonPointerPath(current.path, key),
+        path: { key, parent: current.path },
       });
     }
   }

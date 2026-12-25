@@ -1321,6 +1321,56 @@ it("reports worker frame schema failures with field paths and validator messages
   expect(transcriptError.message).not.toContain("SENTINEL_TRANSCRIPT_VALUE");
 });
 
+it("reports assistant and tool result schema failures against their own message shape", async () => {
+  const dispatcher = createFrameDispatcher();
+  const toolResult = {
+    role: "toolResult" as const,
+    toolCallId: "call-1",
+    toolName: 7 as unknown as string,
+    content: [],
+    isError: false,
+    timestamp: 1,
+  };
+  await expect(
+    dispatcher.request("transcript", {
+      runEpoch: 1,
+      seq: 1,
+      baseLeafId: null,
+      messages: [toolResult],
+    }),
+  ).rejects.toThrow("/params/messages/0/toolName");
+  await expect(
+    dispatcher.request("inference-start", {
+      runEpoch: 1,
+      sessionId: "session-1",
+      runId: "run-1",
+      turnId: "turn-1",
+      modelRef: { provider: "openai", model: "gpt-5.6-luna" },
+      context: { messages: [toolResult] },
+      options: {},
+    }),
+  ).rejects.toThrow("/params/context/messages/0/toolName");
+  await expect(
+    dispatcher.request("transcript", {
+      runEpoch: 1,
+      seq: 1,
+      baseLeafId: null,
+      messages: [
+        {
+          role: "assistant",
+          content: [],
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.6-luna",
+          usage: "broken" as never,
+          stopReason: "stop",
+          timestamp: 1,
+        },
+      ],
+    }),
+  ).rejects.toThrow("/params/messages/0/usage");
+});
+
 it("keeps payload-limit wording for oversized inference and transcript frames", async () => {
   const dispatcher = createFrameDispatcher();
   const image = {

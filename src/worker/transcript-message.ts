@@ -72,8 +72,9 @@ function redactWorkerDiagnosticText(value: string): string {
 }
 
 function projectWorkerDiagnostic(diagnostic: NonNullable<AssistantMessage["diagnostics"]>[number]) {
+  // Normalize first: toJSON output must pass through redaction, not be produced after it.
   const details = asOptionalRecord(
-    normalizeWorkerJsonValue(redactAgentDiagnosticPayload(diagnostic.details)),
+    redactAgentDiagnosticPayload(normalizeWorkerJsonValue(diagnostic.details)),
   );
   const error = diagnostic.error;
   return {
@@ -242,7 +243,7 @@ export function toWorkerTranscriptMessage(
     const details =
       message.details === undefined
         ? undefined
-        : normalizeWorkerJsonValue(redactAgentDiagnosticPayload(message.details));
+        : redactAgentDiagnosticPayload(normalizeWorkerJsonValue(message.details));
     return {
       kind: "complete",
       message: {
