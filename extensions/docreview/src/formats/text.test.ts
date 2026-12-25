@@ -59,12 +59,24 @@ describe("unified diff", () => {
     expect(diff.patch).toContain("-b");
     expect(diff.patch).toContain("+B");
     expect(diff.hunks).toBe(1);
-    expect(diff.added).toBe(4);
-    expect(diff.removed).toBe(4);
+    expect(diff.added).toBe(1);
+    expect(diff.removed).toBe(1);
   });
 
   it("reports an unchanged document as empty", () => {
-    expect(unifiedDiff("same\n", "same\n").patch).toBe("");
+    expect(unifiedDiff("same\n", "same\n")).toEqual({
+      patch: "",
+      added: 0,
+      removed: 0,
+      hunks: 0,
+    });
+  });
+
+  it("counts only changed lines, not the document size", () => {
+    const diff = unifiedDiff("eins\nzwei\ndrei\n", "eins\nzwei geaendert\ndrei\nvier\n");
+    expect(diff.added).toBe(2);
+    expect(diff.removed).toBe(1);
+    expect(diff.hunks).toBe(1);
   });
 
   it("counts two separated hunks independently", () => {

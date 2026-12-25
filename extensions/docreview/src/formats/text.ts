@@ -161,8 +161,6 @@ export function unifiedDiff(
   const context = options.context ?? 3;
   const beforeLines = splitLines(before);
   const afterLines = splitLines(after);
-  const added = afterLines.length;
-  const removed = beforeLines.length;
   if (beforeLines.length + afterLines.length > MAX_DIFF_LINES) {
     return {
       patch: "",
@@ -173,14 +171,21 @@ export function unifiedDiff(
     };
   }
   const ops = lineOps(beforeLines, afterLines);
+  let added = 0;
+  let removed = 0;
   const changed: number[] = [];
   ops.forEach((op, index) => {
+    if (op.kind === "add") {
+      added += 1;
+    } else if (op.kind === "remove") {
+      removed += 1;
+    }
     if (op.kind !== "same") {
       changed.push(index);
     }
   });
   if (changed.length === 0) {
-    return { patch: "", added, removed, hunks: 0 };
+    return { patch: "", added: 0, removed: 0, hunks: 0 };
   }
   const ranges: { start: number; end: number }[] = [];
   for (const index of changed) {
