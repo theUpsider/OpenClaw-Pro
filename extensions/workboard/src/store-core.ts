@@ -800,8 +800,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         expectedUpdatedAt,
         options.ownerSlot,
       );
-      if (result === "owner_busy") {
-        throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
+      if (typeof result === "object") {
+        const { count, limit } = result.ownerBusy;
+        throw new WorkboardClaimRefusedError(
+          `Owner ${options.ownerSlot.ownerId} already has active Workboard work (${count} active, limit ${limit}). Claim this card after a slot frees.`,
+        );
       }
       updated = result === "updated";
     } else {
@@ -1154,6 +1157,14 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return card;
     }
     return await this.updateCard(card, { status: target });
+  }
+}
+
+export class WorkboardClaimRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // The name lets Gateway tool invocation return the actionable message.
+    this.name = "ToolInputError";
   }
 }
 

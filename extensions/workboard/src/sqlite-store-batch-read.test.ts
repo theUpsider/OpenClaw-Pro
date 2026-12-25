@@ -13,6 +13,7 @@ import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   PersistedWorkboardNotificationSubscription,
+  WorkboardOwnerClaimResult,
 } from "./persistence-types.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import {
@@ -309,7 +310,11 @@ describe("workboard sqlite batch card persistence", () => {
 
   it.each([
     ["completed execution", { status: "done", execution: execution("occupied") }, "updated"],
-    ["nonterminal execution", { status: "review", execution: execution("occupied") }, "owner_busy"],
+    [
+      "nonterminal execution",
+      { status: "review", execution: execution("occupied") },
+      { ownerBusy: { count: 1, limit: 1 } },
+    ],
     [
       "another claim owner",
       {
@@ -326,7 +331,7 @@ describe("workboard sqlite batch card persistence", () => {
       },
       "updated",
     ],
-  ] satisfies Array<[string, Partial<WorkboardCard>, string]>)(
+  ] satisfies Array<[string, Partial<WorkboardCard>, WorkboardOwnerClaimResult]>)(
     "preserves owner capacity for %s",
     async (_name, card, expected) => {
       await using stores = openKernel();
@@ -341,7 +346,7 @@ describe("workboard sqlite batch card persistence", () => {
           now: 1_000_000,
           limit: 1,
         }),
-      ).resolves.toBe(expected);
+      ).resolves.toEqual(expected);
       await expect(stores.cards.lookup(target.id)).resolves.toEqual(
         persisted(expected === "updated" ? next : target),
       );

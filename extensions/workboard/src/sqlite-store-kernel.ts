@@ -244,7 +244,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         boardLimit(requiredString(current, "board_id")),
       );
       if (!workboardOwnerSlotAdmitsCard(ownerUsage, ownerId, targetLimit)) {
-        return "owner_busy";
+        const usage = ownerUsage.get(ownerId)!;
+        return { ownerBusy: { count: usage.count, limit: Math.min(usage.limit, targetLimit) } };
       }
       insertCard(this.db, value.card);
       return "updated";
