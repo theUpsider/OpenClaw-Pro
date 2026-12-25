@@ -72,6 +72,7 @@ export function checkProtocolJson(data: unknown, maxDepth: number): ValidationEr
       );
     }
     seen.add(current.value);
+    // SAFETY: null and non-objects were handled above; index reads on arrays are valid record reads.
     const record = current.value as Record<string, unknown>;
     // Arrays are walked by index so that holes are rejected like explicit undefined.
     const keys = Array.isArray(current.value)

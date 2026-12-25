@@ -68,6 +68,7 @@ function messageErrors(
   const sameShape = (branch: MessageBranch) =>
     message.role !== "user" ||
     Boolean(branch.properties?.runtimeContext) === "runtimeContext" in message;
+  // SAFETY: MessageBranch only adds optional JSON Schema keywords to TSchema.
   const [best] = messageBranches(union as MessageBranch)
     .filter(
       (branch) => matches(branch, "role") && matches(branch, "customType") && sameShape(branch),
@@ -120,6 +121,7 @@ export function checkWorkerTranscriptCommitFrame(
     if (!Value.Check(WorkerTranscriptCommitRequestFrameSchema, frame)) {
       return schemaFailure(
         messageErrors(
+          // SAFETY: checkWorkerProtocolJson passed on a typed frame; only optional reads follow.
           (frame as { params?: { messages?: unknown } }).params?.messages,
           WorkerTranscriptMessageSchema,
           "/params/messages",

@@ -5,10 +5,13 @@ function readToJson(value: object, key: string): unknown {
   if (Object.hasOwn(value, "toJSON")) {
     return value;
   }
+  // SAFETY: reading an optional property from a non-null object; its type is checked below.
   const toJSON = (value as { toJSON?: unknown }).toJSON;
-  return typeof toJSON === "function"
-    ? (toJSON as (key: string) => unknown).call(value, key)
-    : value;
+  if (typeof toJSON !== "function") {
+    return value;
+  }
+  // SAFETY: the typeof check above proves this is callable.
+  return (toJSON as (key: string) => unknown).call(value, key);
 }
 
 function defineDataProperty(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -67,6 +70,7 @@ export function normalizeWorkerJsonValue(value: unknown): unknown {
         return result;
       }
       const result: Record<string, unknown> = {};
+      // SAFETY: arrays returned above, so this is a non-null, non-array object.
       const record = object as Record<string, unknown>;
       for (const propertyKey of Object.keys(record)) {
         const normalized = visit(record[propertyKey], propertyKey, false);
