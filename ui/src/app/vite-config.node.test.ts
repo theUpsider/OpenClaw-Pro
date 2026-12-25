@@ -34,7 +34,6 @@ import type { TranslationMap } from "../i18n/lib/types.ts";
 import { en } from "../i18n/locales/en.ts";
 
 const childProcessMocks = vi.hoisted(() => {
-  // Shared Node browser fixtures can load Vite before this file registers its mocks.
   vi.resetModules();
   return { execFileSync: vi.fn() };
 });
@@ -353,7 +352,6 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
     { length: 200 },
     (_, index) => `console.log("startup-${index % 97}", ${index % 31});\n`,
   ).join("");
-  // A boot asset keeps sidecars below the deferred-asset size floor.
   const boot = new Set(["assets/app-AbCd1234.js"]);
   const variants = await createControlUiPrecompressedAssetVariants(
     "assets/app-AbCd1234.js",
@@ -369,7 +367,6 @@ it("emits Brotli and gzip variants only for bundled compressible assets", async 
   expect(createHash("sha256").update(variants[1]!.source).digest("hex")).toBe(
     "60e4687fc5820ca008c163772ca7f2c11787042a29b21615e43beebd8eb30198",
   );
-  // No timestamp, filename, or host OS field may make the pinned gzip bytes host-dependent.
   expect(variants[1]!.source.subarray(0, 10).toString("hex")).toBe("1f8b08000000000002ff");
   const repeated = await createControlUiPrecompressedAssetVariants(
     "assets/app-AbCd1234.js",
@@ -410,7 +407,6 @@ it("precompresses Wasm starting at 18 KiB only when the encoding saves bytes", a
     Array.from({ length: 576 }, (_, index) => createHash("sha256").update(String(index)).digest()),
   );
   await expectEncodings("assets/random.wasm", incompressible);
-  // These tails produce an exactly 18 KiB Brotli or gzip output, respectively.
   incompressible.fill(0, incompressible.length - 17);
   await expectEncodings("assets/equal-br.wasm", incompressible);
   incompressible.fill(0, incompressible.length - 59);
@@ -524,7 +520,6 @@ it.each(["", "1"])(
       server: { ...config.server, middlewareMode: true, hmr: false },
     });
     try {
-      // Chokidar can report polling enabled while still choosing FSEvents on macOS.
       expect(server.watcher.options.usePolling).toBe(polling === "1");
       expect(server.watcher.options.useFsEvents).toBe(false);
     } finally {
@@ -656,7 +651,7 @@ it("composes the complete source without registering runtime English", () => {
   expect(en).toEqual(before);
   expect(source).not.toBe(en);
   expect(source.configView).not.toBe(en.configView);
-  expect(flat.get("activity.currentWork.title")).toBe("Active sessions");
+  expect(flat.get("activity.runInspector.mode")).toBe("Run inspector");
   expect(flat.get("configView.sections.cron")).toBe("Automations");
 });
 
@@ -719,6 +714,9 @@ it("packs small optional dictionaries without installing their siblings", async 
     common: { health: "Ready" },
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
+    usage: { title: "Usage ".repeat(950) },
+    agents: { title: "Agents ".repeat(8000) },
+    channels: { title: "Channels ".repeat(6300) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -744,13 +742,21 @@ it("packs small optional dictionaries without installing their siblings", async 
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      // Six dictionaries need four files: one bounded group, one remaining small
-      // dictionary, and the independent Chat and large Activity dictionaries.
-      expect(assets.size).toBe(4);
+      expect(assets.size).toBe(5);
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
-          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(8 * 1024);
+          const medium = asset.source.includes("export const activity =");
+          const large = asset.source.includes("export const agents =");
+          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(
+            (large ? 120 : medium ? 32 : 8) * 1024,
+          );
+          if (large) {
+            expect(asset.source).toContain("export const channels =");
+          }
+          if (medium) {
+            expect(asset.source).toContain("export const usage =");
+          }
         }
         executable = executable.replaceAll(
           `import.meta.ROLLUP_FILE_URL_${ref}`,
@@ -764,6 +770,12 @@ it("packs small optional dictionaries without installing their siblings", async 
       expect(catalog.skillStatus).toBeUndefined();
       expect(catalog.chat).toBeUndefined();
       expect(catalog.activity).toBeUndefined();
+      await loadNamespace("activity");
+      expect(catalog.activity).toEqual(source.activity);
+      expect(catalog.usage).toBeUndefined();
+      await loadNamespace("agents");
+      expect(catalog.agents).toEqual(source.agents);
+      expect(catalog.channels).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
     },
@@ -784,7 +796,7 @@ it("defers page and config-hint translations until their namespace loads", async
   const addWatchFile = vi.fn();
   const baseSource = await loadLocaleSource(load, resolvedBase as string, addWatchFile);
   const { catalog, loadNamespace } = await executeLocale(load, baseSource, true);
-  expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+  expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
   expect(catalog.configHints).toBeUndefined();
   const memoryPath = path.join(repoRoot, "ui/src/i18n/.i18n/fr.tm.jsonl");
   const loadingText = flattenTranslations(en).get("common.loading");
@@ -794,12 +806,13 @@ it("defers page and config-hint translations until their namespace loads", async
   const loadingEntry = [...loadControlUiTranslationMemory(memoryPath).values()].find(
     (entry) =>
       (entry.segment_id === "common.loading" || entry.segment_ids?.includes("common.loading")) &&
-      entry.text_hash === hashControlUiTranslationText(loadingText),
+      (entry.text_hash ?? hashControlUiTranslationText(entry.text)) ===
+        hashControlUiTranslationText(loadingText),
   );
   expect(loadingEntry).toBeDefined();
   expect(flattenTranslations(catalog).get("common.loading")).toBe(loadingEntry?.translated);
   await loadNamespace("activity");
-  expect(flattenTranslations(catalog).get("activity.currentWork.title")).toBeTypeOf("string");
+  expect(flattenTranslations(catalog).get("activity.runInspector.mode")).toBeTypeOf("string");
   expect(catalog.configHints).toBeUndefined();
   expect(flattenTranslations(catalog).has("runtimeErrors.nativeTimeout")).toBe(false);
   expect(catalog.notificationErrors).toBeUndefined();
@@ -831,7 +844,7 @@ it("bootstraps only an absent locale memory from the English catalog", async () 
   await withoutMemory(async () => {
     const baseSource = await loadLocaleSource(load, baseId, addWatchFile);
     const { catalog, loadAll } = await executeLocale(load, baseSource, true);
-    expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+    expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
     expect(catalog.configHints).toBeUndefined();
     await loadAll();
     expect(flattenTranslations(catalog)).toEqual(flattenTranslations(loadControlUiSourceCatalog()));

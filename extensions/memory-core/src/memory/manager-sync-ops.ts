@@ -22,6 +22,7 @@ import {
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
@@ -34,7 +35,6 @@ const log = createSubsystemLogger("memory");
 
 export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected readonly automaticRebuildNotice: { sequence: number; warning: string };
-  /** Start of the oldest sync whose cache rows were not yet retirable. */
   private cacheRetireSince?: number;
   protected constructor(notice?: { sequence: number; warning: string }) {
     super();
@@ -48,7 +48,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   protected takeSearchMaintenanceRequest() {
     const generation = this.takeReindexRetryStateForMaintenance();
-    // The request must be visible before detached acquisition or embedding finishes.
     if (generation.memoryFullRetryDirty || generation.sessionsFullRetryDirty) {
       this.recordAutomaticRebuild();
     }
@@ -180,8 +179,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     let hasTargetArchiveFiles = hasTargetSessionRequest;
     let recoveringSessionFullRetry = false;
     let syncingSources = false;
-    // Cache rows from this sync, and from earlier skipped ones, become retirable only
-    // after a sync publishes its memory files cleanly.
     const cacheWrittenSince = this.cacheRetireSince ?? Date.now();
     let memoryPublished = false;
     try {
@@ -198,14 +195,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           cfg: this.cfg,
           agentId: this.agentId,
         });
-        // Invalid helper rows do not need an embedding provider or a forced rebuild.
-        // Reconcile them before an unrelated source can fail to embed.
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
         }
       }
-      // An unavailable configured provider must not replace semantic vectors
-      // with FTS-only rows; fresh and already-FTS-only indexes remain safe.
       this.assertFtsOnlySyncAllowed();
 
       if (progress) {
@@ -215,16 +208,11 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           label: "Loading vector extension…",
         });
       }
-      // Keyword-only generations never write vectors, so they must not wait for
-      // the vector extension before text and FTS indexing can proceed.
       const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
       const meta = this.database.facts.meta;
-      // A sibling manager can publish different dimensions or an empty rebuild.
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
       }
-      // Resolve and index a targeted session against one corpus snapshot. A reset
-      // between separate enumerations could otherwise replace the chosen identity.
       const targetSessionSync = hasTargetSessionRequest
         ? await this.resolveTargetSessionSyncPlan({
             sessions: params?.sessions,
@@ -248,10 +236,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
       const indexIdentity = resolveMemoryIndexIdentityState({
         meta,
-        // Also detects provider→FTS-only transitions so orphaned old-model FTS rows are cleaned up.
-        provider: syncProvider ? { id: syncProvider.id, model: syncProvider.model } : null,
+        provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
+        providerRebuildFrom: this.syncProviderGeneration
+          ? this.syncProviderGeneration.kind === "semantic"
+            ? this.syncProviderGeneration.runtime?.indexRebuildFrom
+            : undefined
+          : this.providerRuntime?.indexRebuildFrom,
+        documentPrefix: this.settings.inputFormat?.document,
         configuredSources: resolveConfiguredSourcesForMeta(this.sources),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
@@ -265,7 +258,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         syncProviderKey &&
         canUpgradeMemoryIndexProviderKey(indexIdentity, meta, syncProviderIdentities)
       ) {
-        // Retire the legacy cache namespace atomically before any chunking rebuild.
         const database = this.database;
         const upgraded = await database.updateIndexStructure(
           { type: "index.upgradeProviderKey", input: { meta, providerKey: syncProviderKey } },
@@ -284,18 +276,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.versionOrder === "newer" &&
         params?.reason !== "cli"
       ) {
-        // Keep automatic force/retry/bootstrap paths from overwriting a newer publication.
         needsFullReindex = true;
         return;
       }
       const needsInitialIndex = indexIdentity.status !== "valid" && !hasIndexedChunks;
-      // Missing metadata cannot prove whether existing chunks were semantic.
-      // Wait for the configured provider before replacing them with a rebuilt index,
-      // unless every existing chunk is FTS-only — in that case rebuilding as
-      // FTS-only is safe even without a provider because no semantic data is lost.
-      // Gate the chunk-model scan: only compute when identity is missing,
-      // chunks exist, and the provider is unavailable (no target session files
-      // is already checked by needsMissingIdentityReindex below).
       const needsFtsOnlyClassification =
         indexIdentity.status === "missing" &&
         hasIndexedChunks &&
@@ -312,7 +296,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.status === "missing" && !hasTargetArchiveFiles && canRebuildMissingIdentity;
       const needsExplicitIdentityReindex =
         params?.reason === "cli" && indexIdentity.status !== "valid" && !hasTargetArchiveFiles;
-      // Runtime format changes need a shadow rebuild even when source hashes match.
       const needsRuntimeVersionReindex =
         indexIdentity.status === "mismatched" &&
         indexIdentity.owner === "openclaw" &&
@@ -324,6 +307,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.owner === "configuration" &&
         indexIdentity.code === "scope" &&
         !hasTargetArchiveFiles;
+      const needsConfigurationReindex =
+        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta);
       // An incremental publication that was interrupted leaves a persisted marker;
       // only a full shadow rebuild can restore a coherent live index atomically.
       const needsPublicationRecoveryReindex = this.database.facts.publicationPending;
@@ -334,13 +319,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const retryFullReindexBackedOff =
         retryFullReindexRequested &&
         (!params?.force || params.reason === "embedding-bootstrap-recovery") &&
-        // A semantic failure must still allow the distinct keyword-only publication.
         !(this.fullReindexRetryBackoff.failedWithEmbeddings && !syncProvider) &&
         performance.now() < this.fullReindexRetryBackoff.retryAt;
       const deferAutomaticFullReindex = retryFullReindexBackedOff && !needsExplicitIdentityReindex;
       if (deferAutomaticFullReindex && !hasTargetArchiveFiles) {
-        // Automatic identity repair honors the failure cooldown. An explicit
-        // CLI index request still retries immediately.
         this.requestSessionIndexRetry();
         return MEMORY_SYNC_DEFERRED;
       }
@@ -352,6 +334,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
             needsMissingIdentityReindex ||
             needsRuntimeVersionReindex ||
             needsConfiguredScopeReindex ||
+            needsConfigurationReindex ||
             needsPublicationRecoveryReindex)) ||
         (!hasTargetArchiveFiles &&
           !deferAutomaticFullReindex &&
@@ -359,7 +342,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
             (this.sessionsFullRetryDirty &&
               indexIdentity.status !== "valid" &&
               canRunRetryFullReindex)));
-      // Empty indexes still need source discovery when no watcher or session listener runs.
       const needsFullSessionReindex =
         needsFullReindex ||
         (this.sessionsFullRetryDirty && !hasTargetArchiveFiles && !deferAutomaticFullReindex) ||
@@ -432,7 +414,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const reason = formatErrorMessage(err);
       const shouldFallback = isMemoryEmbeddingOperationError(err);
       if (shouldFallback) {
-        // A failed generation cannot wait on its own sync lease while activating fallback.
         this.endSyncProviderGeneration();
       }
       const activated = shouldFallback && (await this.activateFallbackProvider(reason));
@@ -457,10 +438,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       }
       throw err;
     } finally {
-      // Ordinary sync exits retain live cleanup, including preflight/no-op exits.
-      // Full rebuilds finalize their cache with the shadow; preflight failures have no shadow work.
       if (!needsFullReindex) {
-        // Deferred or failed memory work stays dirty; its rows stay for the retry.
         if (memoryPublished && !this.dirty && !this.memoryFullRetryDirty) {
           this.cacheRetireSince = undefined;
           await this.retirePublishedEmbeddingCacheRows({ writtenSince: cacheWrittenSince });
@@ -576,8 +554,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     try {
       fallbackResult = await this.createConfiguredEmbeddingProvider(fallbackRequest);
     } catch (err) {
-      // Retirement already removed the primary before fallback construction.
-      // Make the configured provider retryable instead of stranding FTS-only mode.
       this.resetProviderInitializationForRetry();
       throw err;
     }

@@ -14,6 +14,7 @@ import {
   type PackageReleaseSlotCapture,
 } from "../infra/package-release-slot.js";
 import { readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -25,15 +26,6 @@ import {
   updateInstallationMismatch,
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
-
-export class ServingReleaseError extends Error {
-  constructor(
-    readonly reason: "installation-mismatch" | "release-selection-mismatch",
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export type ServingRelease = {
   root: string;
@@ -47,13 +39,14 @@ export type ServingRelease = {
   };
 };
 
-async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
+export async function readReleaseSchemas(
+  root: string,
+): Promise<OpenClawSchemaVersions | undefined> {
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),
   );
 }
 
-/** An updater can run from another worktree of the installation it prepares. */
 export async function captureServingRelease(params: {
   runningRoot: string;
   runningVersion: string;
@@ -62,19 +55,13 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
-  const selectedTarget = selectsPrevious
-    ? trial.previous
-    : trial?.phase === "committed"
-      ? trial.target
-      : undefined;
-  const trialRoot = selectedTarget
-    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
-    : undefined;
-  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
-  // A first-conversion rollback can select its original source outside releases/.
+  const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
+  const rollbackRoot =
+    trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected)
+      ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
+      : undefined;
   if (!selected && !rollbackRoot) {
     if (trial !== null) {
       throw new Error(
@@ -104,10 +91,10 @@ export async function captureServingRelease(params: {
     params.env,
   );
   if (mismatch) {
-    throw new ServingReleaseError("installation-mismatch", mismatch);
+    throw new UpdatePreMutationError("installation-mismatch", mismatch);
   }
-  if (trial && trialRoot !== capture.release.path) {
-    throw new ServingReleaseError(
+  if (trial && !finished && rollbackRoot !== capture.release.path) {
+    throw new UpdatePreMutationError(
       "release-selection-mismatch",
       "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
@@ -116,7 +103,7 @@ export async function captureServingRelease(params: {
     root: capture.release.path,
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
-    schemas: await readSchemas(capture.release.path),
+    schemas: await readReleaseSchemas(capture.release.path),
     selection: { slot, capture, sourceRollback: !selected },
   };
 }
@@ -137,7 +124,6 @@ export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessE
   });
 }
 
-/** Preserve the captured rollback target if another actor replaces the selected release. */
 export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
@@ -149,7 +135,7 @@ export async function verifyServingRelease(release: ServingRelease, env?: NodeJS
   if (
     !isDeepStrictEqual(actual, release.selection.capture) ||
     (await readBuiltRuntimeCommit(release.root)) !== release.sha ||
-    !isDeepStrictEqual(await readSchemas(release.root), release.schemas)
+    !isDeepStrictEqual(await readReleaseSchemas(release.root), release.schemas)
   ) {
     throw new Error(
       "The selected release changed during preparation. Its selection was left unchanged.",

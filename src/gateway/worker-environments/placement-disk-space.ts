@@ -138,7 +138,6 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     ) {
       return false;
     }
-    // Paired devices retain their runner status through teardown and across older install receipts.
     const device = params.runnerAvailability.read(placement, environment);
     if (device) {
       return device.status === "offline";
@@ -153,7 +152,6 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
 
   const probe = async (placement: ActivePlacement, signal?: AbortSignal): Promise<void> => {
     signal?.throwIfAborted();
-    // A stale worker build cannot recover until its placement binding changes.
     const stale = staleBindings.get(placement.sessionId);
     if (stale && hasExactBinding(stale, placement)) {
       return;
@@ -193,7 +191,6 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
       Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(Date.now()))),
     );
     const candidate = { ...placement, snapshot, runnerVersion } satisfies DiskSpaceObservation;
-    // Late samples remain tagged with their original binding; read() hides them after a move.
     const previous = read(placement);
     observations.set(placement.sessionId, candidate);
     if (
@@ -224,7 +221,6 @@ export function createWorkerPlacementDiskSpaceMonitor(params: {
     ) {
       return;
     }
-    // Receipts during the awaited inventory/probes must survive this pass.
     dirty = false;
     lastRunnerVersion = params.runnerAvailability.version();
     nextSweepAtMs = Date.now() + DISK_SPACE_RETRY_MS;

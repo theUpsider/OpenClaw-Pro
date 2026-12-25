@@ -282,7 +282,6 @@ it("reads and serializes bounded transcript batches with linear work", async () 
   await client.commit(input);
   serialization.mockRestore();
 
-  // Permit envelope and transport overhead, but never growing-prefix serialization.
   expect(serializedBytes).toBeLessThan(2 * Buffer.byteLength(stringify(messages), "utf8"));
   const requests = harness.commit.mock.calls.map(([, request]) => request);
   expect(requests.map((request) => request.messages.length)).toEqual([64, 64, 1]);
@@ -326,7 +325,6 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
       }),
     );
   }
-  // The second message takes the first frame to exactly the transport ceiling ±1 byte.
   const prefix = userMessage('🦞"\\\n'.repeat(100));
   const controlRoom =
     WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES -
@@ -344,7 +342,6 @@ it("preserves exact frame-budget batch boundaries for UTF-8, escapes and images"
   fixtures.push([userMessage("accepted"), userMessage("x".repeat(80_000))]);
 
   for (const messages of fixtures) {
-    // Oracle: try whole frames, independently of incremental byte accounting.
     const expected: WorkerTranscriptCommitRequestFrame["params"][] = [];
     let offset = 0;
     let seq = 9;

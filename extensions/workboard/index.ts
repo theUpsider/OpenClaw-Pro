@@ -298,14 +298,12 @@ export default definePluginEntry({
             openReviewGateway: api.runtime.gateway,
           }),
           context,
-          api.runtime.sandbox.resolveWorkspaceAuthority,
         ),
       {
         names: [...WORKBOARD_CARD_TOOL_NAMES],
         optional: true,
       },
     );
-    // The docked Board agent needs these without a tools.allow entry.
     api.registerTool(
       {
         contextVersion: 2,

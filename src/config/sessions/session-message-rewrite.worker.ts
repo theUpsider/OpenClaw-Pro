@@ -24,7 +24,6 @@ import {
   readTranscriptIdentityByEventId,
   extendSqliteTranscriptDigest,
   isSqliteTranscriptDigestUnchanged,
-  readTranscriptSnapshot,
   type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
@@ -99,10 +98,6 @@ export type SessionMessageRewriteOperations = {
     input: { scope: ResolvedTranscriptScope; readCustody?: readonly SessionStoreReadCustody[] };
     output: SessionColdMetadataWorkerResult;
   };
-  "session.transcript.lock.read": {
-    input: { scope: ResolvedTranscriptScope };
-    output: ReturnType<typeof readTranscriptSnapshot>;
-  };
   "session.transcript.lock.prepare": {
     input: LockedTranscriptTarget & { options: LockedMessageOptions };
     output: ReturnType<typeof prepareLockedTranscriptAppend>;
@@ -146,7 +141,6 @@ export type SessionMessageRewriteOperations = {
   };
 };
 
-/** Borrow the canonical executor connection without extending the released command union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -163,8 +157,6 @@ export function bindSqliteWorkerBackend(
             command.input.scope.sessionId,
             command.input.readCustody,
           );
-        case "session.transcript.lock.read":
-          return readTranscriptSnapshot(database, command.input.scope.sessionId);
         case "session.transcript.lock.prepare":
           return withLockedCustody(command.input, context, () =>
             prepareLockedTranscriptAppend(command.input, database),

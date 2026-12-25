@@ -49,8 +49,8 @@ vi.mock("../infra/update-git-runtime.js", async (importOriginal) => ({
   readBuiltGatewayBuildId: async (root: string) =>
     root === mocks.root ? mocks.buildId : "old-build",
 }));
-vi.mock("./run.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./run.js")>()),
+vi.mock("./release-commands.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./release-commands.js")>()),
   runCheckRelease: mocks.check,
 }));
 vi.mock("./attach-launcher.js", async (importOriginal) => ({
@@ -92,7 +92,6 @@ it("restores an empty launcher when resuming a pending app trial", async () => {
   const release = path.join(prefix, "releases/new-build/openclaw");
   await Promise.all([serving, release].map((dir) => fs.mkdir(dir, { recursive: true })));
   await fs.symlink(path.relative(prefix, serving), path.join(prefix, "openclaw"));
-  // Publication succeeded, then the restart failed or the app quit before dispatch.
   const pending: Trial = {
     v: 2,
     runId: "f3b0dfd0-263f-4ed5-b809-fab5661ad036",
@@ -114,6 +113,19 @@ it("restores an empty launcher when resuming a pending app trial", async () => {
   expect(await readTrial(prefix)).toEqual(pending);
 });
 
+function shift(years: number) {
+  const [year, month, day] = VERSION.split(/[.-]/u).map(Number);
+  return `${year! + years}.${month}.${day}`;
+}
+
+async function publishTrial(env: NodeJS.ProcessEnv) {
+  const trial = await publishAppRelease(env);
+  if (trial.phase === "kept") {
+    throw new Error("expected a published trial");
+  }
+  return trial;
+}
+
 async function seedPublication(converted = false) {
   state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-publish-app-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
@@ -134,6 +146,34 @@ async function seedPublication(converted = false) {
   return { env, prefix };
 }
 
+it("keeps a newer serving release instead of arming its bundled build", async () => {
+  const { env, prefix } = await seedPublication();
+  const serving = await fs.realpath(path.join(prefix, "openclaw"));
+  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ version: shift(1) }));
+
+  await expect(publishAppRelease(env)).resolves.toEqual({ phase: "kept" });
+  expect(await readTrial(prefix)).toBeNull();
+  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(serving);
+  await expect(fs.stat(path.join(prefix, "releases/new-build"))).rejects.toThrow();
+  expect(mocks.check).not.toHaveBeenCalled();
+  expect(mocks.attach).not.toHaveBeenCalled();
+  expect(await readUpdateLock(prefix)).toBeNull();
+});
+
+it.each([
+  ["the same version", () => VERSION],
+  ["an older version", () => shift(-1)],
+])("hands off when the serving release has %s", async (_label, version) => {
+  const { env, prefix } = await seedPublication();
+  const serving = await fs.realpath(path.join(prefix, "openclaw"));
+  await fs.writeFile(path.join(serving, "package.json"), JSON.stringify({ version: version() }));
+
+  const pending = await publishTrial(env);
+  expect(pending).toMatchObject({ phase: "pending", buildId: "new-build", version: VERSION });
+  expect(await readTrial(prefix)).toEqual(pending);
+  expect(mocks.attach).toHaveBeenCalledOnce();
+});
+
 it("refuses a held update lock without publishing a trial", async () => {
   const { env, prefix } = await seedPublication();
   const lock = await acquireUpdateLock({ runId: "ordinary-update", deadlineMs: 60_000 }, prefix);
@@ -151,6 +191,22 @@ it("refuses a held update lock without publishing a trial", async () => {
   }
 });
 
+it("publishes the same app release after an interrupted copy", async () => {
+  const { env, prefix } = await seedPublication();
+  const copy = vi.spyOn(fs, "cp").mockImplementationOnce(async (_source, destination) => {
+    await fs.mkdir(String(destination));
+    await fs.writeFile(path.join(String(destination), "partial"), "");
+    throw new Error("copy interrupted");
+  });
+  await expect(publishAppRelease(env)).rejects.toThrow("copy interrupted");
+
+  await expect(publishAppRelease(env)).resolves.toMatchObject({ phase: "pending" });
+  expect(copy).toHaveBeenCalledTimes(2);
+  expect(await fs.readdir(path.join(prefix, "releases/new-build/openclaw"))).toEqual([
+    "package.json",
+  ]);
+});
+
 it("serializes racing app publications and preserves the first trial", async () => {
   const { env, prefix } = await seedPublication();
   const checking = Promise.withResolvers<void>();
@@ -160,7 +216,7 @@ it("serializes racing app publications and preserves the first trial", async () 
     await proceed.promise;
     return { ok: true };
   });
-  const first = publishAppRelease(env);
+  const first = publishTrial(env);
   try {
     await checking.promise;
     const lock = await readUpdateLock(prefix);
@@ -175,8 +231,7 @@ it("serializes racing app publications and preserves the first trial", async () 
   const pending = await first;
   expect(await readUpdateLock(prefix)).toBeNull();
   expect(await readTrial(prefix)).toEqual(pending);
-  // No Gateway started that trial; the next launch's build replaces it instead of blocking.
-  const replacement = await publishAppRelease(env);
+  const replacement = await publishTrial(env);
   expect(replacement).toMatchObject({ phase: "pending", buildId: "other-build" });
   expect(replacement.runId).not.toBe(pending.runId);
   await writeTrial({ ...replacement, phase: "trial" }, prefix);
@@ -194,7 +249,7 @@ async function seedDirectAppGateway() {
   vi.stubEnv("OPENCLAW_LAUNCHD_LABEL", "org.openclaw.test-launcher");
   vi.spyOn(supervision, "assertGatewayServiceMutationAllowed").mockImplementation(() => {});
   vi.spyOn(launchdSystem, "assertNoSystemLaunchDaemonOwnership").mockResolvedValue();
-  const trial = { ...(await publishAppRelease(env)), phase: "restoring" } as const;
+  const trial = { ...(await publishTrial(env)), phase: "restoring" } as const;
   await writeTrial(trial, prefix);
   const launcher = await writeLauncher(prefix);
   const direct = path.join(mocks.root, "dist", "index.js");

@@ -222,7 +222,6 @@ function CardDetailsContent(
     }
     let requesting = true;
     const proceed = requestTransition(() => {
-      // Clean clicks retain native navigation. Replay a deferred click only after discard.
       if (!requesting && link.isConnected) {
         link.click();
       }

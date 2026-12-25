@@ -111,9 +111,8 @@ async function synthesizeGradium(
       ),
     },
     timeoutMs,
+    signal: req.signal,
     requireHttps: true,
-    // Keep the transport boundary independent from config normalization so a
-    // future validator relaxation cannot silently widen credential egress.
     policy: { hostnameAllowlist: [GRADIUM_API_HOSTNAME] },
     auditContext: "gradium.tts",
   });
@@ -142,7 +141,6 @@ function isGradiumProviderConfigured(config: SpeechProviderConfig): boolean {
     normalizeGradiumBaseUrl(trimToUndefined(config.baseUrl));
     return true;
   } catch {
-    // Provider selection is a predicate; synthesis reports the precise URL error.
     return false;
   }
 }
@@ -162,7 +160,6 @@ export function buildGradiumSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeGradiumProviderConfig(rawConfig),
     parseDirectiveToken,
     listVoices: async () => GRADIUM_VOICES.map((v) => ({ id: v.id, name: v.name })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

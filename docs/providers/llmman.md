@@ -81,7 +81,7 @@ In the Control UI, pick **llmman** under **Models** → **Add provider** and ent
 
     `llmman serve` requires no arguments (an optional model argument preloads that model): it listens on `127.0.0.1:17434` and loads any pulled model on the first request that names it, then unloads it after five idle minutes. GPU acceleration (CUDA, ROCm, Vulkan, Metal) is auto-detected and the matching `llama-server` is downloaded if none is on `PATH`. Everything else is tuned through the daemon's environment: `LLMMAN_HOST` for the bind address, `LLMMAN_CONTEXT_LENGTH` for the server context, `LLMMAN_KEEP_ALIVE` for the idle unload timer (see [Advanced configuration](#advanced-configuration)).
 
-    By default llmman uses up to 262,144 tokens, capped to the model's trained context (262,144 for `qwen3.8`) and, on out-of-memory, retries with the context halved down to a 16,384 floor. `llmman ps` shows the context a loaded model actually got; keep the OpenClaw model's `contextWindow` at or below that value.
+    By default llmman uses up to 262,144 tokens, capped to the model's trained context (262,144 for `qwen3.8`) and, on out-of-memory, retries with the context halved down to a 16,384 floor. `llmman ps` shows the context a loaded model actually got. Discovered models follow it; for a model you declare, keep `contextWindow` at or below it.
 
   </Step>
   <Step title="Verify the server">
@@ -170,7 +170,7 @@ If discovery fails, OpenClaw keeps the last successful model list and reports th
 | Default tag  | `:latest` when omitted                                                                                                                                                   |
 | Capabilities | `llmman show <model>` and `POST /api/show` report `completion` plus `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]` |
 | Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                                                |
-| Context      | `llmman show <model>` prints the trained context length; `llmman ps` prints the context the running server was started with                                              |
+| Context      | Discovery reads the trained and served context from `/v1/models`; `llmman show <model>` and `llmman ps` print the same                                                   |
 | Costs        | All `0`; the hosted half of a hybrid ref is billed by that provider, not tracked by OpenClaw                                                                             |
 
 ```bash
@@ -184,6 +184,23 @@ To add a model, pull it and add a matching entry:
 ```bash
 llmman pull qwen3.5:9b
 ```
+
+### Pull a model from the Control UI
+
+Administrators can also pull a model from **Settings > Models**, in the **Pull a model** section. The Gateway asks the llmman or Ollama server it already talks to to download the model, so the model lands on that server's storage. That is another machine when `baseUrl` points elsewhere. The browser never contacts the server itself.
+
+1. Choose the server. The configured provider is selected (llmman when both or neither are configured). OpenClaw does not probe which server is running.
+2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.
+3. Press **Pull**. Nothing downloads before that.
+
+The section shows the server's status line, bytes downloaded and percent when the server reports them, and a button to end the pull: **Stop watching** with llmman, **Cancel** with Ollama. It ends with a success, failure, stopped or cancelled message. After a successful pull the page re-reads its provider and model lists, so the model appears in the pickers under the [discovery rules](#model-discovery) above.
+
+Both servers answer the same `POST /api/pull` stream. The Gateway uses `models.providers.llmman.baseUrl` or `models.providers.ollama.baseUrl` when set, and otherwise `http://127.0.0.1:17434` or `http://127.0.0.1:11434`. A trailing `/v1` is dropped. The pull is one request that stays open until the server finishes, and it belongs to the browser connection that started it. Leaving the Models page keeps it running. The pull does not resume when the connection returns. The pull sends no API key, so a server that requires one for `/api/pull` reports its own error; `llmman pull` on the host still works.
+
+What ending the pull does depends on the server:
+
+- **llmman:** the button says **Stop watching**, and closing the browser or losing the Gateway connection has the same effect. The Gateway closes its request and reports that it stopped watching, but the llmman server may keep downloading. llmman runs the download on a background worker that does not stop when the request closes, so check the llmman server (`llmman list` or its log) for the result. Pressing **Pull** again for the same model waits on llmman's per-model lock until the running download finishes, shows that download's progress meanwhile, then finds the model in the store.
+- **Ollama:** the button says **Cancel**. Cancel, closing the browser, and losing the Gateway connection close the request, and the Ollama download stops with it.
 
 ### Smoke tests
 
@@ -815,6 +832,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -858,6 +876,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -987,6 +1006,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",

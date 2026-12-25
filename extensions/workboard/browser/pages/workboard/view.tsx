@@ -158,7 +158,6 @@ export function WorkboardView(
       current.cards,
       !current.nextCursor,
     );
-    // A deleted board keeps its route filter instead of exposing every board.
     const activeBoardFilter = current.boardFilter;
     const unfilteredCards = cardsWithPendingDrops(current);
     const scopedCards = unfilteredCards
@@ -188,7 +187,6 @@ export function WorkboardView(
         (!current.statusFilter.size || current.statusFilter.has(status)) &&
         (current.emptyColumnMode !== "hide" || (byStatus.get(status)?.length ?? 0) > 0),
     );
-    // Counts ignore their own group so selecting one does not erase alternatives.
     const priorityOptions = (showCounts: boolean) => {
       const priorityCards = showCounts && cardsKnown ? cardsForFilters("priority") : null;
       return WORKBOARD_PRIORITIES.map((priority) => ({

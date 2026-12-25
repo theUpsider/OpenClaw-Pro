@@ -1,13 +1,10 @@
 # Agent Runtime And Tests
 
-Own agent assembly, run authority, focused tests.
-
 ## Guardrails
 
-- Prompts, tools, results: describe available capabilities accurately, with context for next useful action and no unnecessary model round trips. Inject cross-tool references from enabled tool set; drop stale model-facing arguments; give new optional features discovery paths.
-- Test performance work: follow [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
-- Schema, capability, routing, static-discovery tests: lightweight typed artifacts, not cold-loaded plugin/channel/provider runtimes. Keep runtime fallbacks; isolate expensive bootstrap/runners behind injection/narrow helpers.
-- Do not add direct bundled-plugin imports to agent tool tests for schema or capability assertions. If the production path needs the same data, promote a small public artifact instead.
+- Describe enabled capabilities, next actions and optional feature discovery without extra turns. Derive references from enabled tools. Drop stale arguments.
+- Test performance: [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
+- Test schemas, capabilities, routing and discovery with light typed public artifacts, not direct plugin imports or cold runtimes. Isolate expensive bootstrap and runners while preserving runtime fallbacks.
 - Spawn/session/requester-origin normalization: deterministic, runtime-free; test channel-prefix parsing. Channel descriptors: [channels](../channels/AGENTS.md).
 - Model/tool selection: [availability and selection](../plugins/AGENTS.md#availability-and-selection).
 - Moving slow integration coverage: preserve + test exact production composition in named helper.
@@ -16,21 +13,15 @@ Own agent assembly, run authority, focused tests.
 
 ## Client Capability Scope
 
-- Attached-client tool listing uses the session's recorded operator capabilities, never the current turn or backend host flags. Execution uses current client authority and checks the live recipient; clients differ. Capabilities ≠ authorization: [client capabilities](../../docs/gateway/protocol/handshake.md#client-capabilities).
-- Capability caches: connection/session lifecycles; share only process-stable provider metadata. Never select tools from another client's cached answer.
-- Backend portable-artifact tools need no client merely for UI display.
-- When capability selection changes, test two different clients on one backend.
+- List attached tools from recorded session operator capabilities, not turn or host flags. Execute with current client authority and verify the live recipient ([capabilities](../../docs/gateway/protocol/handshake.md#client-capabilities)). Portable backend artifacts need no display client.
+- Cache by connection/session. Share only stable provider metadata. Test selection changes with two distinct clients on one backend.
 
 ## Run Authority
 
-- Prepare one admitted context after runtime selection. Reuse it for retries and fallbacks within that turn.
-- Lifecycle owner's `finally`: close admission on terminal, error, cancellation, unsupported recovery paths.
-- Harness host capabilities capture exact admitted authority. Gate tool binding/preparation/execution, hooks, approvals.
-- Follow [Gateway operator admission](../gateway/AGENTS.md#operator-admission) for tool authority and handoffs to another operation.
-- Retained tools, preparers, callbacks, approval handles: a new call fails after close, replacement, release, abort, claim loss, lifecycle rotation. A call in progress may finish; abort stops it through its signal.
-- One model resolver for every entry path (turn, `/model`, spawn, isolated/utility completions, `agent --local`, `sessions.create`): a shown model runs on each of them. Exception: a Codex-harness turn on a model newer than its Codex binary fails as described in [model listing](../plugins/AGENTS.md#model-listing).
-- Run on the runtime and credential the user signed in with. Fallback to API-key billing or another runtime happens only where documented, never silently.
-- Native-runtime consent: asked once at provider setup by the core owner; channel chats, approvals and subagents honor it.
+- After runtime selection, reuse one [admission](../gateway/AGENTS.md#operator-admission) across turn retries and fallbacks. Lifecycle `finally` closes every exit, including unsupported recovery.
+- Bind exact authority to harness capabilities, tool binding, preparation, execution, hooks and approvals. Retained handles reject calls after closure, replacement, release, abort, claim loss or rotation. Active calls may finish unless signaled to abort.
+- One resolver must run listed models across turns, `/model`, spawn, isolated/utility calls, `agent --local` and `sessions.create`, except [outdated Codex](../plugins/AGENTS.md#model-listing).
+- Use the signed-in runtime and credential. Never silently switch runtime or API billing. Allow documented fallbacks only. Core asks for native consent once at setup. Chats, approvals and subagents honor it.
 
 ## Source Reply Completion
 

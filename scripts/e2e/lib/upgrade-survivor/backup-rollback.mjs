@@ -41,11 +41,78 @@ function containedPath(root, relative) {
   return result;
 }
 
-function tableInventory(database, table) {
+// The baseline backup embeds committed trajectory logs into its private SQLite copy.
+// Derive the expected physical rows from the stopped source, never the archive or restore.
+function trajectoryRows(database, file) {
+  const directory = `${file}.trajectories`;
+  if (!fs.existsSync(directory)) {
+    return [];
+  }
+  assert(fs.lstatSync(directory).isDirectory(), "invalid trajectory directory");
+  const rows = [];
+  for (const name of fs
+    .readdirSync(directory)
+    .filter((entry) => /^[a-f0-9]{64}\.log$/u.test(entry))) {
+    const log = path.join(directory, name);
+    assert(fs.lstatSync(log).isFile(), "invalid trajectory log");
+    const bytes = fs.readFileSync(log);
+    // Newlines commit batches; record separators alone do not commit a torn tail.
+    const end = bytes.lastIndexOf(10);
+    assert(end >= 0, "missing committed trajectory log");
+    const [header, ...records] = bytes
+      .toString("latin1", 0, end)
+      .replaceAll("\n", "\x1e")
+      .split("\x1e");
+    const { sessionId } = JSON.parse(Buffer.from(header, "latin1").toString());
+    assert.equal(name, `${createHash("sha256").update(sessionId).digest("hex")}.log`);
+    assert(
+      database.prepare("SELECT 1 FROM session_windows WHERE session_id = ?").get(sessionId),
+      "trajectory session missing",
+    );
+    assert(
+      !database
+        .prepare("SELECT 1 FROM trajectory_runtime_events WHERE session_id = ?")
+        .get(sessionId),
+      "ambiguous SQLite and log trajectory history",
+    );
+    assert.equal(database.prepare("PRAGMA encoding").get().encoding, "UTF-8");
+    for (const record of records) {
+      const tab = record.indexOf("\t");
+      assert(tab > 0, "invalid trajectory record");
+      const meta = JSON.parse(Buffer.from(record.slice(0, tab), "latin1").toString());
+      const payload = record.slice(tab + 1);
+      const text = meta.compressed ? "" : Buffer.from(payload, "latin1").toString();
+      assert(!meta.compressed || meta.compressed === "br", "unexpected trajectory codec");
+      rows.push({
+        session_id: sessionId,
+        seq: BigInt(meta.seq),
+        run_id: meta.runId,
+        created_at: BigInt(meta.at),
+        event_utf8_bytes: BigInt(meta.bytes - 1),
+        event_json: meta.escaped ? JSON.parse(text) : text,
+        event_codec: meta.compressed ? "br" : null,
+        event_payload: meta.compressed
+          ? new Uint8Array(
+              Buffer.from(
+                payload.replace(/~([~nr])/gu, (_, code) =>
+                  code === "n" ? "\n" : code === "r" ? "\x1e" : "~",
+                ),
+                "latin1",
+              ),
+            )
+          : null,
+      });
+    }
+  }
+  return rows;
+}
+
+function tableInventory(database, table, additional = []) {
   const statement = database.prepare(`SELECT * FROM ${quoteIdentifier(table)}`);
   statement.setReadBigInts(true);
   const columns = statement.columns().map((column) => column.name);
-  const rows = statement.all().map((row) =>
+  const records = statement.all().concat(additional);
+  const rows = records.map((row) =>
     JSON.stringify(
       columns.map((column) => row[column]),
       (_key, value) => {
@@ -59,8 +126,6 @@ function tableInventory(database, table) {
       },
     ),
   );
-  // Sort serialized rows, including their IDs and payloads, independently of
-  // SQLite's physical layout and backup VACUUM page order.
   rows.sort();
   const hash = createHash("sha256");
   for (const row of rows) {
@@ -69,12 +134,11 @@ function tableInventory(database, table) {
   return { table, columns, rows: rows.length, sha256: hash.digest("hex") };
 }
 
-function databaseInventory(stateDir, specimen) {
+function databaseInventory(stateDir, specimen, captureLogs) {
   const file = containedPath(stateDir, specimen.relative);
   if (!fs.existsSync(file)) {
     return { ...specimen, present: false };
   }
-  // This observer cannot initialize or migrate the database it is measuring.
   return readDatabase(file, (database) => {
     database.exec("BEGIN");
     const userVersion = database.prepare("PRAGMA user_version").get().user_version;
@@ -118,14 +182,19 @@ function databaseInventory(stateDir, specimen) {
               "SELECT session_key AS key, json_extract(entry_json, '$.sessionId') AS sessionId FROM session_nodes WHERE json_type(entry_json, '$.sessionId') = 'text' ORDER BY session_key",
             )
             .all()
-            // Published session listing excludes hidden internal-effects rows
-            // and retained windows whose entry no longer has a session ID.
             .filter((row) => !/^agent:[^:]+:internal-session-effects:/u.test(row.key))
             .map((row) => ({ key: row.key, sessionId: row.sessionId }))
             .toSorted(compareSessionKeys)
         : [];
+    const embedded =
+      captureLogs && logicalTables.includes("trajectory_runtime_events")
+        ? trajectoryRows(database, file)
+        : [];
     return {
       ...specimen,
+      ...(embedded.length
+        ? { embeddedTrajectory: tableInventory(database, "trajectory_runtime_events", embedded) }
+        : {}),
       present: true,
       userVersion,
       contentVersion,
@@ -136,9 +205,9 @@ function databaseInventory(stateDir, specimen) {
   });
 }
 
-function inventory(stateDir, specimens, files) {
+function inventory(stateDir, specimens, files, captureLogs = false) {
   return {
-    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen)),
+    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen, captureLogs)),
     files: files.map((file) => ({
       ...file,
       sha256: hashFile(containedPath(stateDir, file.relative)),
@@ -264,7 +333,7 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
     .flatMap((agent) => agent.files)
     .filter((file) => file.kind !== "sqlite-runtime")
     .map(({ relative, kind }) => ({ relative, kind }));
-  const before = inventory(schema.stateDir, specimens, files);
+  const before = inventory(schema.stateDir, specimens, files, true);
   for (const file of schema.agents.flatMap((agent) => agent.files)) {
     if (file.kind !== "sqlite-runtime") {
       assert.equal(
@@ -350,7 +419,7 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
     });
   }
   assert.deepEqual(
-    inventory(schema.stateDir, specimens, files),
+    inventory(schema.stateDir, specimens, files, true),
     before,
     "backup changed baseline session state",
   );
@@ -424,8 +493,6 @@ function verify(resultFile, candidateSchemaFile) {
   const staging = path.join(proof.runtimeRoot, "restored");
   const selector = path.join(proof.runtimeRoot, "selector");
   fs.mkdirSync(selector, { mode: 0o700 });
-  // Neither restore nor preflight may select the migrated candidate's state.
-  // The database under inspection is supplied explicitly to preflight-agent.
   const env = {
     ...createBuildSmokeEnv(selector, process.env),
     OPENCLAW_STATE_DIR: path.join(selector, "state"),
@@ -472,6 +539,16 @@ function verify(resultFile, candidateSchemaFile) {
   }
   const expected = {
     ...proof.before,
+    databases: proof.before.databases.map(({ embeddedTrajectory, ...database }) =>
+      embeddedTrajectory
+        ? {
+            ...database,
+            tables: database.tables.map((table) =>
+              table.table === embeddedTrajectory.table ? embeddedTrajectory : table,
+            ),
+          }
+        : database,
+    ),
     files: proof.before.files.filter(
       (file) => !proof.omittedRawTranscripts.some((omitted) => omitted.relative === file.relative),
     ),
@@ -556,8 +633,6 @@ function verify(resultFile, candidateSchemaFile) {
     }
     const databasePath = containedPath(stateDir, database.relative);
     const output = path.join(artifacts, `backup-rollback-sessions-${database.agentId}.json`);
-    // v2026.9.4 sessions.ts uses listSessionEntriesReadOnly for this explicit
-    // store. Transcript bytes are proved separately by the SQL inventory.
     const listing = runBaseline(
       proof.runtime,
       [

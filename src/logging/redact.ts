@@ -3,6 +3,10 @@ import {
   findStructuredAuthParamRanges,
   redactStructuredAuthHeaders,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import {
+  createDiagnosticSourceValuePredicate,
+  isSymbolicTokenizerValue,
+} from "../../packages/ai/src/utils/diagnostic-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { readLoggingConfig } from "./config.js";
@@ -46,6 +50,7 @@ import {
 import {
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
+  BARE_PASS_ASSIGNMENT_MATCHER,
   createBackendRedactPatterns,
   DEFAULT_REDACT_PATTERNS,
   FORM_BODY_KEY_INVISIBLE_CHARS,
@@ -70,20 +75,14 @@ type RedactSensitiveMode = "off" | "tools";
 type LoggingConfig = OpenClawConfig["logging"];
 
 const DEFAULT_REDACT_MODE: RedactSensitiveMode = "tools";
-const backendPatterns = createBackendRedactPatterns();
+const backendPatterns = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
 const shellReferencePreservingPatterns = new WeakSet<ResolvedRedactPattern>();
-// Built-in resolved patterns scan whole text; only operator-configured regexes use the
-// bounded chunked scan, whose cost on operator expressions is the measured safeguard.
 const builtInResolvedPatterns = new WeakSet<ResolvedRedactPattern>();
 const vendorResolvedPatterns = new WeakMap<ResolvedRedactPattern, () => boolean>();
 const vendorSources = new Set(VENDOR_TOKEN_REDACT_PATTERNS);
-// Patterns whose left-context assertions or complete token can cross a chunk boundary must run
-// against the full string; chunking can invent a `^` boundary or split the secret itself.
 const chunkUnsafePatterns = new WeakSet<ResolvedRedactPattern>();
-// Canonical built-in sources are the only expressions the repeat rewriter optimizes; every
-// operator-configured source compiles unmodified so its exact legacy language is preserved.
 const canonicalBuiltInSources = new Set<string>(
-  DEFAULT_REDACT_PATTERNS.filter((entry): entry is string => typeof entry === "string"),
+  backendPatterns.defaultPatterns.filter((entry): entry is string => typeof entry === "string"),
 );
 const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
@@ -160,10 +159,8 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
     return PEM_REDACT_MATCHER;
   }
   if (typeof raw !== "string" && !(raw instanceof RegExp)) {
-    // Rejected config still reaches diagnostic redaction; only internal matchers have exec.
     return raw !== null && typeof raw === "object" && typeof raw.exec === "function" ? raw : null;
   }
-  // Linear matchers and compiled regexes share the source's masking policies below.
   let pattern: ResolvedRedactPattern | null =
     typeof raw === "string" ? (LINEAR_MATCHER_SOURCES.get(raw) ?? null) : null;
   let canPrefilter = true;
@@ -175,11 +172,6 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
     }
   } else if (!pattern && raw.trim()) {
     const [source, flags] = parseRedactPatternSource(raw);
-    // Open-ended repeats on canonical built-in flat single-character atoms compile without
-    // one backtrack stack entry per repetition, so multi-megabyte values no longer overflow
-    // the regex stack. Operator-configured sources compile unmodified: legacy escape and
-    // class boundaries parse their atoms in ways the rewriter does not model, so rewriting
-    // them could silently change the configured pattern's language.
     const optimized = canonicalBuiltInSources.has(raw)
       ? rewriteOpenEndedRepeats(source, flags)
       : source;
@@ -230,29 +222,28 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   return pattern;
 }
 
-function resolvePatterns(value?: readonly RedactPattern[]): ResolvedRedactPattern[] {
+function resolvePatterns(
+  value?: readonly RedactPattern[],
+  onResolved?: (pattern: ResolvedRedactPattern, index: number) => void,
+): ResolvedRedactPattern[] {
   if (usesBuiltInRedactPatterns(value)) {
-    defaultResolvedPatterns ??= DEFAULT_REDACT_PATTERNS.map(parsePattern).filter(
-      (re): re is ResolvedRedactPattern => Boolean(re),
-    );
+    defaultResolvedPatterns ??= backendPatterns.defaultPatterns
+      .map(parsePattern)
+      .filter((re): re is ResolvedRedactPattern => Boolean(re));
     return defaultResolvedPatterns;
   }
-  // Combined policies: operator patterns composed with the canonical default arrays. Rule
-  // identity decides provenance, not array identity: each raw entry that is itself a canonical
-  // built-in rule keeps whole-text scanning, while actual operator rules keep bounded scanning.
-  // Mark the resolved instances at parse time; the shared compiler can reuse a regex instance.
   const combined = new Set<ResolvedRedactPattern>();
   let invalid = !Array.isArray(value);
-  for (const raw of Array.isArray(value) ? value : []) {
+  for (const [index, raw] of (Array.isArray(value) ? value : []).entries()) {
     const resolved = parsePattern(raw);
     if (resolved) {
       combined.add(resolved);
+      onResolved?.(resolved, index);
     } else {
       invalid = true;
     }
   }
   if (invalid) {
-    // A malformed policy must keep both usable operator rules and default protection.
     for (const pattern of resolvePatterns()) {
       combined.add(pattern);
     }
@@ -262,9 +253,7 @@ function resolvePatterns(value?: readonly RedactPattern[]): ResolvedRedactPatter
         console.warn(
           "[openclaw] Ignoring invalid logging.redactPatterns entries; keeping valid patterns and built-in redaction. Fix logging.redactPatterns in your config.",
         );
-      } catch {
-        // Console capture can re-enter redaction, and a failed warning must not stop masking.
-      }
+      } catch {}
     }
   }
   combined.add(AWS_SECRET_ACCESS_KEY_MATCHER);
@@ -275,6 +264,7 @@ function usesBuiltInRedactPatterns(value?: readonly RedactPattern[]): boolean {
   return (
     value === undefined ||
     value === DEFAULT_REDACT_PATTERNS ||
+    value === backendPatterns.defaultPatterns ||
     (Array.isArray(value) && value.length === 0)
   );
 }
@@ -306,8 +296,6 @@ function hasEncodedOrInvisibleFormKey(key: string): boolean {
 
 type SensitiveAssignmentKind = "form" | "url" | "encoded" | "context";
 
-// Visit one grammar pass in source order. The sinks keep replacement and original-offset
-// coverage separate; later text passes still detect assignments in the rewritten text.
 function visitSensitiveAssignments(
   text: string,
   kind: SensitiveAssignmentKind,
@@ -358,7 +346,6 @@ function visitSensitiveAssignments(
         ? ENCODED_FORM_PAIR_RE
         : FORM_BODY_CONTEXT_SINGLE_PAIR_RE;
   const keyIndex = kind === "context" ? 3 : 2;
-  // These private synchronous sinks cannot re-enter the scanner. Release regex state on errors too.
   pattern.lastIndex = 0;
   try {
     for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
@@ -443,7 +430,6 @@ function redactFormBodyLine(text: string, onEdits?: PreparationEditSink): string
 }
 
 function redactFormBody(text: string, onEdits?: PreparationEditSink): string {
-  // Every form grammar requires a literal assignment separator, including encoded keys.
   if (!text.includes("=")) {
     return text;
   }
@@ -533,15 +519,10 @@ function prepareRedactionCapture(
     value,
     redact: (target) => {
       const token = target.value;
-      // An earlier pass (form-body or quoted-assignment masking) may already have replaced this
-      // value with ***; re-masking would strip its quote wrapper around the placeholder.
       if (splitSecretValueForMask(token).maskable === "***") {
         return undefined;
       }
       const isShellReferencePattern = shellReferencePreservingPatterns.has(pattern);
-      // Preserve shell variable references (e.g. `MY_TOKEN=$MY_TOKEN`) for assignment patterns
-      // registered as shell-reference-preserving, so non-secret expansions that merely echo the
-      // assignment key are not masked.
       if (
         isShellReferencePattern &&
         (shouldPreserveShellReferenceMatch(match, token) ||
@@ -549,9 +530,6 @@ function prepareRedactionCapture(
       ) {
         return undefined;
       }
-      // Assignment values can legitimately include trailing shell/structural characters
-      // (e.g. `${VAR:-default}`); mask the captured token whole so those characters count toward the
-      // retained hint instead of being exposed by delimiter-aware masking.
       const masked =
         policyReplacement ?? (isShellReferencePattern ? maskToken(token) : maskSecretValue(token));
       return { start: target.start, end: target.end, replacement: masked };
@@ -575,6 +553,20 @@ function usesBoundedScan(pattern: ResolvedRedactPattern): pattern is RegExp {
     !builtInResolvedPatterns.has(pattern) &&
     !chunkUnsafePatterns.has(pattern)
   );
+}
+
+let vendorTokenPatterns: ResolvedRedactPattern[] | undefined;
+
+// Approval displays must not interpret code as structured log fields. Compile
+// only vendor patterns, without the config parser's fallback to default rules.
+export function redactVendorTokens(text: string): string {
+  if (!couldMatchVendorRedactPatterns(text)) {
+    return text;
+  }
+  vendorTokenPatterns ??= VENDOR_TOKEN_REDACT_PATTERNS.map(parsePattern).filter(
+    (pattern): pattern is ResolvedRedactPattern => pattern !== null,
+  );
+  return applyRedactionEdits(text, collectTextPatternEdits(text, vendorTokenPatterns));
 }
 
 export function redactText(
@@ -606,9 +598,6 @@ export function redactText(
     const replaceRegex = (...args: unknown[]) => replace(readRedactMatch(args));
     let vendorInput: string | undefined;
     let vendorMatch = false;
-    // Built-in rules (linear matchers and regexes) scan whole text: chunking missed
-    // credentials that straddled a boundary. Operator-configured regexes keep the bounded
-    // chunked scan, whose cost on operator expressions is the measured safeguard.
     for (pattern of patterns) {
       if (vendorResolvedPatterns.get(pattern)?.()) {
         if (vendorInput !== next) {
@@ -714,13 +703,11 @@ function resolveToolPayloadRedaction(
   const userPatterns = loggingConfig?.redactPatterns;
   const patterns =
     Array.isArray(userPatterns) && userPatterns.length > 0
-      ? [...userPatterns, ...DEFAULT_REDACT_PATTERNS]
+      ? [...userPatterns, ...backendPatterns.defaultPatterns]
       : userPatterns;
   return { mode: "tools", patterns };
 }
 
-// Forces the default diagnostic policy and adds operator patterns without allowing
-// logging.redactSensitive="off" to expose credentials in support output.
 export function redactToolPayloadText(text: string): string {
   return redactToolPayloadTextWithConfig(text, readLoggingConfig());
 }
@@ -771,25 +758,56 @@ function collectTextPatternEdits(text: string, patterns: ResolvedRedactPattern[]
   return edits;
 }
 
-/** Final protection for structured-redacted bundle JSON preserves its delimiters. */
 export function redactDiagnosticSupportBundleFile(
   file: DiagnosticSupportBundleFile,
 ): DiagnosticSupportBundleFile {
   if (file.mediaType !== "application/json" && file.mediaType !== "application/x-ndjson") {
     return { ...file, content: redactToolPayloadText(file.content) };
   }
-  const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction());
-  return {
-    ...file,
-    content: redactJsonRecord(
-      file.content,
+  const loggingConfig = readLoggingConfig();
+  const configuredCount = Array.isArray(loggingConfig?.redactPatterns)
+    ? loggingConfig.redactPatterns.length
+    : 0;
+  const configured = new Set<ResolvedRedactPattern>();
+  const patterns = resolvePatterns(
+    resolveToolPayloadRedaction(loggingConfig ?? {}).patterns,
+    (pattern, index) => {
+      if (index < configuredCount) {
+        configured.add(pattern);
+      }
+    },
+  );
+  const configuredPatterns = patterns.filter((pattern) => configured.has(pattern));
+  const builtinPatterns = patterns.filter((pattern) => !configured.has(pattern));
+  const isValuePattern = (pattern: ResolvedRedactPattern) =>
+    pattern === BARE_PASS_ASSIGNMENT_MATCHER || pattern === backendPatterns.configAssignment;
+  const redact = (
+    content: string,
+    valuePatterns: ResolvedRedactPattern[],
+    recordPatterns: ResolvedRedactPattern[],
+  ) =>
+    redactJsonRecord(
+      content,
       { value: { structured: false, primitiveMask: false }, children: new Map() },
-      [[], [{ patterns, visitMatches: visitTextPatternMatches }]],
+      [
+        [{ patterns: valuePatterns, visitMatches: visitTextPatternMatches }],
+        [{ patterns: recordPatterns, visitMatches: visitTextPatternMatches }],
+      ],
       prepareRedactionCapture,
       () => [],
       () => [],
       (field) => getTextRecordEdits(field, "tools", false),
-      () => true,
+      () => false,
+    );
+  const content = configuredPatterns.length
+    ? redact(file.content, [], configuredPatterns)
+    : file.content;
+  return {
+    ...file,
+    content: redact(
+      content,
+      builtinPatterns.filter(isValuePattern),
+      builtinPatterns.filter((pattern) => !isValuePattern(pattern)),
     ),
   };
 }
@@ -822,10 +840,6 @@ function redactSensitiveFieldValueWithOptions(
   if (resolved.mode === "off") {
     return exactRedacted;
   }
-  // Structured payloads can contain thousands of short, benign strings. Avoid
-  // walking the full default pattern table for each one; the prefilter is kept
-  // in sync with every built-in pattern and sensitive form/URL key. Explicit
-  // user patterns still require the full scan because they have no prefilter.
   const redacted =
     !usesBuiltInRedactPatterns(options.patterns) || couldMatch(exactRedacted)
       ? redactText(exactRedacted, resolved.patterns)
@@ -913,7 +927,6 @@ function redactStructuredSecretValue(
       );
     }
     seen.delete(value);
-    // Define own data properties so JSON field names cannot change the output prototype.
     return Object.fromEntries(entries);
   }
   return value;
@@ -941,6 +954,7 @@ export function redactSecrets<T>(value: T): T {
 
 function preservesStructuredReference(key: string, value: string): boolean {
   return (
+    isSymbolicTokenizerValue(key, value) ||
     (key.toLowerCase() === "session" && STRUCTURED_INTERNAL_SOURCE_PATH_VALUE_RE.test(value)) ||
     isShellReferenceToKey(key, value)
   );
@@ -1122,7 +1136,6 @@ const preparationPatterns: ResolvedRedactPattern[] = [
 ];
 const CONSOLE_STRUCTURAL_FIELDS = new Set(["time", "level"]);
 
-/** Converts native values once and applies configured and structural protection before output. */
 export function redactLogRecordForTransport(
   record: Record<string, unknown>,
   tail?: { redaction: ResolvedRedactOptions; message?: RedactionMessage },
@@ -1205,12 +1218,10 @@ export function redactLogRecordForTransport(
   }
 }
 
-/** The full default policy, programmatic matchers included; keep only the strings for `logging.redactPatterns`. */
 export function getDefaultRedactPatterns(): RedactPattern[] {
-  return [...DEFAULT_REDACT_PATTERNS];
+  return [...backendPatterns.defaultPatterns];
 }
 
-// Match the complete batch, preserving JSON syntax through the transport's scalar editor.
 export function redactSensitiveLines(
   lines: string[],
   resolved: ResolvedRedactOptions,
@@ -1219,14 +1230,11 @@ export function redactSensitiveLines(
   if (lines.length === 0 || resolved.mode === "off") {
     return selectedLines ? lines.filter((_, index) => selectedLines[index]) : lines;
   }
-  // Partial PEM context belongs to the complete batch, not each JSON record.
   const recordPatterns = resolved.patterns.map((pattern) =>
     pattern.source === PEM_REDACT_PATTERN_SOURCE ? PEM_REDACT_MATCHER : pattern,
   );
   const recordRedaction = {
     ...resolved,
-    // Tail context copies the pattern array; restore default-policy identity so
-    // benign fields retain the transport redactor's built-in prefilter.
     patterns:
       defaultResolvedPatterns?.length === recordPatterns.length &&
       recordPatterns.every((pattern, index) => pattern === defaultResolvedPatterns?.[index])

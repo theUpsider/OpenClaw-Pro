@@ -11,7 +11,6 @@ type DomainCommands<Backend extends { execute: (...args: never[]) => unknown }> 
   true
 >;
 
-// Exhaustive against each backend contract: new commands must enter the diagnostic census.
 const domains = {
   "extensions/memory-core/src/memory-entry-origins.worker.ts": {
     delete: true,
@@ -172,7 +171,6 @@ const domains = {
     "session.transcript.lock.commit": true,
     "session.transcript.lock.facts": true,
     "session.transcript.lock.prepare": true,
-    "session.transcript.lock.read": true,
     "session.transcript.manualCompact": true,
   } satisfies DomainCommands<
     ReturnType<

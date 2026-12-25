@@ -49,7 +49,6 @@ type PickerRuntimeProjectionInput = {
   ) => ModelChoice;
 };
 
-/** Captures alternative runtime metadata while readiness stays with the prepared catalog owner. */
 function prepareModelPickerRuntimeChoices(
   params: PickerRuntimeProjectionInput &
     AgentRuntimePolicyScope & {
@@ -95,7 +94,6 @@ function prepareModelPickerRuntimeChoices(
         catalog: [runtimeEntry],
         routeVariants: runtimeVariants,
       });
-      // Authorization keeps every observed route; metadata donors stay runtime-specific.
       const runtimeHost = decisions.evaluateEntry(runtimeEntry, variants, runtimeId);
       const runtimeRegistered =
         runtimeId === "openclaw" ||
@@ -167,7 +165,6 @@ function prepareModelPickerRuntimeChoices(
   };
 }
 
-/** Editable defaults own the harness; the requesting agent's catalog owns readiness. */
 function prepareDefaultModelPickerRuntimes(
   params: PickerRuntimeProjectionInput & {
     requestedRuntimes: readonly string[];
@@ -188,7 +185,6 @@ function prepareDefaultModelPickerRuntimes(
     resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
   }).runtime;
   if (!params.requestedRuntimes.length && runtime === params.matchingRuntime) {
-    // The ordinary row already evaluates this policy with the same credentials.
     return undefined;
   }
   const host =
@@ -296,7 +292,6 @@ export function prepareModelPickerRuntimeProjection(
       : undefined;
   const baseRuntime = requestedRuntimes?.length ? scopedRuntime : undefined;
   const preparedHost = decisions.evaluateEntry(entry, variants, baseRuntime);
-  // Picker alternatives never change the configured row when a session selects a sibling.
   const host = baseRuntime ? { ...preparedHost, requestedRuntimeId: undefined } : preparedHost;
   // Do not change the configured base row or synthesize an embedded route for
   // native-only logins. Recheck account identity on every prepared catalog read.

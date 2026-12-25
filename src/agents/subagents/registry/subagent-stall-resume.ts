@@ -19,7 +19,6 @@ import {
   loadSessionEntryByKey,
 } from "../announce/subagent-announce-delivery.runtime.js";
 import { callSubagentLifecycleGateway } from "../announce/subagent-announce.runtime.js";
-import { terminateAcceptedCollectorRun } from "../spawn/subagent-spawn-cleanup.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -102,6 +101,8 @@ export async function resumeSemanticStalledSubagentRun(params: {
       return false;
     }
     const terminateUnowned = async () => {
+      // Loaded on use: a static import closes a cycle back into the registry.
+      const { terminateAcceptedCollectorRun } = await import("../spawn/subagent-spawn-cleanup.js");
       await terminateAcceptedCollectorRun({
         childSessionKey: entry.childSessionKey,
         gatewayRunId: runId,

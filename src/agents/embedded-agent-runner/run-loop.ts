@@ -15,6 +15,10 @@ import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../tool-outcome-instructions.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
@@ -101,7 +105,6 @@ export async function runPreparedEmbeddedLoop(
       }),
     { config: params.config },
   );
-  // Retain the same transport cleanup through preamble failures and execution settlement.
   await using _ = {
     [Symbol.asyncDispose]: () => preparedRuntime.releaseTransport(),
   };
@@ -112,8 +115,6 @@ export async function runPreparedEmbeddedLoop(
     preparedRuntime.admittedRunContext,
     abortSignal,
   );
-  // Admission and cancellation travel together: recovery must observe queue expiry
-  // after the physical attempt closes, even when the caller signal remains live.
   const runContext = getAgentRunContext(params.runId);
   const admittedRunInput: PreparedEmbeddedRunInput = {
     ...input,
@@ -131,13 +132,10 @@ export async function runPreparedEmbeddedLoop(
   } = preparedRuntime;
   const initialHarness = preparedRuntime.snapshot().agentHarness;
   if (preparedRuntime.snapshot().pluginHarnessOwnsTransport) {
-    // A native harness thread takes every prompt as a new turn.
     assertModelFallbackTranscriptContinuable(params.runId, `${initialHarness.id} harness`);
   }
-  // An earlier candidate of this turn already ran tools; this run continues its transcript.
   const transcriptContinuation = runContext?.transcriptContinuation;
   const traceAttempts: TraceAttempt[] = [];
-  // Same-model retry diagnostics inform exhaustion, not model-routing authority.
   const resolveRuntimeFallbackReason = (): string | null =>
     traceAttempts.findLast(
       (attempt) => attempt.result === "fallback_model" && typeof attempt.reason === "string",
@@ -171,9 +169,7 @@ export async function runPreparedEmbeddedLoop(
   const terminalRetryState = createEmbeddedRunTerminalRetryState(
     params.toolBindings?.knowledge_scribe,
   );
-  // Keep the idle-timeout cost breaker across attempts and auth-profile retries.
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
-  // Presentation survives retry attempts, but a newer tool result must clear stale text.
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
     params.initialTurnTainted === true,
@@ -182,6 +178,10 @@ export async function runPreparedEmbeddedLoop(
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
+    terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
+      observation,
+      terminalToolPresentation.allocatedCount(),
+    );
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
@@ -205,6 +205,7 @@ export async function runPreparedEmbeddedLoop(
     params.sessionPersistence !== "detached" &&
     !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
+    retryState: refresh.providerRetries,
     runInput: admittedRunInput,
     preparedRuntime,
     getSessionId: () => sessionPromptState.sessionId,
@@ -234,13 +235,11 @@ export async function runPreparedEmbeddedLoop(
         runContext.reactivelyRefreshedAccounts = refreshedAccounts;
       }
     };
-    // The handed-off transcript holds the earlier candidate's tool side effects.
     let accumulatedReplayState = createEmbeddedRunReplayState(
       transcriptContinuation ? { replayInvalid: true, hadPotentialSideEffects: true } : undefined,
     );
     const attemptCarryover = createAttemptCarryover();
     while (true) {
-      // Every retry keeps its exact admission; only transcript mutation requires a writer claim.
       abortSignal?.throwIfAborted();
       if (!assertAdmittedActive) {
         throw new Error("embedded run requires an active admitted run");
@@ -297,7 +296,6 @@ export async function runPreparedEmbeddedLoop(
       }
       params.assistantErrorTranscript?.clear();
       beginRunAttempt(runRetryBudget);
-      // Attempt authority takes over before recovery may adopt a successor.
       preReplyGeneration?.assertCurrent();
       preReplyGeneration?.release();
       preReplyGeneration = undefined;
@@ -400,14 +398,13 @@ export async function runPreparedEmbeddedLoop(
         providerReview.failure(error);
         if (
           error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
-          runRetryBudget.attemptsDispatched === 1 &&
           transcriptContinuation === undefined &&
           params.pluginRuntimeRefreshContinuation !== true &&
           refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
         ) {
           input.laneController.throwIfAborted();
           log.warn(
-            `prepared model runtime publication superseded before the first request; refreshing runtime generation ` +
+            `prepared model runtime publication superseded before the attempt request; refreshing runtime generation ` +
               `(${refresh.supersededRuntimeRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
               `runId=${params.runId} sessionId=${params.sessionId}`,
           );
@@ -422,7 +419,16 @@ export async function runPreparedEmbeddedLoop(
               },
               assertAdmittedActive,
               turnTaintState.isTainted,
-              { continueFromTranscript: false },
+              {
+                continueFromTranscript:
+                  runRetryBudget.attemptsDispatched > 1 &&
+                  sessionPromptState.activePrompt.persisted &&
+                  params.modelRun !== true &&
+                  params.promptMode !== "none",
+                includeToolFailureInstruction:
+                  sessionPromptState.activePrompt.includeToolFailureInstruction,
+                prompt: sessionPromptState.activePrompt.override,
+              },
             ),
           );
         }
@@ -437,7 +443,6 @@ export async function runPreparedEmbeddedLoop(
         accounting.close();
       }
       startupStagesEmitted = dispatch.startupStagesEmitted;
-      // Harness callbacks outlive this attempt; keep completed results out of their scope.
       {
         const { dispatchedAttempt, runtimePlan } = dispatch;
         const refusal = await providerReview.settle(dispatchedAttempt.rawAttempt);
@@ -447,8 +452,6 @@ export async function runPreparedEmbeddedLoop(
         }
         const rawAttempt = refresh.applyDeliveryState(dispatchedAttempt.rawAttempt);
         attemptCarryover.apply(rawAttempt);
-        // Attempt subscriptions reset on retry; the reply owner retains final source
-        // delivery and clears it when a newly admitted steered input needs an answer.
         rawAttempt.sourceReplyDeliveryState = resolveSourceReplyDelivery(
           rawAttempt,
           params.replyOperation?.sourceReplyDelivered ? "delivered" : "missing",
@@ -487,10 +490,10 @@ export async function runPreparedEmbeddedLoop(
         accumulatedReplayState = normalizedAttempt.replayState;
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
-          // The operator aborted this attempt mid-flight; its tail can hold partial output.
-          sessionPromptState.continueFromCurrentTranscript({ unsettledTail: true });
-          // Operator-directed continuation is not a failed-model retry. The old
-          // attempt's usage and tool evidence were normalized above, not replayed.
+          sessionPromptState.continueFromCurrentTranscript({
+            unsettledTail: true,
+            transcript: normalizedAttempt.attempt.messagesSnapshot,
+          });
           recordRunRetry(runRetryBudget, "progress_continuation");
           continue;
         }
@@ -556,7 +559,11 @@ export async function runPreparedEmbeddedLoop(
                 params.modelRun !== true &&
                 params.promptMode !== "none",
               includeToolFailureInstruction:
-                sessionPromptState.activePrompt.includeToolFailureInstruction,
+                sessionPromptState.activePrompt.includeToolFailureInstruction &&
+                !turnHoldsToolFailureInstruction(
+                  attempt.messagesSnapshot,
+                  persistedUserTurnKey(params.userTurnTranscriptRecorder),
+                ),
             },
           );
           return providerReview.finish(supersededContinuation);
@@ -605,8 +612,6 @@ export async function runPreparedEmbeddedLoop(
         }
         let assistantProfileFailureReason = assistantFailureOutcome.assistantProfileFailureReason;
         const terminalToolPresentationText = terminalToolPresentation.read();
-        // Finalization belongs to this child just like dispatch; an in-process
-        // sender may leave a closed parent transcript context on the outer lane.
         const finalizedTerminal = await sessionPromptState.withSessionWriterContext(() =>
           prepareTerminalWithSettledTurnFinalization({
             initial: {
@@ -698,8 +703,6 @@ export async function runPreparedEmbeddedLoop(
         if (terminalResolution.action === "retry") {
           continue;
         }
-        // Diagnostics-only final-message fact from terminal preparation; terminal
-        // resolution builds the rest of the completed result.
         const { result } = terminalResolution;
         return providerReview.finish({
           ...result,

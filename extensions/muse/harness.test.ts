@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Session } from "@muse-code/sdk";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AgentHarnessAttemptResult,
+import {
+  buildAgentRuntimePlan,
+  type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
@@ -389,6 +390,64 @@ describe("Muse native MSP harness", () => {
     },
   );
 
+  it("seeds profile guidance once and rebinds only when the effective instructions change", async () => {
+    const { bindings, params, run, log } = setup(true);
+    const attempt = (modelProfile: string, prompt: string) => {
+      const config = { agents: { defaults: { modelProfile } } };
+      return run({
+        config,
+        runtimePlan: buildAgentRuntimePlan({
+          config,
+          provider: params.provider,
+          modelId: params.modelId,
+          model: params.model,
+          harnessRuntime: "muse",
+        }),
+        prompt,
+        extraSystemPrompt: "Current overlay.",
+      });
+    };
+    expect(terminal(await run({ prompt: "Remember Cedar." })).kind).toBe("ok");
+    const original = bindings.get(params.sessionId);
+    expect(JSON.parse(original?.compatibility ?? "[]")).toHaveLength(5);
+    expect(terminal(await attempt("auto", "resume")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(original);
+
+    const retained = SessionManager.inMemory();
+    await retained.appendMessageAsync({ role: "user", content: "Remember Cedar.", timestamp: 1 });
+    readHistory.mockResolvedValueOnce(retained);
+    expect(terminal(await attempt("openclaw/gpt-5", "one")).kind).toBe("ok");
+    const first = bindings.get(params.sessionId);
+    expect(first?.sessionId).not.toBe(original?.sessionId);
+    expect(first?.compatibility).not.toContain("<persona_latch>");
+    expect(terminal(await attempt("openclaw/gpt-5", "two")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(first);
+    expect(terminal(await attempt("openclaw/base", "three")).kind).toBe("ok");
+    const reset = bindings.get(params.sessionId);
+    expect(terminal(await attempt("auto", "four")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(reset);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    const turns = requests.filter((request) => request.method === "turn/start");
+    expect(turns).toHaveLength(6);
+    expect(turns[1].params.input[0].text).toBe("Current overlay.\n\nresume");
+    const seeded = turns[2].params.input[0].text;
+    expect(seeded.match(/Remember Cedar\./gu)).toHaveLength(1);
+    expect(seeded.match(/<persona_latch>/gu)).toHaveLength(1);
+    expect(seeded).toMatch(/Current overlay\.\n\none$/u);
+    expect(turns.slice(3).map((turn) => turn.params.input[0].text)).toEqual([
+      "Current overlay.\n\ntwo",
+      "Current overlay.\n\nthree",
+      "Current overlay.\n\nfour",
+    ]);
+    expect(starts).toHaveLength(3);
+    expect(reset?.sessionId).not.toBe(first?.sessionId);
+    for (const start of starts) {
+      expect(start.params).not.toHaveProperty("developerPrompt");
+    }
+  });
+
   it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
     const { bindings, params, run, log } = setup(true);
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
@@ -442,7 +501,6 @@ describe("Muse native MSP harness", () => {
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-retry-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    // Abort during transcript admission: after the session opened, before Muse got the turn.
     const controller = new AbortController();
     const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
     const recorder = createRecorder({
@@ -625,7 +683,6 @@ describe("Muse native MSP harness", () => {
     try {
       await firstStarted;
       readHistory.mockImplementationOnce(async () => {
-        // Abort after the shared host and session open, before the turn is dispatched.
         secondController.abort();
         return SessionManager.inMemory();
       });
@@ -647,8 +704,6 @@ describe("Muse native MSP harness", () => {
 
   it("reports SDK-rejected approval feedback and settles without granting the command", async () => {
     const { harness, run, log } = setup(true);
-    // Inject an invalid decision at the SDK boundary to exercise its real rejection;
-    // the harness itself never attaches feedback to an approval choice.
     const registration = vi.spyOn(Session.prototype, "onApproval").mockImplementation(function (
       this: Session,
       handler,
@@ -831,7 +886,6 @@ describe("Muse native MSP harness", () => {
       await expect(harness.verifySetup({ ...verification, modelId: full })).rejects.toThrow(
         `cannot access meta/${full}`,
       );
-      // Keep meaningful provider labels and unknown future IDs without guessing an offering.
       const rows = Object.entries({
         [full]: "Official Full Subscriber Label",
         "muse-wonder-2.0-contributor": "muse-wonder-2.0-contributor",

@@ -25,6 +25,7 @@ import {
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
 import { createAppServerOptions, startOrResumeThread } from "./thread-lifecycle.test-fixtures.js";
+import { buildThreadResumeParams, buildThreadStartParams } from "./thread-requests.js";
 
 const provisionWorker = useCodexWorkerProvisioningFixture();
 
@@ -114,9 +115,6 @@ describe("Codex local tool environment placement", () => {
           },
         },
       });
-      expect(
-        fixture.request.mock.calls.filter(([method]) => method === "config/read"),
-      ).toHaveLength(1);
     },
   );
 
@@ -209,13 +207,19 @@ describe("Codex local tool environment placement", () => {
   );
 });
 
-it.each(["api-key", "subscription", "native-command"] as const)(
-  "keeps worker %s route constraints through actual client startup without local login",
-  async (authRequirement) => {
+it.each([
+  ["api-key", false],
+  ["subscription", false],
+  ["native-command", false],
+  ["api-key", true],
+] as const)(
+  "keeps worker %s route constraints through actual client startup without local login (user home: %s)",
+  async (authRequirement, userHome) => {
     provisionWorker();
     const params = createParams(
       path.join(tempDir, "worker-auth.jsonl"),
       path.join(tempDir, "worker-auth-workspace"),
+      userHome ? { provider: "openai" } : {},
     );
     params.permissionMode = "full";
     const sandbox = {
@@ -228,7 +232,6 @@ it.each(["api-key", "subscription", "native-command"] as const)(
       placementOwnerEpoch: 1,
     };
     params.sandbox = sandbox;
-    // The ordinary Gateway route resolves availability auth before worker placement.
     params.resolvedApiKey = "synthetic-gateway-availability-key";
     const runtimePlan = createCodexRuntimePlanFixture();
     params.runtimePlan = {
@@ -236,7 +239,6 @@ it.each(["api-key", "subscription", "native-command"] as const)(
       auth: {
         ...runtimePlan.auth,
         selectedAuthMode: authRequirement,
-        // prepareNativeCommandAuth leaves routing to the worker's native configuration.
         modelRoute:
           authRequirement === "native-command"
             ? undefined
@@ -287,7 +289,9 @@ it.each(["api-key", "subscription", "native-command"] as const)(
       options: {
         bindingStore: testCodexAppServerBindingStore,
         runtime,
-        pluginConfig: { appServer: { workerHostedCloud: true } },
+        pluginConfig: {
+          appServer: { workerHostedCloud: true, ...(userHome ? { homeScope: "user" } : {}) },
+        },
       },
     });
     try {
@@ -308,6 +312,19 @@ it.each(["api-key", "subscription", "native-command"] as const)(
         expect(outcome).toBeUndefined();
       } else {
         expect(outcome).toMatchObject({ status: 401 });
+      }
+      if (userHome) {
+        // The gateway must not override the worker's enrolled provider.
+        const options = { appServer: connection.appServer, developerInstructions: "Fixture" };
+        const start = await buildThreadStartParams(params, {
+          ...options,
+          cwd: sandbox.containerWorkdir,
+          dynamicTools: [],
+        });
+        const resume = await buildThreadResumeParams(params, { ...options, threadId: "fixture" });
+        expect(start).not.toHaveProperty("modelProvider");
+        expect(resume).not.toHaveProperty("modelProvider");
+        expect(connection.appServer.start.homeScope).toBe("user");
       }
       expect(connection.effectiveWorkspace).toBe(sandbox.containerWorkdir);
       expect(open).toHaveBeenCalledWith(

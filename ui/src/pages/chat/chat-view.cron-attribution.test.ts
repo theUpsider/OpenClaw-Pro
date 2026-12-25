@@ -8,7 +8,6 @@ import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import {
-  flushDeferredRowPrune,
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
@@ -65,24 +64,20 @@ describe("recorded automation input attribution", () => {
           },
         ],
       });
-      await flushDeferredRowPrune();
-      await waitForSolid(() => {
-        expect(container.querySelector(".chat-session-activity summary")?.textContent).toContain(
-          "Daily report",
+      const forwarded = await waitForSolid(() => {
+        const activity = expectDefined(
+          container.querySelector(".chat-session-activity"),
+          "automation input",
         );
         expect(container.textContent).toContain("The queue is clear.");
+        return activity;
       });
 
       expect(container.querySelectorAll(".chat-group--forwarded")).toHaveLength(0);
-      const forwarded = expectDefined(
-        container.querySelector(".chat-session-activity"),
-        "automation input",
-      );
       expect(forwarded.querySelector("summary")?.textContent).toContain("Daily report");
       expect(forwarded.closest(".chat-agent-run-frame")).toBeNull();
       expect(forwarded.textContent).not.toContain("Check the queue.");
       expect(forwarded.textContent).not.toContain("The queue is clear.");
-      expect(container.textContent).toContain("The queue is clear.");
     },
   );
 });

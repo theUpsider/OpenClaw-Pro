@@ -75,7 +75,6 @@ function dispatchFixture(child = settledChild()) {
   return { child, completeBatch, params: wakeParams(child, completeBatch) };
 }
 
-// The lifecycle owner records the transcript commit on the batch, as in production.
 const recordConsumption: Wake["recordRequesterDelivery"] = async (batch, fact) => {
   for (const entry of batch) {
     entry.delivery = { status: "pending", ...entry.delivery, requesterDelivery: fact };
@@ -110,7 +109,8 @@ describe("requester settle dispatch deadline", () => {
 
   beforeEach(() => setRuntimeConfigSnapshot({}));
 
-  it.each(["host", "sandbox"] as const)("resumes a yielded %s requester in its cwd", (kind) =>
+  const requesters = ["host", "managed-worktree", "none", "ro", "rw"] as const;
+  it.each(requesters)("resumes a yielded %s requester in its cwd", (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const context = createContext();
       const source = await retainedOperatorFixture("settle-cwd-owner", context);
@@ -119,10 +119,11 @@ describe("requester settle dispatch deadline", () => {
       const projectionRoot = state.path("private-projection");
       const projected = state.path("private-projection", "project");
       const sandbox =
-        kind === "sandbox"
+        kind !== "host"
           ? createSandboxTestContext({
               overrides: {
-                workspaceSource: "managed-worktree",
+                workspaceSource: kind === "managed-worktree" ? kind : undefined,
+                workspaceAccess: kind === "managed-worktree" ? "rw" : kind,
                 workspaceDir: projectionRoot,
                 agentWorkspaceDir: projectionRoot,
                 workspaceCwd: projected,
@@ -141,7 +142,9 @@ describe("requester settle dispatch deadline", () => {
         agentId: "main",
         sessionKey: REQUESTER_KEY,
         sandbox,
-        ...resolveHarnessWorkspace(workspaceDir, { cwd: assigned }, prepared, sandbox),
+        ...(sandbox && !sandbox.workspaceSource
+          ? { workspaceDir, cwd: kind === "rw" ? sandbox.containerWorkdir : sandbox.workspaceDir }
+          : resolveHarnessWorkspace(workspaceDir, { cwd: assigned }, prepared, sandbox)),
         config: {},
       };
       const bind = createCodingToolsGatewayCaller({
@@ -192,6 +195,7 @@ describe("requester settle dispatch deadline", () => {
           withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
         ).resolves.toBe(true);
         expect(startTurn).toHaveBeenCalledOnce();
+        expect(resumedCwd).toBe(sandbox ? undefined : assigned);
         const cwd = resolveSessionRuntimeCwd({
           requestedCwd: resumedCwd,
           sessionEntry: {
@@ -201,7 +205,7 @@ describe("requester settle dispatch deadline", () => {
           },
         });
         expect(resolveHarnessWorkspace(workspaceDir, { cwd }, prepared, sandbox).cwd).toBe(
-          sandbox ? projected : assigned,
+          kind === "managed-worktree" ? projected : assigned,
         );
       } finally {
         subagentRuns.releaseCompletionAuthority(child);
@@ -308,7 +312,6 @@ describe("requester settle dispatch deadline", () => {
       throw error;
     });
     const run = () => withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params));
-    // Consumption prevents replay even when the requester execution subsequently fails.
     await expect(run()).resolves.toBe(true);
     expect(completeBatch).toHaveBeenCalledOnce();
     expect(completeBatch.mock.calls[0]?.[2]).toEqual(await deliver.mock.results[0]?.value);
@@ -497,7 +500,6 @@ describe("requester settle dispatch deadline", () => {
     readDescendantFacts
       .mockImplementationOnce(async () => ({ unsettled: false, active: 0 }))
       .mockImplementationOnce(async () => {
-        // This second read follows the real completion-findings preparation.
         prepared.resolve();
         await release.promise;
         return { unsettled: false, active: 0 };
@@ -516,10 +518,8 @@ describe("requester settle dispatch deadline", () => {
     );
     try {
       await prepared.promise;
-      // Keep the same row owner and terminal outcome: only latest-execution custody changes.
       child.killReconciliation = { killedAt: 3_000, supersededAt: 4_000 };
       release.resolve();
-      // The lifecycle owner yields on this type; an untyped error settled the batch undelivered.
       await expect(pending).rejects.toThrow(SubagentCompletionSourceChangedError);
       await expect(pending).rejects.toThrow(
         "Requester completion source changed before continuation admission.",
@@ -853,7 +853,6 @@ describe("requester settle dispatch deadline", () => {
         } else {
           stop.abort(new Error("requester stopped"));
         }
-        // The turn committed its input: it settles once, whatever the turn did next.
         await expect(wake).resolves.toBe(true);
         expect(startTurn).toHaveBeenCalledOnce();
         expect(deliver).toHaveBeenCalledOnce();

@@ -188,7 +188,6 @@ vi.mock("../../cli/command-secret-gateway.js", () => ({
   }),
 }));
 
-// Dedicated suites cover these sidecars; misc runner cases keep them inert to avoid unrelated graphs.
 vi.mock("../../cli/command-secret-targets.js", () => ({
   getAgentRuntimeCommandSecretTargetIds: () => new Set<string>(),
   getAgentRuntimeOptionalCommandSecretPaths: () => new Set<string>(),
@@ -242,8 +241,6 @@ vi.mock("../../agents/subagents/registry/subagent-registry-read.js", async (impo
   getLatestSubagentRunByChildSessionKey: async () => null,
 }));
 
-// Keep the real private-final decision but spy the WARN emitter so we
-// can assert it fires only through the substantive text suppression branch.
 const warnPrivateFinalSpy = vi.hoisted(() => vi.fn());
 vi.mock("./private-message-tool-final.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./private-message-tool-final.js")>();
@@ -276,19 +273,24 @@ function setupAgentRunnerMocks(): void {
   vi.mocked(enqueueFollowupRun).mockReset();
   vi.mocked(scheduleFollowupDrain).mockReset();
   loadCronStoreMock.mockReset();
-  // Default: no cron jobs in store.
   loadCronStoreMock.mockResolvedValue({ version: 1, jobs: [] });
 
-  // Default: no provider switch; execute the chosen provider+model.
-  runWithModelFallbackMock.mockImplementation(async (params: TestModelFallbackRunnerParams) => {
+  runWithModelFallbackMock.mockImplementation(
+    async (
+      params: TestModelFallbackRunnerParams & {
+        prepareCandidateChain?: (chain: { provider: string; model: string }[]) => Promise<void>;
+      },
+    ) => {
+    await params.prepareCandidateChain?.([{ provider: params.provider, model: params.model }]);
     const result = await runInitialModelFallbackAttempt(params);
-    return {
-      result,
-      provider: params.provider,
-      model: params.model,
-      attempts: [],
-    };
-  });
+      return {
+        result,
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      };
+    },
+  );
 }
 
 export function setupAgentRunnerTestHooks(): void {

@@ -27,7 +27,6 @@ export type AgentConfig = Omit<
     dreaming?: { enabled?: boolean };
   };
   tts?: TtsConfig & { prefsPath?: string };
-  /** Optional per-agent sandbox overrides. */
   sandbox?: AgentSandboxConfig;
   tools?: AgentToolsConfig;
 };
