@@ -9,6 +9,7 @@ import { definePluginEntry } from "./api.js";
 import { registerWorkboardGatewayMethods, WorkboardStore } from "./runtime-api.js";
 import { createWorkboardAutomationNudgeService } from "./src/automation-nudge.js";
 import { createWorkboardChangeEventService } from "./src/change-events.js";
+import { createWorkboardWorkerLivenessProbe } from "./src/claim-liveness.js";
 import { registerWorkboardCommand } from "./src/command.js";
 import {
   createWorkboardFileAccessHandler,
@@ -194,6 +195,7 @@ export default definePluginEntry({
       gateway: api.runtime.gateway,
     });
     resourceServices.push(sessionsBoard);
+    store.setWorkerLivenessProbe(createWorkboardWorkerLivenessProbe(api.runtime));
     const lifecycleSync = createWorkboardLifecycleService({
       store,
       worktrees: api.runtime.worktrees,

@@ -391,6 +391,8 @@ export type WorkboardClaim = {
   claimedAt: number;
   lastHeartbeatAt: number;
   expiresAt?: number;
+  /** Lease length kept while liveness renewal moves expiresAt without a heartbeat. */
+  ttlMs?: number;
 };
 
 export const WORKBOARD_DIAGNOSTIC_ACTION_KINDS = [

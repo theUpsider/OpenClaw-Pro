@@ -5,6 +5,7 @@ import type {
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { SubagentEndReason } from "../../../context-engine/types.js";
 import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
+import type { RuntimePluginToolGrant } from "../../../plugins/runtime/tool-grant.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -133,6 +134,9 @@ type SubagentKillIntent = {
 };
 
 export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "collectorCompletion"> & {
+  /** Plugin-owned optional tools of this task; every turn that continues it keeps them. */
+  pluginToolGrant?: RuntimePluginToolGrant;
+  /** This execution cannot deliver a continuation without its original live source custody. */
   requiresCompletionAuthority?: true;
   nativePluginOwner?: {
     version: 1;

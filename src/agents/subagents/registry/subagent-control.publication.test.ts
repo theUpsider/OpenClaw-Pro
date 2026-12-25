@@ -274,6 +274,77 @@ it.each(["registration", "adoption"] as const)(
   },
 );
 
+it("keeps a plugin task's tool grant and owner when a follow-up adopts its yielded run", async () => {
+  const { childSessionKey, sessionEntry } = await writeRegistrationSession("granted-run");
+  const pluginToolGrant = { pluginId: "workboard", toolNames: ["workboard_complete"] };
+  await registerSubagentRun({
+    runId: "granted-run",
+    childSessionKey,
+    childAgentId: "main",
+    sessionEntry,
+    requesterSessionKey: childSessionKey,
+    requesterDisplayKey: childSessionKey,
+    task: "work the card",
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+    startedByPluginId: "workboard",
+    pluginToolGrant,
+  });
+  const paused = structuredClone(expectDefined(subagentRuns.get("granted-run"), "run"));
+  paused.pauseReason = "sessions_yield";
+  paused.execution = { ...paused.execution, status: "terminal", endedAt: Date.now() };
+  subagentRuns.set(paused.runId, paused);
+  persistRegistryFixture(subagentRuns, [paused.runId]);
+
+  await adoptPausedSubagentRunForFollowUp({
+    childSessionKey,
+    childAgentId: "main",
+    runId: "woken-run",
+    task: "continue",
+  });
+
+  expect(loadSubagentRegistryFromSqlite().get("woken-run")).toMatchObject({
+    pluginToolGrant,
+    execution: { startedByPluginId: "workboard" },
+  });
+});
+
+it("withholds a task's tool grant when another plugin adopts its yielded run", async () => {
+  const { childSessionKey, sessionEntry } = await writeRegistrationSession("foreign-run");
+  await registerSubagentRun({
+    runId: "foreign-run",
+    childSessionKey,
+    childAgentId: "main",
+    sessionEntry,
+    requesterSessionKey: childSessionKey,
+    requesterDisplayKey: childSessionKey,
+    task: "work the card",
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+    startedByPluginId: "workboard",
+    pluginToolGrant: { pluginId: "workboard", toolNames: ["workboard_complete"] },
+  });
+  const paused = structuredClone(expectDefined(subagentRuns.get("foreign-run"), "run"));
+  paused.pauseReason = "sessions_yield";
+  paused.execution = { ...paused.execution, status: "terminal", endedAt: Date.now() };
+  subagentRuns.set(paused.runId, paused);
+  persistRegistryFixture(subagentRuns, [paused.runId]);
+
+  await adoptPausedSubagentRunForFollowUp({
+    childSessionKey,
+    childAgentId: "main",
+    runId: "foreign-follow-up",
+    task: "continue",
+    startedByPluginId: "other-plugin",
+  });
+
+  const adopted = expectDefined(
+    loadSubagentRegistryFromSqlite().get("foreign-follow-up"),
+    "adopted run",
+  );
+  expect(adopted.pluginToolGrant).toBeUndefined();
+});
+
 it("does not refresh session metadata when an owned abort marker is already persisted", async () => {
   const sessionId = "idempotent-abort-session";
   const storePath = await writeSubagentSessionEntry({

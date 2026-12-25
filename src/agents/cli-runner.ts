@@ -89,6 +89,7 @@ import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-com
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
+import { withSubagentTaskToolGrant } from "./subagents/registry/subagent-task-tool-grant.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -135,7 +136,7 @@ export async function isCliBindingFlushed(
 }
 
 export function runCliAgent(paramsInput: RunCliAgentParams): Promise<EmbeddedAgentRunResult> {
-  return runWithCliTurn(paramsInput, runCliAgentInternal);
+  return runWithCliTurn(withSubagentTaskToolGrant(paramsInput), runCliAgentInternal);
 }
 
 async function runCliAgentInternal(

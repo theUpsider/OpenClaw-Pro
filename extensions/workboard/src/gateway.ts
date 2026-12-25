@@ -485,9 +485,11 @@ export function registerWorkboardGatewayMethods(params: {
       if (!started?.card) {
         const queued = result.skipped.find((entry) => entry.cardId === cardId);
         throw new Error(
-          queued
-            ? `Card is queued: ${queued.ownerId} already has active Workboard work, and each lane runs one card at a time unless cards opt into parallel slots. Start it again once that slot frees.`
-            : (result.startFailures[0]?.error ?? "Workboard card did not start."),
+          queued?.reason === "session_alive"
+            ? "Card was not started: its previous worker session is still running or waiting, and continues by itself. Stop that session first to start a fresh worker."
+            : queued
+              ? `Card is queued: ${queued.ownerId} already has active Workboard work, and each lane runs one card at a time unless cards opt into parallel slots. Start it again once that slot frees.`
+              : (result.startFailures[0]?.error ?? "Workboard card did not start."),
         );
       }
       return { ...started, card: redactClaimToken(started.card) };

@@ -11,6 +11,7 @@ import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import type { RuntimePluginToolGrant } from "../../../plugins/runtime/tool-grant.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../../process/gateway-work-admission.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
@@ -200,6 +201,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
   readonly adoptPausedSubagentRunForFollowUp = async (params: {
     childSessionKey: string;
     startedByPluginId?: string;
+    pluginToolGrant?: RuntimePluginToolGrant;
     childAgentId?: string;
     runId: string;
     task: string;
@@ -240,6 +242,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       previousRunId: paused.runId,
       nextRunId: runId,
       startedByPluginId: params.startedByPluginId,
+      pluginToolGrant: params.pluginToolGrant,
       expected: paused,
       sessionEntry: params.sessionEntry,
       allowEndedSource: true,
@@ -376,6 +379,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
 
   readonly replaceSubagentRunAfterSteer = async (replaceParams: {
     startedByPluginId?: string;
+    pluginToolGrant?: RuntimePluginToolGrant;
     previousRunId: string;
     nextRunId: string;
     expected?: SubagentRunRecord;
@@ -552,11 +556,22 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const childAuthority = resolveSubagentChildAuthority(
             preserveCompletedRun ? { ...source, childSessionIdentity } : (absorbed ?? source),
           );
+          // A follow-up owned by another plugin must not receive this task owner's tools.
+          const followUpOwner = absorbed?.execution.startedByPluginId ?? startedByPluginId;
+          const inheritedToolGrant =
+            !preserveCompletedRun &&
+            (!followUpOwner || followUpOwner === source.execution.startedByPluginId)
+              ? source.pluginToolGrant
+              : undefined;
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,
             watchdogStopped: undefined,
             lateExecCompletion: undefined,
+            // A continuation keeps its task's tools; a new task brings only its own.
+            pluginToolGrant:
+              absorbed?.pluginToolGrant ?? replaceParams.pluginToolGrant ?? inheritedToolGrant,
+            // Completed follow-ups start a new task; steer retains its task's lineage.
             taskRunId: preserveCompletedRun ? nextRunId : (source.taskRunId ?? source.runId),
             requesterOperatorSource: preserveCompletedRun
               ? newTaskSource
@@ -591,6 +606,9 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
                 lifecycleGeneration,
                 transcriptTarget: replaceParams.transcriptTarget,
               }),
+              ...(!preserveCompletedRun && source.execution.startedByPluginId
+                ? { startedByPluginId: followUpOwner ?? source.execution.startedByPluginId }
+                : {}),
               ...(childAuthority.status === "legacy-unverified"
                 ? { suppressSessionEffects: true }
                 : {}),

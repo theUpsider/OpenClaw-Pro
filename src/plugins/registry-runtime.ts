@@ -665,6 +665,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         }
         const subagent: PluginRuntime["subagent"] = getRuntimeProperty();
         const getCurrentExecution = subagent.getCurrentExecution?.bind(subagent);
+        const hasPendingWake = subagent.hasPendingWake?.bind(subagent);
         const native = subagent.native;
         const list = native?.list;
         const runNative = <T>(run: () => T): T =>
@@ -704,6 +705,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               return await subagent.run(params);
             });
           },
+          ...(hasPendingWake
+            ? { hasPendingWake: (params) => runWithPluginScope(() => hasPendingWake(params)) }
+            : {}),
           ...(getCurrentExecution
             ? {
                 getCurrentExecution: (params) =>

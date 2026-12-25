@@ -68,6 +68,38 @@ describe("embedded run permissions and timeout delivery", () => {
     await state?.cleanup();
   });
 
+  it("wakes a yielded plugin task with the tools granted to its first turn", async () => {
+    const childSessionKey = "agent:main:card";
+    const { seedSubagentRunForReadTest } =
+      await import("../subagents/registry/subagent-registry.test-helpers.js");
+    const { hasPluginSubagentPendingWake } =
+      await import("../subagents/registry/subagent-registry-read.js");
+    seedSubagentRunForReadTest({
+      runId: "yielded-card-run",
+      childSessionKey,
+      childSessionIdentity: { sessionId: "test-session" },
+      requesterSessionKey: childSessionKey,
+      requesterDisplayKey: childSessionKey,
+      task: "work the card",
+      cleanup: "keep",
+      createdAt: Date.now(),
+      pauseReason: "sessions_yield",
+      waitForMessage: true,
+      pluginToolGrant: { pluginId: "workboard", toolNames: ["workboard_complete"] },
+      execution: { status: "terminal", endedAt: Date.now(), startedByPluginId: "workboard" },
+    });
+    mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "done" }]);
+    mockedRunEmbeddedAttempt.mockResolvedValueOnce(makeAttemptResult({ assistantTexts: ["done"] }));
+
+    await run({ sessionKey: childSessionKey });
+
+    expect(mockedRunEmbeddedAttempt.mock.calls.at(-1)?.[0]).toMatchObject({
+      pluginHarnessToolPolicyScope: "turn",
+    });
+    expect(hasPluginSubagentPendingWake(childSessionKey, "workboard")).toBe(true);
+    expect(hasPluginSubagentPendingWake(childSessionKey, "other-plugin")).toBe(false);
+  });
+
   it("releases settled attempt snapshots while harness callbacks remain reachable", async () => {
     const retainedCallbacks: NonNullable<EmbeddedRunAttemptParams["onSettledTurn"]>[] = [];
     const snapshots: WeakRef<object>[] = [];

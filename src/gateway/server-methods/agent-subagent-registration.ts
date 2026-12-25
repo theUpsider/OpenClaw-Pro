@@ -8,6 +8,7 @@ import type {
 import type { SessionEntryCurrentFacts } from "../../config/sessions/session-entry-current.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
+import type { RuntimePluginToolGrant } from "../../plugins/runtime/tool-grant.js";
 import {
   parseRawSessionConversationRef,
   parseThreadSessionSuffix,
@@ -199,6 +200,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
   task: string;
   requester?: PluginSubagentRequesterContext;
   pluginId?: string;
+  pluginToolGrant?: RuntimePluginToolGrant;
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent: () => SessionEntry | undefined;
   retainAdmission?: (reject: SubagentAdmissionRejection) => void;
@@ -231,6 +233,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
     (await adoptPausedSubagentRunForFollowUp({
       childSessionKey,
       startedByPluginId: params.pluginId,
+      pluginToolGrant: params.pluginToolGrant,
       sessionEntry,
       childAgentId: params.childAgentId,
       runId: params.runId,
@@ -264,6 +267,7 @@ export async function registerPluginSubagentRunFromGateway(params: {
           cwd: sessionEntry?.spawnedCwd,
         }) ?? params.workspaceDir,
       startedByPluginId: params.pluginId,
+      pluginToolGrant: params.pluginToolGrant,
       ...(params.pluginId ? { label: `plugin:${params.pluginId}` } : {}),
       expectsCompletionMessage: params.requester !== undefined,
       spawnMode: "run",

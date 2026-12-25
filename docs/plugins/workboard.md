@@ -598,6 +598,15 @@ manage cards. Workers that Workboard starts from a card (**Start** or dispatch)
 do not need it: each worker run is granted `workboard_heartbeat`,
 `workboard_complete`, and `workboard_block` for its card.
 
+A claim lasts 30 minutes from the last heartbeat. A worker that is waiting cannot
+send one, so Workboard extends a claim that is past half its lease while the
+worker session runs, has a live sub-agent, or has a pending wake (a sub-agent,
+background command, or awaited message that will resume it). Without that proof
+the claim expires on the usual deadline. Extensions stop six hours after the last
+heartbeat. While the previous worker session of a card is still alive, dispatch
+skips the card (`session_alive`) instead of starting a second worker. Turns that
+continue a worker's task keep the Workboard tools granted to its first run.
+
 | Tool                                                                                                                                             | Purpose                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workboard_list`                                                                                                                                 | List compact cards with claim/diagnostic state; optional board filter.                                                                                                                                                                                                                                                             |

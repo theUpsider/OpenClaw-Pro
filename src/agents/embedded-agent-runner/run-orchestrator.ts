@@ -70,6 +70,7 @@ import { withRequiredSessionPlacement } from "../session-placement-admission.js"
 import { resolveSessionPlacementTurnSettlementAssertion } from "../session-placement-forced-terminal-settlement.js";
 import { captureSessionSuspension, type SessionSuspensionParams } from "../session-suspension.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { withSubagentTaskToolGrant } from "../subagents/registry/subagent-task-tool-grant.js";
 import { redactRunIdentifier, resolveRunBootstrapWorkspaceDir } from "../workspace-run.js";
 import { runEmbeddedAgentViaCliBackendIfEligible } from "./cli-backend-dispatch.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
@@ -110,10 +111,11 @@ import { createUsageAccumulator } from "./usage-accumulator.js";
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
 export function runEmbeddedAgent(
-  internalParamsInput: Omit<RunEmbeddedAgentInternalParams, "permissionMode" | "sessionRoot">,
+  paramsInput: Omit<RunEmbeddedAgentInternalParams, "permissionMode" | "sessionRoot">,
 ): Promise<EmbeddedAgentRunResult> {
+  const internalParamsInput = withSubagentTaskToolGrant(paramsInput);
   // The run's permission mode and root come only from its admission grant.
-  const grant = readRunExecutionGrant(internalParamsInput);
+  const grant = readRunExecutionGrant(paramsInput);
   const config = resolveEmbeddedRunConfig(internalParamsInput);
   const lifecycleGeneration =
     internalParamsInput.lifecycleGeneration ??

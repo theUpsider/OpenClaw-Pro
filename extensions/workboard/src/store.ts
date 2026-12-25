@@ -15,8 +15,9 @@ import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { workboardClaimNeedsRenewal, type WorkboardWorkerLivenessProbe } from "./claim-liveness.js";
 import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
-import { isCurrentAttemptIdentity } from "./session-link.js";
+import { isCurrentAttemptIdentity, workboardCardSessionLookupKey } from "./session-link.js";
 import { createWorkboardSqliteStores } from "./sqlite-store.js";
 import {
   buildWorkerContext,
@@ -170,6 +171,36 @@ export const WORKBOARD_RESTART_TOMBSTONE_REASON =
   "Session ended during a gateway restart and no replacement session was started.";
 
 export class WorkboardStore extends WorkboardNotificationStore {
+  private workerLiveness?: WorkboardWorkerLivenessProbe;
+
+  setWorkerLivenessProbe(probe: WorkboardWorkerLivenessProbe): void {
+    this.workerLiveness = probe;
+  }
+
+  /** Throws when the Gateway cannot answer; false without a probe (no Gateway host). */
+  async isWorkerSessionAlive(sessionKey: string): Promise<boolean> {
+    return (await this.workerLiveness?.(sessionKey)) === true;
+  }
+
+  async renewLiveClaims(cards: readonly WorkboardCard[], now: number): Promise<void> {
+    for (const card of cards) {
+      const token = card.metadata?.claim?.token;
+      if (!token || !workboardClaimNeedsRenewal(card, now)) {
+        continue;
+      }
+      // An unreadable session is not proof of life: the ordinary expiry still applies.
+      const alive = await this.isWorkerSessionAlive(workboardCardSessionLookupKey(card)).catch(
+        () => false,
+      );
+      if (alive) {
+        // One card deleted meanwhile must not abort the whole pass.
+        await this.renewClaim(card.id, token, now).catch((error: unknown) => {
+          log.warn(`could not renew the claim of card ${card.id}: ${String(error)}`);
+        });
+      }
+    }
+  }
+
   async prepareExecutionLaunch(
     id: string,
     input: {
@@ -594,6 +625,10 @@ export class WorkboardStore extends WorkboardNotificationStore {
     const now = typeof input === "number" ? input : normalizeTimestamp(input.now, Date.now());
     const boardId = typeof input === "number" ? undefined : normalizeBoardId(input.boardId);
     const assertOwnerCurrent = typeof input === "number" ? undefined : input.assertOwnerCurrent;
+    // Before judging expiry, and outside the mutation queue: the probe reads the Gateway.
+    if (this.workerLiveness) {
+      await this.renewLiveClaims(await this.list({ boardId }), now);
+    }
     return await this.enqueueMutation(async () => {
       if (boardId) {
         await this.assertCardsBoard(boardId);

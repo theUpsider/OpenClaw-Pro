@@ -1,7 +1,13 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isWorkboardReadRefused,
+  workboardReadAccess,
+  type WorkboardReadAccess,
+} from "./api/gateway.ts";
 import { normalizeWorkboardChange } from "./lib/workboard/change-payload.ts";
 import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
+import { WorkboardReadRetry } from "./lib/workboard/read-retry.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardCard } from "./lib/workboard/types.ts";
 
 export type WorkboardSessionCards = {
@@ -23,7 +29,7 @@ type Entry = {
   stale: boolean;
   load: object | null;
   pending: boolean;
-  retry: ReturnType<typeof setTimeout> | undefined;
+  retry: WorkboardReadRetry;
   consumers: Set<Consumer>;
 };
 
@@ -33,20 +39,23 @@ export function createWorkboardSessionCardQueries(
   const entries = new Map<string, Entry>();
   const hasActiveConsumer = (entry: Entry) =>
     [...entry.consumers].some((consumer) => consumer.active);
-  function clearRetry(entry: Entry) {
-    clearTimeout(entry.retry);
-    entry.retry = undefined;
-  }
+  let access: WorkboardReadAccess = workboardReadAccess(host.connection);
+  // A refused read stays stopped until the connection's read access changes.
+  let refusedAccess: WorkboardReadAccess = null;
   function retire(entry: Entry) {
     entry.load = null;
     entry.pending = false;
-    clearRetry(entry);
+    entry.retry.reset();
   }
   async function refresh(key: string, entry: Entry) {
     if (entries.get(key) !== entry) {
       return;
     }
     if (!hasActiveConsumer(entry)) {
+      entry.stale = true;
+      return;
+    }
+    if (!access || access === refusedAccess || entry.retry.pending) {
       entry.stale = true;
       return;
     }
@@ -105,19 +114,22 @@ export function createWorkboardSessionCardQueries(
           epoch: receipt.epoch,
           revision: receipt.revision,
         });
-        clearRetry(entry);
+        entry.retry.reset();
         for (const consumer of entry.consumers) {
           consumer.onChange();
         }
       } while (entry.pending);
-    } catch {
-      if (entry.load === token && !hasActiveConsumer(entry)) {
+    } catch (error) {
+      if (entry.load !== token) {
+        return;
+      }
+      if (isWorkboardReadRefused(error, "workboard.cards.list")) {
+        refusedAccess = access;
+        entry.retry.reset();
+      } else if (!hasActiveConsumer(entry)) {
         entry.stale = true;
-      } else if (entry.load === token && entry.retry === undefined) {
-        entry.retry = setTimeout(() => {
-          entry.retry = undefined;
-          void refresh(key, entry);
-        }, 2_000);
+      } else {
+        entry.retry.schedule(() => void refresh(key, entry));
       }
     } finally {
       if (entry.load === token) {
@@ -139,13 +151,23 @@ export function createWorkboardSessionCardQueries(
     }
   });
   const stopHost = host.subscribe(() => {
-    if (host.connection.connected) {
+    const next = workboardReadAccess(host.connection);
+    if (next === access) {
       return;
     }
-    for (const entry of entries.values()) {
+    if (next !== refusedAccess) {
+      refusedAccess = null;
+    }
+    access = next;
+    for (const [key, entry] of entries) {
       retire(entry);
+      entry.cards = [];
       entry.cardsRevision = null;
       entry.stale = true;
+      for (const consumer of entry.consumers) {
+        consumer.onChange();
+      }
+      void refresh(key, entry);
     }
   });
   return {
@@ -181,7 +203,7 @@ export function createWorkboardSessionCardQueries(
                   stale: true,
                   load: null,
                   pending: false,
-                  retry: undefined,
+                  retry: new WorkboardReadRetry(),
                   consumers: new Set(),
                 };
                 entries.set(key, entry);
