@@ -751,6 +751,194 @@ describe("backup case collision edge cases", () => {
       await expect(verifyBackupArchive(archivePath)).rejects.toThrow(/not topmost/iu);
     });
   });
+
+  it("rejects a nested collision group omitted from the manifest", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("nested-omitted.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      const nfcPath = `${upperDir}/caf\u00e9.txt`;
+      const nfdPath = `${upperDir}/cafe\u0301.txt`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: upperDir, type: "Directory" },
+          { path: lowerDir, type: "Directory" },
+          { path: nfcPath, contents: "nfc\n" },
+          { path: nfdPath, contents: "nfd\n" },
+        ],
+        manifest: { caseCollisionGroups: [{ paths: [upperDir, lowerDir] }] },
+      });
+      await expect(verifyBackupArchive(archivePath)).rejects.toThrow(
+        /portable path collision.*cafe/iu,
+      );
+    });
+  });
+
+  it("accepts every nested collision group whose variants share an exact parent", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("nested-declared.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      const nfcPath = `${upperDir}/caf\u00e9.txt`;
+      const nfdPath = `${upperDir}/cafe\u0301.txt`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: upperDir, type: "Directory" },
+          { path: lowerDir, type: "Directory" },
+          { path: nfcPath, contents: "nfc\n" },
+          { path: nfdPath, contents: "nfd\n" },
+        ],
+        manifest: {
+          caseCollisionGroups: [{ paths: [upperDir, lowerDir] }, { paths: [nfcPath, nfdPath] }],
+        },
+      });
+      await expect(verifyBackupArchive(archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("probes every recorded nested collision group before restore", async () => {
+    await withState(async (state) => {
+      const archivePath = state.path("nested-restore-probe.tar.gz");
+      const upperDir = `${STATE_ARCHIVE_ROOT}/Folder`;
+      const lowerDir = `${STATE_ARCHIVE_ROOT}/folder`;
+      const nfcPath = `${upperDir}/caf\u00e9.txt`;
+      const nfdPath = `${upperDir}/cafe\u0301.txt`;
+      await writeArchiveFixture({
+        archivePath,
+        entries: [
+          { path: upperDir, type: "Directory" },
+          { path: lowerDir, type: "Directory" },
+          { path: nfcPath, contents: "nfc\n" },
+          { path: nfdPath, contents: "nfd\n" },
+        ],
+        manifest: {
+          caseCollisionGroups: [{ paths: [upperDir, lowerDir] }, { paths: [nfcPath, nfdPath] }],
+        },
+      });
+      const target = state.path("restore-nested-probe");
+      const probedGroups: string[][] = [];
+      await expect(
+        backupRestoreCommand(createTestRuntime(), {
+          archive: archivePath,
+          target,
+          probeCaseCollisions: async (_targetPath, groups) => {
+            probedGroups.push(...groups.map((group) => group.paths.toSorted()));
+            return groups.find((group) => group.paths.some((pathname) => pathname === nfdPath));
+          },
+        }),
+      ).rejects.toThrow(/cannot keep colliding archive paths distinct.*cafe/iu);
+      expect(probedGroups).toContainEqual([upperDir, lowerDir].toSorted());
+      expect(probedGroups).toContainEqual([nfcPath, nfdPath].toSorted());
+      await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  });
+
+  it("records nested parent collisions for an owned database beside a stray twin", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const agentsDir = state.statePath("agents");
+      const agentsTwinDir = state.statePath("Agents");
+      const ownedDir = path.join(agentsDir, "main");
+      const strayDir = path.join(agentsDir, "Main");
+      await fs.mkdir(ownedDir, { recursive: true });
+      await fs.mkdir(strayDir, { recursive: true });
+      await fs.mkdir(agentsTwinDir, { recursive: true });
+      await state.writeConfig({ agents: { entries: { main: { agentDir: ownedDir } } } });
+      createOwnedSqliteDatabase({
+        sqlitePath: path.join(ownedDir, "openclaw-agent.sqlite"),
+        role: "agent",
+        agentId: "main",
+      });
+      await fs.writeFile(path.join(strayDir, "openclaw-agent.sqlite"), "stray copy\n");
+
+      const created = await backupCreateCommand(createTestRuntime(), {
+        output: state.path("agent-twin.tar.gz"),
+        includeWorkspace: false,
+        verify: true,
+        allowCaseCollisions: true,
+      });
+      const manifest = await readArchiveManifest(created.archivePath);
+      const archivePathFor = (sourcePath: string) =>
+        buildBackupArchivePath(created.archiveRoot, sourcePath);
+      const groups = manifestCollisionGroups(manifest);
+      expect(groups).toContainEqual([agentsDir, agentsTwinDir].map(archivePathFor).toSorted());
+      expect(groups).toContainEqual([ownedDir, strayDir].map(archivePathFor).toSorted());
+      await expect(verifyBackupArchive(created.archivePath)).resolves.toMatchObject({ ok: true });
+    });
+  });
+
+  it("fails creation when a symbolic link collides with an implicit directory asset path", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const workspaceDir = state.path("linked", "ws");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(path.join(workspaceDir, "note.txt"), "note\n");
+      const configTarget = state.path("config-target.json");
+      await fs.writeFile(
+        configTarget,
+        `${JSON.stringify({ agents: { entries: { main: { workspace: workspaceDir } } } })}\n`,
+      );
+      const configLink = state.path("Linked");
+      await fs.symlink("config-target.json", configLink);
+      state.envVars.OPENCLAW_CONFIG_PATH = configLink;
+      state.applyEnv();
+
+      await expect(
+        backupCreateCommand(createTestRuntime(), {
+          output: state.path("symlink-collision.tar.gz"),
+          includeWorkspace: true,
+          allowCaseCollisions: true,
+        }),
+      ).rejects.toThrow(/symbolic link.*Linked.*linked\/ws/iu);
+      await expect(fs.stat(state.path("symlink-collision.tar.gz"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+  });
+
+  it("reports the collision-group count when the manifest exceeds its size limit", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withState(async (state) => {
+      const deepDir = path.join(
+        state.stateDir,
+        "a".repeat(200),
+        "b".repeat(200),
+        "c".repeat(200),
+        "d".repeat(200),
+      );
+      await fs.mkdir(deepDir, { recursive: true });
+      const suffix = "x".repeat(220);
+      const pairs = 600;
+      for (let start = 0; start < pairs; start += 50) {
+        await Promise.all(
+          Array.from({ length: Math.min(50, pairs - start) }, (_, offset) => {
+            const index = start + offset;
+            const stem = `case-${String(index).padStart(4, "0")}-${suffix}.txt`;
+            return Promise.all([
+              fs.writeFile(path.join(deepDir, `C${stem.slice(1)}`), "upper\n"),
+              fs.writeFile(path.join(deepDir, stem), "lower\n"),
+            ]);
+          }).flat(),
+        );
+      }
+
+      await expect(
+        backupCreateCommand(createTestRuntime(), {
+          output: state.path("oversized-groups.tar.gz"),
+          includeWorkspace: false,
+          allowCaseCollisions: true,
+        }),
+      ).rejects.toThrow(new RegExp(`${pairs} case collision groups.*1048576`, "iu"));
+    });
+  }, 60_000);
 });
 
 describe("backup manifest collision groups", () => {

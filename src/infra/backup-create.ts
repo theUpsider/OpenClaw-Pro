@@ -30,6 +30,7 @@ import { resolveRuntimeServiceVersion } from "../version.js";
 import {
   buildBackupArchivePath,
   collectPortableArchivePathCollisionGroups,
+  findArchiveEntryBeneathSymbolicLink,
   recordArchiveSymbolicLink,
   type BackupSymbolicLink,
 } from "./backup-archive-path-policy.js";
@@ -484,6 +485,7 @@ async function createBackupArchiveAttempt(
     ]);
     const externalSymbolicLinks: BackupSymbolicLink[] = [];
     const observedArchiveEntryPaths = new Set<string>();
+    const observedSymbolicLinkPaths = new Set<string>();
 
     const tar = await loadTarRuntime();
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
@@ -567,6 +569,7 @@ async function createBackupArchiveAttempt(
         }
         externalSymbolicLinks.length = 0;
         observedArchiveEntryPaths.clear();
+        observedSymbolicLinkPaths.clear();
         opaqueSqliteSourcePaths.clear();
         verifiedContentPaths.clear();
         const prepared = await writeArchiveStreamToFile({
@@ -617,6 +620,7 @@ async function createBackupArchiveAttempt(
                     sourcePathRemaps.get(sourcePath) ?? sourcePath,
                   );
                   if (header.type === "SymbolicLink") {
+                    observedSymbolicLinkPaths.add(archiveEntryPath);
                     const { external, ...link } = recordArchiveSymbolicLink({
                       archiveRoot,
                       entryPath: archiveEntryPath,
@@ -670,6 +674,15 @@ async function createBackupArchiveAttempt(
                   manifest.postgresAnchors = stateSqliteBackup.postgresAnchors;
                 }
                 if (opts.allowCaseCollisions) {
+                  const unsafeSymbolicLink = findArchiveEntryBeneathSymbolicLink({
+                    entries: observedArchiveEntryPaths,
+                    symbolicLinks: observedSymbolicLinkPaths,
+                  });
+                  if (unsafeSymbolicLink) {
+                    throw new Error(
+                      `Backup cannot archive symbolic link ${unsafeSymbolicLink.symbolicLinkPath} because its path collides with archived entries under ${unsafeSymbolicLink.parentPath} (entry ${unsafeSymbolicLink.entryPath}). The archive would fail verification.`,
+                    );
+                  }
                   const caseCollisionGroups =
                     collectPortableArchivePathCollisionGroups(observedArchiveEntryPaths);
                   if (caseCollisionGroups.length > 0) {

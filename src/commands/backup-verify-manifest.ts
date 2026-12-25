@@ -11,6 +11,7 @@ import {
   arePortableArchivePathsExplainedCollisions,
   buildBackupArchivePath,
   buildPortableArchivePathCollisionLookup,
+  findPortableArchiveEntryPathCollision,
   isArchivePathWithin,
   normalizeArchivePath,
   normalizeArchiveRoot,
@@ -212,11 +213,17 @@ export function parseUpdateRecoveryBackupManifest(raw: string): UpdateRecoveryBa
   return manifest;
 }
 
-function backupManifestSizeError(bytes: number): Error | undefined {
+function backupManifestSizeError(bytes: number, caseCollisionGroupCount = 0): Error | undefined {
   const maxBytes = 1024 * 1024;
-  return bytes > maxBytes
-    ? new Error(`Backup manifest exceeds ${maxBytes} byte limit.`)
-    : undefined;
+  if (bytes <= maxBytes) {
+    return undefined;
+  }
+  if (caseCollisionGroupCount > 0) {
+    return new Error(
+      `Backup manifest with ${caseCollisionGroupCount} case collision group${caseCollisionGroupCount === 1 ? "" : "s"} exceeds ${maxBytes} byte limit.`,
+    );
+  }
+  return new Error(`Backup manifest exceeds ${maxBytes} byte limit.`);
 }
 
 type BackupManifestSqliteSnapshot = { sourcePath: string } & (
@@ -362,7 +369,10 @@ export type BackupManifest = {
 
 export function encodeBackupManifest(manifest: BackupManifest): Buffer {
   const contents = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
-  const sizeError = backupManifestSizeError(contents.length);
+  const sizeError = backupManifestSizeError(
+    contents.length,
+    manifest.caseCollisionGroups?.length ?? 0,
+  );
   if (sizeError) {
     throw sizeError;
   }
@@ -802,7 +812,16 @@ export function verifyBackupCaseCollisionGroups(
   entries: readonly { normalized: string }[],
   declaredGroups: readonly BackupArchivePathCollisionGroup[] | undefined,
 ): void {
-  const { all, topmost } = analyzePortableArchivePathCollisions(
+  if (declaredGroups === undefined) {
+    const collision = findPortableArchiveEntryPathCollision(entries);
+    if (collision) {
+      throw new Error(
+        `Archive contains a portable path collision: ${collision.first} and ${collision.second}`,
+      );
+    }
+    return;
+  }
+  const { all, recorded } = analyzePortableArchivePathCollisions(
     entries.map((entry) => entry.normalized),
   );
   const allByKey = new Map(
@@ -811,31 +830,33 @@ export function verifyBackupCaseCollisionGroups(
       group.paths.toSorted(),
     ]),
   );
-  const topmostKeys = new Set(
-    topmost.map((group) => resolvePortableArchivePathKey(group.paths[0] ?? "")),
+  const recordedByKey = new Map(
+    recorded.map((group) => [
+      resolvePortableArchivePathKey(group.paths[0] ?? ""),
+      group.paths.toSorted(),
+    ]),
   );
   const declaredByKey = new Map<string, string[]>();
-  for (const group of declaredGroups ?? []) {
+  for (const group of declaredGroups) {
     declaredByKey.set(resolvePortableArchivePathKey(group.paths[0] ?? ""), group.paths.toSorted());
   }
+  const samePaths = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((pathname, index) => pathname === right[index]);
   for (const [key, declaredPaths] of declaredByKey) {
-    const actualPaths = allByKey.get(key);
-    if (
-      !actualPaths ||
-      declaredPaths.length !== actualPaths.length ||
-      declaredPaths.some((pathname, index) => pathname !== actualPaths[index])
-    ) {
+    const actualPaths = recordedByKey.get(key);
+    if (!actualPaths || !samePaths(declaredPaths, actualPaths)) {
+      const allPaths = allByKey.get(key);
+      if (allPaths && samePaths(declaredPaths, allPaths)) {
+        throw new Error(
+          `Backup manifest case collision group is not topmost: ${declaredPaths.join(", ")}`,
+        );
+      }
       throw new Error(
         `Backup manifest case collision group does not match archive entries: ${declaredPaths.join(", ")}`,
       );
     }
-    if (!topmostKeys.has(key)) {
-      throw new Error(
-        `Backup manifest case collision group is not topmost: ${declaredPaths.join(", ")}`,
-      );
-    }
   }
-  for (const group of topmost) {
+  for (const group of recorded) {
     const key = resolvePortableArchivePathKey(group.paths[0] ?? "");
     if (!declaredByKey.has(key)) {
       throw new Error(

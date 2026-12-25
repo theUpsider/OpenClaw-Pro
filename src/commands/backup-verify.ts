@@ -7,6 +7,7 @@ import {
   arePortableArchivePathsExplainedCollisions,
   buildBackupArchivePath,
   buildPortableArchivePathCollisionLookup,
+  findArchiveEntryBeneathSymbolicLink,
   findPortableArchiveEntryPathCollision,
   isArchivePathWithin,
   normalizeArchivePath,
@@ -684,23 +685,14 @@ async function verifyResolvedBackupArchive(
       normalizeArchivePath(entryPath, "Archive symbolic link path"),
     ),
   );
-  const portableSymbolicLinkPaths = new Set(
-    [...symbolicLinkPaths].map((entryPath) => resolvePortableArchivePathKey(entryPath)),
-  );
-  for (const entry of entries) {
-    for (
-      let parent = path.posix.dirname(entry.normalized);
-      parent !== ".";
-      parent = path.posix.dirname(parent)
-    ) {
-      if (
-        symbolicLinkPaths.has(parent) ||
-        (portableSymbolicLinkPaths.has(resolvePortableArchivePathKey(parent)) &&
-          !entriesByPath.has(parent))
-      ) {
-        throw new Error(`Archive entry is beneath a symbolic link: ${entry.raw}`);
-      }
-    }
+  const unsafeSymbolicLink = findArchiveEntryBeneathSymbolicLink({
+    entries: entries.map((entry) => entry.normalized),
+    symbolicLinks: symbolicLinkPaths,
+  });
+  if (unsafeSymbolicLink) {
+    const raw =
+      entriesByPath.get(unsafeSymbolicLink.entryPath)?.raw ?? unsafeSymbolicLink.entryPath;
+    throw new Error(`Archive entry is beneath a symbolic link: ${raw}`);
   }
   const state =
     manifest.assets.find((asset) => asset.kind === "state") ??

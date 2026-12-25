@@ -81,7 +81,7 @@ export function resolvePortableArchivePathKey(value: string): string {
 
 export type PortableArchivePathCollisionAnalysis = {
   all: BackupArchivePathCollisionGroup[];
-  topmost: BackupArchivePathCollisionGroup[];
+  recorded: BackupArchivePathCollisionGroup[];
 };
 
 export function analyzePortableArchivePathCollisions(
@@ -110,32 +110,22 @@ export function analyzePortableArchivePathCollisions(
       pathname = pathname.slice(0, separator);
     }
   }
-  const collidingKeys = new Set<string>();
-  for (const [key, paths] of groups.entries()) {
-    if (paths.size > 1) {
-      collidingKeys.add(key);
-    }
-  }
   const all: BackupArchivePathCollisionGroup[] = [];
-  const topmost: BackupArchivePathCollisionGroup[] = [];
-  for (const key of collidingKeys) {
-    const paths = [...(groups.get(key) ?? [])].toSorted();
-    all.push({ paths });
-    const covered = paths.some((pathname) => {
-      let prefix = pathname;
-      for (;;) {
-        const separator = prefix.lastIndexOf("/");
-        if (separator === -1) {
-          return false;
-        }
-        prefix = prefix.slice(0, separator);
-        if (collidingKeys.has(resolvePortableArchivePathKey(prefix))) {
-          return true;
-        }
-      }
-    });
-    if (!covered) {
-      topmost.push({ paths });
+  const recorded: BackupArchivePathCollisionGroup[] = [];
+  for (const paths of groups.values()) {
+    if (paths.size < 2) {
+      continue;
+    }
+    const sortedPaths = [...paths].toSorted();
+    all.push({ paths: sortedPaths });
+    const parentCounts = new Map<string, number>();
+    for (const pathname of sortedPaths) {
+      const separator = pathname.lastIndexOf("/");
+      const parent = separator === -1 ? "" : pathname.slice(0, separator);
+      parentCounts.set(parent, (parentCounts.get(parent) ?? 0) + 1);
+    }
+    if ([...parentCounts.values()].some((count) => count >= 2)) {
+      recorded.push({ paths: sortedPaths });
     }
   }
   const byKey = (left: { paths: string[] }, right: { paths: string[] }) => {
@@ -143,13 +133,13 @@ export function analyzePortableArchivePathCollisions(
     const rightKey = resolvePortableArchivePathKey(right.paths[0] ?? "");
     return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
   };
-  return { all: all.toSorted(byKey), topmost: topmost.toSorted(byKey) };
+  return { all: all.toSorted(byKey), recorded: recorded.toSorted(byKey) };
 }
 
 export function collectPortableArchivePathCollisionGroups(
   normalizedEntryPaths: Iterable<string>,
 ): BackupArchivePathCollisionGroup[] {
-  return analyzePortableArchivePathCollisions(normalizedEntryPaths).topmost;
+  return analyzePortableArchivePathCollisions(normalizedEntryPaths).recorded;
 }
 
 export function buildPortableArchivePathCollisionLookup(
@@ -201,7 +191,7 @@ export function arePortableArchivePathsExplainedCollisions(
 }
 
 export function findPortableArchiveEntryPathCollision(
-  entries: Array<{ normalized: string }>,
+  entries: readonly { normalized: string }[],
 ): { first: string; second: string } | undefined {
   const seen = new Map<string, string>();
   for (const entry of entries) {
@@ -211,6 +201,34 @@ export function findPortableArchiveEntryPathCollision(
       return { first, second: entry.normalized };
     }
     seen.set(key, entry.normalized);
+  }
+  return undefined;
+}
+
+export function findArchiveEntryBeneathSymbolicLink(params: {
+  entries: Iterable<string>;
+  symbolicLinks: Iterable<string>;
+}): { entryPath: string; parentPath: string; symbolicLinkPath: string } | undefined {
+  const entryPaths = new Set(params.entries);
+  const exactLinks = new Set(params.symbolicLinks);
+  const portableLinks = new Map<string, string>();
+  for (const linkPath of exactLinks) {
+    portableLinks.set(resolvePortableArchivePathKey(linkPath), linkPath);
+  }
+  for (const entryPath of entryPaths) {
+    for (
+      let parent = path.posix.dirname(entryPath);
+      parent !== ".";
+      parent = path.posix.dirname(parent)
+    ) {
+      if (exactLinks.has(parent)) {
+        return { entryPath, parentPath: parent, symbolicLinkPath: parent };
+      }
+      const portableLink = portableLinks.get(resolvePortableArchivePathKey(parent));
+      if (portableLink && !entryPaths.has(parent)) {
+        return { entryPath, parentPath: parent, symbolicLinkPath: portableLink };
+      }
+    }
   }
   return undefined;
 }
