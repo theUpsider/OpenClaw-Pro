@@ -498,7 +498,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const classificationChange = await classified.commit();
     options.onClassifications?.(classificationChange);
     for (const parentId of resolvedParentIds) {
-      card = await this.linkCardsDirect(parentId, card.id, now, {        allowStatusOnlyActiveChild: true,
+      card = await this.linkCardsDirect(parentId, card.id, now, {
+        allowStatusOnlyActiveChild: true,
         scope,
       });
     }
@@ -800,8 +801,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         expectedUpdatedAt,
         options.ownerSlot,
       );
-      if (result === "owner_busy") {
-        throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
+      if (typeof result === "object") {
+        const { count, limit } = result.ownerBusy;
+        throw new WorkboardClaimRefusedError(
+          `Owner ${options.ownerSlot.ownerId} already has active Workboard work. Active: ${count}, limit: ${limit}. Claim this card after a slot frees.`,
+        );
       }
       updated = result === "updated";
     } else {
@@ -1154,6 +1158,14 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return card;
     }
     return await this.updateCard(card, { status: target });
+  }
+}
+
+export class WorkboardClaimRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // The name lets Gateway tool invocation return the actionable message.
+    this.name = "ToolInputError";
   }
 }
 
