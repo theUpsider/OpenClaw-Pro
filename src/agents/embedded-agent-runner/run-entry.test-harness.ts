@@ -10,10 +10,6 @@ const state = vi.hoisted(() => ({
   ensureSelectedAgentHarnessPlugin: vi.fn(async (_params: unknown) => undefined),
   finalizedAttempts: [] as string[],
   cliBackends: new Set<string>(),
-  selectAgentHarness: vi.fn(({ provider }: { provider: string }) => ({
-    id: `${provider}-harness`,
-    contextEngineHostCapabilities: [],
-  })),
 }));
 
 // mock-isolation: The entry fixture observes acceptance without opening the durable outbox.
@@ -36,10 +32,6 @@ vi.mock("./run-entry-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run-entry-runtime.js")>()),
   resolveRunEntryCandidateRoute: ({ provider }: { provider: string }) =>
     state.cliBackends.has(provider) ? { kind: "cli", backend: provider } : { kind: "embedded" },
-}));
-
-vi.mock("../harness/selection.js", () => ({
-  selectAgentHarness: (params: { provider: string }) => state.selectAgentHarness(params),
 }));
 
 export const { runEmbeddedAgentEntry } = await import("./run-entry.js");

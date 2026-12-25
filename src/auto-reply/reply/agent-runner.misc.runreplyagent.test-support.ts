@@ -275,22 +275,15 @@ function setupAgentRunnerMocks(): void {
   loadCronStoreMock.mockReset();
   loadCronStoreMock.mockResolvedValue({ version: 1, jobs: [] });
 
-  runWithModelFallbackMock.mockImplementation(
-    async (
-      params: TestModelFallbackRunnerParams & {
-        prepareCandidateChain?: (chain: { provider: string; model: string }[]) => Promise<void>;
-      },
-    ) => {
-    await params.prepareCandidateChain?.([{ provider: params.provider, model: params.model }]);
+  runWithModelFallbackMock.mockImplementation(async (params: TestModelFallbackRunnerParams) => {
     const result = await runInitialModelFallbackAttempt(params);
-      return {
-        result,
-        provider: params.provider,
-        model: params.model,
-        attempts: [],
-      };
-    },
-  );
+    return {
+      result,
+      provider: params.provider,
+      model: params.model,
+      attempts: [],
+    };
+  });
 }
 
 export function setupAgentRunnerTestHooks(): void {
