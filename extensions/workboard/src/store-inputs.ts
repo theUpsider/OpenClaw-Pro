@@ -87,7 +87,6 @@ export type WorkboardUpdateCardOptions = {
   expectedUpdatedAt?: number;
   mover?: WorkboardMover;
   ownerSlot?: WorkboardOwnerSlot;
-  preserveProofId?: string;
   preserveNotificationId?: string;
   /**
    * Whether *this write* introduces review data, i.e. whether the review budget guard
