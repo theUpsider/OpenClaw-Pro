@@ -238,6 +238,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
+      assertRemoteExecRuntime(placementExecutionMode, provider, model, policy.runtime);
       return policy.runtime;
     }
     if (

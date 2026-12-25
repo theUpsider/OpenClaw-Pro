@@ -493,18 +493,14 @@ export async function createServiceChildRelayAdapter(
   };
 
   const finishPosixAuthority = async () => {
-    // Identity loss or a confirmed close is already decided, so the observation
-    // wait below must not hold the authority close open behind a timer.
-    if (isTerminal()) {
-      return;
-    }
     // A no-receipt control EOF is charged as identity loss the instant it fires,
     // but the anchor writes its final control byte just before it exits, so that
     // EOF can precede the child `exit` event by a few ms. Give the exit a bounded
     // chance to arrive first so the failure line can tell an anchor crash from a
     // transport split. This only delays the failure line, never a success path or
-    // a pre-readiness deadline.
-    if ((!closingReceipt || !anchorPid) && !childExited) {
+    // a pre-readiness deadline. Once the outcome is terminal there is no line left
+    // to build, so the wait must not hold the authority close open behind a timer.
+    if (!isTerminal() && (!closingReceipt || !anchorPid) && !childExited) {
       await Promise.race([relayExit.promise, sleep(ANCHOR_EXIT_OBSERVATION_MS)]);
     }
     // Built lazily: the liveness probe is only meaningful (and only cheap) on the

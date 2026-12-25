@@ -392,6 +392,42 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     expect(runCandidate).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects an incompatible required-profile runtime before planning the candidate", async () => {
+    const models = { "primary-provider/primary-model": { agentRuntime: { id: "openclaw" } } };
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { models } },
+      cloudWorkers: { requiredProfile: "cloud-a", profiles: {} },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const placement = installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    Object.assign(placement, {
+      withRequiredSession: async <T>(
+        _identity: unknown,
+        task: (assertPlacementCurrent: () => void) => Promise<T>,
+      ) => await task(() => {}),
+    });
+    const loadCatalog = vi.fn(async () => []);
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg, provider: "primary-provider", model: "primary-model" },
+      identity: { ...sessionIdentity, runId: "run-required-profile" },
+      harness: createDirectHarness("/tmp/workspace"),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      thinking: { loadCatalog },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker/);
+    expect(loadCatalog).not.toHaveBeenCalled();
+    expect(runCandidate).not.toHaveBeenCalled();
+  });
+
   it.each(["implicit", "session", "configured"] as const)(
     "keeps worker fallback preparation and execution on its placement runtime (%s selection)",
     async (selection) => {
