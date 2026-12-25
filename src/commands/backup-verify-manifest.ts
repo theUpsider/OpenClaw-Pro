@@ -7,12 +7,16 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import * as tar from "tar/raw";
 import { z } from "zod";
 import {
+  arePortableArchivePathsDeclaredCollisions,
+  buildBackupArchivePath,
+  buildPortableArchivePathCollisionLookup,
+  collectPortableArchivePathCollisionGroups,
   isArchivePathWithin,
   normalizeArchivePath,
   normalizeArchiveRoot,
   resolvePortableArchivePathKey,
+  type BackupArchivePathCollisionGroup,
   type BackupSymbolicLink,
-  buildBackupArchivePath,
 } from "../infra/backup-archive-path-policy.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
@@ -226,11 +230,40 @@ export type BackupManifestPostgresAnchor = {
   namespace: string;
 };
 
-function parseBackupManifestPostgresAnchors(value: unknown): BackupManifestPostgresAnchor[] {
+function recordUniqueFoldedArchivePath(params: {
+  seen: Map<string, string[]>;
+  foldedKey: string;
+  archivePath: string;
+  collisionLookup: ReadonlyMap<string, number>;
+  errorMessage: string;
+}): void {
+  const previous = params.seen.get(params.foldedKey) ?? [];
+  if (
+    previous.some(
+      (existing) =>
+        existing === params.archivePath ||
+        !arePortableArchivePathsDeclaredCollisions(
+          params.collisionLookup,
+          existing,
+          params.archivePath,
+        ),
+    )
+  ) {
+    throw new Error(params.errorMessage);
+  }
+  previous.push(params.archivePath);
+  params.seen.set(params.foldedKey, previous);
+}
+
+function parseBackupManifestPostgresAnchors(
+  value: unknown,
+  archiveRoot: string,
+  collisionLookup: ReadonlyMap<string, number>,
+): BackupManifestPostgresAnchor[] {
   if (!Array.isArray(value)) {
     throw new Error("Local-companion manifest requires PostgreSQL anchor inventory.");
   }
-  const paths = new Set<string>();
+  const paths = new Map<string, string[]>();
   return value.map((anchor) => {
     if (
       !isRecord(anchor) ||
@@ -243,16 +276,23 @@ function parseBackupManifestPostgresAnchors(value: unknown): BackupManifestPostg
       throw new Error("Backup manifest contains an invalid PostgreSQL anchor.");
     }
     const sourcePath = parseBackupManifestSourcePath(anchor.sourcePath, "PostgreSQL anchor");
-    const key = sourcePath.replaceAll("\\", "/").normalize("NFC").toLowerCase();
-    if (paths.has(key)) {
-      throw new Error("Backup manifest contains duplicate PostgreSQL anchor paths.");
-    }
-    paths.add(key);
+    const archivePath = buildBackupArchivePath(archiveRoot, sourcePath);
+    recordUniqueFoldedArchivePath({
+      seen: paths,
+      foldedKey: resolvePortableArchivePathKey(archivePath),
+      archivePath,
+      collisionLookup,
+      errorMessage: "Backup manifest contains duplicate PostgreSQL anchor paths.",
+    });
     return { sourcePath, storeId: anchor.storeId, namespace: anchor.namespace };
   });
 }
 
-function parseLocalCompanionProfile(parsed: Record<string, unknown>): {
+function parseLocalCompanionProfile(
+  parsed: Record<string, unknown>,
+  archiveRoot: string,
+  collisionLookup: ReadonlyMap<string, number>,
+): {
   profile?: "local-companion";
   postgresAnchors?: BackupManifestPostgresAnchor[];
 } {
@@ -261,7 +301,7 @@ function parseLocalCompanionProfile(parsed: Record<string, unknown>): {
   }
   const postgresAnchors =
     parsed.profile === "local-companion"
-      ? parseBackupManifestPostgresAnchors(parsed.postgresAnchors)
+      ? parseBackupManifestPostgresAnchors(parsed.postgresAnchors, archiveRoot, collisionLookup)
       : undefined;
   if (parsed.profile === "local-companion") {
     if (
@@ -310,6 +350,7 @@ export type BackupManifest = {
   }>;
   sqliteSnapshots?: BackupManifestSqliteSnapshot[];
   postgresSnapshots?: Array<{ archivePath: string; manifestSha256: string }>;
+  caseCollisionGroups?: BackupArchivePathCollisionGroup[];
   externalSymbolicLinks?: BackupSymbolicLink[];
   skipped?: Array<{
     kind?: string;
@@ -394,6 +435,8 @@ function parseBackupManifestAgentRoots(
 
 function parseBackupManifestSqliteSnapshots(
   value: unknown,
+  archiveRoot: string,
+  collisionLookup: ReadonlyMap<string, number>,
 ): BackupManifestSqliteSnapshot[] | undefined {
   if (value === undefined) {
     return undefined;
@@ -402,7 +445,7 @@ function parseBackupManifestSqliteSnapshots(
     throw new Error("Backup manifest sqliteSnapshots must be an array.");
   }
   let hasGlobal = false;
-  const paths = new Set<string>();
+  const paths = new Map<string, string[]>();
   return value.map((snapshot) => {
     if (
       !isRecord(snapshot) ||
@@ -427,24 +470,33 @@ function parseBackupManifestSqliteSnapshots(
       }
       identity = { role: "agent", agentId };
     }
-    const sourceKey = sourcePath.replaceAll("\\", "/").normalize("NFC").toLowerCase();
-    if ((identity.role === "global" && hasGlobal) || paths.has(sourceKey)) {
+    if (identity.role === "global" && hasGlobal) {
       throw new Error("Backup manifest contains duplicate SQLite snapshot ownership.");
     }
+    const archivePath = buildBackupArchivePath(archiveRoot, sourcePath);
+    recordUniqueFoldedArchivePath({
+      seen: paths,
+      foldedKey: resolvePortableArchivePathKey(archivePath),
+      archivePath,
+      collisionLookup,
+      errorMessage: "Backup manifest contains duplicate SQLite snapshot ownership.",
+    });
     hasGlobal ||= identity.role === "global";
-    paths.add(sourceKey);
     return { sourcePath, ...identity };
   });
 }
 
-function parseBackupManifestPostgresSnapshots(value: unknown): BackupManifest["postgresSnapshots"] {
+function parseBackupManifestPostgresSnapshots(
+  value: unknown,
+  collisionLookup: ReadonlyMap<string, number>,
+): BackupManifest["postgresSnapshots"] {
   if (value === undefined) {
     return undefined;
   }
   if (!Array.isArray(value)) {
     throw new Error("Backup manifest postgresSnapshots must be an array.");
   }
-  const paths = new Set<string>();
+  const paths = new Map<string, string[]>();
   return value.map((snapshot) => {
     if (
       !isRecord(snapshot) ||
@@ -463,12 +515,61 @@ function parseBackupManifestPostgresSnapshots(value: unknown): BackupManifest["p
         "Backup manifest PostgreSQL capsule path must be normalized and end in .postgres.",
       );
     }
-    const key = archivePath.normalize("NFC").toLowerCase();
-    if (paths.has(key)) {
-      throw new Error("Backup manifest contains duplicate PostgreSQL snapshot paths.");
-    }
-    paths.add(key);
+    recordUniqueFoldedArchivePath({
+      seen: paths,
+      foldedKey: resolvePortableArchivePathKey(archivePath),
+      archivePath,
+      collisionLookup,
+      errorMessage: "Backup manifest contains duplicate PostgreSQL snapshot paths.",
+    });
     return { archivePath, manifestSha256: digest.data };
+  });
+}
+
+function parseBackupManifestCaseCollisionGroups(
+  value: unknown,
+): BackupArchivePathCollisionGroup[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error("Backup manifest caseCollisionGroups must be an array.");
+  }
+  const paths = new Set<string>();
+  const foldedKeys = new Set<string>();
+  return value.map((group) => {
+    if (!isRecord(group) || Object.keys(group).length !== 1 || !Array.isArray(group.paths)) {
+      throw new Error("Backup manifest contains an invalid case collision group.");
+    }
+    const groupPaths: string[] = [];
+    let foldedKey: string | undefined;
+    for (const rawPath of group.paths) {
+      if (typeof rawPath !== "string") {
+        throw new Error("Backup manifest contains an invalid case collision group.");
+      }
+      const normalized = normalizeArchivePath(rawPath, "Backup manifest case collision path");
+      if (normalized !== rawPath) {
+        throw new Error("Backup manifest case collision path must be normalized.");
+      }
+      const key = resolvePortableArchivePathKey(normalized);
+      if (foldedKey !== undefined && key !== foldedKey) {
+        throw new Error("Backup manifest case collision group paths do not collide.");
+      }
+      if (paths.has(normalized)) {
+        throw new Error("Backup manifest case collision path is duplicated.");
+      }
+      foldedKey = key;
+      paths.add(normalized);
+      groupPaths.push(normalized);
+    }
+    if (groupPaths.length < 2 || foldedKey === undefined) {
+      throw new Error("Backup manifest case collision group must list at least two paths.");
+    }
+    if (foldedKeys.has(foldedKey)) {
+      throw new Error("Backup manifest contains a duplicate case collision group.");
+    }
+    foldedKeys.add(foldedKey);
+    return { paths: groupPaths.toSorted() };
   });
 }
 
@@ -500,6 +601,8 @@ export function parseBackupManifest(raw: string): BackupManifest {
   }
   const archiveRoot = readRequiredManifestString(parsed, "archiveRoot");
   const createdAt = readRequiredManifestString(parsed, "createdAt");
+  const caseCollisionGroups = parseBackupManifestCaseCollisionGroups(parsed.caseCollisionGroups);
+  const collisionLookup = buildPortableArchivePathCollisionLookup(caseCollisionGroups);
   if (!Array.isArray(parsed.assets)) {
     throw new Error("Backup manifest is missing assets.");
   }
@@ -533,7 +636,7 @@ export function parseBackupManifest(raw: string): BackupManifest {
   }
 
   return {
-    ...parseLocalCompanionProfile(parsed),
+    ...parseLocalCompanionProfile(parsed, archiveRoot, collisionLookup),
     schemaVersion: 1,
     archiveRoot,
     createdAt,
@@ -572,8 +675,16 @@ export function parseBackupManifest(raw: string): BackupManifest {
         }
       : undefined,
     assets,
-    sqliteSnapshots: parseBackupManifestSqliteSnapshots(parsed.sqliteSnapshots),
-    postgresSnapshots: parseBackupManifestPostgresSnapshots(parsed.postgresSnapshots),
+    sqliteSnapshots: parseBackupManifestSqliteSnapshots(
+      parsed.sqliteSnapshots,
+      archiveRoot,
+      collisionLookup,
+    ),
+    postgresSnapshots: parseBackupManifestPostgresSnapshots(
+      parsed.postgresSnapshots,
+      collisionLookup,
+    ),
+    ...(caseCollisionGroups === undefined ? {} : { caseCollisionGroups }),
     ...(parsed.externalSymbolicLinks === undefined ? {} : { externalSymbolicLinks }),
   };
 }
@@ -642,6 +753,88 @@ export type NormalizedArchiveEntry = {
   type?: string;
 };
 
+export type BackupArchiveEntryPathLookup = {
+  byExactPath: ReadonlyMap<string, NormalizedArchiveEntry>;
+  byPortablePath: ReadonlyMap<string, readonly NormalizedArchiveEntry[]>;
+};
+
+export function buildBackupArchiveEntryPathLookup(
+  entries: readonly NormalizedArchiveEntry[],
+): BackupArchiveEntryPathLookup {
+  const byExactPath = new Map(entries.map((entry) => [entry.normalized, entry]));
+  const byPortablePath = new Map<string, NormalizedArchiveEntry[]>();
+  for (const entry of entries) {
+    const key = resolvePortableArchivePathKey(entry.normalized);
+    const group = byPortablePath.get(key);
+    if (group) {
+      group.push(entry);
+    } else {
+      byPortablePath.set(key, [entry]);
+    }
+  }
+  return { byExactPath, byPortablePath };
+}
+
+export function findBackupArchiveSqliteSidecar(
+  lookup: BackupArchiveEntryPathLookup,
+  databasePath: string,
+): { entryPath: string; suffix: string } | undefined {
+  const databaseKey = resolvePortableArchivePathKey(databasePath);
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+    const candidateKey = resolvePortableArchivePathKey(`${databasePath}${suffix}`);
+    for (const entry of lookup.byPortablePath.get(candidateKey) ?? []) {
+      if (!resolvePortableArchivePathKey(entry.normalized).endsWith(suffix)) {
+        continue;
+      }
+      const baseExact = entry.normalized.slice(0, entry.normalized.length - suffix.length);
+      if (resolvePortableArchivePathKey(baseExact) !== databaseKey) {
+        continue;
+      }
+      if (baseExact === databasePath || !lookup.byExactPath.has(baseExact)) {
+        return { entryPath: entry.normalized, suffix };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function verifyBackupCaseCollisionGroups(
+  entries: readonly { normalized: string }[],
+  declaredGroups: readonly BackupArchivePathCollisionGroup[] | undefined,
+): void {
+  const actualGroups = collectPortableArchivePathCollisionGroups(
+    entries.map((entry) => entry.normalized),
+  );
+  const declaredByKey = new Map<string, { paths: string[]; matched: boolean }>();
+  for (const group of declaredGroups ?? []) {
+    const first = group.paths[0] ?? "";
+    declaredByKey.set(resolvePortableArchivePathKey(first), {
+      paths: group.paths.toSorted(),
+      matched: false,
+    });
+  }
+  for (const group of actualGroups) {
+    const first = group.paths[0] ?? "";
+    const second = group.paths[1] ?? "";
+    const declared = declaredByKey.get(resolvePortableArchivePathKey(first));
+    if (
+      !declared ||
+      declared.paths.length !== group.paths.length ||
+      declared.paths.some((pathname, index) => pathname !== group.paths[index])
+    ) {
+      throw new Error(`Archive contains a portable path collision: ${first} and ${second}`);
+    }
+    declared.matched = true;
+  }
+  for (const declared of declaredByKey.values()) {
+    if (!declared.matched) {
+      throw new Error(
+        `Backup manifest case collision group does not match archive entries: ${declared.paths.join(", ")}`,
+      );
+    }
+  }
+}
+
 export async function readBackupManifestEntry(entry: tar.ReadEntry): Promise<string | Error> {
   const sizeError = backupManifestSizeError(entry.size);
   if (sizeError) {
@@ -681,10 +874,7 @@ export function resolvePostgresRestoreEntries(
         ? [{ anchorPath, directoryPath }]
         : [];
     });
-  const byPath = new Map(entries.map((entry) => [entry.normalized, entry]));
-  const portablePaths = new Set(
-    entries.map((entry) => resolvePortableArchivePathKey(entry.normalized)),
-  );
+  const entryLookup = buildBackupArchiveEntryPathLookup(entries);
   const payloadRoot = path.posix.join(normalizeArchiveRoot(manifest.archiveRoot), "payload");
   for (const { directoryPath, anchorPath } of captures) {
     if (!isArchivePathWithin(directoryPath, payloadRoot)) {
@@ -695,10 +885,9 @@ export function resolvePostgresRestoreEntries(
       `${directoryPath}/anchor.sqlite`,
       `${directoryPath}/database.sqlite`,
     ]) {
-      for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-        if (portablePaths.has(resolvePortableArchivePathKey(`${database}${suffix}`))) {
-          throw new Error(`PostgreSQL export has unexpected SQLite sidecar: ${database}${suffix}`);
-        }
+      const sidecar = findBackupArchiveSqliteSidecar(entryLookup, database);
+      if (sidecar) {
+        throw new Error(`PostgreSQL export has unexpected SQLite sidecar: ${sidecar.entryPath}`);
       }
     }
     for (const required of [
@@ -707,7 +896,7 @@ export function resolvePostgresRestoreEntries(
         path.posix.join(directoryPath, name),
       ),
     ]) {
-      const entry = byPath.get(required);
+      const entry = entryLookup.byExactPath.get(required);
       if (!entry || !isRegularArchiveFile(entry.type)) {
         throw new Error(`PostgreSQL backup is missing a regular matched artifact: ${required}`);
       }

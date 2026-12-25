@@ -73,8 +73,54 @@ export function isArchivePathWithin(child: string, parent: string): boolean {
   return relative === "" || (!relative.startsWith("../") && relative !== "..");
 }
 
+export type BackupArchivePathCollisionGroup = { paths: string[] };
+
 export function resolvePortableArchivePathKey(value: string): string {
   return value.normalize("NFC").toLowerCase();
+}
+
+export function collectPortableArchivePathCollisionGroups(
+  normalizedEntryPaths: Iterable<string>,
+): BackupArchivePathCollisionGroup[] {
+  const groups = new Map<string, Set<string>>();
+  for (const normalized of normalizedEntryPaths) {
+    const key = resolvePortableArchivePathKey(normalized);
+    let paths = groups.get(key);
+    if (!paths) {
+      paths = new Set();
+      groups.set(key, paths);
+    }
+    paths.add(normalized);
+  }
+  return [...groups.entries()]
+    .filter(([, paths]) => paths.size > 1)
+    .map(([key, paths]) => ({ key, paths: [...paths].toSorted() }))
+    .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .map(({ paths }) => ({ paths }));
+}
+
+export function buildPortableArchivePathCollisionLookup(
+  groups: readonly BackupArchivePathCollisionGroup[] | undefined,
+): ReadonlyMap<string, number> {
+  const lookup = new Map<string, number>();
+  for (const [index, group] of (groups ?? []).entries()) {
+    for (const entryPath of group.paths) {
+      lookup.set(entryPath, index);
+    }
+  }
+  return lookup;
+}
+
+export function arePortableArchivePathsDeclaredCollisions(
+  lookup: ReadonlyMap<string, number>,
+  first: string,
+  second: string,
+): boolean {
+  if (first === second) {
+    return false;
+  }
+  const group = lookup.get(first);
+  return group !== undefined && group === lookup.get(second);
 }
 
 export function findPortableArchiveEntryPathCollision(

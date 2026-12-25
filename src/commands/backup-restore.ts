@@ -6,7 +6,10 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readConfigFileSnapshot, resolveStateDir } from "../config/config.js";
 import { isValidEnvSecretRefId } from "../config/types.secrets.js";
-import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
+import {
+  buildBackupArchivePath,
+  type BackupArchivePathCollisionGroup,
+} from "../infra/backup-archive-path-policy.js";
 import { prepareRestoredClientCredentials } from "../infra/client-credential-restore.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -32,6 +35,78 @@ const BACKUP_RESTORE_WARNINGS = [
 const BACKUP_RESTORE_FREE_SPACE_RESERVE_BYTES = 256 * 1024 * 1024;
 
 type BackupRestoreResult = Awaited<ReturnType<typeof backupRestoreCommand>>;
+
+export type BackupCaseCollisionProbe = (
+  targetPath: string,
+  groups: readonly BackupArchivePathCollisionGroup[],
+) => Promise<BackupArchivePathCollisionGroup | undefined>;
+
+export type BackupCaseCollisionProbeFs = Pick<
+  typeof fs,
+  "mkdtemp" | "mkdir" | "writeFile" | "lstat" | "readdir" | "rm"
+>;
+
+export async function probeBackupRestoreCaseCollisionSupport(
+  targetPath: string,
+  groups: readonly BackupArchivePathCollisionGroup[],
+  fsProbe: BackupCaseCollisionProbeFs = fs,
+): Promise<BackupArchivePathCollisionGroup | undefined> {
+  if (groups.length === 0) {
+    return undefined;
+  }
+  const probeRoot = await fsProbe.mkdtemp(path.join(targetPath, ".openclaw-case-collision-probe-"));
+  let unsupported: BackupArchivePathCollisionGroup | undefined;
+  let probeIndex = 0;
+  try {
+    for (const group of groups) {
+      const segmentsByPath = group.paths.map((entryPath) => entryPath.split("/"));
+      const segmentCount = Math.min(...segmentsByPath.map((parts) => parts.length));
+      for (let index = 0; index < segmentCount && !unsupported; index += 1) {
+        const variants = [...new Set(segmentsByPath.map((parts) => parts[index] ?? ""))].filter(
+          (name) => name.length > 0,
+        );
+        if (variants.length < 2) {
+          continue;
+        }
+        const probeDir = path.join(probeRoot, `segment-${probeIndex}`);
+        probeIndex += 1;
+        await fsProbe.mkdir(probeDir, { mode: 0o700 });
+        const identities: string[] = [];
+        for (const variant of variants) {
+          const probeFile = path.join(probeDir, variant);
+          try {
+            await fsProbe.writeFile(probeFile, "", { flag: "wx", mode: 0o600 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+              unsupported = group;
+              break;
+            }
+            throw error;
+          }
+          const stat = await fsProbe.lstat(probeFile, { bigint: true });
+          identities.push(`${stat.dev}:${stat.ino}`);
+        }
+        if (unsupported) {
+          break;
+        }
+        const dirents = await fsProbe.readdir(probeDir);
+        const allIdentitiesKnown = identities.every((identity) => identity !== "0:0");
+        if (
+          dirents.length !== variants.length ||
+          (allIdentitiesKnown && new Set(identities).size !== variants.length)
+        ) {
+          unsupported = group;
+        }
+      }
+      if (unsupported) {
+        break;
+      }
+    }
+  } finally {
+    await fsProbe.rm(probeRoot, { recursive: true, force: true });
+  }
+  return unsupported;
+}
 
 async function assertTargetOutsideLiveState(targetPath: string): Promise<void> {
   const [canonicalTarget, canonicalStateDir] = await Promise.all([
@@ -286,6 +361,7 @@ export async function backupRestoreCommand(
     sourceEngine?: "sqlite";
     localCompanion?: boolean;
     postgresConnectionEnv?: string;
+    probeCaseCollisions?: BackupCaseCollisionProbe;
   },
 ) {
   const postgresConnectionEnv = options.postgresConnectionEnv;
@@ -333,6 +409,16 @@ export async function backupRestoreCommand(
   const target = await prepareRestoreTarget(targetPath);
 
   try {
+    const caseCollisionGroups = manifest.caseCollisionGroups ?? [];
+    if (caseCollisionGroups.length > 0) {
+      const probe = options.probeCaseCollisions ?? probeBackupRestoreCaseCollisionSupport;
+      const unsupported = await probe(targetPath, caseCollisionGroups);
+      if (unsupported) {
+        throw new Error(
+          `Backup restore target filesystem cannot keep colliding archive paths distinct: ${unsupported.paths.join(", ")}. Choose a case- and Unicode-normalization-sensitive filesystem for --target.`,
+        );
+      }
+    }
     await extractBackupArchive(
       verified.archivePath,
       targetPath,

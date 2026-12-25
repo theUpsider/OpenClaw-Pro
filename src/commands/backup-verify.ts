@@ -3,14 +3,16 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
-  recordArchiveSymbolicLink,
-  resolvePortableArchivePathKey,
+  arePortableArchivePathsDeclaredCollisions,
+  buildBackupArchivePath,
+  buildPortableArchivePathCollisionLookup,
   findPortableArchiveEntryPathCollision,
-  type BackupSymbolicLink,
   isArchivePathWithin,
   normalizeArchivePath,
   normalizeArchiveRoot,
-  buildBackupArchivePath,
+  recordArchiveSymbolicLink,
+  resolvePortableArchivePathKey,
+  type BackupSymbolicLink,
 } from "../infra/backup-archive-path-policy.js";
 import { createBackupProgressLogger, type ReportBackupProgress } from "../infra/backup-progress.js";
 import { readEngineAnchor } from "../infra/database-engine/open.js";
@@ -19,7 +21,6 @@ import { loadSqliteVecExtension } from "../infra/database-engine/sqlite-vec.js";
 import { sha256File } from "../infra/directory-durability.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { configureSqliteReadOnlyPragmas } from "../infra/sqlite-wal.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -31,10 +32,13 @@ import { resolveBackupArchivePath } from "./backup-shared.js";
 import {
   type BackupManifest,
   type NormalizedArchiveEntry,
+  buildBackupArchiveEntryPathLookup,
+  findBackupArchiveSqliteSidecar,
   isRegularArchiveFile,
   isRootBackupManifestEntry,
   parseBackupManifest,
   resolvePostgresRestoreEntries,
+  verifyBackupCaseCollisionGroups,
   verifyBackupManifestEntries,
   verifyBackupSqliteCoverage,
 } from "./backup-verify-manifest.js";
@@ -101,29 +105,34 @@ function listSqliteSnapshotEntries(
   postgresAnchors: ReadonlySet<string>,
   companionAnchors: ReadonlySet<string>,
 ): SqliteSnapshotEntry[] {
-  const ownersByPath = new Map(
-    owners.map((owner) => [resolvePortableArchivePathKey(owner.archivePath), owner]),
-  );
+  const entryLookup = buildBackupArchiveEntryPathLookup(entries);
+  const ownersByExactPath = new Map(owners.map((owner) => [owner.archivePath, owner]));
+  const ownersByPortablePath = new Map<string, SqliteSnapshotOwner[]>();
+  for (const owner of owners) {
+    const key = resolvePortableArchivePathKey(owner.archivePath);
+    const group = ownersByPortablePath.get(key);
+    if (group) {
+      group.push(owner);
+    } else {
+      ownersByPortablePath.set(key, [owner]);
+    }
+  }
+  for (const owner of owners) {
+    const sidecar = findBackupArchiveSqliteSidecar(entryLookup, owner.archivePath);
+    if (sidecar) {
+      throw new Error(`Backup contains a SQLite snapshot sidecar: ${sidecar.entryPath}`);
+    }
+  }
   const snapshots: SqliteSnapshotEntry[] = [];
-  const byPath = new Map(entries.map((entry) => [entry.normalized, entry]));
   for (const entry of entries) {
-    const portablePath = resolvePortableArchivePathKey(entry.normalized);
-    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
-      if (
-        portablePath.endsWith(suffix) &&
-        ownersByPath.has(portablePath.slice(0, -suffix.length))
-      ) {
-        throw new Error(`Backup contains a SQLite snapshot sidecar: ${entry.normalized}`);
-      }
-    }
-    const owner = ownersByPath.get(portablePath);
+    const owner = ownersByExactPath.get(entry.normalized);
     if (!owner) {
+      if (ownersByPortablePath.has(resolvePortableArchivePathKey(entry.normalized))) {
+        throw new Error(
+          `Backup contains a SQLite path with incorrect letter casing: ${entry.normalized}`,
+        );
+      }
       continue;
-    }
-    if (entry.normalized !== owner.archivePath) {
-      throw new Error(
-        `Backup contains a SQLite path with incorrect letter casing: ${entry.normalized}`,
-      );
     }
     if (!isRegularArchiveFile(entry.type)) {
       throw new Error(`SQLite snapshot must be a regular archive file: ${entry.normalized}`);
@@ -133,7 +142,7 @@ function listSqliteSnapshotEntries(
     }
     const exportPath = `${entry.normalized}.postgres`;
     const image = postgresAnchors.has(entry.normalized)
-      ? byPath.get(`${exportPath}/database.sqlite`)
+      ? entryLookup.byExactPath.get(`${exportPath}/database.sqlite`)
       : entry;
     if (!image || !isRegularArchiveFile(image.type)) {
       throw new Error(`PostgreSQL snapshot is missing its portable database: ${exportPath}`);
@@ -141,6 +150,29 @@ function listSqliteSnapshotEntries(
     snapshots.push({ ...image, ...owner });
   }
   return snapshots;
+}
+
+function isDeclaredCollisionStateAlias(params: {
+  entryPath: string;
+  stateAssetRoot: string;
+  collisionLookup: ReadonlyMap<string, number>;
+}): boolean {
+  const entryParts = params.entryPath.split("/");
+  const stateParts = params.stateAssetRoot.split("/");
+  if (entryParts.length < stateParts.length) {
+    return false;
+  }
+  for (let index = 1; index <= stateParts.length; index += 1) {
+    const entryPrefix = entryParts.slice(0, index).join("/");
+    const statePrefix = stateParts.slice(0, index).join("/");
+    if (
+      entryPrefix !== statePrefix &&
+      arePortableArchivePathsDeclaredCollisions(params.collisionLookup, statePrefix, entryPrefix)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readArchivedAgentDatabaseOwners(
@@ -245,19 +277,11 @@ async function verifyLocalCompanionAnchors(
     namespace: anchor.namespace,
     archivePath: buildBackupArchivePath(manifest.archiveRoot, anchor.sourcePath),
   }));
-  const byPath = new Map(entries.map((entry) => [entry.normalized, entry]));
-  const portablePaths = new Set(
-    entries.map((entry) => resolvePortableArchivePathKey(entry.normalized)),
-  );
+  const entryLookup = buildBackupArchiveEntryPathLookup(entries);
   const artifacts = anchors.map((anchor) => {
-    const entry = byPath.get(anchor.archivePath);
-    if (
-      !entry ||
-      !isRegularArchiveFile(entry.type) ||
-      SQLITE_SIDECAR_SUFFIXES.some((suffix) =>
-        portablePaths.has(resolvePortableArchivePathKey(`${anchor.archivePath}${suffix}`)),
-      )
-    ) {
+    const entry = entryLookup.byExactPath.get(anchor.archivePath);
+    const sidecar = findBackupArchiveSqliteSidecar(entryLookup, anchor.archivePath);
+    if (!entry || !isRegularArchiveFile(entry.type) || sidecar) {
       throw new Error(
         `Local-companion anchor is missing, invalid, or has sidecars: ${anchor.archivePath}`,
       );
@@ -313,10 +337,18 @@ async function verifySqliteSnapshots(params: {
   }
   const stateAssetRoot = buildBackupArchivePath(params.manifest.archiveRoot, stateDir);
   const portableStateRoot = resolvePortableArchivePathKey(stateAssetRoot);
+  const collisionLookup = buildPortableArchivePathCollisionLookup(
+    params.manifest.caseCollisionGroups,
+  );
   for (const entry of params.entries) {
     if (
       isArchivePathWithin(resolvePortableArchivePathKey(entry.normalized), portableStateRoot) &&
-      !isArchivePathWithin(entry.normalized, stateAssetRoot)
+      !isArchivePathWithin(entry.normalized, stateAssetRoot) &&
+      !isDeclaredCollisionStateAlias({
+        entryPath: entry.normalized,
+        stateAssetRoot,
+        collisionLookup,
+      })
     ) {
       throw new Error(`Backup contains a case-mangled state asset path: ${entry.normalized}`);
     }
@@ -396,26 +428,37 @@ async function verifySqliteSnapshots(params: {
         if (entry.role === "global") {
           const agentOwners = readArchivedAgentDatabaseOwners(database, params.manifest, stateDir);
           const ownerByPath = new Map<string, SqliteSnapshotOwner>(
-            declaredOwners.map((owner) => [
-              resolvePortableArchivePathKey(owner.archivePath),
-              owner,
-            ]),
+            declaredOwners.map((owner) => [owner.archivePath, owner]),
           );
           for (const owner of agentOwners) {
-            const ownerKey = resolvePortableArchivePathKey(owner.archivePath);
-            const previous = ownerByPath.get(ownerKey);
-            if (
-              previous &&
-              (previous.role !== "agent" ||
-                owner.role !== "agent" ||
-                previous.agentId !== owner.agentId ||
-                previous.archivePath !== owner.archivePath)
-            ) {
-              throw new Error(
-                `SQLite snapshot has conflicting registered owners: ${owner.archivePath}`,
-              );
+            for (const [pathname, previous] of ownerByPath) {
+              if (pathname === owner.archivePath) {
+                if (
+                  previous.role !== "agent" ||
+                  owner.role !== "agent" ||
+                  previous.agentId !== owner.agentId
+                ) {
+                  throw new Error(
+                    `SQLite snapshot has conflicting registered owners: ${owner.archivePath}`,
+                  );
+                }
+                continue;
+              }
+              if (
+                resolvePortableArchivePathKey(pathname) ===
+                  resolvePortableArchivePathKey(owner.archivePath) &&
+                !arePortableArchivePathsDeclaredCollisions(
+                  collisionLookup,
+                  pathname,
+                  owner.archivePath,
+                )
+              ) {
+                throw new Error(
+                  `SQLite snapshot has conflicting registered owners: ${owner.archivePath}`,
+                );
+              }
             }
-            ownerByPath.set(ownerKey, owner);
+            ownerByPath.set(owner.archivePath, owner);
           }
           const agentEntries = listSqliteSnapshotEntries(
             params.entries,
@@ -512,11 +555,6 @@ async function verifyResolvedBackupArchive(
     throw new Error(`Archive contains duplicate entry path: ${duplicateEntryPath}`);
   }
   const portablePathCollision = findPortableArchiveEntryPathCollision(entries);
-  if (portablePathCollision) {
-    throw new Error(
-      `Archive contains a portable path collision: ${portablePathCollision.first} and ${portablePathCollision.second}`,
-    );
-  }
   if (listing.manifestContent === undefined) {
     throw new Error("Backup archive manifest entry could not be resolved.");
   }
@@ -525,7 +563,19 @@ async function verifyResolvedBackupArchive(
   if (manifestRaw instanceof Error) {
     throw manifestRaw;
   }
-  const manifest = parseBackupManifest(manifestRaw);
+  let manifest: BackupManifest;
+  try {
+    manifest = parseBackupManifest(manifestRaw);
+  } catch (error) {
+    if (portablePathCollision) {
+      throw new Error(
+        `Archive contains a portable path collision: ${portablePathCollision.first} and ${portablePathCollision.second}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  verifyBackupCaseCollisionGroups(entries, manifest.caseCollisionGroups);
   verifyBackupManifestEntries(manifest, normalizedEntrySet);
   const archiveRoot = normalizeArchiveRoot(manifest.archiveRoot);
   const hardlinkTargets = new Map<string, string>();
@@ -571,8 +621,11 @@ async function verifyResolvedBackupArchive(
   const externalSymbolicLinks: BackupSymbolicLink[] = [];
   const symbolicLinkPaths = new Set(
     symbolicLinks.map(({ entryPath }) =>
-      resolvePortableArchivePathKey(normalizeArchivePath(entryPath, "Archive symbolic link path")),
+      normalizeArchivePath(entryPath, "Archive symbolic link path"),
     ),
+  );
+  const portableSymbolicLinkPaths = new Set(
+    [...symbolicLinkPaths].map((entryPath) => resolvePortableArchivePathKey(entryPath)),
   );
   for (const entry of entries) {
     for (
@@ -580,7 +633,11 @@ async function verifyResolvedBackupArchive(
       parent !== ".";
       parent = path.posix.dirname(parent)
     ) {
-      if (symbolicLinkPaths.has(resolvePortableArchivePathKey(parent))) {
+      if (
+        symbolicLinkPaths.has(parent) ||
+        (portableSymbolicLinkPaths.has(resolvePortableArchivePathKey(parent)) &&
+          !entriesByPath.has(parent))
+      ) {
         throw new Error(`Archive entry is beneath a symbolic link: ${entry.raw}`);
       }
     }

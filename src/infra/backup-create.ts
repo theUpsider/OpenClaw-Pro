@@ -28,9 +28,10 @@ import { withArtifactPreservingStateReads } from "../state/artifact-preserving-s
 import { resolveHomeDir } from "../utils.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import {
+  buildBackupArchivePath,
+  collectPortableArchivePathCollisionGroups,
   recordArchiveSymbolicLink,
   type BackupSymbolicLink,
-  buildBackupArchivePath,
 } from "./backup-archive-path-policy.js";
 import {
   assertOutputPathReady,
@@ -94,6 +95,7 @@ export type BackupCreateOptions = {
   includeWorkspace?: boolean;
   excludeWorktreeTemplates?: boolean;
   excludeMigrationBackups?: boolean;
+  allowCaseCollisions?: boolean;
   onlyConfig?: boolean;
   verify?: boolean;
   json?: boolean;
@@ -481,6 +483,7 @@ async function createBackupArchiveAttempt(
       ...result.assets.map((asset) => asset.sourcePath),
     ]);
     const externalSymbolicLinks: BackupSymbolicLink[] = [];
+    const observedArchiveEntryPaths = new Set<string>();
 
     const tar = await loadTarRuntime();
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
@@ -563,6 +566,7 @@ async function createBackupArchiveAttempt(
           }
         }
         externalSymbolicLinks.length = 0;
+        observedArchiveEntryPaths.clear();
         opaqueSqliteSourcePaths.clear();
         verifiedContentPaths.clear();
         const prepared = await writeArchiveStreamToFile({
@@ -630,6 +634,7 @@ async function createBackupArchiveAttempt(
                     }
                   }
                   header.path = archiveEntryPath;
+                  observedArchiveEntryPaths.add(archiveEntryPath);
                 },
               }),
               () => {
@@ -663,6 +668,13 @@ async function createBackupArchiveAttempt(
                 );
                 if (opts.localCompanion) {
                   manifest.postgresAnchors = stateSqliteBackup.postgresAnchors;
+                }
+                if (opts.allowCaseCollisions) {
+                  const caseCollisionGroups =
+                    collectPortableArchivePathCollisionGroups(observedArchiveEntryPaths);
+                  if (caseCollisionGroups.length > 0) {
+                    manifest.caseCollisionGroups = caseCollisionGroups;
+                  }
                 }
                 return encodeBackupManifest(manifest);
               },

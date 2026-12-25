@@ -420,6 +420,46 @@ describe("offsite backup CLI", () => {
     });
   });
 
+  it("creates, verifies, and restores a case-colliding offsite archive with --allow-case-collisions", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      const scratchRoot = state.path("scratch");
+      const { create, from } = await prepareStorage(state, scratchRoot);
+      await fs.writeFile(state.statePath("Colliding.txt"), "upper offsite\n");
+      await fs.writeFile(state.statePath("colliding.txt"), "lower offsite\n");
+
+      const created = await create(
+        "case-collisions",
+        "--allow-case-collisions",
+        "--no-include-workspace",
+      );
+      expect(created).toMatchObject({
+        verified: true,
+        location: { name: "archive", namespace: "case-collisions" },
+      });
+      await expect(from("verify", "case-collisions", "latest")).resolves.toMatchObject({
+        ok: true,
+      });
+
+      const target = state.path("restored-offsite");
+      await from("restore", "case-collisions", "latest", "--target", target);
+      const stateAsset = created.assets.find((asset) => asset.kind === "state");
+      if (!stateAsset) {
+        throw new Error("Offsite backup did not capture the state asset.");
+      }
+      await expectFile(
+        path.join(target, stateAsset.archivePath, "Colliding.txt"),
+        "upper offsite\n",
+      );
+      await expectFile(
+        path.join(target, stateAsset.archivePath, "colliding.txt"),
+        "lower offsite\n",
+      );
+    });
+  });
+
   it("creates nested-TMPDIR backups, reclaims abandoned scratch, preserves active scratch and reports strays", async () => {
     await withOpenClawTestState({ layout: "state-only" }, async (state) => {
       const nestedTmp = state.statePath("tmp");
