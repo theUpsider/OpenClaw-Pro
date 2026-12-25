@@ -16,7 +16,6 @@ const AUTH_DECISION_LOG_COALESCE_WINDOW_MS = 30_000;
 const AUTH_DECISION_LOG_COALESCE_MAX_ENTRIES = 100;
 const ERROR_DETAIL_MAX_CHARS = 200;
 
-/** Return whether fallback decision logging is enabled for warn-level events. */
 export function isModelFallbackDecisionLogEnabled(): boolean {
   return decisionLog.isEnabled("warn");
 }
@@ -179,7 +178,6 @@ function buildFallbackStepFields(
   if (params.decision === "probe_cooldown_candidate") {
     return undefined;
   }
-  // Success links the previous failed attempt to the winning candidate.
   const succeeded = params.decision === "candidate_succeeded";
   const previous = succeeded ? params.previousAttempts?.at(-1) : undefined;
   if (succeeded && !previous) {
@@ -322,7 +320,6 @@ export type ModelFallbackChainStopReason =
   | "local_runtime_coordination"
   | "transcript_not_continuable";
 
-/** Record a local or terminal stop separately from provider-failure decisions. */
 export function logModelFallbackChainStopped(params: {
   reason: ModelFallbackChainStopReason;
   provider: string;
@@ -339,9 +336,7 @@ export function logModelFallbackChainStopped(params: {
   try {
     const name: unknown = params.error instanceof Error ? params.error.name : undefined;
     errorName = typeof name === "string" && name ? name : undefined;
-  } catch {
-    // Optional diagnostic metadata must not replace the original stop error.
-  }
+  } catch {}
   let abortCause: ChatAbortDiagnosticReason | undefined;
   try {
     if (params.abortSignal?.aborted) {

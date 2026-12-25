@@ -477,7 +477,7 @@ describe("WorkboardView", () => {
     const allowed: boolean[] = [];
     link.addEventListener("click", (event) => {
       allowed.push(!event.defaultPrevented);
-      event.preventDefault(); // Record navigation admission without leaving the test page.
+      event.preventDefault();
     });
     const click = (init: MouseEventInit = {}) =>
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
@@ -539,7 +539,6 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>(".workboard-detail__labels-popover"),
       ".workboard-detail__labels-popover",
     );
-    // Native top-layer geometry is covered in the browser; this suite covers editor ownership.
     popup.showPopover = vi.fn();
     const trigger = expectDefined(
       container.querySelector<HTMLButtonElement>(".workboard-detail__text-trigger--labels"),

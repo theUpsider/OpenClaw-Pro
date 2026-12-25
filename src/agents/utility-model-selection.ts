@@ -1,6 +1,3 @@
-// The utility model decision: config, plugin metadata, the session owner's role
-// and a supplied inventory. Reading the published runtime catalog stays with
-// `utility-model.ts`, so config validation can ask the same question offline.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -14,15 +11,12 @@ import { buildModelAliasIndex, resolveModelRefFromString } from "./model-selecti
 import type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
-/** Why no utility model runs; `role-policy` never falls back to the main model. */
 type UtilityModelDisabledReason = "config" | "role-policy" | "not-offered";
-/** A utility model with provenance, or why none runs. */
 export type UtilityModelSelection =
   | { modelRef: string; source: "config" | "provider-default" }
   | { disabled: UtilityModelDisabledReason };
 type RolePolicy = Pick<PreparedOperatorModelPolicy, "allows">;
 
-/** Published inventory, never configured/static hints, decides automatic selection. */
 type OfferedModels = {
   entries: readonly (Pick<
     ModelCatalogEntry,
@@ -30,7 +24,6 @@ type OfferedModels = {
   > & { available?: boolean })[];
 } & Pick<ModelCatalogSnapshot, "authoritative" | "providerOutcomes">;
 
-/** Inputs shared by every automatic selection; `readCatalog` runs only when needed. */
 export type AutomaticUtilityModelParams = {
   cfg: OpenClawConfig;
   primaryProvider: string;
@@ -40,20 +33,15 @@ export type AutomaticUtilityModelParams = {
   catalog?: OfferedModels;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
   readCatalog?: () => OfferedModels | undefined;
-  /** Session owner's role; a refused candidate is never replaced by the main model. */
   modelPolicy?: RolePolicy;
 };
 
-/** Selection inputs for one agent; see `resolveUtilityModelSelectionForAgent`. */
 export type UtilityModelSelectionParams = {
   purpose?: "session-observer";
   cfg: OpenClawConfig;
   agentId: string;
-  /** Pass when the caller already resolved the primary provider. */
   primaryProvider?: string;
-  /** Pass with primaryProvider to carry a session-specific auth profile. */
   primaryModelRef?: string;
-  /** Resolved model id of primaryProvider when primaryModelRef may be an alias. */
   primaryModelId?: string;
   catalog?: OfferedModels;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
@@ -76,11 +64,9 @@ function isUtilityModelOffered(
         normalizeProviderId(outcome.provider) === provider &&
         (!profileId || outcome.profileId === profileId),
     );
-    // Retained rows survive acquisition failures; their absence is not a fresh retirement.
     if (outcomes?.some((outcome) => outcome.status !== "ready")) {
       return undefined;
     }
-    // Session pins can name a different account than the agent's published inventory.
     if (profileId) {
       const scoped = outcomes;
       if (!scoped?.length) {
@@ -113,7 +99,6 @@ function isUtilityModelOffered(
         entry.status !== "deprecated",
     );
   } catch {
-    // Published catalogs can defer acquisition until their entries are read.
     return undefined;
   }
 }
@@ -144,7 +129,6 @@ export function resolveAutomaticUtilityModel(
     (primary?.model.toLowerCase().startsWith(provider + "/")
       ? primary.model.slice(provider.length + 1)
       : undefined);
-  // Derived models retain the primary credential; configured fallbacks keep their own owner.
   const withProfile = (modelId: string) =>
     provider + "/" + modelId + (primary?.profile ? "@" + primary.profile : "");
   let declaredModelId: string | undefined;
@@ -174,9 +158,6 @@ export function resolveAutomaticUtilityModel(
         routed ? undefined : primary?.profile,
       )
     : undefined;
-  // A role refusal is checked before inventory, so the outcome never depends on
-  // whether the catalog has published yet. Policies compare canonical ids, so the
-  // declared id resolves like a configured fallback; an unresolvable id is not refused.
   const declaredForPolicy =
     declaredModelId && params.modelPolicy
       ? resolveUtilityRefs({
@@ -190,8 +171,6 @@ export function resolveAutomaticUtilityModel(
   if (declaredForPolicy && refused(declaredForPolicy)) {
     roleRefused = true;
   } else if (declaredRef && (routed ? offered === true : offered !== false)) {
-    // Routers require a positive grant. Ordinary providers retain their preference
-    // when discovery is unknown; an acquisition failure is not a model retirement.
     return { modelRef: declaredRef, source: "declared" };
   }
   const setting = readUtilityModelSetting(params.cfg, params.agentId);
@@ -208,8 +187,6 @@ export function resolveAutomaticUtilityModel(
         continue;
       }
       const fallbackProvider = normalizeProviderId(resolved.ref.provider);
-      // Match execution's existing same-provider profile inheritance without
-      // transferring a primary account to a different provider or overriding a pin.
       const profile = ref.profile || (fallbackProvider === provider ? primary?.profile : undefined);
       if (refused({ provider: fallbackProvider, model: resolved.ref.model })) {
         roleRefused = true;
@@ -224,7 +201,6 @@ export function resolveAutomaticUtilityModel(
       };
     }
   }
-  // The operator restricted this role; spending the main model would override that.
   if (roleRefused) {
     return { disabled: "role-policy" };
   }
@@ -244,7 +220,6 @@ export function resolveAutomaticUtilityModel(
   return { disabled: "not-offered" };
 }
 
-/** Utility refs resolve like the agent primary's shorthand, never a session override's. */
 function resolveUtilityRefs(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -279,7 +254,6 @@ function resolveUtilityRefs(params: {
   });
 }
 
-/** The selection decision behind `resolveUtilityModelSelectionForAgent`. */
 export function selectUtilityModel(params: UtilityModelSelectionParams): UtilityModelSelection {
   const setting = readUtilityModelSetting(params.cfg, params.agentId, params.purpose);
   if (setting.kind === "disabled") {
@@ -290,9 +264,6 @@ export function selectUtilityModel(params: UtilityModelSelectionParams): Utility
     if (!policy) {
       return { modelRef: setting.modelRef, source: "config" };
     }
-    // Execution picks among the explicit chain; this only decides whether the
-    // role leaves any of it runnable. An unresolvable ref is execution's
-    // missing-model error, never a role refusal.
     const runnable = resolveUtilityRefs({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -314,7 +285,6 @@ export function selectUtilityModel(params: UtilityModelSelectionParams): Utility
         agentId: params.agentId,
         manifestPlugins: params.metadataSnapshot?.plugins,
       });
-  // No configured model means no primary to derive a utility model from.
   if (!primary) {
     return { disabled: "config" };
   }

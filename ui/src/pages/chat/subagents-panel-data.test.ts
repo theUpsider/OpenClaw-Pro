@@ -176,6 +176,12 @@ function fixture(
     request,
     connection,
     sessions,
+    refreshWindow: (subagentView: "working" | "finished") =>
+      sessions.refreshList({
+        ...childSessionListQuery(parentKey, subagentView === "finished" ? 10 : undefined),
+        subagentView,
+        force: true,
+      }),
     subscriptions,
     released,
     changed,
@@ -211,7 +217,6 @@ describe("Subagents panel data ownership", () => {
       (params) => page(params.spawnedBy === parentKey ? [coordinator] : [reviewer]),
       (params) => history(params.sessionKey === reviewer.key ? reviewer : coordinator),
     );
-    // Details/mobile remain direct-child views; the desktop tab opts into its tree.
     await ready(f);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([coordinator.key]);
     expect(
@@ -642,19 +647,7 @@ describe("Subagents panel data ownership", () => {
     expect(f.subscriptions.has(row.key)).toBe(false);
 
     denied = false;
-    // A shared roster refresh recovers the view without explicitly refreshing this panel.
-    await Promise.all([
-      f.sessions.refreshList({
-        ...childSessionListQuery(parentKey),
-        subagentView: "working",
-        force: true,
-      }),
-      f.sessions.refreshList({
-        ...childSessionListQuery(parentKey, 10),
-        subagentView: "finished",
-        force: true,
-      }),
-    ]);
+    await Promise.all([f.refreshWindow("working"), f.refreshWindow("finished")]);
     await f.when(() => view(f)?.session.key === row.key);
     expect(f.data.error).toBeNull();
   });
@@ -685,7 +678,6 @@ describe("Subagents panel data ownership", () => {
     await f.data.stop(view(f)!);
     expect(f.data.stopError).toBeNull();
     const warning = "Stopped, but a reply could not be saved to history.";
-    // Another run's failure is not this Stop's outcome.
     f.connection.publishEvent("chat", {
       sessionKey: row.key,
       runId: "other-run",
@@ -749,7 +741,6 @@ describe("Subagents panel data ownership", () => {
     }
     publish({ ...item, progressText: "Public progress" });
     expect(view(f)?.activity).toBe("Public progress");
-    // A read shows its detail like any other tool purpose.
     publish(
       execItem("next-item", "src/benchmark.ts", {
         toolCallId: "next-call",
@@ -1070,11 +1061,7 @@ describe("subagent roster pages and selected membership", () => {
       await ready(f, () => f.data.rows.some((entry) => entry.session.key === selected.key));
       f.data.selection.select(selected.key);
       listed = false;
-      await f.sessions.refreshList({
-        ...childSessionListQuery(parentKey),
-        subagentView: "working",
-        force: true,
-      });
+      await f.refreshWindow("working");
       await started.promise;
       if (change === "successor") {
         const deletion = vi
@@ -1140,11 +1127,7 @@ describe("subagent roster pages and selected membership", () => {
       ["finished", 10],
     ]);
     settled = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     first.resolve(page([], { ts: 1 }));
     await vi.waitFor(() => expect(f.data.pageError).toBeTruthy());
     expect(f.data.hasCompleteRoster).toBe(false);
@@ -1178,17 +1161,9 @@ describe("subagent roster pages and selected membership", () => {
       await ready(f, () => f.data.hasCompleteRoster && Boolean(view(f)));
       settled = true;
       if (finishedFirst) {
-        await f.sessions.refreshList({
-          ...childSessionListQuery(parentKey, 10),
-          subagentView: "finished",
-          force: true,
-        });
+        await f.refreshWindow("finished");
       }
-      await f.sessions.refreshList({
-        ...childSessionListQuery(parentKey),
-        subagentView: "working",
-        force: true,
-      });
+      await f.refreshWindow("working");
       await vi.waitFor(() => expect(f.data.rows[0]?.session.hasActiveSubagentRun).toBe(false));
       expect(f.data.hasCompleteRoster).toBe(true);
       expect(f.data.pageError).toBeNull();
@@ -1220,11 +1195,7 @@ describe("subagent roster pages and selected membership", () => {
     const stale = view(f)!;
     await f.when(() => f.data.hasCompleteRoster && view(f)?.session.status === "done");
     moved = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey, 10),
-      subagentView: "finished",
-      force: true,
-    });
+    await f.refreshWindow("finished");
     expect(f.data.rows).toEqual([]);
     expect(f.data.hasCompleteRoster).toBe(false);
     await f.data.stop(stale);
@@ -1269,11 +1240,7 @@ describe("subagent roster pages and selected membership", () => {
     const more = f.data.loadMore("finished");
     await vi.waitFor(() => expect(reads).toContainEqual([10, 10]));
     settled = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     append.resolve(
       page(archive.slice(10, 20), {
         ts: 4,
@@ -1371,16 +1338,10 @@ describe("subagent roster pages and selected membership", () => {
         () => history(after),
       );
       await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 2);
-      const refreshWindow = (window: "working" | "finished") =>
-        f.sessions.refreshList({
-          ...childSessionListQuery(parentKey, window === "working" ? 100 : 10),
-          subagentView: window,
-          force: true,
-        });
-      await refreshWindow(destination);
+      await f.refreshWindow(destination);
       reads.length = 0;
       moved = true;
-      await refreshWindow(source);
+      await f.refreshWindow(source);
       expect(f.data.rows).toEqual([]);
       expect(f.data.hasCompleteRoster).toBe(false);
       expect(reads).toEqual([source, destination]);
@@ -1408,18 +1369,10 @@ describe("subagent roster pages and selected membership", () => {
       () => history(worker),
     );
     await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 1);
-    const finished = f.sessions.refreshList({
-      ...childSessionListQuery(parentKey, 10),
-      subagentView: "finished",
-      force: true,
-    });
+    const finished = f.refreshWindow("finished");
     await vi.waitFor(() => expect(finishedReads).toBe(2));
     moved = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     expect(f.data.hasCompleteRoster).toBe(false);
     response.resolve(page([done], { ts: 3 }));
     await finished;
@@ -1444,18 +1397,10 @@ describe("subagent roster pages and selected membership", () => {
     );
     await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === worker.key);
     f.data.selection.select(worker.key);
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey, 10),
-      subagentView: "finished",
-      force: true,
-    });
+    await f.refreshWindow("finished");
     f.request.mockClear();
     settled = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     expect(f.data.rows).toEqual([]);
     expect(f.data.hasCompleteRoster).toBe(false);
     expect(f.request.mock.calls.some(([method]) => method === "sessions.describe")).toBe(false);
@@ -1515,11 +1460,7 @@ describe("subagent roster pages and selected membership", () => {
     );
     f.data.selection.select(grandchild.key);
     moved = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     expect(f.data.selection.target?.key).toBe(grandchild.key);
     covering.resolve(page([], { ts: 2 }));
     await searched.promise;
@@ -1561,11 +1502,7 @@ describe("subagent roster pages and selected membership", () => {
       f.data.selection.select(selected.key, selected.agentId);
       if (initiallyListed) {
         listed = false;
-        await f.sessions.refreshList({
-          ...childSessionListQuery(parentKey, 10),
-          subagentView: "finished",
-          force: true,
-        });
+        await f.refreshWindow("finished");
       }
       await vi.waitFor(() => expect(reads).toBe(1));
       expect(f.data.selection.target?.key).toBe(selected.key);
@@ -1803,11 +1740,7 @@ describe("subagent roster pages and selected membership", () => {
     await ready(f, () => Boolean(view(f)));
     f.data.selection.select(first.key);
     listed = false;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
+    await f.refreshWindow("working");
     await requested.promise;
     f.open(otherParentKey);
     f.data.selection.select(successor.key);
@@ -2078,11 +2011,7 @@ describe("subagent roster pages and selected membership", () => {
       if (offPage) {
         coord = { ...coord, sessionId: "new-coordinator", updatedAt: Date.now() + 1 };
         done = { ...done, sessionId: coord.sessionId, updatedAt: coord.updatedAt };
-        await f.sessions.refreshList({
-          ...childSessionListQuery(parentKey),
-          subagentView: "working",
-          force: true,
-        });
+        await f.refreshWindow("working");
         await f.when(
           () => f.data.rows.length === 11 && f.data.rows[0]?.session.sessionId === coord.sessionId,
         );
@@ -2090,11 +2019,7 @@ describe("subagent roster pages and selected membership", () => {
       await f.data.loadMore("finished");
       expect(f.data.rows.length).toBe(13);
       settling = true;
-      await f.sessions.refreshList({
-        ...childSessionListQuery(parentKey),
-        subagentView: "working",
-        force: true,
-      });
+      await f.refreshWindow("working");
       expect(f.data.rows).toEqual([]);
       finishedRead.resolve(
         offPage
@@ -2141,16 +2066,8 @@ describe("subagent roster pages and selected membership", () => {
       session: { ...done, updatedAt: Date.now(), childOwnerSessionKeys: [parentKey] },
     });
     expect(view(f)?.session.key).toBe(active.key);
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
-    const transfer = f.sessions.refreshList({
-      ...childSessionListQuery(parentKey, 10),
-      subagentView: "finished",
-      force: true,
-    });
+    await f.refreshWindow("working");
+    const transfer = f.refreshWindow("finished");
     expect(f.data.selection.target?.key).toBe(active.key);
     confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 }));
     await transfer;

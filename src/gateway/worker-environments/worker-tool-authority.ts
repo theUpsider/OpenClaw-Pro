@@ -1,3 +1,4 @@
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
@@ -7,6 +8,7 @@ import {
 } from "../../agents/exec-defaults.js";
 import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runtime.js";
 import { resolveExecToolConfig, resolveModelExecCeilings } from "../../agents/lazy-exec-tool.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { supportsModelTools } from "../../agents/model-tool-support.js";
 import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
 import {
@@ -24,8 +26,12 @@ import type { AgentToolSurfacePlanParams } from "../../agents/tool-surface-plan.
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
+import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
+import { getModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import { isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -74,12 +80,13 @@ async function resolveLaunchedSessionToolsSandbox(
 export async function resolveWorkerToolAuthority(params: {
   modelRef: { provider: string; model: string };
   turn: SessionPlacementTurnParams;
-  model?: AgentToolSurfacePlanParams["model"];
+  model?: AgentToolSurfacePlanParams["model"] & Pick<Model, "params" | "parameterCount">;
   placement: Pick<WorkerSessionPlacementIdentity, "agentId" | "sessionKey">;
   assertCurrent(this: void): void;
   computerAvailable?: boolean;
 }) {
   const turn = params.turn;
+  const { provider, model: modelId } = params.modelRef;
   params.assertCurrent();
   turn.abortSignal?.throwIfAborted();
   const sandboxSessionKey =
@@ -94,19 +101,17 @@ export async function resolveWorkerToolAuthority(params: {
         sessionKey: sandboxSessionKey,
         runSessionKey: turn.sessionKey,
         agentId: turn.sandboxAgentId ?? turn.agentId,
-        modelProvider: params.modelRef.provider,
-        modelId: params.modelRef.model,
+        modelProvider: provider,
+        modelId,
         sandboxToolPolicy: sandbox.sandboxed
           ? resolveSandboxToolPolicyForAgent(turn.config, sandbox.classificationAgentId, {
               containedToolNames: params.computerAvailable ? ["computer"] : [],
             })
           : undefined,
-        runtimeToolAllowlist: turn.toolsAllow,
+        runtimeToolAllowlist: toolGrantNames(turn.toolsAllow),
         inheritRuntimeToolAllowlist: true,
       });
       if (capabilityProfile.policy.delegatedToolPolicy) {
-        // Worker-local tools do not carry the Gateway’s live delegation authority.
-        // This gate also covers dispatch of existing sessions and required placement.
         throw new Error(
           "Worker execution cannot enforce a delegated tool grant. Run this session locally.",
         );
@@ -114,8 +119,8 @@ export async function resolveWorkerToolAuthority(params: {
       const contextWindow =
         resolveContextTokensForModel({
           cfg: turn.config ?? {},
-          provider: params.modelRef.provider,
-          model: params.modelRef.model,
+          provider,
+          model: modelId,
           allowAsyncLoad: false,
         }) ?? DEFAULT_CONTEXT_TOKENS;
       const corePolicy = prepareCoreToolPolicy({
@@ -124,8 +129,8 @@ export async function resolveWorkerToolAuthority(params: {
         sessionPermissionPolicy: turn.permissionMode
           ? { mode: turn.permissionMode, root: turn.workspaceDir }
           : undefined,
-        modelProvider: params.modelRef.provider,
-        modelId: params.modelRef.model,
+        modelProvider: provider,
+        modelId,
         modelContextWindowTokens: Math.min(contextWindow, turn.contextTokenBudget ?? contextWindow),
       });
       const defaults = await resolvePreparedExecDefaultsAsync(
@@ -147,11 +152,10 @@ export async function resolveWorkerToolAuthority(params: {
         modelExecCeilings: resolveModelExecCeilings({
           cfg: turn.config,
           agentId: capabilityProfile.policy.agentId,
-          modelProvider: params.modelRef.provider,
-          modelId: params.modelRef.model,
+          modelProvider: provider,
+          modelId,
         }),
       });
-      // Node/sandbox execution remains outside the worker-local exec transport.
       const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
@@ -195,13 +199,34 @@ export async function resolveWorkerToolAuthority(params: {
             "Move sessions that require sandboxing back to the Gateway.",
         );
       }
+      const { modelProfile } = prepareCandidateModelProfile({
+        config: turn.config,
+        agentId: params.placement.agentId,
+        provider,
+        modelId,
+        wireModelId: params.model?.id,
+        selectedModel: params.model,
+        modelParams: params.model?.params,
+        runtime: OPENCLAW_AGENT_RUNTIME_ID,
+        policy: resolveProviderModelProfilePolicy({
+          provider,
+          runtimeHandle: getModelProviderRuntimePluginHandle(params.model),
+        }),
+        previous: turn.preparedModelProfile,
+      });
       const presentation = prepareAgentToolSurfacePresentation({
         ...turn,
+        toolsAllow: toolGrantNames(turn.toolsAllow),
+        ...(isExactToolGrant(turn.toolsAllow) && {
+          codeModeOverride: false,
+          disableToolSearch: true,
+        }),
+        runtimePlan: { modelProfile },
         agentId: params.placement.agentId,
         sessionKey: turn.sandboxSessionKey ?? params.placement.sessionKey,
         model: params.model,
-        modelProvider: params.modelRef.provider,
-        modelId: params.modelRef.model,
+        modelProvider: provider,
+        modelId,
         toolsEnabled: supportsModelTools(params.model ?? {}),
         forceDirectMessageTool: messageToolOwnsVisibleReply(turn),
         isRawModelRun: turn.modelRun === true || turn.promptMode === "none",
@@ -223,6 +248,7 @@ export async function resolveWorkerToolAuthority(params: {
         location,
       }));
       return {
+        modelProfile,
         capabilityProfile,
         // The core policy carries a readonly rule list; the worker surface type is derived from the
         // protocol schema, which describes plain JSON. Projecting here keeps one owner of the shape.

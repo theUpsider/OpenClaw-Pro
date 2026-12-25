@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
@@ -150,6 +154,23 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     },
   );
 
+  it("leaves an unconsumed dispatch pending when shutdown rejects it without a restart reason", async () => {
+    setChildren();
+    deliverSpy.mockImplementationOnce(async (params) => {
+      await prepareDispatch(params);
+      markGatewayRestartDraining("stop (SIGTERM)");
+      return { delivered: false, path: "direct", error: "Gateway is shutting down" };
+    });
+    try {
+      expect(await wake()).toBe(false);
+      expect(completeBatchSpy).not.toHaveBeenCalled();
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(await wake()).toBe(true);
+    expect(completeBatchSpy).toHaveBeenCalledOnce();
+  });
+
   it("preserves delivered replies when consumption bookkeeping fails", async () => {
     setChildren();
     const failure = new Error("consumption registry write failed");
@@ -281,7 +302,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       expect(child.requesterSettleWake?.status).toBe("dispatching");
 
       sibling.execution = { status: "terminal", endedAt: 4_000, outcome: { status: "ok" } };
-      // Later result reads must not reconstruct the already admitted request.
       child.completion = completion("updated child result");
       expect(await wake()).toBe(true);
       const replay = deliverSpy.mock.calls[1]?.[0];
@@ -317,7 +337,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       expect(onDescendantsPending).toHaveBeenLastCalledWith(300_000);
       expect(transitionBatch).not.toHaveBeenCalled();
       expect(deliverSpy).not.toHaveBeenCalled();
-      // Reopening the durable rows cannot recharge the deadline.
       const restored = structuredClone(child);
       setChildren([restored]);
       await vi.advanceTimersByTimeAsync(300_000);
@@ -353,7 +372,6 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
     }
   });
   it("includes the whole connected drained wave for a staggered fan-out", async () => {
-    // A overlaps B and B overlaps C, but A never overlaps C.
     const resultPrefix = "<result>".repeat(700);
     const timings = [
       ["run-a", 1_000, 1_000, 2_000],

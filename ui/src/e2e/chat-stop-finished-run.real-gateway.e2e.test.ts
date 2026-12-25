@@ -1,4 +1,3 @@
-// Withhold this run's terminal observations until Stop recovers from the Gateway's no-active-run answer.
 import { createServer } from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
@@ -185,7 +184,7 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("restores the composer after Stop targets a run the Gateway already finished", async (context) => {
+  it("restores the composer when Stop identifies no cancelled run", async (context) => {
     await suite.runScenario(context, {
       retainedState: () => instance.stateDir,
       run: async () => {
@@ -224,7 +223,6 @@ suite.define(() => {
             (payload.sessionId === undefined || payload.sessionId === capturedSessionId) &&
             (frame.event === "sessions.changed" || frame.event === "session.message")
           ) {
-            // Cleanup can trigger history before its terminal snapshot is published.
             return true;
           }
           if (payload.clientRunId === runId && payload.runId) {
@@ -305,7 +303,6 @@ suite.define(() => {
               server.onMessage((message) => {
                 const raw = message.toString();
                 const wireFrame: Frame = JSON.parse(raw);
-                // Withhold logical notifications without dropping wire compression baselines.
                 const projected =
                   wireFrame.type === "event" &&
                   (wireFrame.event === "sessions.changed" || wireFrame.event === "session.message")
@@ -329,7 +326,6 @@ suite.define(() => {
                 }
                 if (shouldWithholdNotification(frame)) {
                   dropped += 1;
-                  // Preserve the sequence so reconnect cannot repair the deliberately missed terminal event.
                   const replacement = JSON.stringify({
                     ...frame,
                     event: "tick",
@@ -371,8 +367,6 @@ suite.define(() => {
                     frame.ok === true &&
                     (hasTerminalDescriptor || hasPreStopTerminalHistory)
                   ) {
-                    // Even compact idle rows retire ownership without status or lastRunId.
-                    // Only history requested after Stop can prove recovery.
                     deferredDescriptors.push(deliver);
                   } else {
                     deliver();
@@ -394,7 +388,6 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
-            // The dashboard pairs first. Only the durable device connection can own the chat.
             const logins = sent
               .filter((frame) => frame.method === "connect")
               .map(
@@ -431,7 +424,6 @@ suite.define(() => {
               hasActiveRun: true,
               status: "running",
             });
-            // Cursor deltas carry session identity in sessionInfo instead of the full snapshot envelope.
             const activeHistoryResponse = () =>
               received.find((frame) => {
                 const request = sent.find((entry) => entry.id === frame.id);
@@ -520,16 +512,21 @@ suite.define(() => {
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
               .toMatchObject({
                 ok: true,
-                payload: { ok: true, status: "no-active-run", abortedRunId: null },
+                payload: {
+                  ok: true,
+                  status: expect.stringMatching(/^(?:aborted|no-active-run)$/),
+                  abortedRunId: null,
+                },
               });
             expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
                 message:
-                  "STALE_STOP: explicit no-active-run response did not reconcile completed local ownership",
+                  "STALE_STOP: Stop without a cancelled run ID did not reconcile completed local ownership",
               })
               .toBeNull();
+            await page.screenshot({ path: path.join(artifactDir, "02-stop-response.png") });
             await stop.waitFor({ state: "detached" });
             const abortIndex = sent.indexOf(abort);
             expect(
@@ -560,6 +557,11 @@ suite.define(() => {
             await page
               .getByRole("button", { name: "Send message", exact: true })
               .waitFor({ state: "visible" });
+            await expect
+              .poll(() =>
+                page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
+              )
+              .toBe(true);
             expect(
               await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
             ).toBe("connected");

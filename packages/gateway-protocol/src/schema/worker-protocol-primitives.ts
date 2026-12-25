@@ -25,7 +25,6 @@ export const WorkerContextTextSchema = Type.String({ maxLength: WORKER_CONTEXT_M
 // Residual control data keeps the ordinary frame budget.
 export const WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES = 25 * 1024 * 1024;
 
-/** Image data alone may exceed the ordinary control-frame budget. */
 export function isWorkerFrameWithinBudget(frame: unknown, readImageData: () => readonly string[]) {
   try {
     const bytes = Buffer.byteLength(JSON.stringify(frame), "utf8");
@@ -48,7 +47,6 @@ export const WorkerIdentifierSchema = Type.String({
   pattern: "^\\S(?:.*\\S)?$",
 });
 
-// Opaque provider IDs travel in control RPCs as well as inference and transcripts.
 export const WorkerProviderIdSchema = Type.String({
   minLength: 1,
   maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
@@ -166,7 +164,6 @@ export const WorkerInferenceUsageSchema = closedObject({
   }),
 });
 
-// Saved transcript usage may predate pricing; fresh inference keeps required cost.
 const WorkerTranscriptUsageSchema = closedObject({
   ...WorkerInferenceUsageSchema.properties,
   cost: Type.Optional(WorkerInferenceUsageSchema.properties.cost),
@@ -252,6 +249,9 @@ export function workerContentSchemas(text: TString, signature: TString, imageDat
       name: WorkerIdentifierSchema,
       arguments: Type.Record(Type.String({ minLength: 1, maxLength: 256 }), Type.Unknown()),
       thoughtSignature: Type.Optional(signature),
+      thoughtSignatureFormat: Type.Optional(
+        Type.Enum(["google", "provider_specific_fields", "tool_call", "function"]),
+      ),
       executionMode: Type.Optional(Type.Enum(["sequential", "parallel"])),
     }),
   };

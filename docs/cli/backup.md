@@ -457,7 +457,7 @@ The repository contains one directory per committed snapshot. Each snapshot dire
 
 Snapshot creation verifies the live database before reading it, uses SQLite's online backup API to capture committed WAL state without holding one long read transaction, closes the live database, compacts into a sibling file in the private staging directory with `VACUUM INTO`, verifies the generated database again, and publishes the completed directory without overwriting existing paths. Global snapshots remove every delivery queue row before compaction, including pending work, failed ownership fences, and completion receipts or records used to prevent duplicate sends, so neither payload detail nor ownership tombstones are published or retained in free pages. Restoring this sanitized, portable snapshot is therefore not an exactly-once delivery continuation boundary. This is an intentional privacy and no-replay portability tradeoff.
 
-Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
+Copy only completed snapshots. Live database files omit [trajectory logs](/tools/trajectory), which SQLite snapshots and Git backups include.
 
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking
@@ -486,7 +486,7 @@ When the Windows filesystem helper verifies that an ancestor is a local volume r
 
 Snapshot creation applies the same owner, ACL, ancestor, and path-identity checks to the repository before staging or publishing database bytes. Newly created directory edges and final publication metadata are synchronized through the shared `fs-safe` durability boundary before success is reported on supported filesystems.
 
-Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar and never performs an in-place replacement of a live OpenClaw database. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
+Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar, or `<target>.trajectories/` directory. It never replaces a live OpenClaw database in place. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
 
 Snapshot repositories are local directories. Scheduling, upload, retention, incremental WAL bundles, failover, and restore-on-boot behavior are intentionally outside this command.
 
@@ -551,6 +551,19 @@ retrying. These checks also protect committed or staged files whose working copy
 is missing. Unrelated entries do not block backups merely by being present.
 Finish or abort any ongoing Git merge, rebase, cherry-pick, or revert before
 creating a backup; backup commits must not conclude an operator's Git operation.
+
+Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
+directly and cannot use LFS pointers. For paths that match an LFS rule, creation
+checks that Git stages the original bytes. A pointer, another change to the
+data, or a missing or failed required driver stops creation before files are
+replaced. An optional clean command can fail without blocking a backup if Git
+preserves the original bytes. Unrelated rules can stay in place.
+
+Edit or override the matching rule in the working tree, or use a separate
+backup repository. If you delete a committed `.gitattributes` file, commit its
+deletion before retrying. Staging the deletion alone leaves the rule visible
+in the private index OpenClaw builds from `HEAD`. Create and verify a new backup
+after changing the rule.
 
 Verification and restore, including of older refs, read only the manifest,
 schema, and declared table files. Extra files are ignored and never become
@@ -1008,11 +1021,13 @@ target resolves unambiguously to an archived regular file. Missing or ambiguous
 targets are rejected instead of selecting different recovery data.
 
 Installer-managed and rebuildable runtime roots under the state directory are
-also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
+also skipped: `.pnpm-store/`, `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
 `plugin-runtime-deps/`, `tmp/`, and `tools/`. These contain managed checkouts,
 package trees, compiler caches, temporary files, and downloaded runtimes rather
 than authoritative user state;
 reinstall or update the corresponding runtime or plugin after restore.
+`pnpm install` refills the state directory’s `.pnpm-store/`; offline installs
+need cached packages.
 Effectively activated, loadable plugins can declare additional durable or
 regenerable state- or agent-relative roots through
 [`backupResources`](/plugins/manifest/surfaces#backupresources-reference). Disabled or
@@ -1036,7 +1051,24 @@ Before editing, copy the file that failed to parse to a private location outside
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
+Run `openclaw backup create --verify` before relying on a large archive. Archive
+creation has no fixed total size limit, but verification and restore allow up to
+**64 GiB** for the combined uncompressed SQLite images of the global and agent
+databases. For example, a 34 GiB global image and a 34 GiB agent image exceed
+the limit even if the archive compresses to 10 GiB. `--no-include-workspace`
+keeps these databases in the archive.
+
+Portable PostgreSQL exports of those databases count toward both this limit
+and the 64 GiB total for PostgreSQL artifacts. For `--local-companion`
+checkpoints, the verifier checks the anchors separately against a 64 GiB limit.
+
+If verification reports insufficient temporary space, choose a temporary
+directory with room for the extracted snapshots plus a **256 MiB** reserve.
+On Linux and macOS, set `TMPDIR` to a private directory outside the backup
+sources. More free space cannot resolve a verification limit error.
+
+An archive write that produces no data for five minutes fails and removes its
+partial temporary file. Plan for these additional constraints.
 
 - Available space for the temporary archive write plus the final archive
 - Time to walk large workspace trees and compress them into a `.tar.gz`

@@ -93,7 +93,6 @@ const Sequence = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const AbsoluteHostPath = z
   .string()
   .refine((value) => path.posix.isAbsolute(value) || path.win32.isAbsolute(value));
-// Project preparation admits paths longer than the worker identifier limit.
 const WorkspacePath = AbsoluteHostPath.refine(
   (value) => value.trim() === value && value.length <= 4_096 && !value.includes("\0"),
 );
@@ -103,7 +102,6 @@ const ExecAuthorityFields = {
   strictInlineEval: z.boolean().optional(),
   security: z.enum(["deny", "allowlist", "full"]),
   ask: z.enum(["off", "on-miss", "always"]),
-  // Host-specific approvals and default safe bins are not portable.
   safeBins: z.tuple([]).optional(),
 };
 const ExecAuthoritySchema = z
@@ -131,7 +129,6 @@ const ToolAuthoritySchema = workerProtocolObject({
     .array(Identifier)
     .max(256)
     .refine((names) => new Set(names).size === names.length),
-  // The supervisor resolves these opaque handles within this launch only.
   mcpTools: z
     .array(
       workerProtocolObject({
@@ -145,7 +142,6 @@ const ToolAuthoritySchema = workerProtocolObject({
     .max(256)
     .refine((tools) => new Set(tools.map((entry) => entry.id)).size === tools.length)
     .optional(),
-  // Legacy absence denies execution; workers never reconstruct permissive policy.
   exec: ExecAuthoritySchema.optional(),
 }).transform(({ exec, mcpTools, ...authority }) => ({
   ...authority,
@@ -224,7 +220,6 @@ export function parseWorkerGitHubLaunchBinding(
 
 const AssignmentSchema = workerProtocolObject({
   requester: WorkerProcessRequesterSchema.optional(),
-  // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
   skillResources: z
     .custom<SkillResourceDelivery>((value) => Value.Check(SkillResourceDeliverySchema, value))

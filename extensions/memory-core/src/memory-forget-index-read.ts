@@ -73,9 +73,6 @@ export async function readMemoryForgetIndexInWorker(
         (chunk.originClass === "system" ||
           !isMemorySessionIndexable({ sessionKind: chunk.sessionKind ?? "unknown" }) ||
           referencesSession(chunk.path, params.agentId, params.excludedSessionIds)));
-    // Another workspace agent may already have scrubbed the shared file.
-    // Its remaining indexed snapshot still owns evidence for this agent's purge.
-    // A later chunk can mark its file changed; order by path so only that file's metadata buffers.
     const chunks: IndexedChunk[] = [];
     let currentPath: string | undefined;
     let pathChunks: IndexedChunk[] = [];
@@ -117,7 +114,15 @@ export async function readMemoryForgetIndexInWorker(
     const removedSessionPaths = new Set(
       chunks.filter((chunk) => chunk.source === "sessions").map((chunk) => chunk.path),
     );
-    const sourcePaths = new Set([...params.removedPaths, ...removedSessionPaths]);
+    const indexOnlyPaths = new Set(changedPaths);
+    for (const path of request.changedPaths) {
+      indexOnlyPaths.delete(path);
+    }
+    const sourcePaths = new Set([
+      ...params.removedPaths,
+      ...removedSessionPaths,
+      ...indexOnlyPaths,
+    ]);
     const sources =
       sourcePaths.size > 0
         ? executeSqliteQuerySync(
@@ -129,6 +134,7 @@ export async function readMemoryForgetIndexInWorker(
           ).rows.filter(
             (source) =>
               params.removedPaths.has(source.path) ||
+              (source.source === "memory" && indexOnlyPaths.has(source.path)) ||
               (source.source === "sessions" && removedSessionPaths.has(source.path)),
           )
         : [];
@@ -149,7 +155,7 @@ export async function readMemoryForgetIndexInWorker(
                 kysely
                   .selectFrom("memory_index_chunks")
                   .select("chunk_rowid")
-                  .where("id", "in", chunkIds),
+                  .where("id", "in", sqliteStringSet(chunkIds)),
               ),
           ).rows[0]!.count
         : 0;
@@ -214,8 +220,6 @@ export async function readMemoryForgetIndexInWorker(
       probe.close();
     }
     extensionPath = preparedExtensionPath;
-    // Preview must not create or migrate state; its owner-validated handle
-    // stays read-only while exposing vec0.
     const vectorResult = withFreshOpenClawAgentDatabaseReadOnly(
       ({ db: connection }) => {
         if (isPostgresSqlConnection(connection)) {
@@ -230,11 +234,7 @@ export async function readMemoryForgetIndexInWorker(
           vectorKysely
             .selectFrom("memory_index_chunks_vec")
             .select((eb) => eb.fn.countAll<number>().as("count"))
-            .where(
-              "id",
-              "in",
-              result.value.chunks.map((chunk) => chunk.id),
-            ),
+            .where("id", "in", sqliteStringSet(result.value.chunks.map((chunk) => chunk.id))),
         ).rows[0]!.count;
       },
       options,

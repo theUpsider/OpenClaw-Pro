@@ -269,7 +269,6 @@ describe("runDetachedWebhookWork", () => {
     let detached: Promise<string> | undefined;
     await admitted(
       async () =>
-        // Detached tracking must outlive the request's async work scope.
         await parentScope.track(async () => {
           detached = runDetachedWebhookWork(async () => {
             const trackOwner = captureAsyncWorkTracker();

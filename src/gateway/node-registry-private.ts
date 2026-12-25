@@ -65,7 +65,6 @@ export type NodeWorkerSupervisorTransport = {
   ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
-  /** Diagnostic connection presence, independent of session-host eligibility. */
   isConnected?(nodeId: string): boolean;
   getIssue?(nodeId: string): NodeRunnerInventoryIssue | undefined;
   getBundleStatus?(nodeId: string): NodeWorkerBundleStatusObservation | undefined;
@@ -88,7 +87,6 @@ export type NodeWorkerSupervisorTransport = {
     idempotencyKey?: string;
     authorizeDispatch?: () => Promise<boolean>;
     isDispatchAuthorized: () => boolean;
-    /** Completed effects may retain response custody after their dispatch snapshot changes. */
     isCompletionAuthorized?: () => boolean;
     onDispatchReady?: (invokeId: string) => void;
   }): Promise<NodeInvokeResult>;
@@ -145,11 +143,8 @@ async function invokeNodeRegistryCore(
   allowPrivateCommand: boolean,
   isCompletionAuthorized?: () => boolean,
 ): Promise<NodeInvokeResult> {
-  // Snapshot source facts before pairing/readiness can yield to caller mutation.
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
   let timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000, 0);
-  // Explicit budgets include pairing and serialization; omitted budgets retain
-  // the post-dispatch default, and zero keeps long-lived invokes unbounded.
   const deadlineAtMs =
     params.deadlineAtMs ??
     (Number.isFinite(params.timeoutMs) && timeoutMs > 0
@@ -239,12 +234,15 @@ async function invokeNodeRegistryCore(
   const authorizeDispatch = params.authorizeDispatch;
   const closedAuthority = () =>
     nodeInvokeError("APPROVAL_AUTHORITY_CLOSED", "runtime authority closed before node dispatch");
-  if (authorizeDispatch) {
+  const checkAuthority = async (
+    authorize: () => Promise<boolean>,
+    deadline: number | undefined,
+  ) => {
     let authorized: boolean | typeof ABSOLUTE_DEADLINE_EXPIRED;
     try {
       authorized = await awaitWithinDeadline(
-        () => racePromiseWithAbortSignal(authorizeDispatch(), params.signal),
-        deadlineAtMs,
+        () => racePromiseWithAbortSignal(authorize(), params.signal),
+        deadline,
         () => performance.now(),
       );
     } catch (error) {
@@ -256,8 +254,12 @@ async function invokeNodeRegistryCore(
     if (authorized === ABSOLUTE_DEADLINE_EXPIRED) {
       return nodeInvokeError("TIMEOUT", "node invoke timed out");
     }
-    if (!authorized) {
-      return closedAuthority();
+    return authorized ? undefined : closedAuthority();
+  };
+  if (authorizeDispatch) {
+    const refusal = await checkAuthority(authorizeDispatch, deadlineAtMs);
+    if (refusal) {
+      return refusal;
     }
   }
   const dispatchNode = node;
@@ -268,15 +270,20 @@ async function invokeNodeRegistryCore(
   if (systemRunEvent && source) {
     systemRunEvent.source = source;
   }
-  try {
-    const dispatched = await runWithSessionSourceScope(
+  let revalidate: (() => Promise<boolean>) | undefined;
+  const dispatch = () =>
+    runWithSessionSourceScope(
       params.isDispatchAuthorized,
       async () => {
-        // Serialization can consume the budget or close caller-owned authority.
-        // Revalidate both before arming pending state and handing off to transport.
-        // The authority callback may publish a deadline abort.
         systemRunEvent?.source?.expectedTarget.assertCurrent?.();
-        if (params.isDispatchAuthorized?.() === false) {
+        if (
+          params.isDispatchAuthorized?.((retry) => {
+            revalidate = retry;
+          }) === false
+        ) {
+          if (revalidate) {
+            return undefined;
+          }
           return { result: closedAuthority() };
         }
         if (params.signal?.aborted) {
@@ -297,15 +304,15 @@ async function invokeNodeRegistryCore(
           };
         }
         if (!state.context.isCommandAllowed(params.nodeId, params.command)) {
-          return { result: nodeInvokeError("POLICY_CHANGED", "node command is no longer allowed") };
+          return {
+            result: nodeInvokeError("POLICY_CHANGED", "node command is no longer allowed"),
+          };
         }
         if (deadlineAtMs !== undefined) {
           timeoutMs = Math.max(0, deadlineAtMs - performance.now());
           if (timeoutMs === 0) {
             return { result: nodeInvokeError("TIMEOUT", "node invoke timed out") };
           }
-          // Keep the precise monotonic budget for Gateway timers, but satisfy the integer
-          // node-event contract without turning a sub-millisecond budget into "unbounded".
           payload.timeoutMs = Math.min(Math.ceil(timeoutMs), workTimeoutLimit);
         }
         const result = new Promise<NodeInvokeResult>((resolve, reject) => {
@@ -320,7 +327,6 @@ async function invokeNodeRegistryCore(
             progressChunks: new Map(),
             nextInputSeq: 0,
             ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-            // Lifecycle cleanup retains its exact owner through reply settlement.
             ...(isCompletionAuthorized ? { isCompletionAuthorized } : {}),
           };
           const generationController = params.expectedPairingGeneration
@@ -375,8 +381,20 @@ async function invokeNodeRegistryCore(
       },
       { checkAfter: false },
     );
-    // The prepared source ends at dispatch; the pending node reply owns its lifetime.
-    return await dispatched.result;
+  try {
+    let dispatched = await dispatch();
+    if (!dispatched && revalidate) {
+      const refusal = await checkAuthority(
+        revalidate,
+        Math.min(deadlineAtMs ?? Infinity, performance.now() + 1_000),
+      );
+      if (refusal) {
+        return refusal;
+      }
+      revalidate = undefined;
+      dispatched = await dispatch();
+    }
+    return dispatched ? await dispatched.result : closedAuthority();
   } finally {
     source?.release();
   }
@@ -561,7 +579,6 @@ export function createNodeRegistryRuntime<TRegistry extends object>(create: () =
   };
 }
 
-/** Private session-host transport, retaining registry-owned pairing and connection checks. */
 export function getNodeWorkerSupervisorTransport(
   nodeRegistry: object,
 ): NodeWorkerSupervisorTransport {
@@ -575,7 +592,6 @@ export function setNodeRunnerStateChangedListener(
   requireNodeRegistryPrivateState(nodeRegistry).runnerState.setListener(listener);
 }
 
-/** Catalog readers retain prepared rows until a registry owner changes their inputs. */
 export function invalidateNodeCatalog(registry: object): void {
   requireNodeRegistryPrivateState(registry).catalogRevision++;
 }
@@ -689,7 +705,6 @@ export function forgetNodeRunnerInventory(nodeRegistry: object, connId: string):
   state.runnerState.reconcile(declaration.nodeId, true);
 }
 
-/** Capture the catalog's live metadata without reloading pairing or mutating registry state. */
 export function collectNodeCatalogRuntimeState(
   registry: object,
   connectedNodes: ReadonlyArray<

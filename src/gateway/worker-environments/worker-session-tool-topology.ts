@@ -208,7 +208,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   const readRelatedEntry = (key: string) =>
     readWorkerSessionToolEntry(
       key,
-      // Raw lineage keys belong to the source agent unless a fixed store owns them.
       !parseAgentSessionKey(key) &&
         resolvePersistedSessionStoreOwnerForKey(cfg, key).kind === "none"
         ? params.source.agentId
@@ -272,8 +271,6 @@ export async function resolveWorkerSessionToolTarget(params: {
       authority: "policy",
     };
   }
-  // Session identity owns messaging authority. Target turn admission chooses
-  // its execution placement, including Gateway-local or reclaimed workers.
   return {
     agentId: loaded.agentId,
     sessionKey: loaded.canonicalKey,

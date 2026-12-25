@@ -1,4 +1,3 @@
-/** Removes an idle exact-run continuation through the session lifecycle owner. */
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../agents/media-generation-activity.js";
 import { assertSubagentReadContext } from "../agents/subagents/registry/subagent-registry-read-cache.js";
 import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
@@ -35,8 +34,6 @@ function canRemoveCronRunContinuation(marker: SessionEntry["cronRunContinuation"
   if (marker.phase !== "continuing" || !marker.ownerRunId) {
     return false;
   }
-  // A retired Gateway owner cannot settle this claim; basePersisted above
-  // guarantees deleting its exact alias does not discard the stable session.
   const ownerLifecycleGeneration = marker.ownerLifecycleGeneration?.trim();
   return Boolean(
     ownerLifecycleGeneration && ownerLifecycleGeneration !== getAgentEventLifecycleGeneration(),
@@ -135,7 +132,6 @@ export async function removeCronRunContinuationSessionIfIdle(
             throw new Error("cron run continuation still has unsettled background work");
           }
         },
-        // Exact rows alias the stable cron transcript; the stable row owns archival.
         archiveTranscript: false,
         expectedEntry: original,
         expectedLifecycleRevision: original.lifecycleRevision,

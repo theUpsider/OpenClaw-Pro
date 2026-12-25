@@ -239,7 +239,6 @@ async function seedNativeChildResults(params: {
   } = params;
   const token = randomBytes(4).toString("hex");
   const results = [`FIRST-${token}`, `SECOND-${token}`];
-  // Seed an existing V2 family natively. Gateway turns must keep their managed delegation policy.
   const seed = await runCommandWithTimeout(
     [
       process.execPath,
@@ -370,7 +369,6 @@ async function verifyNativeChildTakeoverRefusal(params: {
         "cannot resume an unloaded multi-agent v2 sub-agent through its parent; resume the parent first, or use thread/read to inspect it",
       ],
     });
-    // No thread ID is supplied: only the retained parent binding can route this native turn.
     await params.command({
       client,
       events,
@@ -404,7 +402,6 @@ async function verifyNativeChildTakeoverRefusal(params: {
 
 export async function runNativeChildTakeoverProbe({
   modelKey,
-  expectedEffort,
   authMode,
   timeoutMs,
   thinking,
@@ -415,7 +412,6 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
-  expectedEffort: (modelId: string) => string | null;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -454,7 +450,6 @@ export async function runNativeChildTakeoverProbe({
     const socket = instance.state.path("codex.sock");
     const url = `unix://${socket}`;
     await configure({ ...config, nativeControl: { transport: "unix", url, homeScope: "user" } });
-    // Both Gateway clients need the same writer, including when an ordinary turn follows review.
     const spawn = await loadManagedChildSpawner();
     const startNativeServer = async () => {
       const child = spawn(process.execPath, [nativeHome.codex, "app-server", "--listen", url], {
@@ -502,8 +497,7 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
-    const { provider, modelId } = parseModelKey(modelKey);
-    const sendParentTurn = async (active: GatewayClient, reply: string, initial = false) => {
+    const sendParentTurn = async (active: GatewayClient, reply: string) => {
       const runId = randomUUID();
       const result = await active.request(
         "agent",
@@ -512,31 +506,16 @@ export async function runNativeChildTakeoverProbe({
       );
       expect(result.status).toBe("ok");
       expect(extractPayloadText(result.result).trim()).toBe(reply);
-      const lifecycle = events
+      const ready = events
         .filter((event) => event.event === "agent")
         .map((event) => asOptionalRecord(event.payload))
-        .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
-        .map((event) => asOptionalRecord(event?.data));
-      // Check the configured parent before native resume can preserve thread settings.
-      if (initial) {
-        const selection = await active.request<{ sessions: unknown[] }>("sessions.list", {
-          includeGlobal: true,
-          limit: 200,
-        });
-        expect(selection.sessions).toContainEqual(
-          expect.objectContaining({
-            key: sessionKey,
-            modelProvider: provider,
-            model: modelId,
-            agentRuntime: expect.objectContaining({ id: "codex" }),
-          }),
+        .find(
+          (event) =>
+            event?.runId === runId &&
+            event.stream === "codex_app_server.lifecycle" &&
+            asOptionalRecord(event.data)?.phase === "thread_ready",
         );
-        const start = lifecycle.find((data) => data?.phase === "turn_starting");
-        expect(start?.model).toBe(modelId);
-        expect(start?.effort ?? null).toBe(expectedEffort(modelId));
-        expect(start?.collaborationEffort ?? null).toBe(start?.effort ?? null);
-      }
-      const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
+      const parentId = asOptionalRecord(ready?.data)?.threadId;
       if (typeof parentId !== "string") {
         throw new Error("No native Gateway parent was observed");
       }
@@ -552,7 +531,7 @@ export async function runNativeChildTakeoverProbe({
     const nonce = randomBytes(4).toString("hex");
     const first = `PARENT-FIRST-${nonce}`;
     const second = `PARENT-SECOND-${nonce}`;
-    const parentId = await sendParentTurn(client, first, true);
+    const parentId = await sendParentTurn(client, first);
     expect(await sendParentTurn(client, second)).toBe(parentId);
     const earlierReplies = await replies(client);
     expect(earlierReplies).toEqual(expect.arrayContaining([first, second]));

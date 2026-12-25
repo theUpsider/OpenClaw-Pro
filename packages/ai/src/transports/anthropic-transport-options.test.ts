@@ -111,7 +111,6 @@ describe("Anthropic Messages request max_tokens", () => {
   });
 });
 
-// Claude 5 models think by default; the 32k compatibility clamp starves thinking plus output.
 it.each([
   ["claude-fable-5-2", 128_000],
   ["claude-zzz-9-9", 128_000],

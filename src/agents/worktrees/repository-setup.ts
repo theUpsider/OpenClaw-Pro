@@ -7,7 +7,6 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
 import { logWorktreeBase, resolveWorktreeCreationBase } from "./base-ref.js";
 import {
-  directorySizeBytes,
   estimateWorktreeGitBytes,
   requireAllocationSpace,
   WORKTREE_SETUP_HEADROOM_BYTES,
@@ -72,26 +71,27 @@ export async function completeRepositoryWorktreeSetup(
   if (runRepositorySetup) {
     await requireAllocationSpace(params, env, worktreePath, repository, setupBytes);
     await timeWorktreePreparationPhase("setup", () =>
-      runSetupScript(repository.sourceRoot, worktreePath, params),
+      runSetupScript(repository, worktreePath, params),
     );
   }
   return provisionedPaths;
 }
 
 async function runSetupScript(
-  repoRoot: string,
+  repository: ResolvedRepository,
   worktreePath: string,
   params: CreateManagedWorktreeParams & WorktreeAllocationGuard,
 ): Promise<void> {
+  const repoRoot = repository.sourceRoot;
   const setupScript = path.join(repoRoot, ".openclaw", "worktree-setup.sh");
   const stat = await fs.stat(setupScript).catch(() => undefined);
   if (!stat?.isFile() || (stat.mode & 0o111) === 0) {
     return;
   }
   const timeoutMs = 120_000;
-  params.onProgress?.("setup");
-  // Checkout may outlive its caller. Revalidate before starting repository code,
-  // then retain process ownership through cancellation and rollback.
+  if (!params.canStartSetup) {
+    params.onProgress?.("setup");
+  }
   const runInCallerContext = AsyncLocalStorage.snapshot();
   const cancellation = new AbortController();
   const signal = params.signal
@@ -100,10 +100,18 @@ async function runSetupScript(
   let pending: ReturnType<typeof runCommandWithTimeout> | undefined;
   let result: Awaited<ReturnType<typeof runCommandWithTimeout>>;
   try {
-    const operation = await withWorktreeSource(params, (current) => {
+    const operation = await withWorktreeSource(params, async (current) => {
+      if (
+        params.canStartSetup &&
+        !(await params.canStartSetup.matchesRepository(repository, worktreePath))
+      ) {
+        return undefined;
+      }
       current.signal?.throwIfAborted();
       current.commitGuard?.();
-      // Spawn is synchronous; its continuation keeps the caller's original context.
+      if (params.canStartSetup && !params.canStartSetup.allows()) {
+        return undefined;
+      }
       pending = runInCallerContext(() =>
         runCommandWithTimeout([setupScript], {
           timeoutMs,
@@ -119,6 +127,12 @@ async function runSetupScript(
       void pending.catch(() => undefined);
       return { completion: pending };
     });
+    if (!operation) {
+      return;
+    }
+    if (params.canStartSetup) {
+      params.onProgress?.("setup");
+    }
     result = await operation.completion;
   } catch (error) {
     if (pending) {
@@ -139,10 +153,10 @@ export async function materializeRepositoryWorktree(
   repository: ResolvedRepository,
   destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
   worktreeId: string,
+  reserveCheckout: () => Promise<void>,
   accelerationEnabled: () => boolean,
 ): Promise<MaterializedRepositoryWorktree & { warmPool?: WorktreeWarmPoolRequest }> {
   const { root, worktreePath, branch } = destination;
-  // Default-base resolution fetches remote refs; it is an effect, not just discovery.
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   await requireAllocationSpace(params, env, worktreePath, repository);
@@ -150,6 +164,7 @@ export async function materializeRepositoryWorktree(
   const base = await timeWorktreePreparationPhase("base", () =>
     resolveWorktreeCreationBase(repository.repoRoot, params),
   );
+  await reserveCheckout();
   params.onProgress?.("checkout");
   let gitBytes = 0;
   const provisionedBytes =
@@ -179,15 +194,8 @@ export async function materializeRepositoryWorktree(
     !(await worktreePathExists(path.join(repository.sourceRoot, ".worktreeinclude")))
       ? params.onPromptReady
       : undefined;
-  const setupBytes = runRepositorySetup
-    ? Math.max(
-        WORKTREE_SETUP_HEADROOM_BYTES,
-        await directorySizeBytes(repository.sourceRoot, {
-          signal: params.signal,
-          assertCurrent: params.commitGuard,
-        }),
-      )
-    : 0;
+  const setupBytes = () =>
+    runRepositorySetup ? Math.max(WORKTREE_SETUP_HEADROOM_BYTES, gitBytes + provisionedBytes) : 0;
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
@@ -245,7 +253,7 @@ export async function materializeRepositoryWorktree(
           env,
           worktreePath,
           repository,
-          (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes,
+          (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes(),
         ),
       signal: params.signal,
       commitGuard: () => params.commitGuard?.(),
@@ -262,10 +270,8 @@ export async function materializeRepositoryWorktree(
     worktreePath,
     recordBase: base.recordRef,
     provisionedBytes,
-    setupBytes,
+    setupBytes: setupBytes(),
     runRepositorySetup,
-    // A cached-base fallback is usable for this checkout, but it must not arm the
-    // idle default-branch refresher to repeat the same failed transfer unattended.
     warmPool: base.fetchSucceeded === false ? undefined : added.warmPool,
   };
 }
@@ -288,8 +294,6 @@ export async function prepareWarmWorktree(
     if (current?.status !== "ready") {
       throw new Error("Managed template recipe is no longer ready");
     }
-    // Selection owns validation and reader custody. If retirement removes this
-    // policy checkout before selection, the next idle pass retries the failed read.
     const prepared = await prepareManagedWorktreeTemplate({
       ...guard,
       env,

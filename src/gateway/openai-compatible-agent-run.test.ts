@@ -77,6 +77,7 @@ function createOperatorRunFixture() {
   };
   const params: Parameters<typeof runOpenAiCompatibleAgentCommand>[0] = {
     message: "Continue my work",
+    agentId: "main",
     sessionKey: "agent:main:visitor-work",
     runId: "compat-request",
     messageChannel: "webchat",
@@ -191,7 +192,7 @@ describe("OpenAI-compatible operator run authority", () => {
               requestAuth: authenticated.requestAuth,
               senderIsOwner: false,
             }),
-          ).resolves.toEqual({ allowed: true });
+          ).resolves.toEqual({ allowed: true, sessionKey: fixture.params.sessionKey });
           expect(sharingProfiles.mock.calls[0]?.[0]?.internal?.openclawIdPrincipal).toBe(principal);
           fixture.params.requestAuth = authenticated.requestAuth;
           fixture.params.operatorScopes = authenticated.operatorScopes;
@@ -230,7 +231,6 @@ describe("OpenAI-compatible operator run authority", () => {
           assert(authority, "Expected retained membership authority");
           res.destroy();
           req.destroy();
-          // Replacing membership affects a new start, not this admitted child.
           membership.clear();
           const replacement = { ...principal, peerKey: `iroh:${"22".repeat(32)}` };
           membership.set(replacement.peerKey, replacement);
@@ -543,6 +543,7 @@ describe("OpenAI-compatible command admission", () => {
       });
       const pending = runOpenAiCompatibleAgentCommand({
         message: "probe",
+        agentId: "main",
         sessionKey: "agent:main:main",
         runId: "http-run",
         messageChannel: "webchat",

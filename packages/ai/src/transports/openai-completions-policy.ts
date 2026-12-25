@@ -1,5 +1,5 @@
 import type { resolveOpenAIRequestReasoning } from "../providers/openai-request-reasoning.js";
-import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import { isNativeOpenAIEndpoint, type ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import type { OpenAIModeModel } from "./openai-transport-shared.js";
 
 export function applyCompletionsReasoningAndRouting(
@@ -83,6 +83,16 @@ export function applyCompletionsReasoningAndRouting(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+  // Keep the model's max capability for requests routed to Responses.
+  // https://github.com/QwenLM/qwen-code/issues/18200
+  if (
+    params.reasoning_effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+  ) {
+    params.reasoning_effort = "xhigh";
   }
   if (!direct) {
     return;

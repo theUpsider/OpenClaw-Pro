@@ -3,8 +3,6 @@ import { redactSensitiveText } from "../logging/redact.js";
 import { collectNestedErrorCandidates } from "./error-graph-internal.js";
 import { formatErrorMessage } from "./errors.js";
 
-// Supplemental process output is display-only: message/cause/code feed retry and auth policy.
-// Weak ownership also preserves frozen errors without retaining completed runs.
 const diagnostics = new WeakMap<object, string>();
 // Opt-in caller-visible diagnostics, kept apart from the display channel above: an owner that
 // attaches a stack trace for a terminal log must not thereby leak it into a tool/HTTP/RPC
@@ -16,7 +14,6 @@ function sanitizeDiagnostic(diagnostic: string): string {
   return sliceUtf16Safe(redactSensitiveText(diagnostic, { mode: "tools" }), 0, 2_048).trim();
 }
 
-/** Attach operator diagnostics; callers must mask opaque credentials before attachment. */
 export function attachErrorDiagnostic<T extends object>(error: T, diagnostic: string): T {
   diagnostics.set(error, sanitizeDiagnostic(diagnostic));
   return error;
@@ -43,7 +40,6 @@ function findDiagnostic(channel: WeakMap<object, string>, error: unknown): strin
   return undefined;
 }
 
-/** Preserve display metadata when an owner must clone a typed failure. */
 export function copyErrorDiagnostic(source: unknown, target: object): void {
   const diagnostic = findDiagnostic(diagnostics, source);
   if (diagnostic) {
@@ -51,7 +47,6 @@ export function copyErrorDiagnostic(source: unknown, target: object): void {
   }
 }
 
-/** Terminal display only. Never classify this text or use it to decide retries. */
 export function formatErrorMessageForDisplay(
   error: unknown,
   message = formatErrorMessage(error),

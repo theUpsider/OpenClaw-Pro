@@ -21,7 +21,6 @@ export type OwnedWait = {
     | "backend";
   deadlineAtMs?: number;
   rateLimitStopMessage?: string;
-  /** A runtime-owned wait whose release hands a finished turn back to its run. */
   releaseStartsSemanticWindow?: boolean;
   isCurrent: () => boolean;
 };
@@ -59,7 +58,6 @@ export type SessionWatchdogDecision = Readonly<{
   deadlineAtMs?: number;
 }>;
 
-/** One policy for timers, diagnostic projections and incoming-message stale checks. */
 export function decideSessionWatchdog(
   snapshot: SessionWatchdogSnapshot,
   now: number,

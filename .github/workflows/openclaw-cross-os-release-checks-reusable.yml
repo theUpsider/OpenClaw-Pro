@@ -242,7 +242,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_REPOSITORY: openclaw/openclaw
   OPENCLAW_CROSS_OS_OPENAI_MODEL: ${{ inputs.openai_model || vars.OPENCLAW_CROSS_OS_OPENAI_MODEL || 'openai/gpt-5.6-luna' }}
 
@@ -905,6 +905,11 @@ jobs:
   cross_os_release_checks:
     name: "${{ matrix.display_name }} / ${{ matrix.suite_label }}"
     needs: prepare
+    env:
+      CROSS_OS_HARNESS_PATHS: |-
+        scripts
+        packages/normalization-core
+        .github/actions/setup-pnpm-store-cache
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -918,6 +923,7 @@ jobs:
         with:
           repository: ${{ env.OPENCLAW_REPOSITORY }}
           ref: ${{ needs.prepare.outputs.workflow_ref }}
+          sparse-checkout: ${{ needs.prepare.outputs.workflow_ref == github.sha && env.CROSS_OS_HARNESS_PATHS || '' }}
           path: workflow
           fetch-depth: 1
           persist-credentials: false

@@ -125,8 +125,6 @@ export function resolveLobsterCwd(cwdRaw: unknown): string {
   if (typeof cwdRaw !== "string" || !cwdRaw.trim()) {
     return process.cwd();
   }
-  // Keep the caller's literal directory name: its whitespace is part of the
-  // filesystem identity, not decoration to strip before resolution.
   const cwd = cwdRaw;
   if (path.isAbsolute(cwd)) {
     throw new Error("cwd must be a relative path");
@@ -246,7 +244,6 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
   if (!trimmed || trimmed.includes("|") || !workflowExts.has(path.extname(trimmed).toLowerCase())) {
     return null;
   }
-  // Keep the caller's literal name: its whitespace belongs to the file identity.
   const resolved = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
   try {
     if (!(await stat(resolved)).isFile()) {
@@ -297,7 +294,7 @@ export function createEmbeddedLobsterRunner(options?: {
   const createRegistry = options?.createRegistry;
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
   return {
-    async run(params: LobsterRunnerParams) {
+    async run(params: LobsterRunnerParams, signal?: AbortSignal) {
       runtimePromise ??= loadRuntime();
       const runtime = await runtimePromise;
       // Evaluate the provider here, after the core module is loaded but before any work. The
@@ -319,7 +316,7 @@ export function createEmbeddedLobsterRunner(options?: {
             stdin: Readable.from([]),
             stdout: stdoutSink.stream,
             stderr: stderrSink.stream,
-            signal: controller.signal,
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
             ...(registry ? { registry } : {}),
           };
           const assertSinksWithinBounds = () => {
@@ -331,7 +328,6 @@ export function createEmbeddedLobsterRunner(options?: {
           let envelope: EmbeddedToolEnvelope;
 
           if (params.action === "run") {
-            // Keep the caller's literal pipeline name; only blank counts as omitted.
             const pipeline = params.pipeline ?? "";
             if (!pipeline.trim()) {
               throw new Error("pipeline required");

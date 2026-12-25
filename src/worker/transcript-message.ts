@@ -12,6 +12,7 @@ import type {
   WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
+import { getSteeringMessageIdentity } from "../agents/sessions/steering-message-identity.js";
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
@@ -222,6 +223,8 @@ export function toWorkerTranscriptMessage(
       typeof message.content === "string"
         ? [{ type: "text" as const, text: message.content }]
         : message.content.map(projectWorkerTextOrImageContent);
+    const steerIdentity =
+      purpose === "transcript" ? getSteeringMessageIdentity(message) : undefined;
     return {
       kind: "complete",
       message: {
@@ -229,6 +232,7 @@ export function toWorkerTranscriptMessage(
         content,
         timestamp: message.timestamp,
         ...(message.operatorMessage ? { operatorMessage: message.operatorMessage } : {}),
+        ...(steerIdentity ? { steerIdentity } : {}),
       },
     };
   }

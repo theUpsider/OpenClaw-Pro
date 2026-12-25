@@ -38,7 +38,9 @@ function credentialPlan(items: MigrationItem[], providerId = "fixture"): Migrati
 function mockCredentialProvider(provider: MigrationProviderPlugin) {
   return vi
     .spyOn(migrationRuntime, "withPluginMigrationProviders")
-    .mockImplementation(async (_params, run) => run([provider]));
+    .mockImplementation(async (_params, run) =>
+      run([provider], [{ pluginId: "fixture-migration", origin: "global", provider }]),
+    );
 }
 
 type Defaults = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>;
@@ -418,7 +420,6 @@ it.each([
     }
     const savedConfig = JSON.parse(await fs.readFile(state.configPath, "utf8"));
     if (selection.startsWith("access")) {
-      // Saved credentials add the provider wildcard; plugin defaults cannot widen restrictions.
       if (selection.startsWith("access-legacy")) {
         expect(savedConfig.agents.defaults.models).toEqual({
           "existing-model": {},
