@@ -64,8 +64,14 @@ function messageErrors(
     const expected = branch.properties?.[key]?.const;
     return expected === undefined || expected === message[key];
   };
+  // Both inference user shapes share a role; only one carries runtimeContext.
+  const sameShape = (branch: MessageBranch) =>
+    message.role !== "user" ||
+    Boolean(branch.properties?.runtimeContext) === "runtimeContext" in message;
   const [best] = messageBranches(union as MessageBranch)
-    .filter((branch) => matches(branch, "role") && matches(branch, "customType"))
+    .filter(
+      (branch) => matches(branch, "role") && matches(branch, "customType") && sameShape(branch),
+    )
     .map((branch) => errorsFor(branch, message))
     .toSorted((left, right) => left.length - right.length);
   for (const error of best ?? []) {

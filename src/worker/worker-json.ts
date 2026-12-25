@@ -1,6 +1,10 @@
 const CIRCULAR_VALUE = "[Circular]";
 
 function readToJson(value: object, key: string): unknown {
+  // An own toJSON function survives redaction; calling it could emit unredacted data.
+  if (Object.hasOwn(value, "toJSON")) {
+    return value;
+  }
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   return typeof toJSON === "function"
     ? (toJSON as (key: string) => unknown).call(value, key)

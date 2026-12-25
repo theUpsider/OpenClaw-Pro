@@ -588,3 +588,35 @@ it("normalizes nested tool details, runtime context, and diagnostics without cra
   });
   expect(diagnostic.message.diagnostics?.[0]?.details).not.toHaveProperty("exitCode");
 });
+
+it("keeps binary details redacted and never invokes an own toJSON after redaction", () => {
+  const secret = "sk-SENTINEL-binary-secret";
+  const toJSON = vi.fn(() => ({ leaked: secret }));
+  const projected = toWorkerTranscriptMessage(
+    {
+      role: "toolResult",
+      toolCallId: "process-call",
+      toolName: "process",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        buffer: Buffer.from(secret),
+        bytes: new Uint8Array(Buffer.from(secret)),
+        custom: { kept: 1, toJSON },
+      },
+      isError: false,
+      timestamp: 1,
+    },
+    "transcript",
+  );
+  if (projected?.kind !== "complete" || projected.message.role !== "toolResult") {
+    throw new Error("expected a complete tool result");
+  }
+  expect(projected.message.details).toMatchObject({
+    buffer: { redacted: "<redacted>", bytes: secret.length },
+    bytes: { redacted: "<redacted>", bytes: secret.length },
+  });
+  const serialized = JSON.stringify(projected.message.details);
+  expect(serialized).not.toContain("SENTINEL");
+  expect(serialized).not.toContain(JSON.stringify([...Buffer.from("sk-")]).slice(1, -1));
+  expect(toJSON).not.toHaveBeenCalled();
+});

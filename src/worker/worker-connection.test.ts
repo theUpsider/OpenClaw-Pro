@@ -1350,6 +1350,19 @@ it("reports assistant and tool result schema failures against their own message 
       options: {},
     }),
   ).rejects.toThrow("/params/context/messages/0/toolName");
+  const userError = await dispatcher
+    .request("inference-start", {
+      runEpoch: 1,
+      sessionId: "session-1",
+      runId: "run-1",
+      turnId: "turn-1",
+      modelRef: { provider: "openai", model: "gpt-5.6-luna" },
+      context: { messages: [{ role: "user", content: 7 as never, timestamp: 1 }] },
+      options: {},
+    })
+    .catch((error: unknown) => error);
+  expect(String(userError)).toContain("/params/context/messages/0/content");
+  expect(String(userError)).not.toContain("runtimeContext");
   await expect(
     dispatcher.request("transcript", {
       runEpoch: 1,
