@@ -804,7 +804,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       if (typeof result === "object") {
         const { count, limit } = result.ownerBusy;
         throw new WorkboardClaimRefusedError(
-          `Owner ${options.ownerSlot.ownerId} already has active Workboard work (${count} active, limit ${limit}). Claim this card after a slot frees.`,
+          `Owner ${options.ownerSlot.ownerId} already has active Workboard work. Active: ${count}, limit: ${limit}. Claim this card after a slot frees.`,
         );
       }
       updated = result === "updated";

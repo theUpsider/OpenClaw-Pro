@@ -64,7 +64,7 @@ it("reports a full owner slot on claim as a readable refusal through tools.invok
     });
 
     const message =
-      "Owner main already has active Workboard work (1 active, limit 1). Claim this card after a slot frees.";
+      "Owner main already has active Workboard work. Active: 1, limit: 1. Claim this card after a slot frees.";
     expect(await response.json()).toEqual({ ok: false, error: { type: "tool_error", message } });
     expect(response.status).toBe(400);
 
