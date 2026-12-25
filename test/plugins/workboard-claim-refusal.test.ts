@@ -72,6 +72,7 @@ it("reports a full owner slot on claim as a readable refusal through tools.invok
     // error `internal_error`; the refusal is only distinguishable by its message.
     const respond = vi.fn();
     await toolsInvokeHandlers["tools.invoke"]!({
+      req: { method: "tools.invoke" },
       params: { name: "workboard_claim", sessionKey: "main", args: { id: queued.id } },
       respond,
       context: { getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }) },
