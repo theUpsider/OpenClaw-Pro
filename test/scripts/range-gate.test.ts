@@ -32,9 +32,9 @@ function git(repo: string, args: string[]): string {
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: "Range Fixture",
-      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_AUTHOR_EMAIL: "range-fixture",
       GIT_COMMITTER_NAME: "Range Fixture",
-      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_EMAIL: "range-fixture",
     },
   });
   expect(result.status, result.stderr).toBe(0);
