@@ -1434,6 +1434,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/plugins/memory-dreaming-cron.test.ts",
   "test/plugins/qwen-dashscope-throttle.integration.test.ts",
   "test/plugins/workboard-automation-authority.test.ts",
+  "test/plugins/workboard-claim-refusal.test.ts",
   "src/state/creator-namespace-migration.test.ts",
   "src/agents/auth-profiles/shared-store-bootstrap.runtime.test.ts",
   "src/agents/auth-profiles/store-owner-publication.test.ts",

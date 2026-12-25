@@ -99,7 +99,11 @@ export type WorkboardCardStatsAggregate = {
 /** Claim succeeds only while `ownerId` holds fewer than `limit` running or claimed cards. */
 export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
 
-export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";
+export type WorkboardOwnerClaimResult =
+  | "updated"
+  | "conflict"
+  /** Refused: the owner holds `count` slots and `limit` is the ceiling applied to this claim. */
+  | { ownerBusy: { count: number; limit: number } };
 
 export type WorkboardCardReadScope =
   | {

@@ -36,6 +36,7 @@ import {
   workboardBoardOwnerSlotLimit,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
+import { WorkboardClaimRefusedError } from "./store-core.js";
 import type {
   WorkboardBlockInput,
   WorkboardCardPatch,
@@ -70,14 +71,6 @@ import { appendVerification, buildVerification, verificationFits } from "./store
 
 export const WORKBOARD_DANGLING_SESSION_REASON =
   "Linked session is missing; termination unconfirmed.";
-
-class WorkboardClaimRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    // The name lets Gateway tool invocation return the actionable message.
-    this.name = "ToolInputError";
-  }
-}
 
 function assertClaimIdentity(claim: WorkboardClaim, input: WorkboardHeartbeatInput): void {
   const token = normalizeOptionalString(input.token);

@@ -232,7 +232,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         metadata: value.card.metadata as WorkboardMetadata | undefined,
       });
       if (!workboardOwnerSlotAdmitsCard(ownerUsage, ownerId, targetLimit)) {
-        return "owner_busy";
+        const usage = ownerUsage.get(ownerId)!;
+        return { ownerBusy: { count: usage.count, limit: Math.min(usage.limit, targetLimit) } };
       }
       insertCard(this.db, value.card);
       return "updated";

@@ -72,7 +72,9 @@ export function createWorkboardSqliteStores(options: {
       ),
     );
     // A rejected comparison has accepted no mutation; a retry still needs authority.
-    if (authority && result !== false && result !== "conflict" && result !== "owner_busy") {
+    const ownerBusy =
+      typeof result === "object" && Boolean(result) && "ownerBusy" in (result ?? {});
+    if (authority && result !== false && result !== "conflict" && !ownerBusy) {
       authority.assertCurrent = undefined;
     }
     return result;
