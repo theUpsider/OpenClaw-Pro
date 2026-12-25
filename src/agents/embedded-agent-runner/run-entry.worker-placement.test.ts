@@ -330,6 +330,46 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     expect(runCandidate).not.toHaveBeenCalled();
   });
 
+  it("rejects a candidate whose placement switches to remote-exec while it is being planned", async () => {
+    let switched = false;
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      async () => (switched ? "remote-exec" : undefined),
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const loadCatalog = vi.fn(async () => {
+      switched = true;
+      return [];
+    });
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-planned" },
+      harness: createExplicitOpenclawSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      thinking: { loadCatalog },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker/);
+    expect(loadCatalog).toHaveBeenCalled();
+    expect(runCandidate).not.toHaveBeenCalled();
+  });
+
   it("fails instead of running an incompatible fallback locally on a remote-exec placement", async () => {
     installCodexRemoteExecHarness();
     installPlacement(

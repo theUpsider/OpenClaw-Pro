@@ -573,12 +573,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
-            assertRemoteExecRuntime(
-              await resolveSessionPlacementExecutionMode(params.identity),
-              provider,
-              model,
-              agentHarnessRuntimeOverride,
-            );
             const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const route = resolveCandidateRoute(
               provider,
@@ -588,6 +582,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             );
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
+            // Planning can wait on a catalog load; re-read the placement with nothing
+            // awaited between this check and the dispatch.
+            assertRemoteExecRuntime(
+              await resolveSessionPlacementExecutionMode(params.identity),
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+            );
             const result = await params
               .runCandidate(provider, model, {
                 previousAttempts: options.previousAttempts,
