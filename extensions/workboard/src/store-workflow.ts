@@ -400,7 +400,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       {
         actor: scope ?? null,
         enforceStatusHolds: true,
-        preserveProofId: proofId ?? proof?.id,
         preserveNotificationId: notifications.at(-1)?.id,
         agentId: scope?.agentId,
         interaction: scope?.interaction,

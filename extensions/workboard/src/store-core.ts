@@ -150,7 +150,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -179,7 +178,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata | undefined,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -663,7 +661,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         // acceptance; a reviewer's acceptance leaves the result unseen for the operator.
         acceptedByOperator: options.actor === null,
         nextNotificationSequence: () => this.nextNotificationSequence(now),
-        preserveProofId: options.preserveProofId,
         // The settle appends a notification and runs its own trim; without the flag that
         // trim is unguarded and would shed a comment for the review in the same write.
         reviewWritten: metadataWriteOptions.reviewWritten,
