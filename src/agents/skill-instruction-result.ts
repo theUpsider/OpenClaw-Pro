@@ -40,8 +40,6 @@ export function getSkillInstructionFingerprint(result: unknown): string | undefi
     : undefined;
 }
 
-import { hash } from "node:crypto";
-
 export type SkillInstructionResult = {
   name: string;
   relativePath?: string;
@@ -87,9 +85,9 @@ export function bindSkillInstructionRead(
     instructionReads.set(instructions, {
       ...provenance,
       name: instructions.name,
-      sha256: hash("sha256", instructions.content),
+      sha256: sha256Hex(instructions.content),
       bytes,
-      textSha256: hash("sha256", text),
+      textSha256: sha256Hex(text),
     });
   }
 }

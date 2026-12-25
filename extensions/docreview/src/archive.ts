@@ -212,7 +212,9 @@ export async function archiveDocuments(
     manifest.archived.push(...manifestEntries);
     await writeJsonAtomic(manifestFile, manifest);
   });
-  await updateIndex(root, (current) => current.filter((document) => !wanted.has(document.id)));
+  await updateIndex<DocumentRecord>(root, (current) =>
+    current.filter((document) => !wanted.has(document.id)),
+  );
   return { archived };
 }
 
@@ -314,7 +316,7 @@ export async function restoreDocument(
   await fs.rename(source, target);
   const restoredAt = at.toISOString();
   const record = { ...entry.record };
-  await updateIndex(root, (current) => {
+  await updateIndex<DocumentRecord>(root, (current) => {
     if (current.some((document) => document.id === documentId)) {
       return current;
     }

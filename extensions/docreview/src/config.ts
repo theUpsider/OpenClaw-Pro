@@ -1,5 +1,5 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DocReviewError } from "./errors.js";
-import { asRecord } from "./json.js";
 
 /** Automatic pre-review: one model pass over each new document that leaves pending suggestions. */
 export type PreAnnotationConfig = {
@@ -43,7 +43,7 @@ export const DEFAULT_PRE_ANNOTATION: PreAnnotationConfig = {
 
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-function optionalString(value: unknown, field: string): string | undefined {
+function readOptionalConfigString(value: unknown, field: string): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -77,7 +77,7 @@ export function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
   if (raw === undefined || raw === null) {
     return { ...DEFAULT_PRE_ANNOTATION };
   }
-  const record = asRecord(raw);
+  const record = asOptionalRecord(raw);
   if (!record) {
     throw new DocReviewError("invalid-input", "preAnnotation must be an object");
   }
@@ -108,7 +108,7 @@ export function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
   const fallbackModels = [
     ...new Set(((rawFallbacks as string[] | undefined) ?? []).map((entry) => entry.trim())),
   ].filter((entry) => entry !== model);
-  const thinking = optionalString(record.thinking, "preAnnotation.thinking")?.trim();
+  const thinking = readOptionalConfigString(record.thinking, "preAnnotation.thinking")?.trim();
   if (thinking !== undefined && !THINKING_LEVELS.has(thinking)) {
     throw new DocReviewError(
       "invalid-input",
@@ -150,7 +150,7 @@ export function parseDocReviewConfig(raw: unknown): DocReviewConfig {
       preAnnotation: { ...DEFAULT_PRE_ANNOTATION },
     };
   }
-  const record = asRecord(raw);
+  const record = asOptionalRecord(raw);
   if (!record) {
     throw new DocReviewError("invalid-input", "the OpenReview configuration must be an object");
   }
@@ -169,9 +169,10 @@ export function parseDocReviewConfig(raw: unknown): DocReviewConfig {
   }
   const preAnnotationRequired = record.preAnnotationRequired;
   return {
-    dataDir: optionalString(record.dataDir, "dataDir"),
+    dataDir: readOptionalConfigString(record.dataDir, "dataDir"),
     fileRoots,
-    defaultAuthor: optionalString(record.defaultAuthor, "defaultAuthor") ?? DEFAULT_AUTHOR,
+    defaultAuthor:
+      readOptionalConfigString(record.defaultAuthor, "defaultAuthor") ?? DEFAULT_AUTHOR,
     preAnnotationRequired:
       preAnnotationRequired === undefined ? true : preAnnotationRequired === true,
     preAnnotation: parsePreAnnotationConfig(record.preAnnotation),

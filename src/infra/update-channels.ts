@@ -2,13 +2,16 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { parse as parseSemver, type SemVer } from "semver";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { normalizeLegacyDotBetaVersion } from "./semver.js";
-import { DEFAULT_UPDATE_BRANCH, readDevUpdateBranch } from "./update-dev-branch.js";
+import {
+  DEFAULT_UPDATE_BRANCH,
+  UPDATE_CHANNELS,
+  readDevUpdateBranch,
+  type UpdateChannel,
+} from "./update-dev-branch.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 
-const UPDATE_CHANNELS = ["stable", "extended-stable", "beta", "dev"] as const;
+export type { UpdateChannel };
 
-/** Release stream used to choose registry tags and update policy defaults. */
-export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 /** Evidence source that decided the effective update channel. */
 type UpdateChannelSource = "config" | "git-tag" | "git-branch" | "installed-version" | "default";
 

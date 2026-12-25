@@ -190,6 +190,15 @@ export function normalizeProviderCatalogModelIdForConfig(provider: string, model
   return provider === "together" ? normalizeTogetherModelId(model) : model;
 }
 
+/** Normalize the ref without discarding chain metadata or changing the entry shape. */
+export function normalizeAgentModelFallbackForConfig<T extends { model: string }>(
+  entry: string | T,
+): string | T {
+  return typeof entry === "string"
+    ? normalizeAgentModelRefForConfig(entry)
+    : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) };
+}
+
 /** Canonicalizes provider/model refs before they are persisted to config. */
 export function normalizeAgentModelRefForConfig(model: string): string {
   const trimmed = model.trim();

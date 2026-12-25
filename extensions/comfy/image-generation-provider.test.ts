@@ -397,7 +397,7 @@ it("uses cloud endpoints, auth headers, and partner-node extra_data", async () =
   mockComfyProviderApiKey("profile-key");
   installRealComfyFetchGuard({ dns: {} });
 
-  const result = await generateImage({ mode: "cloud" }, "cloud workflow prompt");
+  const cloudResult = await generateImage({ mode: "cloud" }, "cloud workflow prompt");
 
   const submitRequest = fetchRequest(1);
   expect(submitRequest.url).toBe("https://cloud.comfy.org/api/prompt");
@@ -413,7 +413,7 @@ it("uses cloud endpoints, auth headers, and partner-node extra_data", async () =
     "https://cloud.comfy.org/api/history_v2/job",
     "https://cloud.comfy.org/api/view?filename=generated.png&subfolder=&type=output",
   ]);
-  expect(result.metadata).toEqual({ promptId: "job", outputNodeIds: ["9"] });
+  expect(cloudResult.metadata).toEqual({ promptId: "job", outputNodeIds: ["9"] });
 });
 
 it("routes reference-image runs to a separate inline edit workflow", async () => {

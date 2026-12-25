@@ -124,7 +124,7 @@ describe("object-form model chain entries in the fallback runner", () => {
     });
 
     expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:work");
-    expect(run.mock.calls.map(([, , options]) => options?.authProfileId ?? null)).toEqual([
+    expect(run.mock.calls.map((call) => call[2]?.authProfileId ?? null)).toEqual([
       "anthropic:personal",
       "anthropic:work",
     ]);
@@ -159,7 +159,7 @@ describe("object-form model chain entries in the fallback runner", () => {
     });
 
     expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:work");
-    expect(run.mock.calls.map(([, , options]) => options?.authProfileId ?? null)).toEqual([
+    expect(run.mock.calls.map((call) => call[2]?.authProfileId ?? null)).toEqual([
       null,
       "anthropic:work",
     ]);
@@ -188,11 +188,7 @@ describe("object-form model chain entries in the fallback runner", () => {
     });
 
     expect(result.result).toBe("deepseek:high");
-    expect(run.mock.calls.map(([, , options]) => options?.thinking ?? null)).toEqual([
-      null,
-      "low",
-      "high",
-    ]);
+    expect(run.mock.calls.map((call) => call[2]?.thinking ?? null)).toEqual([null, "low", "high"]);
   });
 
   it("applies the primary entry's reasoning level to the primary attempt", async () => {

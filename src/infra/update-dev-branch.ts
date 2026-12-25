@@ -1,5 +1,9 @@
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
-import type { UpdateChannel } from "./update-channels.js";
+
+export const UPDATE_CHANNELS = Object.freeze(["stable", "extended-stable", "beta", "dev"] as const);
+
+/** Release stream used to choose registry tags and update policy defaults. */
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 
 /**
  * Env var that names the Git branch carrying a fork's development update stream

@@ -440,9 +440,13 @@ it.each([
   const jobId = "job" in job ? job.job.id : job.id;
   if (scenario === "a job that runs as another agent") {
     const jobs = await fixture.read();
+    expectDefined(
+      jobs.find((entry) => entry.id === jobId),
+      "stored job",
+    ).agentId = "worker";
     await saveCronStore(context.cronStorePath, {
       version: 1,
-      jobs: jobs.map((entry) => (entry.id === jobId ? { ...entry, agentId: "worker" } : entry)),
+      jobs,
     });
     expect((await context.cron.readJob(jobId))?.agentId).toBe("worker");
   }

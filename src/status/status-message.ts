@@ -636,7 +636,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const configuredFallbacks = (() => {
     const modelConfig = args.agent?.model;
     if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
+      return sessionHasPersistedModelSelection
+        ? undefined
+        : modelConfig.fallbacks?.map((fallback) =>
+            typeof fallback === "string" ? fallback : fallback.model,
+          );
     }
     return undefined;
   })();

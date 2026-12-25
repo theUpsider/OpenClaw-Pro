@@ -1,6 +1,6 @@
 import * as z from "zod";
+import { isWorkboardAskText } from "../../../browser-api.js";
 import { definedFields } from "../../../record-fields.js";
-import { isWorkboardAskText } from "../../../src/workboard-operator-ask.ts";
 import { t } from "../../i18n/index.ts";
 import {
   WORKBOARD_ATTEMPT_STATUSES,
@@ -28,7 +28,6 @@ import {
   type WorkboardInteraction,
   type WorkboardMetadata,
   type WorkboardReviewAnnotation,
-  type WorkboardReviewRequest,
   type WorkboardReviewSession,
 } from "./types.ts";
 
@@ -469,7 +468,7 @@ const reviewRequestsSchema = z
   .transform((items) => {
     const kept = items.flatMap((item) => {
       const parsed = reviewRequestSchema.safeParse(item);
-      return parsed.success ? [parsed.data as WorkboardReviewRequest] : [];
+      return parsed.success ? [parsed.data] : [];
     });
     return kept.length ? kept : undefined;
   })

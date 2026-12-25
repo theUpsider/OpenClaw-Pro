@@ -1,5 +1,5 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { asRecord } from "./json.js";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CardFacts, CardFeedbackResult, FeedbackPorts } from "./lifecycle.js";
 
 type Api = Pick<OpenClawPluginApi, "runtime">;
@@ -30,7 +30,7 @@ export function createWorkboardPorts(api: Api): {
           { ...input },
           { scopes: ["operator.write"] },
         );
-        return asRecord(result) ? result : {};
+        return asOptionalRecord(result) ? result : {};
       },
       async sessionExists(agentId, sessionKey) {
         const result = await gateway.request<{ session?: unknown }>(
@@ -38,7 +38,7 @@ export function createWorkboardPorts(api: Api): {
           { key: sessionKey, agentId },
           { scopes: ["operator.read"] },
         );
-        return Boolean(asRecord(result)?.session);
+        return Boolean(asOptionalRecord(result)?.session);
       },
       async wake({ agentId, sessionKey, text, idempotencyKey }) {
         const system = api.runtime.system;

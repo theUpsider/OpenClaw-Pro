@@ -49,7 +49,7 @@ export const COMPACT_DESCRIPTION_MAX_CHARS = 220;
 // single line, and leave XML escaping (applied at render time) to keep catalog tags intact.
 function normalizeSkillDescription(description: string): string {
   return description
-    .replace(/[\u0000-\u001F\u007F-\u009F]/gu, " ")
+    .replace(/\p{Cc}/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
 }

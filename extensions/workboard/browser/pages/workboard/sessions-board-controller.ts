@@ -524,12 +524,15 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
         throw new Error(t("workboard.voice.busy"));
       }
       let conversation: Awaited<ReturnType<typeof ensureAgent>>;
-      let failure: unknown;
+      let failure: Error | undefined;
       await write(async (id, receipt) => {
         try {
           conversation = await ensureAgent(id, receipt);
         } catch (cause) {
-          failure = cause;
+          failure =
+            cause instanceof Error
+              ? cause
+              : new Error(formatUiError(cause, t("workboard.voice.boardNotReady")), { cause });
         }
       });
       if (failure) {

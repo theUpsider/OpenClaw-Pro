@@ -10,11 +10,7 @@ vi.mock("../restart-trace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../restart-trace.js")>();
   return {
     ...actual,
-    measureGatewayCloseStep: (
-      name: string,
-      run: () => Promise<unknown> | unknown,
-      metrics?: unknown,
-    ) => {
+    measureGatewayCloseStep: (name: string, run: () => unknown, metrics?: unknown) => {
       if (name === "shutdown.worker-environment.node-stop") {
         nodeStopPhases.push(name);
       }

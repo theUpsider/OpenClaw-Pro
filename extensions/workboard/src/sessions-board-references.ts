@@ -5,7 +5,10 @@ import type {
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { OpenClawPluginApi } from "../api.js";
+import { SESSION_REFERENCE_FIELDS } from "./persistence-types.js";
 import { normalizeWakeSessionKey } from "./store-automation.js";
+
+export { SESSION_REFERENCE_FIELDS, type SessionReferenceEdits } from "./persistence-types.js";
 
 const log = createSubsystemLogger("workboard");
 
@@ -38,12 +41,6 @@ export async function filterReadableSessionFacts(
   }
   return candidates.filter((_row, index) => results[index]);
 }
-
-export const SESSION_REFERENCE_FIELDS = ["includeSessionKeys", "hiddenSessionKeys"] as const;
-export type SessionReferenceEdits = {
-  added: readonly string[];
-  removable: Partial<Record<(typeof SESSION_REFERENCE_FIELDS)[number], readonly string[]>>;
-};
 
 export function sessionReferenceKeys(board: Board, includeAgentSessionKey = false): string[] {
   const agentSessionKey = board.sessions?.agentSessionKey;

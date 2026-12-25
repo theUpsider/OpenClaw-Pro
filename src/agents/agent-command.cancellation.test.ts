@@ -175,7 +175,7 @@ function makeSemanticStallAttemptResult(sessionId: string, extraMeta: Record<str
       durationMs: 1,
       ...extraMeta,
       executionTrace: {
-        runner: "embedded",
+        runner: "embedded" as const,
         fallbackUsed: false,
         winnerProvider: "openai",
         winnerModel: "gpt-5.5",

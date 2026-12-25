@@ -1389,7 +1389,7 @@ src/process/gateway-work-admission.ts	3
 src/process/spawn-broker/host.ts	1
 src/process/spawn-broker/resource-server.ts	2
 src/process/supervisor/service-child-group-anchor.ts	4
-src/process/supervisor/service-child-relay-host.ts	4
+src/process/supervisor/service-child-relay-host.ts	2
 src/process/supervisor/service-child-relay.ts	4
 src/process/supervisor/service-child-windows-job-anchor.ts	2
 src/process/supervisor/supervisor-scope-policy.ts	2

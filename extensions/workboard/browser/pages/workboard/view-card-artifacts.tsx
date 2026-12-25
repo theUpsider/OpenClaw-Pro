@@ -5,7 +5,7 @@ import type {
   WorkboardReviewLink,
 } from "@openclaw/workboard-contract";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import { isSafeWorkboardReviewRequestLink } from "../../../src/review-request-link.ts";
+import { isSafeWorkboardReviewRequestLink } from "../../../browser-api.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { workboardCardSessionKey } from "../../lib/workboard/card-state.ts";

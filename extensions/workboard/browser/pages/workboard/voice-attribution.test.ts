@@ -22,7 +22,7 @@ async function activityRows(events: WorkboardEvent[]) {
   // Gateway payloads pass the browser's card normalization like a live list.
   page.cards([createWorkboardCard({ id: "login", title: "Login bug", events })]);
   await afterWorkboardUpdate(() => expect(page.workboard.state.cards).toHaveLength(1));
-  page.fixture.host.agents.refresh();
+  await page.fixture.host.agents.refresh();
   setCardDetails(page.workboard.state, page.workboard.state.cards[0]!.id);
   page.fixture.notify();
   return afterWorkboardUpdate(() => [

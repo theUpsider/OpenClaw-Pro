@@ -41,7 +41,10 @@ import {
 
 // mock-isolation: only the model runner is synthetic; capture, enqueue, admission,
 // dispatch and the goal-wait handoff are the shipped code path.
-vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
+vi.mock("../../agents/embedded-agent-runner/run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/embedded-agent-runner/run.js")>()),
+  runEmbeddedAgent: vi.fn(),
+}));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
 // Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([

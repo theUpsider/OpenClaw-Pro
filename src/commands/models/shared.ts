@@ -26,6 +26,7 @@ import type { ConfigWriteOptions } from "../../config/io.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
 import {
   mergeAgentModelEntryForConfig,
+  normalizeAgentModelFallbackForConfig,
   normalizeAgentModelRefForConfig,
   toAgentModelListLike,
 } from "../../config/model-input.js";
@@ -318,11 +319,7 @@ export function mergePrimaryFallbackConfig(
   }
   const fallbacks = patch.fallbacks ?? next.fallbacks;
   if (fallbacks !== undefined) {
-    next.fallbacks = fallbacks.map((entry) =>
-      typeof entry === "string"
-        ? normalizeAgentModelRefForConfig(entry)
-        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
-    );
+    next.fallbacks = fallbacks.map(normalizeAgentModelFallbackForConfig);
   }
   return next;
 }

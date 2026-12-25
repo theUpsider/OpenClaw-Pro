@@ -1,6 +1,5 @@
 import { defineControlUiPlugin, type ControlUiView } from "openclaw/plugin-sdk/control-ui";
-import { mountReviewEditor } from "../src/ui/editor.js";
-import { renderReviewBody, REVIEW_STYLES } from "../src/ui/view.js";
+import { mountReviewEditor, renderReviewBody, REVIEW_STYLES } from "../browser-api.js";
 import { createReviewClient } from "./client.js";
 import { createLiveSpeech } from "./live-speech.js";
 
