@@ -56,7 +56,7 @@ import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js"
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 const UNRESOLVED_HOOKS_TOKEN_RELOAD_MESSAGE =
-  "hooks.token has an unresolved environment reference; config hot reload rejected. The previous config stays active and later config changes do not apply while the reference is unresolved. Provide the variable in the Gateway environment (e.g. state .env) and restart the Gateway, or fix/disable hooks.";
+  "hooks.token has an unresolved environment reference; config hot reload rejected. The previous config stays active and later hot-reloadable changes do not apply while the reference is unresolved. Use the ${NAME} form, provide NAME in the Gateway environment (e.g. state .env) and restart the Gateway, or fix/disable hooks.";
 
 export function createGatewayReloadHandlers(
   params: GatewayReloadHandlerParams & {

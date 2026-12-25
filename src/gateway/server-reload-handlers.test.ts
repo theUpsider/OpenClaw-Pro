@@ -2105,10 +2105,10 @@ describe("gateway hot reload commit policy", () => {
     expect(message).toContain("config hot reload rejected");
     expect(message).toContain("previous config stays active");
     expect(message).toContain(
-      "later config changes do not apply while the reference is unresolved",
+      "later hot-reloadable changes do not apply while the reference is unresolved",
     );
     expect(message).toContain(
-      "Provide the variable in the Gateway environment (e.g. state .env) and restart the Gateway",
+      "Use the ${NAME} form, provide NAME in the Gateway environment (e.g. state .env) and restart the Gateway",
     );
     expect(message).toContain("fix/disable hooks");
     expect(message).not.toContain("synthetic-active-secret");
