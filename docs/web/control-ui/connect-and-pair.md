@@ -124,6 +124,8 @@ Connection interruptions keep the same request and code while the page shows tha
 
 Codes expire after ten minutes. Only the browser that asked can collect the result, because the Gateway checks the signature of its device key. The device token it receives is bound to that key when the browser signs in over the Gateway WebSocket, but supported HTTP routes accept the token by itself as bearer auth, so treat it as a secret. The page can collect that token again until the code expires, in case a reply was lost; rotating, revoking or removing the device token ends that. A browser that is already paired with a revoked or narrowed operator token keeps that limit, so the code is refused; use the `openclaw dashboard` owner handoff described below, or remove the device first. If you answer no, the page shows that the request was declined.
 
+If the browser's saved sign-in requires a proxy, the page keeps waiting when approval fails. Try the proxy address if you know it, or follow the [pairing instructions for administrator access](/cli/pair#requirements).
+
 The page must be served by the Gateway it is connecting to. Pairing also works on plain `http://` LAN addresses, but anyone on that network can read the Gateway traffic afterwards, so prefer HTTPS. See [`openclaw pair`](/cli/pair) for the command's options.
 
 ## Pair a mobile device
@@ -186,9 +188,9 @@ The Control UI uses these scope-gated Gateway methods to register and test brows
 - `push.web.vapidPublicKey` fetches the active VAPID public key.
 - `push.web.subscribe` registers an `endpoint` plus `keys.p256dh`/`keys.auth`; the Gateway binds it to the authenticated browser device and current user profile.
 - `push.web.unsubscribe` removes a registered endpoint.
-- `push.web.test` sends a test notification to registered browser subscriptions.
+- `push.web.test` sends a test notification to all registered browsers that still have access. Reconnect older browsers to the Control UI to link their subscriptions to a device.
 
-Pending exec and plugin approvals also trigger Web Push. Approval delivery is narrower than `push.web.test`: the Gateway targets only bound subscriptions whose paired device, current operator token, profile role, and approval visibility still authorize the request. Legacy unbound subscriptions stay test-only until the Control UI reconnects and reconciles them. Push payloads contain generic text and an authenticated `/approve/<approvalId>` link, not approval details.
+Pending exec and plugin approvals also trigger Web Push. Approval delivery is narrower than `push.web.test`: the Gateway targets only bound subscriptions whose paired device, current operator token, profile role, and approval visibility still authorize the request. Push payloads contain generic text and an authenticated `/approve/<approvalId>` link, not approval details.
 
 <Note>
 Web Push is independent of the iOS APNS relay path (see [Configuration](/gateway/configuration) for relay-backed push) and the `push.test` method, which targets native mobile pairing.

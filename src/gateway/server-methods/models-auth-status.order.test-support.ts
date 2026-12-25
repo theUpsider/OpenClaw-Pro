@@ -6,7 +6,6 @@ import type { GatewayRequestHandler, GatewayRequestHandlerOptions } from "./type
 
 type RespondOptions = GatewayRequestHandlerOptions & { respond: ReturnType<typeof vi.fn> };
 
-/** Order mutations share the status suite's prepared auth owner and lifecycle. */
 export function registerModelAuthOrderTests({
   mocks,
   setPreparedProfiles,
@@ -81,6 +80,10 @@ export function registerModelAuthOrderTests({
     });
 
     it.each([
+      {
+        params: { provider: "openai", agentId: "main 中文" },
+        message: 'unknown agent id "main 中文"',
+      },
       {
         params: { provider: "openai", profileIds: ["openai:two", "openai:one"] },
         config: { auth: { order: { openai: ["openai:one", "openai:two"] } } },

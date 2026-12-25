@@ -208,7 +208,6 @@ export async function reloadGatewayPlugins(
     runLifecycleHooks(previousRegistry, false, previousConfig, recovery.previousHookIds),
   );
   const checkpoint = async () => {
-    // Reconcile this operation's file watcher echoes before checking source ownership.
     await params.checkpoint?.();
     assertCurrent();
   };
@@ -228,7 +227,6 @@ export async function reloadGatewayPlugins(
           ),
         );
         await checkpoint();
-        // Match startup's workspace inventory so a narrower scan cannot replace or drop other owners.
         const nextMetadata = await withPluginCache(cache, () =>
           resolveConfigWidePluginMetadataSnapshotAsync({
             config: params.sourceConfig,
@@ -282,6 +280,13 @@ export async function reloadGatewayPlugins(
           !params.changedPaths.some(
             (key) => key === "transcripts" || key.startsWith("transcripts."),
           );
+        pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
+        const drainPluginIds = new Set(resourceHandoffIds);
+        for (const entry of previousRegistry.runtimeLifecycles) {
+          if (changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild) {
+            drainPluginIds.add(entry.pluginId);
+          }
+        }
         for (const warning of await recovery.capture(changedPluginIds)) {
           log.warn(warning);
           recordWarning(warning);
@@ -316,7 +321,7 @@ export async function reloadGatewayPlugins(
         // Refuse self-reload before stopping the plugin whose callback must finish this request.
         if (!overlap) {
           facts.releaseResourceHandoff = assertResourceHandoff(
-            resourceHandoffIds,
+            drainPluginIds,
             !params.pluginLifecycle,
           );
         }
@@ -332,7 +337,7 @@ export async function reloadGatewayPlugins(
         });
         if (!overlap) {
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -341,7 +346,7 @@ export async function reloadGatewayPlugins(
           channels.pause();
           quiesceInstances();
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
             {
@@ -357,13 +362,11 @@ export async function reloadGatewayPlugins(
               changedPluginIds,
               nextConfig: params.nextConfig,
             });
-            // Retain each admission fence before another preparation can fail.
             if (prepared) {
               sidecarReplacements.push(prepared);
             }
           }
           memoryReplacement = services.prepareMemory(previousRegistry, nextRegistry);
-          // Retained consumers and cleanup calls remain usable after ordinary admission closes.
           for (const sidecar of sidecarReplacements) {
             await sidecar.drain();
           }
@@ -374,7 +377,7 @@ export async function reloadGatewayPlugins(
             ),
           });
           await drainBeforeReplacement(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -383,8 +386,6 @@ export async function reloadGatewayPlugins(
             phase: "reloading",
             pluginIds: [...changedPluginIds],
           });
-          // Channel monitors and services hold long-lived consumers until stop cancels
-          // their loops. Ask those owners to stop before joining the remaining work.
           previousStopStarted = true;
           const stopErrors: unknown[] = [];
           const stopOwner = (strict: boolean, label: string, run: () => Promise<void>) =>
@@ -396,10 +397,8 @@ export async function reloadGatewayPlugins(
             resourceHandoffIds.size > 0,
             stopOwner,
           );
-          // Finish admitted work before legacy stop hooks can close shared connections.
-          // Removal has no replacement to protect and keeps its bounded, deferred cleanup.
           previousCleanupFailed = stopErrors.some(isBlockingStopError);
-          await drainInstances(previousRegistry, resourceHandoffIds);
+          await drainInstances(previousRegistry, drainPluginIds);
           rethrowServiceStopTimeout();
           previousHooksStopped = true;
           await stopOwner(resourceHandoffIds.size > 0, "Plugin stop hook failed", () =>
@@ -457,14 +456,12 @@ export async function reloadGatewayPlugins(
           memoryReplacement?.restartPluginIds,
         );
         await checkpoint();
-        // Publication owns every independent activation tail, even when an earlier one fails.
         const activationErrors: unknown[] = [];
+        const retirementErrors: unknown[] = [];
         try {
           await params.commitRuntime({
             publish: () => {
               assertCurrent();
-              // Capture current connections without an await before selection. Credential
-              // preparation may reject; after activation only prepared state is published.
               const publishCapabilities = preparePluginNodeCapabilityPublication(
                 clients,
                 surfaces,
@@ -482,7 +479,6 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
-              log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
               channels.publish();
             },
             afterCommit: () => {
@@ -502,9 +498,23 @@ export async function reloadGatewayPlugins(
         } finally {
           await Promise.allSettled(activationCleanup);
         }
-        // Committed runtime owners, including long-lived channel monitors, read the published generation.
         await runAfterPluginLifecycleCommit(async () => {
           if (facts.committed) {
+            if (
+              nextRegistry.runtimeLifecycles.some(
+                (entry) => changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild,
+              )
+            ) {
+              const { retirePluginBuilds } = await import("../plugins/host-hook-cleanup.js");
+              const retired = await retirePluginBuilds({
+                previous: previousRegistry,
+                next: nextRegistry,
+                pluginIds: changedPluginIds,
+              });
+              retirementErrors.push(
+                ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+              );
+            }
             await attempt(activationErrors, () =>
               services.resumeMemory(memoryReplacement, params.nextConfig),
             );
@@ -528,12 +538,20 @@ export async function reloadGatewayPlugins(
             ),
           );
         });
-        throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
-        facts.phase = "dispose";
-        recordCleanup(
-          await waitForPluginRegistryRetirement(previousRegistry, { deferConsumers: true }),
+        if (!activationErrors.length) {
+          facts.phase = "dispose";
+        }
+        const retired = await waitForPluginRegistryRetirement(previousRegistry, {
+          deferConsumers: true,
+        });
+        recordCleanup(retired);
+        activationErrors.push(
+          ...retirementErrors,
+          ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
         );
+        throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
+        log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
           activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
           runtime: createPluginRuntimeApplication({
@@ -587,8 +605,6 @@ export async function reloadGatewayPlugins(
               onCleanupFailure("Plugin candidate cache cleanup failed"),
             );
           }
-          // A pending signal blocks recovery work until delivery settles; suspension
-          // must let this admitted reload finish. Only one-way drain owns teardown.
           if (facts.phase !== "prepare") {
             await waitForGatewayRestartFenceSettlement();
           }
@@ -607,8 +623,6 @@ export async function reloadGatewayPlugins(
             try {
               let restoredRegistry = previousRegistry;
               if (previousStopStarted) {
-                // Stop is not reversible for all plugins (for example, aborted controllers).
-                // Re-register captured old code instead of reopening a stopped registration.
                 await drainForRecovery(restartDrainSignal, pluginRuntimeGeneration.setReloadStatus);
                 if (!previousHooksStopped) {
                   previousHooksStopped = true;
@@ -667,7 +681,6 @@ export async function reloadGatewayPlugins(
                   getPluginRegistryVersion(restoredRegistry),
                 );
               } else {
-                // Restored preparation must be able to retain the still-callable instances.
                 facts.releaseResourceHandoff?.();
                 resumeInstances();
                 await attempt(recoveryErrors, () =>
@@ -682,7 +695,6 @@ export async function reloadGatewayPlugins(
                   gatewayDiscoveryServices: restoredRegistry.gatewayDiscoveryServices,
                 }),
               );
-              // Early drain failures restore pauses without restarting hooks that never stopped.
               if (previousStopStarted) {
                 await attempt(recoveryErrors, () =>
                   runLifecycleHooks(restoredRegistry, true, previousConfig),

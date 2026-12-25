@@ -126,14 +126,12 @@ function createChannelIngressResolverForOwner(
   };
 }
 
-/** Evaluate policy without admitting a host participant. */
 export function createChannelIngressPolicyResolver(
   base: CreateChannelIngressResolverParams,
 ): ChannelIngressResolver {
   return createChannelIngressResolverForOwner(base);
 }
 
-/** One trusted registry generation supplies the private owner to all ingress operations. */
 export function createHostChannelIngressRuntime(owner: ChannelIngressHostOwner) {
   return Object.freeze({
     createResolver: (base: CreateChannelIngressResolverParams) =>
@@ -208,7 +206,8 @@ async function resolveChannelMessageIngressForOwner(
   const adapter = createIdentityAdapter(params.identity);
   const subject = createIdentitySubject(params.identity, params.subject);
   const routeFacts = [...routeFactsFromDescriptors(params.route), ...(params.routeFacts ?? [])];
-  const storeAllowFrom = await readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeRead = readChannelIngressStoreAllowFrom({ ...params, channelId });
+  const storeAllowFrom = await storeRead.catch(() => []);
   const rawAllowFrom = normalizeStringEntries(params.allowFrom ?? []);
   const rawStoreAllowFrom = normalizeStringEntries(storeAllowFrom);
   const rawGroupAllowFrom = normalizeStringEntries(params.groupAllowFrom ?? []);
@@ -291,6 +290,9 @@ async function resolveChannelMessageIngressForOwner(
     },
   });
   const ingress = decideChannelIngress(state, policy);
+  if (ingress.decision === "pairing") {
+    await storeRead;
+  }
   const matchedEntry = params.accessGroupMatchedAllowFromEntry ?? params.subject.stableId;
   const matchedAccessGroupEntry = matchedEntry == null ? null : String(matchedEntry);
   const effectiveAllowFrom = appendAccessGroupMatchedEntry({
@@ -415,8 +417,6 @@ async function resolveChannelMessageIngressForOwner(
             id: senderId!,
           },
       binding: participantBinding,
-      // Tools run later, often inside the provider plugin's stream consumer.
-      // Retained channel callbacks must re-enter their own plugin instance.
       childSessionPublication: wrapCurrentPluginInstance(params.childSessionPublication),
       verifiedPrincipal,
       requesterProfile: requester

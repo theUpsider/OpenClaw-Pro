@@ -24,9 +24,9 @@ vi.mock("../../infra/push-apns.js", () => ({
   sendApnsAlert: vi.fn(),
   shouldClearStoredApnsRegistration: vi.fn(),
 }));
+// mock-isolation: Drive subscription registration with the fixture's gate instead of real push storage.
 vi.mock("../../infra/push-web.js", () => ({
   WebPushSubscriptionBindingError: class extends Error {},
-  broadcastWebPush: vi.fn(),
   clearBoundWebPushSubscription: vi.fn(),
   withBoundWebPushSubscriptionByEndpoint: vi.fn(),
   registerWebPushSubscription: vi.fn(),
@@ -38,7 +38,6 @@ vi.mock("../../state/user-preferences.js", () => ({
   setCanonicalUserPreferences: vi.fn(),
 }));
 vi.mock("../session-sharing.js", async () => ({
-  // The real Web Push handler has no session target; leave its request guards intact.
   resolveSessionMutationAuthorization: vi.fn(() => ({ error: null })),
   SessionMutationAuthorizationChangedError: (
     await import("../session-mutation-authorization-error.js")

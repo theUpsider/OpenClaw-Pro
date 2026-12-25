@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
@@ -112,6 +113,12 @@ describe("model-backed transcript summaries", () => {
     ]);
   });
 
+  it("does not try the primary after a policy blocks the transcript", async () => {
+    runIsolatedCompletion.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+    await expect(summarizeTranscriptsWithModel(params)).resolves.toBeUndefined();
+    expect(runIsolatedCompletion).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["utility backup", "primary", "exhausted"] as const)(
     "tries utility fallbacks before existing transcript recovery: %s",
     async (outcome) => {
@@ -214,7 +221,6 @@ describe("model-backed transcript summaries", () => {
       session,
     };
     let newer: { stop(): Promise<void> } | undefined;
-    // Isolated completion re-checks its caller after resolving the model.
     runIsolatedCompletion.mockImplementation(async (request) => {
       request.assertCurrent?.();
       newer ??= await createTranscriptSummaryUpdates({ ...capture, logger: { warn() {} } });

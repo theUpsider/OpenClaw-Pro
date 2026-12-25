@@ -11,6 +11,7 @@ import {
   isWorkboardWorktreeCleanupCandidate,
   type WorkboardWorktreeCleanupRuntime,
 } from "./dispatcher-workspace.js";
+import { isWorkboardCardStarting } from "./dispatcher.js";
 import { reconcileDanglingWorkboardSession } from "./lifecycle-dangling.js";
 import {
   readWorkboardLifecycleSessions,
@@ -29,8 +30,6 @@ import type { WorkboardStore } from "./store.js";
 const WORKBOARD_LIFECYCLE_SWEEP_MS = 60_000;
 const WORKBOARD_STALE_SESSION_MS = 30 * 60 * 1000;
 const WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT = 32;
-// Prepared hook generations route to the active service, never a worker's
-// caller authority. Gateway restart clears readiness and the active handler.
 const workboardLifecycleGatewayState = resolveGlobalSingleton<{
   ready: boolean;
   abortSignal?: AbortSignal;
@@ -89,8 +88,6 @@ function needsWorkboardLifecycleReconciliation(card: WorkboardCard, now: number)
   if (card.metadata?.archivedAt) {
     return false;
   }
-  // A running claim can own an accepted session even when persisting its link failed.
-  // Keep those cards, and stale cleanup, in the missed-event recovery sweep.
   const claim = card.metadata?.claim;
   const settled = card.status === "review" || card.status === "blocked" || card.status === "done";
   return Boolean(
@@ -190,8 +187,6 @@ export async function syncWorkboardSubagentEnded(params: {
     for (const matched of synced.cards) {
       const card = await params.store.get(matched.id);
       if (card && isWorkboardWorktreeCleanupCandidate(card)) {
-        // The end hook can precede command cleanup. Gateway replay waits for the
-        // command to release its worktree lease; removal still checks custody.
         if (params.event.runId) {
           await params.runtime.subagent.waitForRun({ runId: params.event.runId });
         }
@@ -214,8 +209,6 @@ async function syncWorkboardRunSettled(params: {
 }): Promise<number> {
   const { event } = params;
   const phase = event.data.phase;
-  // The execution owner publishes this only after fallback settles. Attempt hooks
-  // and yielded parents are not completion facts; never infer completion from idleness.
   if (
     event.stream !== "lifecycle" ||
     (phase !== "end" && phase !== "error") ||
@@ -386,7 +379,6 @@ export function createWorkboardLifecycleService(params: {
             for (const [sessionKey, linkedCards] of cardsByKey) {
               try {
                 const snapshot = await readSessions({ sessionKey, sweep });
-                // A partial suffix search cannot establish a unique owner or absence.
                 if (!snapshot.complete) {
                   continue;
                 }
@@ -397,7 +389,6 @@ export function createWorkboardLifecycleService(params: {
                   const candidates = lookupKey.startsWith("subagent:workboard-")
                     ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
                     : [];
-                  // Persisted links win; an unlinked dispatcher claim needs one configured owner.
                   const session =
                     sessions.find((entry) => entry.key === lookupKey) ??
                     (candidates.length === 1 ? candidates[0] : undefined);
@@ -417,6 +408,9 @@ export function createWorkboardLifecycleService(params: {
                     launch?.phase === "prepared" &&
                     (preparedAcceptanceAt === undefined || preparedAcceptanceAt < launch.preparedAt)
                   ) {
+                    if (isWorkboardCardStarting(store, card.id)) {
+                      continue;
+                    }
                     await store.failPreparedLaunch(card.id, {
                       expectedLaunch: launch,
                       reason:
@@ -524,8 +518,6 @@ export function createWorkboardLifecycleService(params: {
           return;
         }
         begun = true;
-        // The Gateway lifecycle signal owns the first bounded sweep; terminal
-        // hooks keep end-state writes immediate between 60-second sweeps.
         void reconcile();
       };
       beginWhenGatewayReady();

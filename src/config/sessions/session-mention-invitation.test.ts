@@ -241,7 +241,6 @@ it.each(["commit", "rollback"] as const)(
       let current = true;
       let prepared = 0;
       const failure = new Error("Invitation authority changed");
-      // Observe real admissions without replacing their grant or settlement decisions.
       const observe = vi
         .spyOn(admission, "createSqliteWorkerOperationAdmission")
         .mockImplementation((admit, attachment, prepare) => {
@@ -305,7 +304,6 @@ it.each(["commit", "rollback"] as const)(
       for (const owner of owners) {
         expect(() => owner.observeRequests(() => {})).toThrow("closed");
       }
-      // File-admission relays close without native work; only transaction owners publish settlement.
       expect(transactionOwners.size).toBeGreaterThan(0);
       for (const owner of transactionOwners) {
         expect(owner.settlement?.kind).toBe("completed");
@@ -314,12 +312,6 @@ it.each(["commit", "rollback"] as const)(
       await nextTurn();
       queryObjects(WeakRef);
       expect(control.deref()).toBeUndefined();
-      // Bun can retain a settled callback through the first collection. Give the
-      // collector a fresh job without dereferencing (and pinning) the sentinel.
-      if (process.versions.bun) {
-        await nextTurn();
-        queryObjects(WeakRef);
-      }
       expect(reference.deref()).toBeUndefined();
       expect(
         (await loadTranscriptEvents(f.scope)).filter(

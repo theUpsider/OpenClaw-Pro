@@ -45,7 +45,6 @@ type MessageRewriteResult<T> = {
   unchanged?: true;
 };
 
-/** Closed projections run in the worker; arbitrary callbacks prepare on the host. */
 async function rewritePreparedTranscriptMessage<T>(
   params: {
     scope: SessionTranscriptWriteScope;
@@ -226,7 +225,6 @@ export async function rewritePreparedTranscriptMessageAtAnchor<T>(
   });
 }
 
-/** Bind the receipt only to the active delivery that owns this key and run. */
 export async function bindCliDeliveryMirrorCheckpoint(
   scope: SessionTranscriptWriteScope & { sessionId: string; sessionKey: string },
   key: string,

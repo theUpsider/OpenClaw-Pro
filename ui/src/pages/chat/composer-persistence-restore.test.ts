@@ -13,6 +13,7 @@ import {
   loadChatComposerState as load,
   persistChatComposerState as persist,
 } from "./composer-draft-storage.ts";
+import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as durableComposer from "./durable-composer-persistence.ts";
 
@@ -68,7 +69,6 @@ const createState = (overrides: Partial<State> = {}): State => ({
   ...overrides,
 });
 
-// Storage uses controlled promises; drain their restore/write continuations before assertions.
 const settleStorage = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -113,6 +113,24 @@ it("keeps recovered dictation out of presentation when its draft write fails", a
   ).resolves.toBeUndefined();
   expect(state.chatMessage).toBe("");
   expect(await recovery.list()).toEqual(["recording"]);
+});
+
+it("keeps the observed writer when draft reconciliation rejects", async () => {
+  const state = createState({ chatMessage: "Local draft" });
+  expect(persist(state, state.sessionKey, { draftRevision: 50 })).toBe(true);
+  draftRead().mockResolvedValue(foundDraft("Older", { revision: 10, writeId: "stored" }));
+  vi.mocked(write).mockRejectedValueOnce(new Error("write failed"));
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  expect(state.chatError).toBe(chatComposerDraftStorageError());
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  const append = (draft: string) => `${draft} spoken`;
+  await expect(recovery.commit("recording", append, () => true)).resolves.toBe("saved");
+  expect(state.chatMessage).toBe("Local draft spoken");
+  expect(vi.mocked(write).mock.calls[1]![2]).toMatchObject({
+    expectedRevision: 10,
+    expectedWriteId: "stored",
+  });
 });
 
 it.each([
@@ -333,7 +351,6 @@ it("retries an intentional clear against the durable revision found after a conf
 });
 
 it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
-  // Scheduling must stay below the stored revision even if the test process pauses.
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const storedRevision = nextDraftRevision() + 100;
   const previousReply = { messageId: "previous", text: "Previous selection" };

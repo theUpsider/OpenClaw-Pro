@@ -21,7 +21,6 @@ export function readModelSetting(value: unknown): AgentModelConfig | null {
 }
 
 export function modelSettingPrimary(setting: AgentModelConfig | null): string | undefined {
-  // Preserve authored empty strings: utility routing uses them to mean disabled.
   return typeof setting === "string" ? setting : setting?.primary;
 }
 
@@ -33,7 +32,6 @@ export function modelSettingFallbacks(setting: AgentModelConfig | null): string[
 }
 
 export function modelSettingPatch(setting: AgentModelConfig | null) {
-  // Merge patches must explicitly remove a primary when restoring automatic routing.
   return setting && typeof setting === "object"
     ? { ...setting, primary: setting.primary ?? null }
     : setting;

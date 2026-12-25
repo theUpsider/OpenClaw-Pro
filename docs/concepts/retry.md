@@ -29,6 +29,13 @@ These are per-request envelopes. The Discord Gateway WebSocket reconnect loop is
 separate and does not use them: it allows up to 50 reconnect attempts and backs
 off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
 
+Reconnect loops that use the shared numeric backoff helper add jitter to the
+nominal delay. As the upper end of that range reaches the cap, the range stops
+growing rather than all draws landing on the cap. For example, a Slack relay
+that repeatedly fails to connect waits between 24 and 30 seconds at its
+30-second cap. A fixed initial delay equal to the cap leaves no room for jitter.
+Server-provided retry minimums are handled separately, as described below.
+
 ## Behavior
 
 ### Shared request retries
@@ -39,8 +46,23 @@ minimum to fit its effective allowed wait. The allowance comes from normalized
 An explicit allowance is at least the resolved minimum delay; a zero
 `maxDelayMs` without a separate allowance leaves the wait uncapped. If the server
 minimum exceeds that effective allowance, the runner stops retrying and returns
-the failure through its existing error path. Equality remains eligible. Legal
-waits retain their existing jitter behavior.
+the failure through its existing error path. Equality remains eligible.
+
+With numeric jitter, the runner samples inside the allowed range rather than
+moving out-of-range waits to the nearest limit. For example, Discord's first
+500 ms retry with 10% jitter spreads across 500–550 ms. An explicit delay is
+also a nominal delay: the wait can be shorter or longer, rounded to the nearest
+millisecond. A server minimum is different: jitter only adds time and rounds up.
+With a 29.5-second server minimum and a 30-second allowance, the wait spreads
+across 29.5–30 seconds; a minimum equal to the allowance leaves no room to vary.
+
+With `jitter: "full"`, exponential backoff samples between the resolved minimum
+and the capped exponential delay, then rounds to the nearest millisecond. The
+first retry waits exactly the minimum. An explicit `delayMs` or an eligible
+server hint instead spreads the wait upward from its bounded base, up to twice
+that base or the applicable cap, whichever is lower. The runner samples within
+that range and rounds up so it never undercuts a fractional server minimum.
+A server hint takes precedence over an explicit delay.
 
 This is the shared runner's contract, not a new configuration setting or a change
 to native harness retry policies. Callers must pass the original minimum rather
@@ -61,13 +83,13 @@ Recovery continues the existing transcript with an instruction to preserve compl
 
 An empty error body does not make a permanent HTTP client error retryable. Bodyless `400` and `422` responses surface without silent-error resubmission; client errors with recognized transient retry evidence still follow the existing recovery policy. Empty successful responses retain their separate response-repair retries.
 
-In the embedded runtime, a model idle timeout after tool activity also uses this recovery when every tool in the latest batch has a recorded result and all tool execution has settled. The next attempt keeps tools available to finish the task, including handling a recorded tool failure. Pending approval, asynchronous tool activity, intentional tool termination, cancellation, and the run deadline still prevent this continuation. Completed actions are not resubmitted.
+In the embedded runtime, a model idle timeout after tool activity also uses this recovery when every tool in the latest batch has a recorded result and all tool execution has settled. The next attempt keeps tools available to finish the task, including handling a recorded tool failure. Pending approval, asynchronous tool activity, intentional tool termination, cancellation, and the run deadline still prevent this continuation. Completed actions are not resubmitted. By default, a silent model gets up to one retry before fallback, or up to two retries without a fallback. If every model stays silent, check any completed work before continuing.
 
 An OpenAI SDK stream that fails with malformed server-sent event JSON also qualifies for bounded transient recovery; arbitrary JSON parsing and request-schema failures do not. Recovery continues from recorded tool results rather than rerunning completed actions.
 
 A Responses stream that ends before its terminal event also qualifies for transient recovery, including when a tool call is still unfinished. Partial tool arguments are never executed. A completed response with inconsistent tool-call identities does not qualify as a disconnected stream. A Gemini or Vertex AI stream that ends inside an event frame qualifies the same way; a whole frame of malformed JSON does not.
 
-A streamed tool call whose arguments accumulate 1,024 consecutive trailing whitespace characters is stopped early, with every provider. This limit applies to the whitespace run, not the total argument size; newlines and tabs inside argument strings are escaped and do not count. The embedded runner can retry once on the same model from the recorded tool results when earlier tools have settled and no answer has been composed or delivered. Progress commentary does not count as a final answer. It never executes the incomplete call or resubmits completed tool actions. Disabling provider retries also disables this continuation. If retry is unavailable or the runaway repeats, the turn ends with `degenerate_output` and a hint that earlier actions may have completed; no fallback model is tried for that error. A subagent or task that ends this way reports a failure to its parent. Session watchdog recovery is labeled `session_watchdog`.
+A streamed tool call whose arguments accumulate 1,024 consecutive trailing whitespace characters is stopped early, with every provider. This limit applies to the whitespace run, not the total argument size; newlines and tabs inside argument strings are escaped and do not count. The embedded runner can retry once on the same model from the recorded tool results when earlier tools have settled and no answer has been composed or delivered. Progress commentary does not count as a final answer, and neither does other completed work in the turn: sub-agents that were started or collected, a progress message, a message to another conversation, or a scheduled job. A sub-agent that will announce its result back, a pending client tool call, and a yielded turn also stop this continuation, because they resume the turn themselves. It never executes the incomplete call or resubmits completed tool actions. Disabling provider retries also disables this continuation. If retry is unavailable or the runaway repeats, the turn ends with `degenerate_output` and a hint that earlier actions may have completed; no fallback model is tried for that error. A subagent or task that ends this way reports a failure to its parent. Session watchdog recovery is labeled `session_watchdog`.
 
 Completed Responses replies are delivered immediately, even if the provider has not closed the HTTP response yet. OpenClaw discards up to 64 KiB of trailing bytes for at most 250 ms in the background so a finished connection can be reused. Trailing events never add output or tool calls. Cancellation and Gateway shutdown stop the drain.
 
@@ -116,9 +138,9 @@ policy does not wrap arbitrary Git commands run by agents or setup scripts.
 - These text sends could create duplicates, so they retry only when Telegram rejects the request with flood control (429) or the transport proves the request did not start. A reset, timeout, or lost response after sending remains ambiguous and is not replayed.
 - Operations safe to repeat, including preview edits, can retry transient network failures and HTTP 5xx responses without replacing the existing message.
 - Uses `retry_after` when available, otherwise exponential backoff.
-- A reply, delete, or reaction held by flood control has a five-minute retry budget, counted from its first attempt and including time spent queued or waiting on Telegram's response. Once another flood wait would pass that budget, it stops waiting; an attempt already in flight can still finish after the five minutes. A final reply that Telegram refused this way is not dropped: it stays in the delivery queue and is sent again later, up to the queue's retry limit, and no "please ask again" notice is sent for it. A reply split into several messages stops at the refused part.
+- A reply, delete, or reaction held by flood control has a five-minute retry budget, counted from its first attempt and including time spent queued or waiting on Telegram's response. Once another flood wait would pass that budget, it stops waiting; an attempt already in flight can still finish after the five minutes. A final reply that Telegram refused this way is not dropped: it stays in the delivery queue and is sent again later, up to the queue's retry limit. A reply split into several messages stops at the refused part.
 - HTML/Markdown parse errors are not retried; they fall back to plain text on the first attempt.
-- When durable final-reply recovery stops after an unconfirmed resend or exhausted retries, the Gateway hands the existing uncertainty notice to lifecycle delivery without waiting for another incoming message. Notice delivery uses the same bounded durable queue and can itself fail if the channel remains unavailable.
+- When durable final-reply recovery stops after an unconfirmed resend or exhausted retries, the Gateway does not send the reply again and sends no separate warning message. The next incoming message starts a normal turn.
 
 ## Configuration
 
@@ -165,9 +187,8 @@ keeps the saved reply queued for another lookup within the existing recovery bud
 it does not authorize a new send. Otherwise, only an ordinary agent final text
 (no media, interactive controls, or tool-initiated
 action) is resent, once per entry, accepting a rare duplicate over a lost reply.
-If that resend is also interrupted, recovery stops and the uncertainty notice is
-sent. An unreplaced owner can record a late result without authorizing another
-send.
+If that resend is also interrupted, recovery stops without another send. An
+unreplaced owner can record a late result without authorizing another send.
 The same rule applies when heartbeat renewal fails: new sends stop, but a concrete
 receipt from an already-started send can settle its unchanged claim. A replacement
 claim still rejects the old producer, and a partial batch remains with recovery.

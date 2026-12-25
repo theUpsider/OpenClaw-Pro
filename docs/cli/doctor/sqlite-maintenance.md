@@ -45,6 +45,17 @@ Inspect the service status and journal, and have the process owner stop the
 remaining children before retrying. A root-owned child may require administrator
 help even when the Gateway itself runs as a user service.
 
+## Outdated worker instructions
+
+If a resumed worker still follows instructions you replaced, stop the Gateway
+and run `openclaw doctor --fix`. Upgrades and Gateway startup don't run this
+check, because it reads every saved session.
+
+Before removing generated instructions, OpenClaw verifies a backup of the
+affected database, including archived history. Keep the backup at the reported
+path. OpenClaw preserves your messages and attachments and leaves instructions
+in place when it can’t verify their source.
+
 ## Shared state SQLite compaction
 
 See [Database schemas](/reference/database-schemas) for schema versioning, integrity checks, and downgrade recovery.
@@ -633,6 +644,12 @@ Run recovery before `openclaw update cleanup` retires those originals. After
 cleanup, restore reports intentional disposal and cannot recreate them.
 Shared-state discovery uses private read-only snapshots, including for custom
 stores, so a refused restore leaves the shared database and its WAL unchanged.
+
+Restoring also brings back chats you deleted. If a session with the same ID was
+created in the meantime, the restored files cannot be imported and the Gateway
+does not start. Stop it and move those files out of the agent's `sessions`
+folder.
+
 Sessions created only in SQLite will not appear to an older file-backed runtime. If you
 upgrade again, use the normal migration validation sequence above to compare
 restored artifacts with SQLite rows before importing.

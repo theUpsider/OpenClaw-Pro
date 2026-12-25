@@ -55,12 +55,35 @@ type CreateSessionGoalOptions = SessionGoalStoreOptions & {
   verifyCompletion?: boolean;
 };
 
-type UpdateSessionGoalStatusOptions = SessionGoalStoreOptions & {
+type SessionGoalMutationTarget = SessionGoalStoreOptions & {
+  expectedGoalId?: string;
+  priorAgentGoalUpdate?: Pick<SessionGoal, "id" | "updatedAt">;
+};
+
+type UpdateSessionGoalStatusOptions = SessionGoalMutationTarget & {
   status: Extract<SessionGoalStatus, "active" | "paused" | "blocked" | "complete">;
   note?: string;
 };
 
 export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
+
+function assertGoalTarget(entry: SessionEntry, options: SessionGoalMutationTarget): void {
+  const goal = entry.goal;
+  if (options.expectedGoalId !== undefined && goal?.id !== options.expectedGoalId) {
+    throw new SessionGoalTransitionError("Goal changed or was cleared; review the current goal.");
+  }
+  const prior = options.priorAgentGoalUpdate;
+  if (
+    options.actor?.type === "agent" &&
+    entry.startedAt !== undefined &&
+    entry.endedAt === undefined &&
+    goal &&
+    goal.updatedAt > Math.max(entry.startedAt, goal.createdAt) &&
+    (prior?.id !== goal.id || prior?.updatedAt !== goal.updatedAt)
+  ) {
+    throw new SessionGoalTransitionError("goal changed after this turn started");
+  }
+}
 
 /** Duration rendering for the waiting line; bounded and never the objective. */
 function formatWaitDuration(ms: number): string {
@@ -94,7 +117,7 @@ function recordGoalChange(
 }
 
 export function resolveSessionGoalDisplayState(
-  entry: Pick<SessionEntry, "goal" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
+  entry: Parameters<typeof accountSessionGoalUsage>[0],
   now?: number,
   options?: { adoptFreshBaseline?: boolean },
 ): SessionGoal | undefined {
@@ -159,7 +182,6 @@ export async function getSessionGoal(
 ): Promise<SessionGoalSnapshot> {
   const now = nowMs(options.now);
   if (options.persist === false) {
-    // Status rendering should not write incidental budget/baseline adoption unless callers opt in.
     return withSessionEntryReadOnlyInWorker(
       { sessionKey: options.sessionKey, storePath: options.storePath },
       () => {},
@@ -237,16 +259,7 @@ export async function updateSessionGoalStatus(
   return updateSessionGoal(
     options,
     (entry, now) => {
-      const goal = entry.goal;
-      if (
-        options.actor?.type === "agent" &&
-        entry.startedAt !== undefined &&
-        entry.endedAt === undefined &&
-        goal &&
-        goal.updatedAt > Math.max(entry.startedAt, goal.createdAt)
-      ) {
-        throw new SessionGoalTransitionError("goal changed after this turn started");
-      }
+      assertGoalTarget(entry, options);
       return buildUpdatedSessionGoalStatus(entry, options, now);
     },
     (goal) => `goal status changed to ${goal.status}`,
@@ -659,7 +672,7 @@ export async function clearSessionGoalWait(
   return { cleared: Boolean(result && cleared) };
 }
 
-export async function clearSessionGoal(options: SessionGoalStoreOptions): Promise<boolean> {
+export async function clearSessionGoal(options: SessionGoalMutationTarget): Promise<boolean> {
   let removed = false;
   const result = await patchSessionEntryCore(
     { sessionKey: options.sessionKey, storePath: options.storePath },
@@ -667,6 +680,7 @@ export async function clearSessionGoal(options: SessionGoalStoreOptions): Promis
       if (!entry.goal) {
         return null;
       }
+      assertGoalTarget(entry, options);
       removed = true;
       return { goal: undefined };
     },

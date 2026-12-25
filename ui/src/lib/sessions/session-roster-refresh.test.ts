@@ -324,7 +324,6 @@ describe("session roster refresh", () => {
       }
       await explicitRefresh;
       await delayedExplicit;
-      // An explicit read subsumes an event still waiting for background admission.
       const revision = explicit === "readmission" ? 2 : 3;
       expect(reads).toBe(revision);
       expect(current).toMatchObject({
@@ -584,6 +583,30 @@ describe("session roster refresh", () => {
       "initial",
       normalizedAgentId,
     ]);
+  });
+
+  it("settles a confirmed settings change while the open chat holds background reads", async () => {
+    const key = "agent:main:chat";
+    const row = { key, kind: "direct" as const, sessionId: "chat-session", updatedAt: 1 };
+    const list = vi.fn(() => sessionsResult([{ ...row, model: "next", updatedAt: 2 }], 2));
+    list.mockReturnValueOnce(sessionsResult([{ ...row, model: "previous" }], 1));
+    const { hold, sessions } = coordinated((method) => {
+      if (method === "sessions.patch") {
+        return { ok: true, key, path: "", entry: { ...row, updatedAt: 2 } };
+      }
+      return method === "sessions.list" ? list() : { subscribed: true };
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    // No pane reports ready, as when the chat moves to the dock or loses its presented slot.
+    hold(key);
+
+    const settled = vi.fn();
+    void sessions.patch(key, { model: "example/next" }, { agentId: "main" }).then(settled, settled);
+
+    await waitForFast(() => expect(settled).toHaveBeenCalledOnce());
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: true, key }));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(sessions.state.result?.sessions[0]?.model).toBe("next");
   });
 
   it("settles coalesced refresh callers without waiting for a later replacement", async () => {

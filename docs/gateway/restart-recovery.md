@@ -27,6 +27,11 @@ that exact original child run. It checks the requester's current access before
 resuming. Runs without a recoverable source record a visible refusal and require
 a new message.
 
+A command turn (`openclaw agent --deliver`) whose final reply was already handed
+to delivery before shutdown is not resumed. Startup records it as
+`reply-completed` and settles the session as finished, with no interruption note
+on the next turn; the delivery queue still owns any reply that was not yet sent.
+
 If the Gateway stops while an agent is processing a subagent result, the agent
 can continue from the result already saved in its chat history.
 
@@ -40,7 +45,8 @@ the Gateway processes their restart markers and attempts to restore retained
 queued inputs. A resumed outcome means the continuation input was accepted. A
 parked outcome identifies a surviving yield wake. Skipped outcomes distinguish
 a completed run, a superseded marker, and an interrupted run outside the legacy
-recovery rules.
+recovery rules. In each session store, the Gateway settles markers that can be
+resolved from saved session metadata before reviewing individual conversations.
 
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
@@ -123,9 +129,9 @@ failure in the conversation instead of silently dropping the turn.
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and the Memory sources you selected. After a crash, it checks your
 current access before continuing the import in the same chat.
-A running sub-agent uses the requester its run record saved at spawn. Other
-unmarked root runs have no saved requester. If the original sign-in is missing
-or access has ended, the conversation shows a refusal.
+Task and dashboard chats also save the original sign-in when the turn starts.
+A running sub-agent uses the requester its run record saved at spawn. If the
+original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the
@@ -367,6 +373,11 @@ retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
 
+After ten seconds, the Gateway logs each pending maintenance child. It groups
+pending session effects by producer, awaited operation, and active callback count.
+The report includes totals for effects that are settling or have a release request
+and omits session keys and content.
+
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.
 Final cleanup failures are reported as shutdown failures, not startup failures.
@@ -421,9 +432,17 @@ names and executable strings are bounded to 255 characters and JSON escaped. On 
 which supervisors count as a clean stop. A non-zero status, which can be a
 supervisor restart instruction, and Windows keep the report only. A recorded
 cleanup rejection with status `1` and no retained work uses `SIGUSR2` after one second,
-so supervisors observe failure; logs and any stability bundle preserve the reason. Pending persistence or
-retained resources still keep the hard deadline. A duplicate `SIGTERM` during shutdown is
-logged once and ignored. That signal exit is accepted, and the supervisor starts
+so supervisors observe failure; logs and any stability bundle preserve the reason. A cleanup
+step that overran its grace stops holding the process once it settles. Pending state
+persistence keeps the hard deadline and logs
+`state custody release is waiting for restart.close.persistence`; the Gateway waits for
+pending writes before it releases state custody or exits, with the request's hard deadline as
+the final fallback. Once state custody is released and no update handoff can
+still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
+the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
+blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
+steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
+ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources
@@ -804,8 +823,8 @@ When the requester's access has ended (its saved grant or access record is gone,
 or its profile was deleted), startup settles that child's delivery once instead of
 retrying it at every restart. The run record keeps
 the result with the delivery marked discarded. The requesting chat, and no other,
-gets one notice: "I did not deliver a background task's result. The access of the
-person who started it has ended. Ask them or a Gateway admin to restore that access,
+gets one notice: "OpenClaw did not deliver a background task's result. The access of
+the person who started it has ended. Ask them or a Gateway admin to restore that access,
 then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery

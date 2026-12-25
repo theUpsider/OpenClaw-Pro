@@ -1,6 +1,7 @@
 import {
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
@@ -36,7 +37,6 @@ import { buildCronRunAdmissionError } from "./run-admission-error.js";
 import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
-/** Owns one cron tool admission and its private message grant through settlement. */
 export function prepareCronRunAdmission(params: {
   admissionSource?: AdmittedRunContext["admissionSource"];
   assertSourceCurrent?: () => void;
@@ -56,8 +56,8 @@ export function prepareCronRunAdmission(params: {
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";
   onAdmitted?: (context: AdmittedRunContext) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   resolveGatewayContext?: GatewayContextResolver;
-  /** Minted from the run's admitted occurrence; bound to the admitted run and released with it. */
   scheduledExecution: MintedScheduledExecution;
 }) {
   const { runId, scheduledToolPolicy } = params;
@@ -83,6 +83,7 @@ export function prepareCronRunAdmission(params: {
     admissionSource: params.admissionSource,
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,
+    executionGrant: params.executionGrant,
     cfg: params.cfg,
     facts: {
       runId,
@@ -118,8 +119,6 @@ export function prepareCronRunAdmission(params: {
     deliveryAttemptFence?.standingGrantAuthority?.assertCurrent ??
       deliveryAttemptFence?.assertCurrent,
   ]);
-  // This opaque token remains unusable until this exact operational instance
-  // is admitted by the live occurrence. Scheduled runners redeem the same host grant.
   const messageActionTurnCapability = deliveryAttemptFence
     ? mintMessageActionTurnCapability({
         agentId: params.agentId,
@@ -142,19 +141,21 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                discordReadAccountFor: bindDashboardDiscordRead(
-                  params.cfg,
-                  params.agentId,
-                  scheduledToolPolicy,
-                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                ),
+                discordReadAccountFor:
+                  params.channelRequester || params.operatorAuthority?.participationCeiling
+                    ? undefined
+                    : bindDashboardDiscordRead(
+                        params.cfg,
+                        params.agentId,
+                        scheduledToolPolicy,
+                        params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                      ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),
               },
             }
           : {}),
-        expiresWithRun: true,
       })
     : undefined;
   inheritSessionMcpStoreOwner(params.storeAdmission, operationalRunInstance);
@@ -173,9 +174,7 @@ export function prepareCronRunAdmission(params: {
         }
       : undefined,
     messageActionTurnCapability,
-    /** The minted execution context once the run is admitted. */
     readScheduledExecution: () => params.scheduledExecution.current(),
-    /** The run's one sender bit, shared by every runtime candidate. */
     scheduledSender: resolveScheduledSenderBit(params.scheduledExecution.result),
     close,
     finish: async () => {

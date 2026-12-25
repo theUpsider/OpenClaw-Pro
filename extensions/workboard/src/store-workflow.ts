@@ -76,7 +76,6 @@ export const WORKBOARD_DANGLING_SESSION_REASON =
 class WorkboardClaimRefusedError extends Error {
   constructor(message: string) {
     super(message);
-    // The name lets Gateway tool invocation return the actionable message.
     this.name = "ToolInputError";
   }
 }
@@ -157,7 +156,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             "card is blocked; use workboard_unblock before claiming.",
           );
         }
-        // Dependency promotion skips review and running cards, so judge the parents.
         if (!(await this.parentsDone(parentIds))) {
           throw new WorkboardClaimRefusedError("card dependencies are not done.");
         }
@@ -417,10 +415,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     );
   }
 
-  /**
-   * Records a checker's verdict. Evidence only: status, claim, proof, and dependency
-   * scheduling are untouched, so it works the same before or after completion.
-   */
   async verify(
     id: string,
     input: WorkboardVerifyInput,
@@ -435,7 +429,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       assertCanMutateClaimedCard(existing, scope);
       const verification = buildVerification(existing, input, checkerId, Date.now());
       if (!verificationFits(existing, verification)) {
-        // A checker gets a visible refusal, as a tool input error, rather than a silent drop.
         throw new WorkboardClaimRefusedError(
           "card metadata has no room for this verification; shorten scope, note, or url.",
         );

@@ -1,6 +1,7 @@
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   normalizeGooglePreviewModelId,
+  normalizeHostedGoogleModelId,
   normalizeTogetherModelId,
 } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
@@ -12,6 +13,7 @@ import {
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import type { AgentModelEntryConfig, AgentThinkingLevel } from "./types.agent-defaults.js";
 import type { AgentModelConfig, AgentToolModelConfig } from "./types.agents-shared.js";
+import type { ModelDefinitionConfig } from "./types.models.js";
 
 /** One ordered entry of an agent model chain: a ref plus an optional reasoning level. */
 export type AgentModelChainEntry = {
@@ -72,7 +74,6 @@ export function resolveAgentModelPrimaryValue(model?: AgentModelInput): string |
   return resolvePrimaryStringValue(model);
 }
 
-/** Returns configured fallback model refs, preserving their configured order. */
 export function resolveAgentModelFallbackValues(model?: AgentModelInput): string[] {
   const fallbacks = readAgentModelFallbacks(model);
   if (!fallbacks) {
@@ -122,7 +123,6 @@ export function resolveAgentModelChainEntries(model?: AgentModelInput): AgentMod
   return [...chain, ...resolveAgentModelFallbackEntries(model)];
 }
 
-/** An explicit primary starts its own chain; an omitted primary inherits unless fallbacks are set. */
 export function resolveSelectedModelFallbacksOverride(
   raw: AgentModelConfig | undefined,
 ): string[] | undefined {
@@ -132,7 +132,6 @@ export function resolveSelectedModelFallbacksOverride(
   if (typeof raw === "string") {
     return resolvePrimaryStringValue(raw) ? [] : undefined;
   }
-  // An explicitly provided empty array disables inherited fallbacks.
   if (!Object.hasOwn(raw, "fallbacks")) {
     return Object.hasOwn(raw, "primary") && resolvePrimaryStringValue(raw) ? [] : undefined;
   }
@@ -168,7 +167,6 @@ export function resolveAgentModelTimeoutMsValue(model?: AgentModelInput): number
   return timeout === undefined ? undefined : Math.floor(timeout);
 }
 
-/** Converts legacy string model config into the object shape used by model patch helpers. */
 export function toAgentModelListLike(model?: AgentModelConfig): AgentModelListLike | undefined {
   if (typeof model === "string") {
     const primary = normalizeOptionalString(model);
@@ -180,17 +178,50 @@ export function toAgentModelListLike(model?: AgentModelConfig): AgentModelListLi
   return model;
 }
 
+// Discovery rows also carry live capabilities and size. Saving those would
+// reject the strict config and pin observations across endpoint refreshes.
+export function modelForConfigWrite(
+  provider: string,
+  model: ModelDefinitionConfig,
+): ModelDefinitionConfig {
+  // Dropping a negative or weak capability would make the saved row eligible for chat.
+  if (model.inference?.chat === false || model.inference?.chatEvidence === "unlikely") {
+    throw new Error(
+      `Cannot seed ${provider}/${model.id} as a chat model. Filter non-chat and uncertain catalog rows before saving provider setup.`,
+    );
+  }
+  if (
+    !(
+      "inference" in model ||
+      "family" in model ||
+      "parameterCount" in model ||
+      "catalogReasoningEfforts" in model
+    )
+  ) {
+    return model;
+  }
+  const {
+    inference: _inference,
+    family: _family,
+    parameterCount: _parameterCount,
+    catalogReasoningEfforts: _catalogReasoningEfforts,
+    ...configured
+  } = model;
+  return configured;
+}
+
 const GOOGLE_PROVIDER_IDS = new Set(["google", "google-gemini-cli", "google-vertex"]);
 
-/** Applies existing Google/Together model fixes while preserving literal catalog namespaces. */
 export function normalizeProviderCatalogModelIdForConfig(provider: string, model: string): string {
-  if (GOOGLE_PROVIDER_IDS.has(provider) || model.startsWith("google/")) {
+  if (GOOGLE_PROVIDER_IDS.has(provider)) {
     return normalizeGooglePreviewModelId(model);
+  }
+  if (model.startsWith("google/")) {
+    return normalizeHostedGoogleModelId(model);
   }
   return provider === "together" ? normalizeTogetherModelId(model) : model;
 }
 
-/** Canonicalizes provider/model refs before they are persisted to config. */
 export function normalizeAgentModelRefForConfig(model: string): string {
   const trimmed = model.trim();
   const parsed = parseModelCatalogRef(trimmed);
@@ -203,7 +234,6 @@ export function normalizeAgentModelRefForConfig(model: string): string {
   return `${provider}/${normalizedModel}`;
 }
 
-/** Normalizes primary/fallback refs without replacing unchanged config values. */
 export function normalizeAgentModelSelectionForConfig(value: unknown): unknown {
   if (typeof value === "string") {
     return normalizeAgentModelRefForConfig(value);
@@ -261,7 +291,6 @@ export function mergeAgentModelEntryForConfig(existing: unknown, incoming: unkno
   };
 }
 
-/** Normalizes model map keys and merges entries that collapse to the same canonical ref. */
 export function normalizeAgentModelMapForConfig<T extends Record<string, unknown>>(models: T): T {
   let mutated = false;
   const next: Record<string, unknown> = {};
@@ -270,7 +299,6 @@ export function normalizeAgentModelMapForConfig<T extends Record<string, unknown
     if (normalizedKey !== key || Object.hasOwn(next, normalizedKey)) {
       mutated = true;
     }
-    // Later entries win, but nested params merge so provider defaults are not discarded.
     next[normalizedKey] = mergeAgentModelEntryForConfig(next[normalizedKey], entry);
   }
   return (mutated ? next : models) as T;

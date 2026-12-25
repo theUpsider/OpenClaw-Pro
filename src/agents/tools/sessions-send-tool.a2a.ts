@@ -33,10 +33,6 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
-/**
- * Observe one accepted send's reply. A self-send posts it to its own chat; a child's
- * result goes to its requester's completion owner. Peer replies are never copied back.
- */
 export async function runSessionsSendA2AFlow(params: {
   callGateway?: AgentToolGatewayRequestCaller;
   targetSessionKey: string;

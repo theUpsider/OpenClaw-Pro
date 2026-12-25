@@ -21,6 +21,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { showToast } from "../../lib/toast.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { createCollectionReaderHistory } from "./collection-reader-history.ts";
 import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
 import type {
@@ -33,6 +34,10 @@ import { MemoryImport } from "./view.tsx";
 registerRouteSubtitlesEnglish();
 
 const SESSION_BACKFILL_BATCH_DAYS = 14;
+const collectionKey = (item: { id: string; details?: Record<string, unknown> }) =>
+  typeof item.details?.collectionId === "string" && item.details.collectionId.trim()
+    ? item.details.collectionId
+    : item.id;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
 
 function showMemoryWriteError(
@@ -83,7 +88,6 @@ function showMemoryWriteError(
     });
     return;
   }
-  // UNAVAILABLE can also follow a write whose result the Gateway couldn't return.
   showToast({
     severity: "error",
     message: t(
@@ -107,8 +111,10 @@ export function MemoryImportPage() {
   const agents = projectAgents(context.agents);
   const selection = projectAgentSelection(context.agentSelection);
   const destination = memoryImportDestination(context);
+  const collectionReaders = createCollectionReaderHistory(
+    () => gatewayPresentationScope(context.gateway).key,
+  );
   let presentationScopeKey = gatewayPresentationScope(context.gateway).key;
-  // Request state stays synchronous so a second activation observes the first immediately.
   const state: MemoryImportState = {
     replaceExisting: false,
     selectedByProvider: {},
@@ -144,6 +150,7 @@ export function MemoryImportPage() {
     scopeKey: number;
     plan: MigrationsMemoryPlanResult;
   } | null = null;
+  const excludedCollections = new Map<string, Set<string>>();
   const read = <K extends keyof typeof state>(key: K) => {
     source.revision();
     return state[key];
@@ -170,7 +177,8 @@ export function MemoryImportPage() {
             .filter(
               (item) =>
                 item.status === "planned" &&
-                (state.selectedByProvider[provider.providerId]?.includes(item.id) ?? true),
+                (state.selectedByProvider[provider.providerId]?.includes(item.id) ??
+                  !excludedCollections.get(provider.providerId)?.has(collectionKey(item))),
             )
             .map((item) => item.id),
         ]),
@@ -220,7 +228,6 @@ export function MemoryImportPage() {
       const targetChanged = identityChanged || previous[3] !== agentId;
       const accessLost = connected && !allowed;
       if (targetChanged || previous[4] !== overwrite || accessLost) {
-        // A temporarily missing roster is not a new destination; retain the unknown apply's key.
         resetMutationState({
           preserveAttemptedImport:
             !identityChanged &&
@@ -230,6 +237,7 @@ export function MemoryImportPage() {
         });
       }
       if (targetChanged || accessLost) {
+        excludedCollections.clear();
         resetBackfillState();
       }
       if (identityChanged || accessLost) {
@@ -251,7 +259,6 @@ export function MemoryImportPage() {
     void loadPlan();
   }
   onSettled(() => {
-    // Target/access receipts retire import and backfill epochs before replanning.
     const stops = [context.gateway, context.agents, context.agentSelection].map((owner) =>
       owner.subscribe(syncPlan),
     );
@@ -313,8 +320,6 @@ export function MemoryImportPage() {
 
   function resetMutationState(options: { preserveAttemptedImport?: boolean } = {}) {
     retirePresentation();
-    // An interrupted apply has an unknown outcome. Keep its key so retries can
-    // recover the cached server result instead of repeating side effects.
     const pendingImport =
       options.preserveAttemptedImport && state.pendingImport?.attempted
         ? state.pendingImport
@@ -337,6 +342,14 @@ export function MemoryImportPage() {
   }
 
   function toggleCollection(providerId: string, itemIds: readonly string[], selected: boolean) {
+    const provider = plan()?.providers.find((p) => p.providerId === providerId);
+    const item = provider?.items.find((c) => c.id === itemIds[0]);
+    if (!item) {
+      return;
+    }
+    const excluded = excludedCollections.get(providerId) ?? new Set<string>();
+    excluded[selected ? "delete" : "add"](collectionKey(item));
+    excludedCollections.set(providerId, excluded);
     const next = new Set(state.selectedByProvider[providerId] ?? []);
     for (const itemId of itemIds) {
       if (selected) {
@@ -545,7 +558,6 @@ export function MemoryImportPage() {
           const cursorUnverified =
             (chunk.candidates > 0 && chunk.cursor?.advanced !== true) ||
             (chunk.candidates === 0 && chunk.cursor?.exhausted !== true);
-          // Report acknowledged writes even if the cursor cannot prove it's safe to continue.
           if (chunk.candidates > 0 || !cursorUnverified) {
             for (const day of chunk.perDay) {
               processedDays.add(day.day);
@@ -574,8 +586,6 @@ export function MemoryImportPage() {
             }
             return;
           }
-          // A zero-candidate call is the idempotent completion sentinel; cursor metadata proves
-          // that the server's persisted scan agrees before the client stops driving chunks.
           if (chunk.candidates === 0) {
             break;
           }
@@ -680,7 +690,6 @@ export function MemoryImportPage() {
         current.setBackfilling(kind);
       }
     }
-    // The owner records failures and settles the operation after its presentation retires.
     yield Promise.race([pending, current.retired]);
   });
   async function importMemory() {
@@ -729,6 +738,7 @@ export function MemoryImportPage() {
           readPlan={planRead}
           readPreview={previewRead}
           readScope={presentationScope()}
+          collectionReaders={collectionReaders}
           loading={loading() || agents.read().agentsLoading}
           error={
             (currentAgentId() ? null : agents.read().agentsError) ?? (plan() ? planFailure() : null)
@@ -755,7 +765,6 @@ export function MemoryImportPage() {
           onSelectAgent={destination.select}
           onReplaceExisting={(enabled) => {
             state.replaceExisting = enabled;
-            resetMutationState();
             syncPlan();
           }}
           onRefresh={() => void refresh()}

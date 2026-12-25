@@ -81,13 +81,11 @@ function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisi
       ? value.childOwnerSessionKeys.filter((owner): owner is string => typeof owner === "string")
       : undefined,
     sessionId: normalizeOptionalString(value.sessionId),
-    // The Gateway's sharing owner gives an identified, non-admin reader "owner" only for sessions they created.
     requesterCreated: value.sharingRole === "owner",
     chatType: normalizeOptionalString(value.chatType),
   };
 }
 
-/** Render operator guidance only when a tool presents a private access decision. */
 export const formatSessionToolAccessDenial = renderSessionVisibilityDenial;
 
 function recordAdmittedSessionDecision(params: {
@@ -157,7 +155,6 @@ function recordAdmittedSessionDecision(params: {
   });
 }
 
-/** Queue an owner-native model-mediated session result after its final await. */
 export function recordSessionToolActionFact(params: {
   operation: SessionToolActionOperation;
   fact: SessionToolActionFact;
@@ -183,7 +180,6 @@ export function recordSessionToolActionFact(params: {
   });
 }
 
-/** Record owner-native lifecycle conflicts without classifying presentation text. */
 export async function runSessionToolActionWithConflictReceipt<T>(params: {
   operation: "archive" | "delete" | "patch" | "reset" | "restore";
   targetAgentId: string;
@@ -224,7 +220,6 @@ type SessionToolAccessParams = {
   requesterOwned: boolean;
   visibility: SessionToolsVisibility;
   a2aPolicy: AgentToAgentPolicy;
-  /** Set by `resolveSessionReadToolContext` for read actions only. */
   creatorReads?: SessionCreatorReads;
   readConfig?: () => OpenClawConfig;
   sandboxed?: boolean;
@@ -272,8 +267,6 @@ async function resolveSessionAccess(
     params.sessionReadScopeKey ||
     (params.sessionReadAgentOnly && params.targetAgentId !== params.requesterAgentId)
   ) {
-    // Invocation read caps are ceilings: a grant held by the observed session
-    // must not widen the auxiliary reader beyond that selected session.
     const capped = createSessionVisibilityDecisionChecker({
       action: params.action,
       defaultAgentId: params.targetAgentId,
@@ -291,8 +284,6 @@ async function resolveSessionAccess(
   const scoped = await createSessionVisibilityChecker.resolveScopedAccessAsync({
     action: params.action,
     requesterSessionKey: params.requesterSessionKey,
-    // A bare key is not globally unique under explicit ownership. Callers
-    // qualify cross-agent targets so a grant cannot cross store owners.
     targetSessionKey: authorizationTargetSessionKey,
   });
   if (scoped) {
@@ -324,8 +315,6 @@ async function resolveSessionAccess(
       creatorReads: params.creatorReads,
     });
   };
-  // The pre-check assumes the best case: a row the requester owns or created.
-  // The described row below decides.
   const check = (requesterOwned: boolean, requesterCreated = false) =>
     createChecker().check({
       key: authorizationTargetSessionKey,
@@ -361,8 +350,6 @@ async function resolveSessionAccess(
     };
   };
   const initial = check(false);
-  // Prepare child lineage even when today's broad policy allows the send: its
-  // independent grant must survive an outbound-policy change before dispatch.
   const prepareLineage =
     params.readConfig &&
     params.action === "send" &&
@@ -373,8 +360,6 @@ async function resolveSessionAccess(
     return finish(false);
   }
   const requesterOwnedAccess = check(true, true);
-  // Ownership or creator proof can only widen tree visibility; do not let an operational
-  // lookup failure replace a deterministic self/A2A policy denial.
   if (
     !requesterOwnedAccess.allowed &&
     requesterOwnedAccess.reasonCode !== "creator_read_shared_audience"
@@ -396,9 +381,6 @@ async function resolveSessionAccess(
         (row.childOwnerSessionKeys !== undefined ||
           (params.action === "history" && params.displayAction !== "search"))
       ) {
-        // Protocol-v4 Gateways published display-only empty owner arrays after
-        // recency expiry. Keep the shipped history-only lineage fallback until
-        // the next protocol break; it never grants send/search/status access.
         const historyFallback =
           params.action === "history" &&
           params.displayAction !== "search" &&
@@ -413,7 +395,6 @@ async function resolveSessionAccess(
         const parentLineage =
           relationshipOwned &&
           (row.parentSessionKey ?? row.spawnedBy) === params.requesterSessionKey;
-        // Do not narrow an independently authorized peer send to a temporary control grant.
         if (initial.allowed && !parentLineage) {
           return finish(false);
         }
@@ -430,9 +411,7 @@ async function resolveSessionAccess(
           };
         }
       }
-    } catch {
-      // Older or temporarily unavailable gateways keep the existing fail-closed lookup below.
-    }
+    } catch {}
   }
   if (params.requesterOwned) {
     return finish(true);

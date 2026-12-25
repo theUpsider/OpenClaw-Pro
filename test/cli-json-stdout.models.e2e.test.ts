@@ -163,7 +163,6 @@ async function seedPendingStateMigration(stateDir: string) {
   await fs.mkdir(path.dirname(databasePath), { recursive: true });
   const database = new DatabaseSync(databasePath);
   try {
-    // A native startup checkpoint has no history or credentials requiring Doctor custody.
     database.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "schema_meta"));
   } finally {
     database.close();
@@ -262,7 +261,6 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     const stateDir = path.join(tempHome, "isolated-state");
     const configPath = path.join(tempHome, "openclaw.json");
     const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
-    const migrationDiagnostic = "state database schema migration pending";
     const generatedAt = Date.now() + 60_000;
     const bundle = {
       schemaVersion: 1,
@@ -307,8 +305,6 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
       );
     const readCatalogRow = () => readRemoteModelCatalog({ path: databasePath });
 
-    // Reuse the first refresh process to prove migration diagnostics remain
-    // on stderr instead of paying for a separate command matrix.
     await fs.writeFile(configPath, "{}\n", "utf8");
     await seedPendingStateMigration(stateDir);
     const human = runRefresh(["refresh"], "initial");
@@ -316,8 +312,7 @@ it("preserves model catalog refresh success payloads and persisted rows", async 
     expect(human.stdout).toBe(
       `Remote catalog refresh: updated (1 providers, 1 models; generated ${new Date(bundle.generatedAt).toISOString()})\n`,
     );
-    expect(human.stdout).not.toContain(migrationDiagnostic);
-    expect(human.stderr).toContain(migrationDiagnostic);
+    expect(human.stderr).toBe("");
 
     const refreshed = { generatedAt: updatedBundle.generatedAt, providers: 1, models: 1 };
     const updated = runRefresh(["refresh", "--json"], "updated");

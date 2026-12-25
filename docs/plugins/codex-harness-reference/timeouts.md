@@ -55,11 +55,20 @@ model-authored arguments cannot override it. The app-server request watchdog
 leaves another 30000 ms beyond the applicable tool budget for the result to reach
 Codex.
 
+For `github_publish`, the tool's deadline takes precedence over the ordinary
+timeout order and cap. It allows 180 seconds for `upload_evidence` and 600
+seconds for other actions. With 30 seconds of completion grace, the dynamic
+tool watchdog allows 210 seconds for uploads and 630 seconds for other
+actions. Stop and turn deadlines still apply.
+
 Foreground `node_exec` uses the exec tool's resolved command and node transport
 budget instead of the ordinary 90 second default or 600 second cap. An omitted
 `timeoutSeconds` inherits the exec tool's runtime, per-agent, or global default
 (1800 seconds when unconfigured). A positive override controls the command
-budget. Per-call `timeoutSeconds: 0` disables the command timer while preserving
+budget. Before node selection, the watchdog reserves time for a possible
+[Mac companion approval](/platforms/mac/xpc). Only nodes that report app
+execution use that extra time for the invocation.
+Per-call `timeoutSeconds: 0` disables the command timer while preserving
 the node transport's bounded wait based on the exec default. The dynamic-tool
 watchdog adds 30000 ms for setup and completion; the app-server watchdog receives
 that same resolved budget and adds another 30000 ms for response delivery.

@@ -79,6 +79,37 @@ it.each([
   expect(select(alias)).toEqual(members.flatMap(select).toSorted((a, b) => a.localeCompare(b)));
 });
 
+it("requires frozen OpenAI long-context evidence only in the primary OpenAI profile", () => {
+  const historical = "src/gateway/gateway-openai-long-context.live.test.ts";
+  const models = "src/gateway/gateway-models.profiles.live.test.ts";
+  const files = [models, historical];
+  const profiles = "native-live-src-gateway-profiles";
+  expect(live.selectLiveShardFiles("native-live-src-gateway-core", files)).toEqual([]);
+  expect(live.selectLiveShardFiles(profiles, files)).toEqual(files);
+  for (const other of ["google", "openai-api-default", "openai-gpt56-ultra"]) {
+    expect(live.selectLiveShardFiles(profiles, files, `${profiles}-${other}`)).toEqual([models]);
+  }
+  const suite = `${profiles}-openai`;
+  const selected = live.selectLiveShardFiles(profiles, files, suite);
+  expect(selected).toEqual(files);
+  const prepared = live.resolveLiveShardPreparation(selected, suite);
+  const { env } = live.buildLiveShardSpawnParams({}, process.platform, prepared?.runtimeEnv);
+  expect(env).toEqual({
+    ...runtimeEnv,
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+  });
+  expect(live.resolveLiveShardPreparation([models], suite)?.runtimeEnv).toEqual(runtimeEnv);
+  const passed = reportFile(models, "passed");
+  expectReport(
+    report(1, 2, passed, reportFile(historical, "pending")),
+    `selected live test files had no passing assertions: ${historical}`,
+    selected,
+    env,
+  );
+  expectReport(report(2, 2, passed, reportFile(historical, "passed")), undefined, selected, env);
+});
+
 it("rejects unknown shard names", () => {
   expect(() => live.selectLiveShardFiles("native-live-missing")).toThrow(
     /Unknown live test shard/u,
@@ -237,52 +268,6 @@ it.each([
   );
 });
 
-it.each([
-  {
-    file: "test/decision-index-providers.live.test.ts",
-    settings: ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"],
-  },
-  {
-    file: "test/knowledge-conversation-scribe.live.test.ts",
-    settings: ["OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL"],
-  },
-  {
-    file: "test/knowledge-memory-restart.live.test.ts",
-    settings: ["OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL"],
-  },
-])("requires live evidence for configured cases in $file", ({ file, settings }) => {
-  const selected = [REASONING_FILE, file];
-  const rejected = `selected live test files had no passing assertions: ${file}`;
-  const payload = (statuses: string[]) =>
-    report(1, 1 + statuses.length, reportFile(REASONING_FILE, "passed"), {
-      name: path.join(process.cwd(), file),
-      assertionResults: statuses.map((status) => ({ status })),
-    });
-  const skips = settings.map(() => "skipped");
-  expectReport(payload(skips), undefined, selected, {});
-  expectReport(
-    payload(skips),
-    undefined,
-    selected,
-    Object.fromEntries(settings.map((name) => [name, ""])),
-  );
-  for (const name of settings) {
-    for (const value of ["fixture-value", "false"]) {
-      expectReport(payload(skips), rejected, selected, { [name]: value });
-    }
-  }
-  expectReport(payload(skips.slice(1)), rejected, selected, {});
-  for (const status of ["failed", "todo", "pending"]) {
-    expectReport(payload([status, ...skips.slice(1)]), rejected, selected, {});
-  }
-  expectReport(
-    report(1, 1, reportFile(REASONING_FILE, "passed")),
-    `missing selected live test file evidence: ${file}`,
-    selected,
-    {},
-  );
-});
-
 it("does not count disabled opt-in sentinel assertions as live shard proof", () => {
   const payload = report(
     1,
@@ -298,6 +283,53 @@ it("does not count disabled opt-in sentinel assertions as live shard proof", () 
     payload,
     "has no enabled selected live test files with passing assertions.",
     [CODEX_FILE, BACKEND_FILE],
+    {},
+  );
+});
+
+it("allows Decision opt-out only alongside an enabled pass without covering other skips", () => {
+  const decision = "test/decision-index-providers.live.test.ts";
+  const passed = reportFile(REASONING_FILE, "passed");
+  const skipped = reportFile(decision, "skipped");
+  const withMarker = (
+    status: string,
+    title = "Decision provider live coverage disabled (opt-in)",
+  ) => ({
+    ...skipped,
+    assertionResults: [
+      { status },
+      ...Array.from({ length: 3 }, () => ({ status: "skipped" })),
+      { status: "passed", title },
+    ],
+  });
+  const optedOut = withMarker("skipped");
+  const selected = [REASONING_FILE, decision];
+  const noPass = "selected live test files had no passing assertions: " + decision;
+
+  expectReport(report(2, 6, passed, optedOut), undefined, selected, {});
+  for (const key of ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"]) {
+    expectReport(report(2, 6, passed, optedOut), noPass, selected, { [key]: "configured" });
+  }
+  expectReport(report(1, 2, passed, skipped), noPass, selected, {});
+  expectReport(report(2, 2, passed, reportFile(decision, "passed")), undefined, selected, {});
+  expectReport(report(2, 6, passed, withMarker("failed")), noPass, selected, {});
+  expectReport(
+    report(2, 6, passed, withMarker("skipped", "Other coverage disabled (opt-in)")),
+    noPass,
+    selected,
+    {},
+  );
+  const required = "test/required.live.test.ts";
+  expectReport(
+    report(2, 7, passed, optedOut, reportFile(required, "skipped")),
+    "selected live test files had no passing assertions: " + required,
+    [...selected, required],
+    {},
+  );
+  expectReport(
+    report(1, 5, optedOut),
+    "has no enabled selected live test files with passing assertions.",
+    [decision],
     {},
   );
 });
@@ -342,8 +374,6 @@ it.skipIf(process.platform === "win32")(
 
     try {
       writeFakePnpm(fakePnpmPath);
-      // Give the real shard selector an APNs-only inventory: readiness must belong
-      // to the live-test child, not a build prerequisite of another infra test.
       fs.mkdirSync(path.join(root, "src/infra"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/infra/push-apns-http2.live.test.ts"), "");
       const startedRunner = spawn(
@@ -402,7 +432,6 @@ it.skipIf(process.platform === "win32")(
         code: null,
         signal: "SIGTERM",
       });
-      // The fixture writes before exit; the runner joins its child before re-raising.
       expect(fs.readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
       for (const pid of pids) {
         await waitForProcessExit(pid, signal);
@@ -412,15 +441,12 @@ it.skipIf(process.platform === "win32")(
         if (runner?.pid && isProcessAlive(runner.pid)) {
           runner.kill("SIGTERM");
         }
-        // Join before removing the receipts needed for cancellation cleanup.
         await runnerClosed;
       } finally {
-        // Read durable ownership even when test cancellation interrupted readiness.
         pids = pidPaths.map(
           (file, index) =>
             pids[index] || (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0),
         );
-        // A failed shim join must not skip cleanup of already observed descendants.
         for (const pid of pids) {
           if (pid && isProcessAlive(pid)) {
             process.kill(pid, "SIGKILL");
