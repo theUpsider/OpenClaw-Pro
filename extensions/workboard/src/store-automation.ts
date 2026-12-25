@@ -2,7 +2,11 @@ import type { WorkboardAutomation, WorkboardWorkspaceAccess } from "@openclaw/wo
 import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 // Workboard automation helpers normalize trusted host-issued workspace provenance.
 import type { WorkboardLinkedCreateInput } from "./store-inputs.js";
-import { normalizeAutomation, normalizeBoundedString } from "./store-normalizers.js";
+import {
+  normalizeAutomation,
+  normalizeBoundedString,
+  assertScheduledAtUnit,
+} from "./store-normalizers.js";
 import { isAbsoluteWorkspacePath } from "./workspace-path.js";
 
 function normalizeTrustedWorkspaceAccess(
@@ -66,15 +70,6 @@ export function addressableWakeSessionKey(sessionKey: string | undefined): strin
     parseAgentSessionKey(sessionKey)
     ? sessionKey
     : undefined;
-}
-
-// `scheduledAt` is epoch milliseconds. A current date in epoch seconds reads as
-// January 1970, so the card would count as due at once and be started early.
-function assertScheduledAtUnit(value: unknown) {
-  const numeric = Number(value);
-  if (numeric >= 1e9 && numeric < 1e11) {
-    throw new Error("scheduledAt must be Unix epoch milliseconds, not seconds.");
-  }
 }
 
 export function normalizeCardAutomation(input: WorkboardLinkedCreateInput) {

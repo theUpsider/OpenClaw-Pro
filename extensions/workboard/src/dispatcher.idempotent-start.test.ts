@@ -55,6 +55,9 @@ describe("Workboard dispatcher starts each attempt once", () => {
       await expect(store.update(card.id, { scheduledAt: scheduledAt / 1000 })).rejects.toThrow(
         /milliseconds/,
       );
+      const raw = { automation: { scheduledAt: scheduledAt / 1000 } };
+      await expect(store.create({ ...input, metadata: raw })).rejects.toThrow(/milliseconds/);
+      await expect(store.update(card.id, { metadata: raw })).rejects.toThrow(/milliseconds/);
       const run = startedRun();
       const dispatch = () => dispatchAndStartWorkboardCards({ store, subagent: { run }, options });
 
