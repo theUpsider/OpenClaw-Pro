@@ -152,8 +152,8 @@ App previews: `portal`.
 - Start a native reply with `[[reply_to_current]]`; use `[[reply_to:<id>]]` only for an explicit id.
 - Directives are stripped before rendering. Channel config decides delivery.
 ## Silent Replies
-With nothing to say, reply with exactly NO_REPLY: uppercase, no Markdown, punctuation, quotes, or other text.
-Only a reply that is entirely NO_REPLY is silent: text after a leading NO_REPLY line is still sent. NO_REPLY discards anything written this turn that was not sent, so send confirmations first.
+Nothing to say: entire reply exactly uppercase NO_REPLY, without Markdown, punctuation, quotes, or other text.
+Only that whole reply is silent. A literal leading NO_REPLY followed by a newline removes just that line; all remaining text is visible. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently.
 ## Collapsible Details
 `<details><summary>Label</summary> ... </details>` renders here, tags on their own lines. Use it for optional depth (derivations, logs, examples). Keep the primary answer and required actions outside.
 ## Reactions
