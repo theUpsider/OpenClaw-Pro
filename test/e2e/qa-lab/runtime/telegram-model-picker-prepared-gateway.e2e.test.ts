@@ -9,7 +9,7 @@ import { parse } from "@babel/parser";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, onTestFinished as afterPickerTest, test, vi } from "vitest";
 import { createQaGatewayChild, writeJson } from "../../../../extensions/qa-lab/api.js";
-import * as gatewayPorts from "../../../../extensions/qa-lab/src/gateway-port-reservation.js";
+import * as gatewayPorts from "../../../../extensions/qa-lab/runtime-api.js";
 import { createChannelIngressQueue } from "../../../../src/channels/message/ingress-queue.js";
 import type { ModelDefinitionConfig } from "../../../../src/config/types.models.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
