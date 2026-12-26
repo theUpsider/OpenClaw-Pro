@@ -573,6 +573,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
+            assertRemoteExecRuntime(
+              await resolveSessionPlacementExecutionMode(params.identity),
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+            );
             const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const route = resolveCandidateRoute(
               provider,
