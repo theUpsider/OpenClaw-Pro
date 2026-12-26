@@ -5,7 +5,9 @@ import { mountReviewLayout } from "./layout.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
+  for (const cleanup of cleanups.splice(0)) {
+    cleanup();
+  }
 });
 
 function mount(load: Promise<Record<string, unknown>>, status = "ok") {
@@ -20,7 +22,9 @@ function mount(load: Promise<Record<string, unknown>>, status = "ok") {
       const entries = await load;
       return { status: "ok", entries } as T;
     }
-    if (method !== "users.prefs.set") throw new Error(method);
+    if (method !== "users.prefs.set") {
+      throw new Error(method);
+    }
     write(params);
     return { status } as T;
   };
@@ -30,9 +34,9 @@ function mount(load: Promise<Record<string, unknown>>, status = "ok") {
     dom.window.close();
   });
   const query = (selector: string) => root.querySelector<HTMLElement>(selector)!;
-  const key = (name: string, key: string) =>
+  const key = (name: string, pressed: string) =>
     query('[data-resize="' + name + '"]').dispatchEvent(
-      new dom.window.KeyboardEvent("keydown", { key }),
+      new dom.window.KeyboardEvent("keydown", { key: pressed }),
     );
   return {
     write,
@@ -61,6 +65,7 @@ it("restores only bounded layout values and keeps the editor draft across collap
   expect(ui.shell.style.getPropertyValue("--review-stack")).toBe("");
   expect(ui.shell.style.getPropertyValue("--review-bottom")).toBe("250px");
   expect(ui.write).not.toHaveBeenCalled();
+  expect(ui.query('[data-slot="writeback-error"]').closest("#review-bottom")).toBeNull();
   ui.toggle.click();
   const draft = ui.shell.querySelector("textarea")!;
   draft.value = "Unsaved";

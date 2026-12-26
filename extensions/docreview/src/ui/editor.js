@@ -142,6 +142,7 @@ export function mountReviewEditor(
       whyNotAcceptedReopened: "Not accepted: reopened meanwhile",
       whyNotAcceptedDecided: "Not accepted: decided meanwhile",
       whyNotAcceptedExpired: "Not accepted: the request expired",
+      whyNotAcceptedMismatch: "Not accepted: request ID missing or mismatched",
       whyAccepted: "Accepted {when}",
       whyAcceptedAuto: "Accepted automatically {when}: every remark applied",
       whyReturned: "Returned {when}",
@@ -290,6 +291,7 @@ export function mountReviewEditor(
       whyNotAcceptedReopened: "Nicht abgenommen: zwischenzeitlich wieder geöffnet",
       whyNotAcceptedDecided: "Nicht abgenommen: zwischenzeitlich entschieden",
       whyNotAcceptedExpired: "Nicht abgenommen: Anfrage abgelaufen",
+      whyNotAcceptedMismatch: "Nicht abgenommen: Anfrage-ID fehlt oder stimmt nicht überein",
       whyAccepted: "Abgenommen {when}",
       whyAcceptedAuto: "Automatisch abgenommen {when}: alle Anmerkungen umgesetzt",
       whyReturned: "Zurückgegeben {when}",
@@ -829,6 +831,7 @@ export function mountReviewEditor(
       reopened: "whyNotAcceptedReopened",
       decided: "whyNotAcceptedDecided",
       expired: "whyNotAcceptedExpired",
+      requestMismatch: "whyNotAcceptedMismatch",
     }[missed.reason];
     return line + " · " + t(key, { count: missed.count, reason: missed.first });
   }
@@ -2171,9 +2174,9 @@ export function mountReviewEditor(
         return;
       }
       if (background) {
-        for (const id of state.selected) {
-          if (!fresh.has(id) || !isShown(fresh.get(id))) {
-            state.selected.delete(id);
+        for (const selectedId of state.selected) {
+          if (!fresh.has(selectedId) || !isShown(fresh.get(selectedId))) {
+            state.selected.delete(selectedId);
           }
         }
       }

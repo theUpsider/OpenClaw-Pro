@@ -25,6 +25,10 @@ export function mountReviewLayout(
   bar.className = "bottom-bar";
   composer.before(bar, bottom);
   bottom.append(composer, root.querySelector(".doc-actions")!);
+  const errorNote = bottom.querySelector('[data-slot="writeback-error"]');
+  if (errorNote) {
+    bar.before(errorNote);
+  }
   const toggle = doc.createElement("button");
   toggle.id = "toggle-bottom";
   toggle.type = "button";
@@ -37,14 +41,18 @@ export function mountReviewLayout(
     changed.add(field);
     pending = pending
       .then(async () => {
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          return;
+        }
         const response = await host.request<{ status: string }>("users.prefs.set", {
           entries: { [prefix + field]: value },
         });
-        if (response.status !== "ok") throw new Error("Layout not saved");
+        if (response.status !== "ok") {
+          throw new Error("Layout not saved");
+        }
       })
       .catch(() => {
-        if (!signal.aborted)
+        if (!signal.aborted) {
           host.ui.showToast({
             message: german
               ? "OpenReview-Layout konnte nicht gespeichert werden."
@@ -52,6 +60,7 @@ export function mountReviewLayout(
             severity: "error",
             placement: "background",
           });
+        }
       });
   }
 
@@ -67,14 +76,15 @@ export function mountReviewLayout(
         : "Hide review controls ▾";
   }
   collapse(false);
-  toggle.onclick = () => {
+  toggle.addEventListener("click", () => {
     const value = !shell.classList.contains("bottom-collapsed");
     collapse(value);
     save("collapsed", value);
-  };
+  });
 
   const setters = new Map<Panel, (value: number) => void>();
-  for (const id of Object.keys(sizes) as Panel[]) {
+  const panels: Panel[] = ["docs", "remarks", "stack", "bottom"];
+  for (const id of panels) {
     const { label, min, max } = sizes[id];
     const horizontal = id === "stack" || id === "bottom";
     const pane =
@@ -89,19 +99,24 @@ export function mountReviewLayout(
     handle.setAttribute("aria-orientation", horizontal ? "horizontal" : "vertical");
     handle.setAttribute("aria-valuemin", String(min));
     handle.setAttribute("aria-valuemax", String(max));
-    if (id === "bottom") bar.prepend(handle);
-    else shell.append(handle);
+    if (id === "bottom") {
+      bar.prepend(handle);
+    } else {
+      shell.append(handle);
+    }
     const measure = () => (horizontal ? pane.offsetHeight : pane.offsetWidth);
     const describe = () => handle.setAttribute("aria-valuenow", String(measure()));
     const Resize = doc.defaultView?.ResizeObserver;
     if (Resize) {
       const observer = new Resize(() => {
-        if (handle.offsetWidth) describe();
+        if (handle.offsetWidth) {
+          describe();
+        }
       });
       observer.observe(pane);
       signal.addEventListener("abort", () => observer.disconnect(), { once: true });
     }
-    handle.onfocus = describe;
+    handle.addEventListener("focus", describe);
     const prop = "--review-" + id;
     const apply = (value: number) => {
       const size = Math.round(Math.max(min, Math.min(max, value)));
@@ -111,10 +126,12 @@ export function mountReviewLayout(
     };
     setters.set(id, apply);
     const direction = id === "docs" ? 1 : -1;
-    handle.onkeydown = (event) => {
+    handle.addEventListener("keydown", (event) => {
       const decrease = horizontal ? "ArrowUp" : "ArrowLeft";
       const increase = horizontal ? "ArrowDown" : "ArrowRight";
-      if (![decrease, increase, "Home", "End"].includes(event.key)) return;
+      if (![decrease, increase, "Home", "End"].includes(event.key)) {
+        return;
+      }
       event.preventDefault();
       const value =
         event.key === "Home"
@@ -123,35 +140,43 @@ export function mountReviewLayout(
             ? max
             : measure() + direction * (event.key === increase ? 16 : -16);
       save(id, apply(value));
-    };
+    });
     const position = (event: PointerEvent) => (horizontal ? event.clientY : event.clientX);
-    handle.onpointerdown = (event) => {
-      if (event.button !== 0 || !event.isPrimary) return;
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !event.isPrimary) {
+        return;
+      }
       event.preventDefault();
       const start = position(event);
       const initial = measure();
       const prior = shell.style.getPropertyValue(prop);
       handle.setPointerCapture(event.pointerId);
-      handle.onpointermove = (move) => {
-        if (move.pointerId === event.pointerId)
+      const preview = (move: PointerEvent) => {
+        if (move.pointerId === event.pointerId) {
           apply(initial + direction * (position(move) - start));
+        }
       };
-      handle.onlostpointercapture = () => {
+      const rollback = () => {
         shell.style.setProperty(prop, prior);
         describe();
         clear();
       };
       function clear() {
-        handle.onpointermove = null;
-        handle.onpointerup = null;
-        handle.onlostpointercapture = null;
+        handle.removeEventListener("pointermove", preview);
+        handle.removeEventListener("pointerup", commit);
+        handle.removeEventListener("lostpointercapture", rollback);
       }
-      handle.onpointerup = (end) => {
-        if (end.pointerId !== event.pointerId) return;
+      const commit = (end: PointerEvent) => {
+        if (end.pointerId !== event.pointerId) {
+          return;
+        }
         clear();
         save(id, apply(initial + direction * (position(end) - start)));
       };
-    };
+      handle.addEventListener("pointermove", preview);
+      handle.addEventListener("pointerup", commit);
+      handle.addEventListener("lostpointercapture", rollback);
+    });
   }
   const fields: Field[] = [...setters.keys(), "collapsed"];
   void host
@@ -159,12 +184,19 @@ export function mountReviewLayout(
       keys: fields.map((key) => prefix + key),
     })
     .then(({ status, entries }) => {
-      if (signal.aborted || status !== "ok") return;
+      if (signal.aborted || status !== "ok") {
+        return;
+      }
       for (const field of fields) {
-        if (changed.has(field)) continue;
+        if (changed.has(field)) {
+          continue;
+        }
         const value = entries[prefix + field];
-        if (field === "collapsed") collapse(value === true);
-        else if (typeof value === "number" && Number.isFinite(value)) setters.get(field)?.(value);
+        if (field === "collapsed") {
+          collapse(value === true);
+        } else if (typeof value === "number" && Number.isFinite(value)) {
+          setters.get(field)?.(value);
+        }
       }
     })
     .catch(() => {});

@@ -1052,7 +1052,9 @@ export class DocReviewService {
       const asked = reservation?.requestId === input.requestId ? reservation : undefined;
       const blocking = skipped.filter((entry) => !entry.noChange);
       let notAccepted: NotAcceptedReason | undefined;
-      if (asked?.accept) {
+      if (reservation?.accept && !asked) {
+        notAccepted = { reason: "requestMismatch" };
+      } else if (asked?.accept) {
         if (lifecycle.some((entry) => entry.type === "reopened" && entry.at > asked.at)) {
           notAccepted = { reason: "reopened" };
         } else if (snapshot.verdicts.some((verdict) => verdict.decidedAt > asked.at)) {

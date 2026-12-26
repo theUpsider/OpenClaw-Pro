@@ -441,15 +441,14 @@ it("starts the origin conversation with references only and refreshes the new re
   expect(ui.create).not.toHaveBeenCalled();
   const context = {
     page: "docreview",
-    detail: expect.objectContaining({
+    detail: {
       documentId: "one",
       revisionId: "rev1",
-      cardId: "card1",
       reviewToken: "afterSessionLookup",
       requestId: ui.request.mock.calls.find(
         ([method]) => method === "docreview.review.incorporate",
       )![1].requestId,
-    }),
+    },
   };
   expect(ui.openSession).toHaveBeenCalledWith(
     expect.objectContaining({ sessionKey: session.key, agentId: "editor" }),
@@ -457,6 +456,8 @@ it("starts the origin conversation with references only and refreshes the new re
   expect(ui.openSession.mock.calls[0]![0]).not.toHaveProperty("context");
   const sends = ui.request.mock.calls.filter(([method]) => method === "chat.send");
   expect(sends).toHaveLength(1);
+  // ChatSendParamsSchema admits at most four detail fields, even for linked cards.
+  expect(sends[0]![1]).toHaveProperty("workContext", context);
   expect(sends[0]![1]).toMatchObject({
     sessionKey: session.key,
     expectedSessionId: "p1",

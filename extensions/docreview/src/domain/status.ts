@@ -71,7 +71,7 @@ export type RevisionFacts = {
 
 export type NotAcceptedReason =
   | { reason: "skipped"; count: number; first: string }
-  | { reason: "reopened" | "decided" | "expired" };
+  | { reason: "reopened" | "decided" | "expired" | "requestMismatch" };
 
 export type DocumentStatus = {
   state: ReviewState;

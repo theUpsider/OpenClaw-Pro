@@ -86,7 +86,6 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
             revisionId: review.revisionId,
             reviewToken: latest.reviewToken,
             requestId,
-            ...(cardId && cardId.length <= 128 ? { cardId } : {}),
           },
         };
         dock.openSession({ sessionKey, agentId, label });

@@ -380,6 +380,7 @@ describe("one-click decisions and the feedback outbox", () => {
       );
       const status = await svc.reviewStatus(document.id);
       if (mode === "aborted" || mode === "unrelated") {
+        expect(status.notAccepted).toEqual({ reason: "requestMismatch" });
         expect(status.verdict).toBeUndefined();
       } else {
         expect(status).toMatchObject({ state: "accepted", verdict: { auto: true } });
