@@ -18,10 +18,13 @@ import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 const INCAPABLE_PROVIDER = "incapable-provider";
 const capabilitiesFor = (provider: string): ContextEngineHostCapability[] =>
   provider === INCAPABLE_PROVIDER ? [] : ["assemble-before-prompt"];
+const { ensureSelectedAgentHarnessPlugin } = vi.hoisted(() => ({
+  ensureSelectedAgentHarnessPlugin: vi.fn(async (_params: unknown) => undefined),
+}));
 
 // mock-isolation: no harness plugin is loaded; host capabilities are keyed by provider.
 vi.mock("../harness/runtime-plugin.js", () => ({
-  ensureSelectedAgentHarnessPlugin: async () => undefined,
+  ensureSelectedAgentHarnessPlugin,
 }));
 vi.mock("../harness/selection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../harness/selection.js")>()),
@@ -41,6 +44,7 @@ const config: OpenClawConfig = {
 beforeAll(captureContextEngineRegistryStateForTests);
 beforeEach(async () => {
   runtimeConfig.setRuntimeConfigSnapshot(config);
+  ensureSelectedAgentHarnessPlugin.mockReset().mockResolvedValue(undefined);
   await resetContextEngineRuntimeQuarantineForTests();
   await registerLegacyContextEngine();
   await registerContextEngineForOwner(
@@ -109,6 +113,20 @@ describe("context engine across a model fallback chain", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(runTurn("primary-serves", [INCAPABLE_PROVIDER])).resolves.toEqual([
+      ["primary-provider", ENGINE_ID],
+    ]);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("degraded"));
+  });
+
+  it("keeps the configured engine when an unused fallback's preparation would throw", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
+      if ((params as { provider: string }).provider === INCAPABLE_PROVIDER) {
+        throw new Error("fallback harness preparation failed");
+      }
+    });
+
+    await expect(runTurn("fallback-prepare-throws", [INCAPABLE_PROVIDER])).resolves.toEqual([
       ["primary-provider", ENGINE_ID],
     ]);
     expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("degraded"));
