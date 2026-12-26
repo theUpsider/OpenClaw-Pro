@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { WORKBOARD_CHANGED_EVENT } from "../../../../packages/workboard-contract/src/index.js";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../test-helpers/control-ui-e2e-artifacts.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 const suite = createControlUiE2eSuite({ name: "Workboard classification palette" });
@@ -62,7 +62,7 @@ suite.define(() => {
       }
     };
     try {
-      const gateway = await installMockGateway(page, {
+      const gateway = await installNativePluginMockGateway(page, {
         ...workboardUi,
         methodResponses: {
           "config.get": {
@@ -91,7 +91,10 @@ suite.define(() => {
         .toBe(true);
       await cardView.hover();
       await cardView.locator(".workboard-card__menu-trigger").click();
-      await cardView.getByRole("button", { name: "View details", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "Card actions", exact: true })
+        .getByRole("button", { name: "View details", exact: true })
+        .click();
       await page.locator(".workboard-detail__text-trigger--labels").click();
       const popover = page.locator(".workboard-detail__labels-popover");
       const palettePanel = popover.locator(".workboard-palette");
