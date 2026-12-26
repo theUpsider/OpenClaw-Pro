@@ -1,9 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary } from "@openclaw/workboard-contract";
-import type {
-  ControlUiComposerSendActionProps,
-  ControlUiHost,
-} from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createSignal, createUniqueId, Show, untrack } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -23,6 +20,10 @@ import {
   Dialog,
   DictationControl,
 } from "./host-components.tsx";
+
+type ControlUiComposerSendActionProps = Parameters<
+  ControlUiComponents["mountComposerSendAction"]
+>[1];
 
 /** The board, card, and Board agent resolver captured when dictation started. */
 export type VoiceTurn = {
