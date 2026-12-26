@@ -1,10 +1,10 @@
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { toErrorObject } from "../../../infra/errors.js";
 
-const OPENCLAW_ABORTABLE_WRAPPER = Symbol.for("openclaw.abortable.wrapper");
+const ABORTABLE_WRAPPER = Symbol.for("openclaw.abortable.wrapper");
 
 export function isOpenClawAbortableWrapper(err: unknown): boolean {
-  return err !== null && typeof err === "object" && OPENCLAW_ABORTABLE_WRAPPER in err;
+  return err !== null && typeof err === "object" && ABORTABLE_WRAPPER in err;
 }
 
 export function createAbortableError(signal: AbortSignal): Error {
@@ -13,7 +13,7 @@ export function createAbortableError(signal: AbortSignal): Error {
     reason instanceof Error ? reason.message : "aborted",
     reason ? { cause: reason } : undefined,
   );
-  return Object.assign(err, { name: "AbortError", [OPENCLAW_ABORTABLE_WRAPPER]: true });
+  return Object.assign(err, { name: "AbortError", [ABORTABLE_WRAPPER]: true });
 }
 
 export const RUN_LIVENESS_JOIN_TIMEOUT_MS = 120_000;
