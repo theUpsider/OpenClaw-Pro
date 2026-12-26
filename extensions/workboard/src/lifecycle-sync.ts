@@ -30,6 +30,17 @@ import type { WorkboardStore } from "./store.js";
 const WORKBOARD_LIFECYCLE_SWEEP_MS = 60_000;
 const WORKBOARD_STALE_SESSION_MS = 30 * 60 * 1000;
 const WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT = 32;
+const CLEANUP_MAX_DELAY_MS = 60 * 60_000;
+
+function cleanupBinding(card: WorkboardCard) {
+  const workspace = card.metadata?.automation?.workspace;
+  return JSON.stringify([
+    workspace?.path,
+    workspace?.branch,
+    workspace?.sourcePath,
+    workspace?.sourceBranch,
+  ]);
+}
 const workboardLifecycleGatewayState = resolveGlobalSingleton<{
   ready: boolean;
   abortSignal?: AbortSignal;
@@ -285,6 +296,10 @@ export function createWorkboardLifecycleService(params: {
   let begin: (() => void) | undefined;
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
+  const retries = new Map<
+    string,
+    { binding: string; delay: number; retryAt: number; warnAt: number }
+  >();
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
@@ -293,20 +308,63 @@ export function createWorkboardLifecycleService(params: {
     if (!params.worktrees) {
       return;
     }
-    const candidates = cards.filter(isWorkboardWorktreeCleanupCandidate);
+    const now = Date.now();
+    const eligible = cards.filter(isWorkboardWorktreeCleanupCandidate);
+    const active = new Set(eligible.map((card) => card.id));
+    for (const id of retries.keys()) {
+      if (!active.has(id)) {
+        retries.delete(id);
+      }
+    }
+    // Cooling down must not spend any of the rotating batch's slots.
+    const candidates = eligible.filter((card) => {
+      const retry = retries.get(card.id);
+      if (!retry) {
+        return true;
+      }
+      if (retry.binding !== cleanupBinding(card)) {
+        retries.delete(card.id);
+        return true;
+      }
+      return now >= retry.retryAt;
+    });
     const start = cleanupCursor % Math.max(candidates.length, 1);
     const rotated = [...candidates.slice(start), ...candidates.slice(0, start)];
     const batch = rotated.slice(0, WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT);
     cleanupCursor = candidates.length === 0 ? 0 : (start + batch.length) % candidates.length;
     for (const card of batch) {
+      let failure: string | undefined;
       try {
-        await cleanupWorkboardCardWorktree({
+        const outcome = await cleanupWorkboardCardWorktree({
           store: params.store,
           worktrees: params.worktrees,
           card,
         });
+        if (outcome !== "retained") {
+          retries.delete(card.id);
+          continue;
+        }
       } catch (error) {
-        warn(`workboard worktree cleanup failed for card ${card.id}: ${String(error)}`);
+        failure = String(error);
+      }
+      const previous = retries.get(card.id);
+      const delay = Math.min(
+        CLEANUP_MAX_DELAY_MS,
+        2 * (previous?.delay ?? WORKBOARD_LIFECYCLE_SWEEP_MS),
+      );
+      const failedAt = Date.now();
+      const warnAt = previous?.warnAt ?? 0;
+      const log = failure !== undefined && failedAt >= warnAt;
+      retries.set(card.id, {
+        binding: cleanupBinding(card),
+        delay,
+        retryAt: failedAt + delay,
+        warnAt: log ? failedAt + CLEANUP_MAX_DELAY_MS : warnAt,
+      });
+      if (log) {
+        warn(
+          `workboard worktree cleanup failed for card ${card.id} (retry in ${delay / 1000}s): ${failure}`,
+        );
       }
     }
   };

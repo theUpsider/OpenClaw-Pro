@@ -110,10 +110,13 @@ function sessionFixture(rows: () => (Session & { title?: string })[]) {
   return { request, readSessions: sessionReader(request) };
 }
 
-async function sweepService(service: ReturnType<typeof createWorkboardLifecycleService>) {
+async function sweepService(
+  service: ReturnType<typeof createWorkboardLifecycleService>,
+  ctx = serviceContext(),
+) {
   using runOperation = vi.spyOn(store, "runOperation");
   try {
-    await service.start(serviceContext());
+    await service.start(ctx);
     service.onGatewayStart();
     expect(runOperation).toHaveBeenCalled();
     await runOperation.mock.results[0]?.value;
@@ -174,6 +177,98 @@ async function nudgeFixture(
 
 describe("Workboard gateway lifecycle sync", () => {
   beforeEach(resetStore);
+  it("backs off a persistent cleanup conflict independently and caps retries at one hour", async () => {
+    const workspace = { kind: "worktree" as const, path: "/managed/one", sourcePath: "/repo" };
+    const card = await store.create({ title: "conflict", status: "blocked", workspace });
+    const warn = vi.fn();
+    const ctx = serviceContext({ info: vi.fn(), warn, error: vi.fn() });
+    const attempts: number[] = [];
+    let minute = 0;
+    const service = createWorkboardLifecycleService({
+      store,
+      readSessions: vi.fn(),
+      worktrees: {
+        removeIfLossless: async ({ ownerId }) => {
+          if (ownerId === card.id) {
+            attempts.push(minute);
+            throw new Error("diverged");
+          }
+          return true;
+        },
+      },
+    });
+    const start = Date.now();
+    using clock = vi.spyOn(Date, "now");
+    const sweep = async (at: number) => {
+      minute = at;
+      clock.mockReturnValue(start + at * 60_000);
+      await sweepService(service, ctx);
+    };
+    await sweep(0);
+    const other = await store.create({
+      title: "other",
+      status: "blocked",
+      workspace: { ...workspace, path: "/managed/two" },
+    });
+    await sweep(1);
+    expect((await store.get(other.id))?.metadata?.automation?.workspace?.path).toBe("/repo");
+    for (const at of [2, 5, 6, 13, 14, 29, 30, 61, 62, 121, 122, 181, 182]) {
+      await sweep(at);
+    }
+    expect(attempts).toEqual([0, 2, 6, 14, 30, 62, 122, 182]);
+    expect(warn).toHaveBeenCalledTimes(4);
+    await store.update(card.id, { workspace: { ...workspace, sourceBranch: "next" } });
+    await sweep(183);
+    expect(attempts.at(-1)).toBe(183);
+    expect(warn).toHaveBeenCalledTimes(5);
+  });
+
+  it("backs off a retained checkout without logging an error", async () => {
+    await store.create({
+      title: "busy",
+      status: "blocked",
+      workspace: { kind: "worktree", path: process.cwd(), sourcePath: "/repo" },
+    });
+    const removeIfLossless = vi.fn().mockResolvedValue(false);
+    const service = createWorkboardLifecycleService({
+      store,
+      readSessions: vi.fn(),
+      worktrees: { removeIfLossless },
+    });
+    const ctx = serviceContext();
+    await sweepService(service, ctx);
+    await sweepService(service, ctx);
+    expect(removeIfLossless).toHaveBeenCalledOnce();
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("resets cleanup delays after transient recovery", async () => {
+    const workspace = { kind: "worktree" as const, path: "/managed/retry", sourcePath: "/repo" };
+    const card = await store.create({ title: "retry", status: "blocked", workspace });
+    const removeIfLossless = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValue(true);
+    const service = createWorkboardLifecycleService({
+      store,
+      readSessions: vi.fn(),
+      worktrees: { removeIfLossless },
+    });
+    const start = Date.now();
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(start);
+    await sweepService(service);
+    clock.mockReturnValue(start + 60_000);
+    await sweepService(service);
+    expect(removeIfLossless).toHaveBeenCalledOnce();
+    clock.mockReturnValue(start + 120_000);
+    await sweepService(service);
+    expect((await store.get(card.id))?.metadata?.automation?.workspace?.path).toBe("/repo");
+    await store.update(card.id, { workspace });
+    await sweepService(service);
+    expect(removeIfLossless).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["children", "background-command"])(
     "keeps a yielded Codex turn waiting on %s running until the continuation ends",
     async (reason) => {
