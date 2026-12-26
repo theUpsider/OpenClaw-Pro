@@ -9,7 +9,7 @@ import { parse } from "@babel/parser";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, onTestFinished as afterPickerTest, test, vi } from "vitest";
 import { createQaGatewayChild, writeJson } from "../../../../extensions/qa-lab/api.js";
-import * as gatewayPorts from "../../../../extensions/qa-lab/runtime-api.js";
+import { setQaGatewayPortReserverForTest } from "../../../../extensions/qa-lab/runtime-api.js";
 import { createChannelIngressQueue } from "../../../../src/channels/message/ingress-queue.js";
 import type { ModelDefinitionConfig } from "../../../../src/config/types.models.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
@@ -197,7 +197,10 @@ async function readTelegramIngressStatuses(stateDir: string, eventIds: string[])
   }
 }
 
+let pickerPortReservations = 0;
+
 async function reservePickerPort() {
+  pickerPortReservations += 1;
   const { claim, releaseListener } = await reserveTestPortListener({
     offsets: [0, 1, 2, 3, 4],
     createListener: () => net.createServer().on("connection", (socket) => socket.destroy()),
@@ -207,10 +210,9 @@ async function reservePickerPort() {
 }
 
 beforeEach(() => {
-  const reservation = vi
-    .spyOn(gatewayPorts, "reserveQaGatewayPort")
-    .mockImplementation(reservePickerPort);
-  return () => reservation.mockRestore();
+  pickerPortReservations = 0;
+  setQaGatewayPortReserverForTest(reservePickerPort);
+  return () => setQaGatewayPortReserverForTest(undefined);
 });
 
 async function resolveBuiltModule(params: {
@@ -620,6 +622,7 @@ test("initializes unrestricted Telegram model browsing and reuses its prepared c
             }),
           });
 
+          expect(pickerPortReservations).toBeGreaterThan(0);
           pendingUpdates.push(initialModelsUpdate());
 
           await expect
