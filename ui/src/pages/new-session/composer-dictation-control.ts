@@ -4,15 +4,15 @@ import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { ComposerDictationOwner } from "../chat/composer-dictation.ts";
 import { ComposerMicrophoneOwner } from "../chat/composer-microphone-picker.ts";
-import type { NewSessionComposerTextarea } from "./composer-textarea.ts";
 
 registerNewSessionSetupEnglish();
 
 /** The draft that receives dictation; plugin hosts supply a transcript-only target. */
-type DictationDraftTarget = Pick<
-  NewSessionComposerTextarea,
-  "captureSelection" | "previewTranscript" | "insertTranscript"
->;
+type DictationDraftTarget = {
+  captureSelection(): void;
+  previewTranscript(transcript: string): string | undefined;
+  insertTranscript(transcript: string, late?: true): string | null;
+};
 
 type NewSessionDictationOptions = {
   textarea: DictationDraftTarget;

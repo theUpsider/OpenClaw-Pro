@@ -34,6 +34,41 @@ const STALL_TOLERANT_MIN_OVERSHOOT_MS = 250;
  */
 const STALL_TOLERANT_MAX_CREDITED_WINDOWS = 3;
 
+/**
+ * The graceful window is a **stall tolerance, not a latency budget**. It exists
+ * so a cooperative peer can produce its receipt before the owner escalates; it
+ * is not meant to bound steady-state latency. A stalled event loop makes that
+ * deliberately cheap: the Gateway main thread was observed blocked for 6161 ms
+ * while plugins loaded (plugin-load stall evidence, 2026-11-28T21:24:52Z),
+ * during which the peer could not even read the closing frame, let alone
+ * acknowledge it. A pure wall clock spends the whole budget inside such a stall
+ * and then retires the handshake without a receipt, which the host must treat
+ * as lost identity.
+ *
+ * So the deadline is bound to progress rather than to wall time: when a timer
+ * armed for `delayMs` fires late, the loop was blocked and the block could not
+ * have been peer progress, so the full remaining window resumes from the moment
+ * control returns. A timer that fires on time is untouched, keeping the normal
+ * path (observed ~50 ms) behaviourally identical to a plain wall clock. Raising
+ * the raw number instead would only widen the window for an idle peer without
+ * addressing the stall, which is why this is explicit here.
+ */
+export type StallTolerantGrace = {
+  /** Absolute clock time (same clock as `now`) after which the grace expires. */
+  readonly deadline: number;
+  /** Current time on the same clock as `deadline`. */
+  now(): number;
+  /** Milliseconds left before the deadline; never negative. */
+  remaining(at?: number): number;
+  /**
+   * Account for a timer armed at `armedAt` for `delayMs` that fired at
+   * `firedAt`. Returns true when it ran late (the loop was stalled) and the
+   * grace was resumed, so the caller must re-arm; false when the window
+   * genuinely expired or the cumulative stall budget is spent.
+   */
+  creditTimer(armedAt: number, delayMs: number, firedAt?: number): boolean;
+};
+
 export function createStallTolerantGrace(
   options: {
     graceMs?: number;
