@@ -63,7 +63,9 @@ export function resolveGitReleaseTag({
   tag?: string;
   sha?: string;
 }): string | undefined {
-  if (tag === undefined) return undefined;
+  if (tag === undefined) {
+    return undefined;
+  }
   const input = tag.trim();
   const version = parseOpenClawReleaseVersion(input.replace(/^v/iu, ""));
   if (!version) {
@@ -84,7 +86,9 @@ export function resolveGitReleaseTag({
       `Invalid Git release tag ${JSON.stringify(input)}. Use an exact release version.`,
     );
   }
-  if (sha) throw new Error("Choose either --tag or --sha for a Git update.");
+  if (sha) {
+    throw new Error("Choose either --tag or --sha for a Git update.");
+  }
   return `v${version.version}`;
 }
 
@@ -100,9 +104,13 @@ export async function gitTargetIsCurrent(
   loaded: string | null,
   timeoutMs: number,
 ): Promise<boolean> {
-  if (!loaded || !/^[0-9a-f]{7,64}$/iu.test(loaded)) return false;
-  if (gitCommitPrefixesMatch(target.sha, loaded)) return true;
-  if (!target.replayedRoot) return false;
+  if (!loaded || !/^[0-9a-f]{7,64}$/iu.test(loaded)) {
+    return false;
+  }
+  const sameCommit = gitCommitPrefixesMatch(target.sha, loaded);
+  if (sameCommit || !target.replayedRoot) {
+    return sameCommit;
+  }
   const built = `${loaded}^{commit}`;
   const args = ["rev-parse", built, `${built}^{tree}`, `${target.sha}^{tree}`];
   const result = await runCommandWithTimeout(gitCommandArgv(target.checkout, args), {
@@ -169,7 +177,9 @@ export async function resolveTarget(params: {
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
   if (params.kind === "package") {
-    if (params.sha) throw new Error("A Git SHA requires a Git install.");
+    if (params.sha) {
+      throw new Error("A Git SHA requires a Git install.");
+    }
     const requestedTag = params.tag ?? "latest";
     let spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requestedTag });
     if (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${requestedTag}`) {
@@ -250,8 +260,12 @@ export async function resolveTarget(params: {
       schemaVersions: selected.metadata?.schemaVersions,
     };
   }
-  if (!params.checkout) throw new Error("Git updates require a checkout.");
-  if (params.channel === "extended-stable") throw new Error("unsupported_git_channel");
+  if (!params.checkout) {
+    throw new Error("Git updates require a checkout.");
+  }
+  if (params.channel === "extended-stable") {
+    throw new Error("unsupported_git_channel");
+  }
   const deadline = Date.now() + timeoutMs;
   const checkout = params.tag
     ? await resolveGitReleaseCheckout(params.checkout, params.checkout, timeoutMs)
@@ -292,7 +306,9 @@ export async function resolveTarget(params: {
     currentBranch: await git(["rev-parse", "--abbrev-ref", "HEAD"]),
     readGitConfig: async (key) => (await git(["config", "--get", key], true)) || null,
   });
-  if (refusal) throw new Error(`${refusal.reason}: ${refusal.message}`);
+  if (refusal) {
+    throw new Error(`${refusal.reason}: ${refusal.message}`);
+  }
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
