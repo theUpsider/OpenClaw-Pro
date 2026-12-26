@@ -100,13 +100,19 @@ export function ArtifactShareDialog(props: {
     route: ReturnType<typeof suggestionRoute>;
     entries: ShareSuggestion[];
   }>();
+  let suggestionGeneration = 0;
   const suggestionLoad = createMemo(() => {
     const route = suggestionRoute();
+    const generation = ++suggestionGeneration;
     if (!route.channel) {
       return;
     }
     void loadShareSuggestions({ client, ...route }).then((loaded) => {
-      if (!disposed && sameSuggestionRoute(suggestionRoute(), route)) {
+      if (
+        !disposed &&
+        generation === suggestionGeneration &&
+        sameSuggestionRoute(suggestionRoute(), route)
+      ) {
         setSuggestionResult({ route, entries: loaded });
       }
     });
