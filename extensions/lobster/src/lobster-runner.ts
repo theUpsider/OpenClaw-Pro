@@ -261,11 +261,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  // Joined specifier keeps bundlers from statically resolving
-  // @clawdbot/lobster/core; the plugin's declared @clawdbot/lobster dependency
-  // provides it at runtime, so it is a used direct dependency.
-  const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
-  const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   loadedCoreModule = runtime;
   if (profile !== "embedded-aot") {
     return runtime;
