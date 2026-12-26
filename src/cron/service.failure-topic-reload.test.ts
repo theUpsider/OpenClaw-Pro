@@ -59,7 +59,9 @@ const cases: TopicCase[] = [
   },
   {
     name: "changing the agent switches the default report channel",
-    initial: { ...alertAccount, agentId: "old", delivery: { mode: "announce" } },
+    // Changing the agent of a requester-owned automation is refused by the
+    // requester-owner rule (423cc2d5d4c); this route case is operator-owned.
+    initial: { ...alertAccount, owner: undefined, agentId: "old", delivery: { mode: "announce" } },
     patch: { agentId: "next" },
     config: {
       agents: {
