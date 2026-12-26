@@ -110,6 +110,9 @@ async function withUsageSession(
 it("keeps model usage separated by auth profile", async () => {
   await withUsageSession(async ({ turn, loadSummary, db }) => {
     await turn(100, 0.01, undefined, "anthropic:personal");
+    expect((await loadSummary())?.modelUsage).toEqual([
+      expect.objectContaining({ authProfile: "anthropic:personal", count: 1 }),
+    ]);
     await turn(200, 0.02, undefined, "anthropic:work");
     const summary = await loadSummary();
     expect(summary?.modelUsage).toEqual([
@@ -135,8 +138,8 @@ it("keeps model usage separated by auth profile", async () => {
       )
       .all();
     expect(rows).toEqual([
-      { auth_profile: "anthropic:work", calls: 1, total_tokens: 200 },
       { auth_profile: "anthropic:personal", calls: 1, total_tokens: 100 },
+      { auth_profile: "anthropic:work", calls: 1, total_tokens: 200 },
     ]);
   });
 });

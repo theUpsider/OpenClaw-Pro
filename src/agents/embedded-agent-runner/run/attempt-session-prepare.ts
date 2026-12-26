@@ -142,6 +142,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
+    authProfileId: attempt.authProfileId,
     thinkingLevel: input.agentCoreThinkingLevel,
     thinkingExplicit: attempt.thinkingExplicit,
     tools: sessionToolAllowlist,

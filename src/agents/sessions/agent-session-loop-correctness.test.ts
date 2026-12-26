@@ -354,6 +354,38 @@ describe("AgentSession loop correctness", () => {
     });
   });
 
+  it("records the resolved auth profile on compaction usage receipts", async () => {
+    const sessionManager = SessionManager.inMemory();
+    await appendHistory(sessionManager, createAssistant(testModel, "short answer"));
+    streamMocks.streamSimple.mockImplementationOnce((activeModel: Model) =>
+      createAssistantResultStream(
+        createAssistant(activeModel, checkpointText({ Goal: "Keep the answer." })),
+      ),
+    );
+    const { session } = await createTestSession({
+      sessionManager,
+      settingsManager: createAutoCompactionSettings({ keepRecentTokens: 10_000 }),
+      resourceLoader: await createResourceLoader(),
+      authProfileId: "anthropic:personal",
+    });
+
+    await session.compact();
+
+    expect(
+      sessionManager
+        .getEntries()
+        .find(
+          (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+        ),
+    ).toMatchObject({
+      data: {
+        provider: testModel.provider,
+        model: testModel.id,
+        authProfileId: "anthropic:personal",
+      },
+    });
+  });
+
   it("does not pre-prompt compact from usage before a zero unavailable marker", async () => {
     const model = { ...testModel, contextWindow: 1_000 };
     const sessionManager = SessionManager.inMemory();

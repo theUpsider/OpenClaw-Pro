@@ -224,6 +224,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           cwd: effectiveCwd,
           modelRegistry,
           model: effectiveModel,
+          authProfileId:
+            runtime.apiKeyInfo?.profileId ?? runtime.runtimePlan?.auth.forwardedAuthProfileId,
           thinkingLevel: mapThinkingLevel(mapThinkingLevelForProvider(thinkLevel, effectiveModel)),
           tools: sessionToolAllowlist,
           customTools,

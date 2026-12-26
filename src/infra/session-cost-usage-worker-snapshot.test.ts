@@ -37,6 +37,7 @@ import {
 } from "./session-cost-usage-worker-report.js";
 import { executeUsageCostWorker } from "./session-cost-usage-worker.js";
 import type { UsageCostWorkerInput } from "./session-cost-usage-worker.types.js";
+import { writeThroughReady } from "./session-cost-usage-write-through.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const fixture = vi.hoisted(() => ({
@@ -666,7 +667,9 @@ it("migrates session usage model rows to include an unknown auth profile", () =>
       INSERT INTO session_usage_models VALUES
         (1, 0, 'anthropic', 'claude-sonnet-5-6', 2, 10, 5, 0, 0, 15, 0.5, 0.2, 0.3, 0, 0, 0, 0);
     `);
+    expect(writeThroughReady(db)).toBe(false);
     ensureSessionUsageTables(db);
+    expect(writeThroughReady(db)).toBe(true);
     const columns = db.prepare("PRAGMA table_info('session_usage_models')").all();
     expect(columns.find((column) => column.name === "auth_profile")).toMatchObject({
       notnull: 1,

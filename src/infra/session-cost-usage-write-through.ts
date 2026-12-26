@@ -64,14 +64,16 @@ type WriteThroughDatabase = UsageTablesDatabase &
 
 const readyStores = new WeakSet<object>();
 
-function writeThroughReady(db: EngineConnection): boolean {
+/** @internal */
+export function writeThroughReady(db: EngineConnection): boolean {
   if (readyStores.has(db)) {
     return true;
   }
   if (
     isPostgresSqlConnection(db) ||
     !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "applied_seq")
+    !tableHasColumn(db, "session_usage_sources", "applied_seq") ||
+    !tableHasColumn(db, "session_usage_models", "auth_profile")
   ) {
     return false;
   }
@@ -580,6 +582,7 @@ function addTranscriptEventUsage(
       durationMs: entry.durationMs,
       provider: entry.provider,
       model: entry.model,
+      authProfile: entry.authProfile,
       stopReason: entry.stopReason,
       toolNames: entry.toolNames,
       toolResultCounts: entry.toolResultCounts,
