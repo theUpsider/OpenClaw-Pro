@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -277,25 +278,39 @@ describe("one-click decisions and the feedback outbox", () => {
     expect(sent.wakes.map((wake) => wake.sessionKey)).toEqual(["agent:writer:main"]);
   });
 
-  it("accepts on its own after Einarbeiten und abnehmen applied every remark", async () => {
-    const sent: Sent = { cards: [], wakes: [] };
-    const svc = service(sent);
+  it("rejects stale starts and never revives older auto-accept when cancelling", async () => {
+    const svc = service({ cards: [], wakes: [] });
     await svc.init();
     const { document } = await ingest(svc, "Alpha beta", { agentId: "writer" });
+    const documentId = document.id;
+    const revisionId = document.currentRevisionId;
+    const first = randomUUID();
+    const second = randomUUID();
+    await expect(
+      svc.incorporate({ documentId, revisionId: "old", requestId: first }),
+    ).rejects.toThrow("Revision changed");
+    expect((await svc.reviewStatus(documentId)).state).toBe("new");
     const remark = await svc.createAnnotation({
-      documentId: document.id,
-      tool: "comment",
-      body: "Beta gross",
-      quote: "beta",
-      range: { start: 6, end: 10 },
+      documentId,
+      tool: "note",
+      body: "Uppercase",
+      general: true,
     });
-    const incorporating = await svc.incorporate({ documentId: document.id, accept: true });
-    expect(incorporating.status.state).toBe("incorporating");
-    const read = await svc.readDocument(document.id);
+    await svc.incorporate({ documentId, revisionId, requestId: first, accept: true });
+    await svc.incorporate({ documentId, revisionId, requestId: second, accept: true });
+    expect((await svc.incorporate({ documentId, cancelRequestId: first })).status.state).toBe(
+      "incorporating",
+    );
+    await svc.incorporate({ documentId, cancelRequestId: second });
+    expect(
+      (await svc.incorporate({ documentId, cancelRequestId: second })).status.incorporate,
+    ).toBeUndefined();
+    advance(1000);
+    const read = await svc.readDocument(documentId);
     await svc.revise(
       {
-        documentId: document.id,
-        revisionId: read.currentRevision.id,
+        documentId,
+        revisionId,
         reviewToken: read.reviewToken,
         text: "Alpha Beta",
         appliedAnnotationIds: [remark.id],
@@ -303,9 +318,75 @@ describe("one-click decisions and the feedback outbox", () => {
       },
       "writer",
     );
-    const status = await svc.reviewStatus(document.id);
-    expect(status).toMatchObject({ state: "accepted", verdict: { auto: true } });
+    expect((await svc.reviewStatus(documentId)).state).toBe("revised");
   });
+
+  it("keeps an intervening decision and its queued feedback on dispatch failure", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent);
+    await svc.init();
+    const { document } = await ingest(svc, "Text", {
+      agentId: "writer",
+      sessionKey: "agent:writer:chat-1",
+    });
+    const documentId = document.id;
+    const requestId = randomUUID();
+    await svc.incorporate({ documentId, requestId, accept: true });
+    advance(1);
+    const decision = await svc.accept({ documentId });
+    const result = await svc.incorporate({ documentId, cancelRequestId: requestId });
+    expect(result.status.state).toBe("accepted");
+    expect(result.feedback).toEqual(decision.feedback);
+    advance(61_000);
+    await svc.deliverFeedback();
+    expect(sent.wakes).toHaveLength(1);
+    expect(sent.wakes[0]?.text).toContain('"outcome":"accepted"');
+  });
+
+  it.each(["legacy", "matching", "aborted", "unrelated"])(
+    "binds automatic acceptance to the dispatched request (%s)",
+    async (mode) => {
+      const sent: Sent = { cards: [], wakes: [] };
+      const svc = service(sent);
+      await svc.init();
+      const { document } = await ingest(svc, "Alpha beta", { agentId: "writer" });
+      const remark = await svc.createAnnotation({
+        documentId: document.id,
+        tool: "comment",
+        body: "Beta gross",
+        quote: "beta",
+        range: { start: 6, end: 10 },
+      });
+      const requestId = mode === "legacy" ? undefined : randomUUID();
+      const incorporating = await svc.incorporate({
+        documentId: document.id,
+        requestId,
+        accept: true,
+      });
+      expect(incorporating.status.state).toBe("incorporating");
+      const read = await svc.readDocument(document.id);
+      await svc.revise(
+        {
+          documentId: document.id,
+          revisionId: read.currentRevision.id,
+          reviewToken: read.reviewToken,
+          requestId:
+            mode === "aborted" ? undefined : mode === "unrelated" ? randomUUID() : requestId,
+          text: "Alpha Beta",
+          appliedAnnotationIds: [remark.id],
+          skipped: [],
+        },
+        "writer",
+      );
+      const status = await svc.reviewStatus(document.id);
+      if (mode === "aborted" || mode === "unrelated") {
+        expect(status.notAccepted).toEqual({ reason: "requestMismatch" });
+        expect(status.verdict).toBeUndefined();
+      } else {
+        expect(status).toMatchObject({ state: "accepted", verdict: { auto: true } });
+      }
+    },
+  );
 
   it("leaves a revision with skipped remarks as revised for the reviewer to look at", async () => {
     const sent: Sent = { cards: [], wakes: [] };

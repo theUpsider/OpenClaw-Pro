@@ -138,7 +138,6 @@ async function mount(text: string, options: Partial<Review> = {}) {
       reopen: vi.fn(),
       withdraw: vi.fn(),
       release: vi.fn(),
-      incorporate: vi.fn(),
       retryFeedback: vi.fn(),
       archive: vi.fn(),
       restore: vi.fn(),
