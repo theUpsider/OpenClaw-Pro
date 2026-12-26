@@ -5,6 +5,7 @@ import { buildGatewaySessionSnapshot } from "../../../src/gateway/session-event-
 import type { GatewaySessionRow } from "../../../src/gateway/session-utils.types.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "../pages/new-session/cloud-profile-discovery.ts";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { navigateToControlUiSession, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -96,7 +97,10 @@ export function defineSessionPlacementModuleBoundaryTests(
     const gateway = await installMockGateway(page, {
       sessions: [initialSession],
       defaultAgentId: "cloud",
-      models: NEW_SESSION_MODEL_CATALOG,
+      models: NEW_SESSION_MODEL_CATALOG.map((model) => ({
+        ...model,
+        agentRuntime: nativeRuntime(),
+      })),
       operatorScopes: ["operator.admin", "operator.read", "operator.write"],
       deferredMethods: ["sessions.dispatch"],
       featureMethods: [
@@ -128,6 +132,7 @@ export function defineSessionPlacementModuleBoundaryTests(
             {
               id: "aws",
               providerId: "crabbox",
+              executionModes: ["worker-turn"],
               machines: [
                 {
                   id: "standard",
