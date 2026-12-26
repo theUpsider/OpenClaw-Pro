@@ -873,7 +873,7 @@ export class ManagedWorktreeService {
             return true;
           }
           if (current.path !== record.path || !worktreeOwnerMatches(current, owner)) {
-            throw new Error("Worktree binding changed before retirement");
+            throw new Error("Worktree retirement refused: checkout path or owner changed");
           }
           const result = await retireMissingRegistryWorktree(
             this.env,
