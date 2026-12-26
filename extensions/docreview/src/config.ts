@@ -73,7 +73,7 @@ function optionalPositiveInteger(value: unknown, field: string): number | undefi
   return value;
 }
 
-export function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
+function parsePreAnnotationConfig(raw: unknown): PreAnnotationConfig {
   if (raw === undefined || raw === null) {
     return { ...DEFAULT_PRE_ANNOTATION };
   }

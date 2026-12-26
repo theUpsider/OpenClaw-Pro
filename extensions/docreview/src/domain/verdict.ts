@@ -1,7 +1,7 @@
 import { DocReviewError } from "../errors.js";
 import { isOpen, type Annotation } from "./model.js";
 
-export const VERDICT_DECISIONS = ["accept", "rework", "reject", "hold"] as const;
+const VERDICT_DECISIONS = ["accept", "rework", "reject", "hold"] as const;
 export type VerdictDecision = (typeof VERDICT_DECISIONS)[number];
 
 export type Verdict = {

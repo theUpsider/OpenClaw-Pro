@@ -158,8 +158,8 @@ export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
   feedbackGraceSeconds?: number;
 };
 
-export const DEFAULT_AUTO_ARCHIVE_HOURS = 24;
-export const DEFAULT_FEEDBACK_GRACE_SECONDS = 60;
+const DEFAULT_AUTO_ARCHIVE_HOURS = 24;
+const DEFAULT_FEEDBACK_GRACE_SECONDS = 60;
 
 /** One row of the document list: identity, counts and the derived review state. */
 export type DocumentListRow = {

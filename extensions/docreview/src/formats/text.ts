@@ -10,7 +10,7 @@ export type TextEdit = {
   quote?: string;
 };
 
-export type SkippedEdit = { id: string; reason: string };
+type SkippedEdit = { id: string; reason: string };
 
 export type ApplyTextEditsResult = {
   text: string;
