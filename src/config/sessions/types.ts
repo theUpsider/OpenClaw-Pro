@@ -228,7 +228,6 @@ export type {
   SessionGoalAttention,
   SessionGoalStatus,
   SessionGoalVerification,
-  SessionGoalVerificationOutcome,
   SessionGoalWait,
 } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 export type SessionGoal = PublicSessionGoal & { budgetWindow?: number };

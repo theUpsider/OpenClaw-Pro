@@ -59,7 +59,7 @@ const GOAL_WAIT_WAKE_RETRY_MS = 5_000;
  * wait is inert (no suppression, no wake), exactly as the ADR promises. An
  * unprepared runtime config counts as off - the feature is opt-in.
  */
-export function resolveGoalWaitRuntimeSwitch(): boolean {
+function resolveGoalWaitRuntimeSwitch(): boolean {
   const cfg = getRuntimeConfigSnapshot();
   return cfg ? isGoalWaitEnabled(cfg) : false;
 }
@@ -124,7 +124,7 @@ type GoalWaitTimer = {
 export type GoalWaitTimerIdentity = { setAtMs: number };
 
 /** One stored wait as a timer arm sees it: its deadline and its instance. */
-export type GoalWaitStoredWait = { setAtMs: number; untilMs: number };
+type GoalWaitStoredWait = { setAtMs: number; untilMs: number };
 
 const timers = resolveGlobalSingleton(
   Symbol.for("openclaw.goalWaitTimers"),
@@ -304,7 +304,7 @@ export function disposeGoalWaitTimers(): void {
  * (rule 1) - `null` means the store holds no wait at all (no wait stored, or a
  * status transition such as `/goal resume` dropped it).
  */
-export async function readStoredGoalWait(params: {
+async function readStoredGoalWait(params: {
   sessionKey: string;
   storePath?: string;
   now?: number;
@@ -331,7 +331,7 @@ export async function readStoredGoalWait(params: {
  * store held no wait, and `unknown` when the store could not be read - the standing
  * entry is then left alone rather than released on a guess.
  */
-export async function projectGoalWaitTimer(params: {
+async function projectGoalWaitTimer(params: {
   sessionKey: string;
   storePath?: string;
   now?: number;
@@ -916,7 +916,7 @@ function issueGoalWaitCronContinuation(params: {
  * the wait identity, so a second discovery of the same wait replays onto this
  * one durable input instead of starting another turn.
  */
-export async function wakeGoalWaitThroughSessionEvent(params: {
+async function wakeGoalWaitThroughSessionEvent(params: {
   agentId: string;
   sessionKey: string;
   prompt: string;

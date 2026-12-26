@@ -105,7 +105,7 @@ function describeAnchorAlive(
  * seen to exit, its liveness when it was not, and whether the control channel
  * ended in a clean EOF or an error.
  */
-export function describeMissingReceipt(
+function describeMissingReceipt(
   state: AnchorChannelState,
   childExited: boolean,
   child: { exitCode: number | null; signalCode: NodeJS.Signals | null },
