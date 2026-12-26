@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary } from "@openclaw/workboard-contract";
 import type { ControlUiComponents, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createSignal, createUniqueId, Show, untrack } from "solid-js";
+import { createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
@@ -130,7 +130,7 @@ export function VoiceTranscriptGate(props: {
     draft: [draft, setDraft],
     sending: [sending, setSending],
     error: [error, setError],
-  } = untrack(() => props.state);
+  } = props.state;
   const messageId = createUniqueId();
   // sendVoiceBoardTurn rechecks write access at the send; this only explains the disabled button.
   const readOnly = () => !props.host.connection.canWrite;

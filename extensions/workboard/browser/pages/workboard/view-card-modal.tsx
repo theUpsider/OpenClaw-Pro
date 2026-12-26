@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import {
   AgentPicker,
   Dialog,
@@ -248,7 +248,7 @@ function CardModalContent(props: WorkboardProps) {
   // written into the draft fields. Create stays the one path that writes a card.
   const [voiceDraft, setVoiceDraft] = createSignal<VoiceDraftStatus>();
   let mounted = true;
-  onCleanup(() => {
+  onSettled(() => () => {
     mounted = false;
   });
   const voiceDrafting = () => voiceDraft()?.drafting === true;

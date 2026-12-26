@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import {
@@ -314,7 +314,7 @@ export function WorkboardInboxFace(props: {
   // cleared, but a decision the operator already made is not thrown away with the face: when
   // the card still carries the revision the click captured, the write runs (deferred out of
   // the disposal scope), so leaving the lens neither loses the decision nor hides its outcome.
-  onCleanup(() => {
+  onSettled(() => () => {
     clearTimeout(timer);
     timer = undefined;
     const queued = pendingWrite;
@@ -334,7 +334,7 @@ export function WorkboardInboxFace(props: {
   const settleTarget = (): WorkboardSettleTarget => ({
     host: props.workboard.host,
     client: props.workboard.client,
-    requestUpdate: props.workboard.onRequestUpdate,
+    requestRender: props.workboard.onRequestUpdate,
     connected: props.workboard.connected,
     canWrite: writable(),
   });
@@ -443,9 +443,9 @@ export function WorkboardInboxFace(props: {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
       return;
     }
-    const buttons = [
-      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("button"),
-    ];
+    const buttons = Array.from((event.currentTarget as HTMLElement).children).filter(
+      (child): child is HTMLButtonElement => child instanceof HTMLButtonElement,
+    );
     const index = buttons.indexOf(event.target as HTMLButtonElement);
     if (index < 0) {
       return;

@@ -1,14 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import {
-  For,
-  Show,
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  onCleanup,
-  untrack,
-} from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { Dialog, SelectPicker } from "../../components/host-components.tsx";
 import { t } from "../../i18n/index.ts";
@@ -51,18 +42,17 @@ export function ArtifactShareDialog(props: {
 }) {
   const message = createMemo(() => buildShareMessage(props.artifact));
   // The operator's client is fixed for the dialog's lifetime; access flags stay live below.
-  const client = untrack(() => props.access.client);
+  const client = props.access.client;
   const [channels, setChannels] = createSignal<ChannelsState>({ state: "loading" });
   const [channelId, setChannelId] = createSignal("");
   const [accountId, setAccountId] = createSignal("");
   const [target, setTarget] = createSignal("");
-  const [suggestions, setSuggestions] = createSignal<ShareSuggestion[]>([]);
   const [sending, setSending] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const reasonId = createUniqueId();
   const suggestionsId = createUniqueId();
   let disposed = false;
-  onCleanup(() => {
+  onSettled(() => () => {
     disposed = true;
   });
 
@@ -92,27 +82,41 @@ export function ArtifactShareDialog(props: {
   );
 
   // Suggestions follow the chosen route; stale answers for an earlier route are dropped.
-  let suggestionRequest = 0;
-  createEffect(
-    () => ({
-      channel: channelId(),
-      accountId: accountId(),
-      canAdmin: props.access.canAdmin,
-      agentId: props.access.agentId,
-    }),
-    (route) => {
-      const request = ++suggestionRequest;
-      setSuggestions([]);
-      if (!route.channel) {
-        return;
+  const suggestionRoute = createMemo(() => ({
+    channel: channelId(),
+    accountId: accountId(),
+    canAdmin: props.access.canAdmin,
+    agentId: props.access.agentId,
+  }));
+  const sameSuggestionRoute = (
+    left: ReturnType<typeof suggestionRoute>,
+    right: ReturnType<typeof suggestionRoute>,
+  ) =>
+    left.channel === right.channel &&
+    left.accountId === right.accountId &&
+    left.canAdmin === right.canAdmin &&
+    left.agentId === right.agentId;
+  const [suggestionResult, setSuggestionResult] = createSignal<{
+    route: ReturnType<typeof suggestionRoute>;
+    entries: ShareSuggestion[];
+  }>();
+  const suggestionLoad = createMemo(() => {
+    const route = suggestionRoute();
+    if (!route.channel) {
+      return;
+    }
+    void loadShareSuggestions({ client, ...route }).then((loaded) => {
+      if (!disposed && sameSuggestionRoute(suggestionRoute(), route)) {
+        setSuggestionResult({ route, entries: loaded });
       }
-      void loadShareSuggestions({ client, ...route }).then((loaded) => {
-        if (!disposed && request === suggestionRequest) {
-          setSuggestions(loaded);
-        }
-      });
-    },
-  );
+    });
+  });
+  const suggestions = () => {
+    const route = suggestionRoute();
+    suggestionLoad();
+    const current = suggestionResult();
+    return current && sameSuggestionRoute(current.route, route) ? current.entries : [];
+  };
 
   // Why Send is unavailable, shown next to the field; errors take precedence.
   const reason = () => {
@@ -144,7 +148,7 @@ export function ArtifactShareDialog(props: {
     const route = channel();
     const to = target().trim();
     // Write access is rechecked at the click; the Gateway enforces it again.
-    if (!route || !to || sending() || !untrack(() => props.access.canWrite)) {
+    if (!route || !to || sending() || !props.access.canWrite) {
       return;
     }
     setError(undefined);

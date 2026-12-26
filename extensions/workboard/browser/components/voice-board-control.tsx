@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary, WorkboardCard } from "@openclaw/workboard-contract";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createSignal, Show, untrack } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import type { VoiceBoardConversation } from "../lib/workboard/voice-board.ts";
 import { DictationControl } from "./host-components.tsx";
@@ -39,7 +39,7 @@ export function VoiceBoardControl(props: {
 }) {
   const [error, setError] = createSignal<string>();
   const [notice, setNotice] = createSignal<string>();
-  const [gate, setGate] = untrack(() => props.gate) ?? createVoiceGate();
+  const [gate, setGate] = props.gate ?? createVoiceGate();
   // Captured when capture starts: navigation during speech must not retarget the turn.
   let captured: VoiceTurn | undefined;
   return (
