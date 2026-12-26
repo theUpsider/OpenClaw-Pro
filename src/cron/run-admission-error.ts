@@ -27,3 +27,17 @@ export function buildCronRunAdmissionError(
     `conversation so it carries no foreign owner.`
   );
 }
+
+/**
+ * Names the concrete cross-agent owner/store fix for that refusal; every other cause
+ * stays verbatim so operator refusals keep their own wording.
+ */
+export function resolveCronRunAdmissionError(cause: string): string {
+  const detail = cause.trim();
+  const mismatch = CRON_STORE_OWNER_MISMATCH.exec(detail);
+  const storeAgentId = mismatch?.[1]?.trim();
+  const requestedAgentId = mismatch?.[2]?.trim();
+  return storeAgentId && requestedAgentId && storeAgentId !== requestedAgentId
+    ? buildCronRunAdmissionError(detail, { recreateHint: false })
+    : detail;
+}

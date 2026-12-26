@@ -26,7 +26,7 @@ vi.mock("../../config/config.js", async () => ({
   resolveGatewayPort: (await import("../../config/paths.js")).resolveGatewayPort,
 }));
 // mock-isolation: no sandbox may be provisioned for the temp workspace.
-vi.mock("../sandbox.js", () => ({ ensureSandboxWorkspaceForSession: vi.fn(async () => null) }));
+vi.mock("../sandbox/context.js", () => ({ ensureSandboxWorkspaceForSession: vi.fn(async () => null) }));
 // mock-isolation: no global hook runner may observe or alter the prepared run.
 vi.mock("../../plugins/hook-runner-global.js", () => ({ getGlobalHookRunner: vi.fn(() => null) }));
 

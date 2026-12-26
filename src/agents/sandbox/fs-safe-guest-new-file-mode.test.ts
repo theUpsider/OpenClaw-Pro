@@ -1,14 +1,13 @@
-// The sandbox write/edit helper ships GUEST_FILESYSTEM_PYTHON from
-// @openclaw/fs-safe into the container, so a new file's mode decides whether the
-// workspace owner or a backup account can read sandbox-written files. Run the
-// delivered program (the patched @openclaw/fs-safe dist) end to end so this
-// guards the shipped behavior, not only the dependency's source.
+// The sandbox write/edit helper ships SANDBOX_GUEST_FILESYSTEM_PYTHON into the
+// container, so a new file's mode decides whether the workspace owner or a backup
+// account can read sandbox-written files. Run the delivered program end to end so
+// this guards the shipped behavior, not only the dependency's source.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { SANDBOX_GUEST_FILESYSTEM_PYTHON as GUEST_FILESYSTEM_PYTHON } from "./fs-safe-guest-python.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 

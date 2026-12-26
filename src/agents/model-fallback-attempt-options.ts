@@ -22,12 +22,3 @@ export function candidateRunOptionPatch(facts: CandidateRunOptionFacts) {
     ...(facts.thinking ? { thinking: facts.thinking } : {}),
   };
 }
-
-/** The local-only auth options a forced fallback retry runs its attempt with. */
-export function forceFallbackRetryOptionPatch(runOptions: { authProfileId?: string }) {
-  return {
-    authProfileFailurePolicy: "local" as const,
-    cyberAccessProgram: "daybreak_blue" as const,
-    authProfileId: runOptions.authProfileId,
-  };
-}

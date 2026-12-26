@@ -50,6 +50,7 @@ import type {
 } from "./node-worker-tunnel.types.js";
 import { createNodeWorkerWorkspaceActions } from "./node-worker-workspace-actions.js";
 import {
+  cleanupTerminalOwnerLocal,
   drainNodeWorkerWorkspace,
   restoreNodeWorkerWorkspaceDrainOwner,
   stopNodeWorkerWorkspaceOwner,
@@ -469,26 +470,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     return stopEnvironmentOwner(entry, reason);
   }
 
-  function cleanupTerminalOwnerLocal(entry: NodeEnvironmentOwner): Promise<void> {
-    // The remote stop is terminal, but local custody still drains once (lossless cleanup)
-    // without re-emitting the bounded remote stop/drain steps on later passes.
-    entry.stopTerminal = true;
-    entry.stopPromise = (async () => {
-      try {
-        await entry.drainLocalWork?.();
-      } finally {
-        await measureGatewayCloseStep("shutdown.worker-environment.node-transfers", () =>
-          options.workspaceTransfer.close(entry.environmentId),
-        );
-      }
-    })().finally(() => {
-      if (entry.stopTerminal) {
-        entry.stopPromise = undefined;
-      }
-    });
-    return entry.stopPromise;
-  }
-
   function stopEnvironmentOwner(
     entry: NodeEnvironmentOwner,
     reason?: WorkerTunnelStopReason,
@@ -514,7 +495,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     const sharedFailure = stopFailures.get(failureKey);
     if (sharedFailure?.terminal) {
       retiredEntries.add(entry);
-      return cleanupTerminalOwnerLocal(entry);
+      return cleanupTerminalOwnerLocal(entry, options.workspaceTransfer);
     }
     retiredEntries.add(entry);
     entry.stopReason = reason;
@@ -522,7 +503,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     if (failure.attempts >= MAX_STOP_ATTEMPTS) {
       // The bounded attempt is already in flight for this durable owner; never dispatch a
       // concurrent duplicate while waiting for its terminal outcome.
-      return cleanupTerminalOwnerLocal(entry);
+      return cleanupTerminalOwnerLocal(entry, options.workspaceTransfer);
     }
     stopFailures.set(failureKey, failure);
     const attempt = (failure.attempts += 1);

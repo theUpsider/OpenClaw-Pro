@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardAttachment } from "@openclaw/workboard-contract";
-import { Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { Dialog, Markdown } from "../../components/host-components.tsx";
 import { t } from "../../i18n/index.ts";
@@ -33,13 +33,13 @@ export function AttachmentViewerDialog(props: {
   onClose: () => void;
 }) {
   // The row fixes attachment and kind for the dialog's lifetime; a different row mounts a new dialog.
-  const attachment = untrack(() => props.attachment);
-  const kind = untrack(() => props.kind);
-  const client = untrack(() => props.client);
+  const attachment = props.attachment;
+  const kind = props.kind;
+  const client = props.client;
   const [view, setView] = createSignal<AttachmentViewerState>({ state: "loading" });
   let createdImageUrl: string | undefined;
   let disposed = false;
-  onCleanup(() => {
+  onSettled(() => () => {
     disposed = true;
     if (createdImageUrl) {
       URL.revokeObjectURL(createdImageUrl);

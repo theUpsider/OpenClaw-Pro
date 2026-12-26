@@ -1,7 +1,7 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WorkboardBoardSummary } from "../../lib/workboard/index.ts";
+import type { WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
 import { createBoardPaletteDraft, readBoardPaletteDraft } from "./view-board-palette.tsx";
 import { mountPage, openBoardEditor } from "./workboard-page.test-support.ts";

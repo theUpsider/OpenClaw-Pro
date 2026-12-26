@@ -88,7 +88,7 @@ export function isGoalVerificationCoolingDown(params: {
 }
 
 /** Counts verifier attempts against the goal's budget, including errors. */
-export function resolveGoalVerificationAttempts(
+function resolveGoalVerificationAttempts(
   verification: SessionGoalVerification | undefined,
 ): number {
   return verification?.attempts ?? 0;

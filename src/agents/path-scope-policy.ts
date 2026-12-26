@@ -159,7 +159,7 @@ function isCaseInsensitiveFilesystem(absolutePath: string): boolean {
 }
 
 /** True when `candidate` is the rule path itself or sits below it. Equal-prefix siblings do not match. */
-export function isPathCoveredByEntry(candidate: string, entryPath: string): boolean {
+function isPathCoveredByEntry(candidate: string, entryPath: string): boolean {
   if (candidate === entryPath) {
     return true;
   }

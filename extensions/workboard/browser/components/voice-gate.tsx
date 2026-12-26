@@ -1,10 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardBoardSummary } from "@openclaw/workboard-contract";
-import type {
-  ControlUiComposerSendActionProps,
-  ControlUiHost,
-} from "openclaw/plugin-sdk/control-ui";
-import { createSignal, createUniqueId, Show, untrack } from "solid-js";
+import type { ControlUiComponents, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
@@ -24,6 +21,10 @@ import {
   DictationControl,
 } from "./host-components.tsx";
 
+type ControlUiComposerSendActionProps = Parameters<
+  ControlUiComponents["mountComposerSendAction"]
+>[1];
+
 /** The board, card, and Board agent resolver captured when dictation started. */
 export type VoiceTurn = {
   board: Pick<WorkboardBoardSummary, "id" | "kind" | "name"> | null | undefined;
@@ -34,10 +35,7 @@ export type VoiceTurn = {
 };
 
 /** Known: the dock agent is fixed before sending. Pending: a Board agent conversation is created on send. */
-export type VoiceAgent =
-  | { state: "known"; id: string }
-  | { state: "pending" }
-  | { state: "unknown" };
+type VoiceAgent = { state: "known"; id: string } | { state: "pending" } | { state: "unknown" };
 
 function agentName(host: ControlUiHost, id: string): string {
   return agentDisplayName(
@@ -91,7 +89,7 @@ function voiceTurnTarget(turn: VoiceTurn): string {
 }
 
 /** "Run by: <agent> · <target>": who runs the turn and what it is about. */
-export function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTurn }) {
+function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTurn }) {
   const agent = () => {
     const resolved = voiceTurnAgent(props.host, props.turn);
     return resolved.state === "known"
@@ -129,7 +127,7 @@ export function VoiceTranscriptGate(props: {
     draft: [draft, setDraft],
     sending: [sending, setSending],
     error: [error, setError],
-  } = untrack(() => props.state);
+  } = props.state;
   const messageId = createUniqueId();
   // sendVoiceBoardTurn rechecks write access at the send; this only explains the disabled button.
   const readOnly = () => !props.host.connection.canWrite;

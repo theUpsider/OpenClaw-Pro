@@ -1,6 +1,6 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -23,6 +23,8 @@ import {
   inlineEditor,
   sessionPicker,
 } from "./view.test-support.ts";
+
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 
 describe("WorkboardView", () => {
   it.each([

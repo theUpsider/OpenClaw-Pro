@@ -6,7 +6,7 @@ import type { Verdict, VerdictDecision } from "./verdict.js";
  * review already keeps (revisions, remarks, verdicts and the lifecycle entries below); it is
  * never stored, so it cannot drift from the facts it summarizes.
  */
-export const REVIEW_STATES = [
+const REVIEW_STATES = [
   "new",
   "in-review",
   "incorporating",
@@ -15,11 +15,11 @@ export const REVIEW_STATES = [
   "returned",
   "released",
 ] as const;
-export type ReviewState = (typeof REVIEW_STATES)[number];
+type ReviewState = (typeof REVIEW_STATES)[number];
 
 /** List sections: what waits for the reviewer, what someone else works on, what is done. */
-export const REVIEW_GROUPS = ["waiting", "working", "done", "technical"] as const;
-export type ReviewGroup = (typeof REVIEW_GROUPS)[number];
+const REVIEW_GROUPS = ["waiting", "working", "done", "technical"] as const;
+type ReviewGroup = (typeof REVIEW_GROUPS)[number];
 
 /**
  * Reviewer actions that are not a verdict. Append-only like verdicts; a withdrawn accept
@@ -115,8 +115,6 @@ export type StatusInput = {
   incorporateTimeoutMs: number;
 };
 
-const WAITING: ReadonlySet<ReviewState> = new Set(["new", "in-review", "revised"]);
-
 function later(a: string | undefined, b: string | undefined): string | undefined {
   if (!a) {
     return b;
@@ -135,7 +133,7 @@ function isAfter(a: string, b: string | undefined): boolean {
  * The revision a verdict judged. New verdicts name it; older ones carry it only in the
  * hash key `<name>#<revisionId>`, and the oldest only by time.
  */
-export function verdictRevisionId(verdict: Verdict, documentName: string): string | undefined {
+function verdictRevisionId(verdict: Verdict, documentName: string): string | undefined {
   if (verdict.revisionId) {
     return verdict.revisionId;
   }
@@ -171,7 +169,7 @@ export function effectiveVerdict(
 }
 
 /** The latest moment the reviewer did something on this review. */
-export function lastReviewerTouch(input: {
+function lastReviewerTouch(input: {
   annotations: readonly Annotation[];
   verdicts: readonly Verdict[];
   lifecycle: readonly LifecycleEntry[];
@@ -304,9 +302,4 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
       : {}),
     ...(technical ? { technical: true } : {}),
   };
-}
-
-/** Counted in "Wartet auf dich"; technical attachments are listed but never counted. */
-export function waitsForReviewer(status: DocumentStatus): boolean {
-  return status.group === "waiting" && WAITING.has(status.state);
 }

@@ -1,6 +1,6 @@
 import { DocReviewError } from "../errors.js";
 
-export type SpeechWord = { text: string; startMs: number; endMs: number };
+type SpeechWord = { text: string; startMs: number; endMs: number };
 
 export type SpeechSegment = {
   index: number;
@@ -14,7 +14,7 @@ export type SpeechGranularity = "word" | "segment";
 
 export type SpeechMarkRef = { annotationId: string; offsetMs: number };
 
-export type SpeechLink = {
+type SpeechLink = {
   annotationId: string;
   segmentIndex: number;
   startMs: number;
@@ -31,7 +31,7 @@ export type SpeechAlignment = {
   notes: string[];
 };
 
-export const SPEECH_MODES = ["off", "dictation", "session"] as const;
+const SPEECH_MODES = ["off", "dictation", "session"] as const;
 /**
  * `dictation` records one remark at a time while a mark is placed; `session` records the
  * whole review and aligns the transcript to the marks afterwards. `off` leaves the
@@ -45,7 +45,7 @@ export function parseSpeechMode(value: unknown): SpeechMode | undefined {
     : undefined;
 }
 
-export const DEFAULT_ALIGNMENT_WINDOW_MS = 12_000;
+const DEFAULT_ALIGNMENT_WINDOW_MS = 12_000;
 
 /**
  * Maps spoken sentences onto annotations. Word timestamps are the target

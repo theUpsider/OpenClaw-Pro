@@ -30,8 +30,8 @@ import { definedFields } from "../record-fields.js";
  * that carries no review is left to the existing trim order untouched - a stored review
  * is not itself ground for refusing a comment, proof, heartbeat or status write.
  */
-export const MAX_WORKBOARD_REVIEW_ANNOTATIONS = 200;
-export const MAX_WORKBOARD_REVIEW_DOCUMENTS = 40;
+const MAX_WORKBOARD_REVIEW_ANNOTATIONS = 200;
+const MAX_WORKBOARD_REVIEW_DOCUMENTS = 40;
 export const MAX_WORKBOARD_REVIEW_BYTES = 8 * 1024;
 
 const MAX_REVIEW_ID = 120;
@@ -256,7 +256,7 @@ function normalizeOverall(value: unknown, openIds: readonly string[]): Workboard
  * changed `overall` is a new decision and must name the open set derived now. `null`
  * clears the verdict.
  */
-export function normalizeWorkboardReview(
+function normalizeWorkboardReview(
   value: unknown,
   stored?: WorkboardReviewSession,
 ): WorkboardReviewSession {

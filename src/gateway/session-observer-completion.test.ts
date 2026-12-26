@@ -60,7 +60,7 @@ it.each([
     owned: false,
   },
 ])(
-  "logs repeated failures without a conversation notice: $name",
+  "logs repeated failures with a redacted degradation notice: $name",
   async ({ utilityModel, owned }) => {
     const notices: AgentEventPayload[] = [];
     const unsubscribe = onAgentEvent((evt) => {
@@ -72,6 +72,7 @@ it.each([
     setLoggerOverride({ level: "warn", consoleLevel: "silent", file: logPath });
     const cfg = { agents: { defaults: { model: "openai/gpt-main", utilityModel } } };
     const cause = "Synthetic utility model failure";
+    const expectNotice = utilityModel !== undefined;
     const completeModel = vi.fn<typeof defaultCompleteModel>().mockRejectedValue(new Error(cause));
     const harness = createHarness({ completeModel, config: cfg });
     const sessionKey = "agent:main:session-1";
@@ -100,9 +101,16 @@ it.each([
       expect(completeModel).toHaveBeenCalledTimes(2);
       const warnings = await readDegradationLogs();
       expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain(cause);
+      expect(warnings[0]).not.toContain(cause);
       expect(warnings[0]).toContain('"consecutiveFailures":2');
-      expect(notices).toEqual([]);
+      expect(warnings[0]).toContain('"reason":"assessment_failed"');
+      expect(notices).toHaveLength(expectNotice ? 1 : 0);
+      if (expectNotice) {
+        expect(notices[0]?.data).toMatchObject({
+          phase: "warning",
+          message: expect.stringContaining("stopped for this run"),
+        });
+      }
 
       await harness.observer.handleEventAsync(
         event({ stream: "tool", data: { phase: "start", name: "read", args: { path: "more" } } }),
@@ -114,7 +122,7 @@ it.each([
       await startAndAddToolNotes(harness.observer, { runId: "run-2" });
       await advance(12_000);
       expectBroadcast(harness, { runId: "run-2", headline: "Working" });
-      expect(notices).toEqual([]);
+      expect(notices).toHaveLength(expectNotice ? 1 : 0);
       expect(await readDegradationLogs()).toHaveLength(1);
     } finally {
       unsubscribe();

@@ -455,3 +455,50 @@ it("card drawer shares through the operator's client with the scope agent's dire
     limit: 100,
   });
 });
+
+it("suggestions: a late answer for an earlier route cannot overwrite the current one", async () => {
+  const pending: Array<(value: unknown) => void> = [];
+  const directory = (target: string) => ({
+    conversations: [
+      {
+        conversationRef: target,
+        channel: "whatsapp",
+        accountId: "personal",
+        kind: "direct",
+        target,
+        label: target,
+        firstSeenAt: 1,
+        lastSeenAt: 2,
+      },
+    ],
+  });
+  const view = mountShare({
+    canAdmin: true,
+    responses: {
+      directory: () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+    },
+  });
+  await view.open();
+  expect(view.calls("conversations.list")).toHaveLength(1);
+  expectDefined(view.pickers()[0], "channel picker").onSelect("telegram");
+  await view.settle();
+  expect(view.calls("conversations.list")).toHaveLength(2);
+  expectDefined(view.pickers()[0], "channel picker").onSelect("whatsapp");
+  await view.settle();
+  expect(view.calls("conversations.list")).toHaveLength(3);
+  expectDefined(pending[2], "current answer")(directory("+4915700000000"));
+  await view.settle();
+  const listId = expectDefined(view.field().getAttribute("list"), "datalist id");
+  const options = () =>
+    [...(document.getElementById(listId)?.querySelectorAll("option") ?? [])].map((option) =>
+      option.getAttribute("value"),
+    );
+  expect(options()).toEqual(["+4915700000000"]);
+
+  expectDefined(pending[0], "stale answer")(directory("+4900000000000"));
+  await view.settle();
+  expect(options()).toEqual(["+4915700000000"]);
+});

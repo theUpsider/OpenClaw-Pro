@@ -10,7 +10,7 @@ import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
 import { WorkboardReadRetry } from "./lib/workboard/read-retry.ts";
 import { WORKBOARD_CHANGED_EVENT, type WorkboardCard } from "./lib/workboard/types.ts";
 
-export type WorkboardSessionCards = {
+type WorkboardSessionCards = {
   cards(): readonly WorkboardCard[];
   sync(sessionKey: string, active: boolean): void;
   dispose(): void;

@@ -16,7 +16,7 @@ const MAX_REMIT_SCAN_FACTOR = 4;
 export const REPLY_GATE_PURPOSE = "reply-gate.needs-reply";
 export const REPLY_GATE_QUESTION_ID = "needs_reply";
 export const REPLY_GATE_ACTION_QUESTION_ID = "needs_action";
-export const REPLY_GATE_DEFAULT_THRESHOLD = 0.5;
+const REPLY_GATE_DEFAULT_THRESHOLD = 0.5;
 
 // The gate runs before the agent turn, so its latency is added to every gated group message.
 // 8s covers a normal single boolean call on a remote decision model while keeping a stuck
@@ -33,7 +33,7 @@ const MAX_TOTAL_TEXT_CHARS = 4_000;
  * Stage 2 opt-in. `needs_action` decides only whether the turn starts; it never authorizes or
  * forbids a tool, and it reaches no tool-policy, authority, approval, admission or delivery path.
  */
-export type ReplyGateSkipTurnSettings = {
+type ReplyGateSkipTurnSettings = {
   /** Armed only by a literal `true`; anything else leaves the turn-skip off. */
   enabled: boolean;
   /** Probability cutoff for the `needs_action` question; falls back to the reply threshold. */

@@ -14,7 +14,7 @@ import { DocReviewError } from "./errors.js";
 import { updateIndex, withFileQueue } from "./index-file.js";
 import type { DocumentRecord } from "./store.js";
 
-export type ArchiveManifestEntry = {
+type ArchiveManifestEntry = {
   id: string;
   name?: string;
   createdAt?: string;

@@ -78,6 +78,7 @@ export const TOOL_DISPLAY_BASE = {
     cron: displayTool("automations", "Cron"),
     [AUTOMATIONS_TOOL_NAME]: displayTool("automations", "Automations"),
     get_goal: displayTool("target", "Get Goal", []),
+    goal_wait: displayTool("target", "Wait for Goal", ["reason"]),
     create_goal: displayTool("target", "Create Goal", ["objective", "token_budget"]),
     update_goal: displayTool("target", "Update Goal", ["status"]),
     progress_card: displayTool("listChecks", "Progress Card"),

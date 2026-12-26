@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { createWorkboardSqliteTestStore } from "../../extensions/workboard/src/test/sqlite-store.js";
-import { createWorkboardTools } from "../../extensions/workboard/src/tools.js";
+import {
+  createWorkboardSqliteTestStore,
+  createWorkboardTools,
+} from "../../extensions/workboard/test-api.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { toolsInvokeHandlers } from "../../src/gateway/server-methods/tools-invoke.js";
 import { handleToolsInvokeHttpRequest } from "../../src/gateway/tools-invoke-http.js";
