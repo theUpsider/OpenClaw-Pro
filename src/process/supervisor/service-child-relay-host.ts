@@ -499,7 +499,7 @@ export async function createServiceChildRelayAdapter(
     // chance to arrive first so the failure line can tell an anchor crash from a
     // transport split. This only delays the failure line, never a success path or
     // a pre-readiness deadline.
-    if ((!closingReceipt || !anchorPid) && !childExited) {
+    if (!isTerminal() && (!closingReceipt || !anchorPid) && !childExited) {
       await Promise.race([relayExit.promise, sleep(ANCHOR_EXIT_OBSERVATION_MS)]);
     }
     // Built lazily: the liveness probe is only meaningful (and only cheap) on the
