@@ -264,6 +264,7 @@ describe("goal tools", () => {
     await tool.execute("resume", resume);
     expect(readGoal()).toMatchObject({
       ...previous,
+      continuationTurns: 0,
       updatedAt: expect.any(Number),
       status: "active",
     });
@@ -309,7 +310,7 @@ describe("goal tools", () => {
         tokenStart: limited ? totalTokens : previous.tokenStart,
         tokensUsed: limited ? 0 : previous.tokensUsed,
         tokenBudget: previous.tokenBudget,
-        continuationTurns: previous.continuationTurns,
+        continuationTurns: 0,
       });
       expect(readGoal()?.completedAt).toBeUndefined();
     },
