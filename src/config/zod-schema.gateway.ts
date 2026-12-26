@@ -4,6 +4,7 @@ import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-c
 import { normalizeGitHubLogin } from "../utils/github-login.js";
 import {
   isValidPortalIngressDomain,
+  isValidPortalServeHostname,
   portalIngressConflictsWithOrigin,
 } from "./gateway-portal-ingress.js";
 import { GatewayOpenClawIdConfigSchema } from "./zod-schema.gateway-openclaw-id.js";
@@ -122,6 +123,13 @@ const GatewayConfigObjectSchema = z
       .optional(),
     portals: z
       .strictObject({
+        tailscaleServeHostname: z
+          .string()
+          .refine(
+            isValidPortalServeHostname,
+            "Expected a bare machine.tailnet.ts.net MagicDNS hostname",
+          )
+          .optional(),
         ingress: z
           .strictObject({
             domain: z
@@ -546,6 +554,17 @@ const GatewayConfigObjectSchema = z
       permanentPorts.set(entry.port, `permanent portal "${name}"`);
     }
     const ingress = gateway.portals?.ingress;
+    if (
+      gateway.portals?.tailscaleServeHostname !== undefined &&
+      (ingress || (gateway.tailscale?.mode ?? "off") !== "off")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["portals", "tailscaleServeHostname"],
+        message:
+          "Portal-only Serve requires gateway.tailscale.mode off and no gateway.portals.ingress",
+      });
+    }
     if (!ingress) {
       return;
     }

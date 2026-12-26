@@ -270,6 +270,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback":
     "DANGEROUS toggle that enables Host-header based origin fallback for web app/WebChat websocket checks. This mode is supported when your deployment intentionally relies on Host-header origin policy; explicit gateway.controlUi.allowedOrigins remains the recommended hardened default.",
   "gateway.portals": "Portal publication and private ingress settings.",
+  "gateway.portals.tailscaleServeHostname":
+    "Publish only portals via private Tailscale Serve on the pinned local MagicDNS hostname (machine.tailnet.ts.net). Requires Gateway Tailscale mode off and no wildcard ingress. No direct fallback.",
   "gateway.portals.ingress":
     "Optional operator-managed private HTTPS wildcard reverse proxy. Forward original Host, paths, and WebSocket upgrades to the dedicated loopback listener. Portal bearer authentication remains required. Requires Gateway restart.",
   "gateway.portals.ingress.domain":
