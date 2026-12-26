@@ -43,6 +43,63 @@ it("builds collision-free model identities with legacy unknown grouping", () => 
     usageModelIdentity("fixture", "bedrock\0arn"),
   );
   expect(usageModelIdentity()).toBe(usageModelIdentity("unknown", "unknown"));
+  expect(usageModelIdentity("anthropic", "claude", "anthropic:personal")).not.toBe(
+    usageModelIdentity("anthropic", "claude", "anthropic:work"),
+  );
+});
+
+it("filters sessions by auth profile and aggregates models per profile", () => {
+  const personalTotals = usage({ totalTokens: 10, totalCost: 1 });
+  const teamTotals = usage({ totalTokens: 20, totalCost: 2 });
+  const rows: SessionUsageEntry[] = [
+    {
+      key: "agent:main:personal",
+      usage: usage(
+        { totalTokens: 10, totalCost: 1 },
+        {
+          modelUsage: [
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-5-6",
+              authProfile: "anthropic:personal",
+              count: 1,
+              totals: personalTotals,
+            },
+          ],
+        },
+      ),
+    },
+    {
+      key: "agent:main:team",
+      usage: usage(
+        { totalTokens: 20, totalCost: 2 },
+        {
+          modelUsage: [
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-5-6",
+              authProfile: "anthropic:work",
+              count: 1,
+              totals: teamTotals,
+            },
+          ],
+        },
+      ),
+    },
+  ];
+  expect(overview(rows, { query: "profile:anthropic:personal" }, false).sessions).toEqual([
+    rows[0],
+  ]);
+  const accumulator = createUsageAggregateAccumulator();
+  for (const row of rows) {
+    accumulator.add(row);
+  }
+  expect(
+    accumulator.finish().byModel.map((entry) => [entry.authProfile, entry.totals.totalTokens]),
+  ).toEqual([
+    ["anthropic:work", 20],
+    ["anthropic:personal", 10],
+  ]);
 });
 
 it("accounts for every supplied row without conflating matching session IDs or mutating usage", () => {

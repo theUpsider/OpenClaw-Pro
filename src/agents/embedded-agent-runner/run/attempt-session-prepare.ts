@@ -546,6 +546,7 @@ export async function prepareEmbeddedAttemptSessionManager(
   const sessionManager = guardSessionManager(unguardedSessionManager, {
     agentId: input.sessionAgentId,
     runId: attempt.runId,
+    authProfileId: attempt.authProfileId,
     sessionKey: attempt.sessionKey,
     config: attempt.config,
     contextWindowTokens:

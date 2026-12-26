@@ -61,24 +61,20 @@ const HOUR_MESSAGES = 31;
 const HOUR_ERRORS = 55;
 
 function createIds() {
-  const providers = new Map<string | null, Map<string | null, number>>();
-  const models: Array<readonly [string | null, string | null]> = [];
+  const modelIds = new Map<string, number>();
+  const models: Array<readonly [string | null, string | null, string | null]> = [];
   const toolIds = new Map<string, number>();
   const tools: string[] = [];
   return {
     models,
     tools,
-    model(provider: string | null, model: string | null): number {
-      let byModel = providers.get(provider);
-      if (!byModel) {
-        byModel = new Map();
-        providers.set(provider, byModel);
-      }
-      let id = byModel.get(model);
+    model(provider: string | null, model: string | null, authProfile: string | null): number {
+      const key = JSON.stringify([provider, model, authProfile]);
+      let id = modelIds.get(key);
       if (id === undefined) {
         id = models.length;
-        models.push([provider, model]);
-        byModel.set(model, id);
+        models.push([provider, model, authProfile]);
+        modelIds.set(key, id);
       }
       return id;
     },
@@ -196,7 +192,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     if (length === 0) {
       return;
     }
-    const global = block.models.map(([provider, model]) => ids.model(provider, model));
+    const global = block.models.map(([provider, model, authProfile]) =>
+      ids.model(provider, model, authProfile),
+    );
     reserve();
     scratch.modelSlot = growInt32(scratch.modelSlot, length);
     scratch.modelDaySlot = growInt32(scratch.modelDaySlot, length);
@@ -289,7 +287,9 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
     }
     const state = missingState();
     const { dayOfRow } = scratch;
-    const global = block.models.map(([provider, model]) => ids.model(provider, model));
+    const global = block.models.map(([provider, model, authProfile]) =>
+      ids.model(provider, model, authProfile),
+    );
     const modelLength = block.rows[MODELS]!;
     const modelRows = TABLE_OFFSETS[MODELS]!;
     const quarterCursor = { next: 0 };
@@ -491,7 +491,11 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         if (day === undefined && !(untimedModel && untimed)) {
           continue;
         }
-        const id = ids.model(model.provider || null, model.model || null);
+        const id = ids.model(
+          model.provider || null,
+          model.model || null,
+          model.auth_profile || null,
+        );
         reserve();
         touchedModels.add(id);
         const modelBase = id * MODEL_WIDTH;
@@ -564,7 +568,11 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         tools[id] = tools[id]! + tool.count;
       }
       for (const entry of rollup.models) {
-        const id = ids.model(entry.provider ?? null, entry.model ?? null);
+        const id = ids.model(
+          entry.provider ?? null,
+          entry.model ?? null,
+          entry.authProfile ?? null,
+        );
         reserve();
         touchedModels.add(id);
         const base = id * MODEL_WIDTH;
@@ -666,12 +674,13 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
       values[base + ROW.LAST] = lastActivity;
       values[base + ROW.HOURS] = quarters > 0 ? (precise ? 2 : 1) : 0;
       for (const model of modelOrder) {
-        const [provider, name] = ids.models[model]!;
+        const [provider, name, authProfile] = ids.models[model]!;
         const offset = model * MODEL_WIDTH;
         values[cursor] = batch.intern(provider);
         values[cursor + 1] = batch.intern(name);
-        values[cursor + 2] = models[offset + MODEL_COUNT]!;
-        values.set(models.subarray(offset, offset + TOTALS_WIDTH), cursor + 3);
+        values[cursor + 2] = batch.intern(authProfile);
+        values[cursor + 3] = models[offset + MODEL_COUNT]!;
+        values.set(models.subarray(offset, offset + TOTALS_WIDTH), cursor + 4);
         cursor += ROW.MODEL_WIDTH;
       }
       for (const tool of toolOrder) {
@@ -680,14 +689,15 @@ export function createUsageOverviewFold(range: UsageQuarterRange) {
         cursor += ROW.TOOL_WIDTH;
       }
       for (const key of dayModelOrder) {
-        const [provider, name] = ids.models[key % modelCapacity]!;
+        const [provider, name, authProfile] = ids.models[key % modelCapacity]!;
         const offset = key * DM_WIDTH;
         values[cursor] = batch.intern(range.dates[Math.floor(key / modelCapacity)]);
         values[cursor + 1] = batch.intern(provider);
         values[cursor + 2] = batch.intern(name);
-        values[cursor + 3] = dayModels[offset]!;
-        values[cursor + 4] = dayModels[offset + 1]!;
-        values[cursor + 5] = dayModels[offset + 2]!;
+        values[cursor + 3] = batch.intern(authProfile);
+        values[cursor + 4] = dayModels[offset]!;
+        values[cursor + 5] = dayModels[offset + 1]!;
+        values[cursor + 6] = dayModels[offset + 2]!;
         cursor += ROW.DAY_MODEL_WIDTH;
       }
       if (quarters > 0) {

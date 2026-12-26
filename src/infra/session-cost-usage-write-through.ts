@@ -127,6 +127,7 @@ const MODEL_COLUMNS = [
   "quarter_time",
   "provider",
   "model",
+  "auth_profile",
   "calls",
   ...TOTAL_COLUMNS,
 ] as const satisfies ReadonlyArray<keyof SessionUsageModelRow>;
@@ -177,7 +178,7 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
         .values(boundRow(parameter, MODEL_COLUMNS))
         .onConflict((conflict) =>
           conflict
-            .columns(["source_id", "quarter_time", "provider", "model"])
+            .columns(["source_id", "quarter_time", "provider", "model", "auth_profile"])
             .doUpdateSet((eb) =>
               Object.fromEntries(
                 [...TOTAL_COLUMNS, "calls" as const].map((column) => [

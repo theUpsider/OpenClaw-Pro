@@ -128,6 +128,26 @@ it("bills a compaction summary receipt at its charge time without counting a mes
   expect(needsUsageCostEstimate(receipt({ total: 0, status: "unavailable" }))).toBe(false);
 });
 
+it("parses the auth profile recorded in assistant transcript metadata", () => {
+  const event = {
+    message: {
+      role: "assistant",
+      provider: "anthropic",
+      model: "claude-sonnet-5-6",
+      usage: { input: 10, output: 2 },
+      __openclaw: { authProfileId: "  anthropic:personal  " },
+    },
+  };
+  expect(parseUsageCostTranscriptRecord(event)).toMatchObject({
+    provider: "anthropic",
+    model: "claude-sonnet-5-6",
+    authProfile: "anthropic:personal",
+  });
+  expect(readLargeUsageCostTranscriptRecord(JSON.stringify(event)).usage).toMatchObject({
+    authProfile: "anthropic:personal",
+  });
+});
+
 function estimate(usage: Record<string, unknown>, cost: typeof flatPricing) {
   const entry = parseUsageCostTranscriptRecord({ message: { role: "assistant", usage } });
   if (!needsUsageCostEstimate(entry)) {

@@ -921,10 +921,11 @@ agent schema version, and builds that do not know them ignore them:
 
 - `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, rollup facts/checkpoint, and rollup update time.
 - `session_usage_quarters` stores token, cost, message, tool, error, latency, and timed-usage totals per source and quarter-hour.
-- `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, and model.
+- `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, model, and auth profile.
 - `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
 
 A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
+An empty auth profile string represents usage recorded before profiles were tracked or with no resolved profile.
 The usage refresh writes directly to `session_usage_*` without writing `cache_entries` blobs. SQLite cleanup retires
 migrated quarter blobs but keeps existing `session-cost-usage-rollup-v3` and `session-cost-usage-projection-v2` rows,
 because older builds carry spend for unreadable transcripts forward only from them and rebuild quarters from

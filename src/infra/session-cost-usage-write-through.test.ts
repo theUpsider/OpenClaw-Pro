@@ -30,8 +30,14 @@ const SOURCE = `SELECT s.applied_seq,
 
 async function withUsageSession(
   run: (session: {
-    turn: (tokens: number, cost: number, status?: "partial" | "unavailable") => Promise<void>;
+    turn: (
+      tokens: number,
+      cost: number,
+      status?: "partial" | "unavailable",
+      authProfileId?: string,
+    ) => Promise<void>;
     refresh: () => Promise<{ totalTokens: number; totalCost: number; latencyCount: number }>;
+    loadSummary: () => Promise<Awaited<ReturnType<typeof loadSessionCostSummary>>>;
     source: () => { applied_seq: number; max_seq: number; totals: Record<string, number> };
     db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
     scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
@@ -48,11 +54,19 @@ async function withUsageSession(
     };
     let now = Date.now() - 3_600_000;
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
-    const turn = async (tokens: number, cost: number, status?: "partial" | "unavailable") => {
+    const turn = async (
+      tokens: number,
+      cost: number,
+      status?: "partial" | "unavailable",
+      authProfileId?: string,
+    ) => {
       now += 60_000;
       const reply = usageMessage(tokens, now + 1_500, cost, 2);
       if (status) {
         reply.usage.cost.status = status;
+      }
+      if (authProfileId) {
+        Object.assign(reply, { __openclaw: { authProfileId } });
       }
       await persistSessionTranscriptTurn(scope, {
         cwd: state.workspaceDir,
@@ -63,14 +77,17 @@ async function withUsageSession(
         ],
       });
     };
-    const refresh = async () => {
+    const loadSummary = async () => {
       const [file] = await discoverAllSessions({ agentId });
-      const summary = await loadSessionCostSummary({
+      return loadSessionCostSummary({
         agentId,
         sessionId,
         sessionFile: file!.sessionFile,
         config: {},
       });
+    };
+    const refresh = async () => {
+      const summary = await loadSummary();
       return {
         totalTokens: summary!.totalTokens,
         totalCost: summary!.totalCost,
@@ -86,9 +103,43 @@ async function withUsageSession(
       };
       return { ...row, totals: JSON.parse(row.totals) as Record<string, number> };
     };
-    await run({ turn, refresh, source, db, scope });
+    await run({ turn, refresh, loadSummary, source, db, scope });
   });
 }
+
+it("keeps model usage separated by auth profile", async () => {
+  await withUsageSession(async ({ turn, loadSummary, db }) => {
+    await turn(100, 0.01, undefined, "anthropic:personal");
+    await turn(200, 0.02, undefined, "anthropic:work");
+    const summary = await loadSummary();
+    expect(summary?.modelUsage).toEqual([
+      expect.objectContaining({
+        provider: "fixture",
+        model: "usage-model",
+        authProfile: "anthropic:work",
+        count: 1,
+        totals: expect.objectContaining({ totalTokens: 200 }),
+      }),
+      expect.objectContaining({
+        provider: "fixture",
+        model: "usage-model",
+        authProfile: "anthropic:personal",
+        count: 1,
+        totals: expect.objectContaining({ totalTokens: 100 }),
+      }),
+    ]);
+    const rows = db
+      .prepare(
+        `SELECT auth_profile, calls, total_tokens FROM session_usage_models
+         ORDER BY auth_profile`,
+      )
+      .all();
+    expect(rows).toEqual([
+      { auth_profile: "anthropic:work", calls: 1, total_tokens: 200 },
+      { auth_profile: "anthropic:personal", calls: 1, total_tokens: 100 },
+    ]);
+  });
+});
 
 it("counts each turn once in its append transaction and keeps those rows through refresh", async () => {
   await withUsageSession(async ({ turn, refresh, source }) => {

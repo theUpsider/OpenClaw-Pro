@@ -103,6 +103,9 @@ export const getSessionModels = (session: SessionUsageEntry): string[] =>
 const getSessionTools = (session: SessionUsageEntry): string[] =>
   (session.usage?.toolUsage?.tools ?? []).map((tool) => normalizeLowercaseStringOrEmpty(tool.name));
 
+const getSessionAuthProfiles = (session: SessionUsageEntry): string[] =>
+  normalizeQueryValues((session.usage?.modelUsage ?? []).map((entry) => entry.authProfile));
+
 type UsageQueryPredicate = (session: SessionUsageEntry) => boolean;
 
 const HAS_PREDICATES: Readonly<Record<string, UsageQueryPredicate>> = {
@@ -112,6 +115,7 @@ const HAS_PREDICATES: Readonly<Record<string, UsageQueryPredicate>> = {
   usage: (session) => Boolean(session.usage),
   model: (session) => getSessionModels(session).length > 0,
   provider: (session) => getSessionProviders(session).length > 0,
+  profile: (session) => getSessionAuthProfiles(session).length > 0,
 };
 
 type NumericQuerySpec = readonly [
@@ -138,6 +142,7 @@ const QUERY_KEYS = new Set([
   "chat",
   "provider",
   "model",
+  "profile",
   "tool",
   "label",
   "key",
@@ -147,7 +152,7 @@ const QUERY_KEYS = new Set([
   ...Object.keys(NUMERIC_QUERY_SPECS),
 ]);
 
-const MULTI_VALUE_QUERY_KEYS = new Set(["channel", "provider", "model", "tool"]);
+const MULTI_VALUE_QUERY_KEYS = new Set(["channel", "provider", "model", "profile", "tool"]);
 
 export const USAGE_FILTER_KEYS = ["agent", "channel", "provider", "model", "tool"] as const;
 
@@ -202,6 +207,9 @@ const prepareUsageQuery = (
       return (session) => getSessionProviders(session).some((provider) => provider.includes(value));
     case "model":
       return (session) => getSessionModels(session).some((model) => model.includes(value));
+    case "profile":
+      return (session) =>
+        getSessionAuthProfiles(session).some((profile) => profile.includes(value));
     case "tool":
       return (session) => getSessionTools(session).some((tool) => tool.includes(value));
     case "label":

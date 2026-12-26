@@ -399,11 +399,12 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff
+        ...(nativeMetadata || params.contextHandoff || runParams.authProfileId
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
+                ...(runParams.authProfileId && { authProfileId: runParams.authProfileId }),
               },
             }
           : {}),

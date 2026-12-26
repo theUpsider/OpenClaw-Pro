@@ -11,6 +11,7 @@ import type {
   PluginHookBeforeMessageWriteResult,
 } from "../plugins/types.js";
 import {
+  attachSessionTranscriptAuthProfile,
   attachSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../sessions/transcript-events.js";
@@ -72,6 +73,7 @@ type UserMessagePersistedCallback = (
 ) => void | Promise<void>;
 type MessageWriteContext = {
   runId?: string;
+  authProfileId?: string;
   assistantErrorTranscript?: AssistantErrorTranscript;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   nextUserMessagePersistence: NextUserMessagePersistence;
@@ -309,7 +311,10 @@ export function installSessionToolResultGuard(
     sessionTarget?: ReturnType<SessionManager["getSessionTarget"]>;
   }> {
     const assistantSource = readAgentAssistantSource(acknowledgementSource);
-    const runOwnedMessage = attachSessionTranscriptRunId(message, context.runId);
+    const runOwnedMessage = attachSessionTranscriptRunId(
+      attachSessionTranscriptAuthProfile(message, context.authProfileId),
+      context.runId,
+    );
     const parentEntryId = sessionManager.getLeafId();
     const originalTarget = sessionManager.getSessionTarget();
     const result = yield { append: { message: runOwnedMessage, options } };
@@ -508,7 +513,13 @@ export function installSessionToolResultGuard(
       (message.role === "assistant" || message.role === "toolResult") &&
       !Object.isFrozen(message)
     ) {
-      Object.assign(message, attachSessionTranscriptRunId(message, context.runId));
+      Object.assign(
+        message,
+        attachSessionTranscriptRunId(
+          attachSessionTranscriptAuthProfile(message, context.authProfileId),
+          context.runId,
+        ),
+      );
     }
     let nextMessage = message;
     if (message.role === "assistant") {

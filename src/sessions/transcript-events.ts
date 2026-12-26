@@ -53,6 +53,24 @@ export function attachSessionTranscriptRunId<T>(message: T, runId: string | null
   };
 }
 
+export function attachSessionTranscriptAuthProfile<T>(
+  message: T,
+  authProfileId: string | null | undefined,
+): T {
+  const normalizedProfile = normalizeOptionalString(authProfileId);
+  if (!normalizedProfile || !isRecord(message) || message.role !== "assistant") {
+    return message;
+  }
+  const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : {};
+  if (metadata.authProfileId === normalizedProfile) {
+    return message;
+  }
+  return {
+    ...message,
+    __openclaw: { ...metadata, authProfileId: normalizedProfile },
+  };
+}
+
 export function readSessionTranscriptRunId(message: unknown): string | undefined {
   return isRecord(message)
     ? normalizeOptionalString((asOptionalRecord(message["__openclaw"]) ?? {}).runId)

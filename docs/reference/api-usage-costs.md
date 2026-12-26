@@ -27,6 +27,7 @@ Map of OpenClaw features that can call paid provider APIs, where each reads its 
 **Control UI → Usage** (cross-session analysis)
 
 - Shows transcript-derived token and estimated-cost totals for the selected date range, with breakdowns by provider, model, agent, channel, and token type.
+- Model usage is tracked per auth profile (for example `anthropic:personal` vs. `anthropic:work`) where the run supplied one; older rows remain under an empty profile. Filter the overview with `profile:<id>` or read `authProfile` on `modelUsage`/`aggregates.byModel` entries.
 - Named sessions use their stored agent owner. Identical session IDs under different agents remain separate, including when historical lineage is grouped.
 - Grouped history remains visible after a session reset, even before the new session has its first message. Filtering and JSON exports retain the breakdown of entries with missing model prices.
 - Compares shorter calendar windows ending on the selected range end date. Missing dates count as zero-usage calendar days; they are not skipped to create a denser window.

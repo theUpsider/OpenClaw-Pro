@@ -111,6 +111,7 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             durationMs: entry.durationMs,
             provider: entry.provider,
             model: entry.model,
+            authProfile: entry.authProfile,
             stopReason: entry.stopReason,
             toolNames: entry.toolNames,
             toolResultCounts: entry.toolResultCounts,

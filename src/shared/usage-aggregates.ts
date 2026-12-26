@@ -32,24 +32,37 @@ type CreatorAccumulator = Omit<CreatorUsage, "daily" | "sessionActivity"> & {
 
 const modelIdentities = new Map<string, Map<string, string>>();
 
-export function usageModelIdentity(provider?: string, model?: string): string {
+export function usageModelIdentity(
+  provider?: string,
+  model?: string,
+  authProfile?: string,
+): string {
   const providerKey = provider ?? "unknown";
   const modelKey = model ?? "unknown";
+  const profileKey = authProfile?.trim();
+  const cacheKey = profileKey ? `${modelKey}\u0000${profileKey}` : modelKey;
   let models = modelIdentities.get(providerKey);
   if (!models) {
     models = new Map();
     modelIdentities.set(providerKey, models);
   }
-  let identity = models.get(modelKey);
+  let identity = models.get(cacheKey);
   if (identity === undefined) {
-    identity = JSON.stringify([providerKey, modelKey]);
-    models.set(modelKey, identity);
+    identity = profileKey
+      ? JSON.stringify([providerKey, modelKey, profileKey])
+      : JSON.stringify([providerKey, modelKey]);
+    models.set(cacheKey, identity);
   }
   return identity;
 }
 
-export function usageDailyModelIdentity(date: string, provider?: string, model?: string): string {
-  return `[${JSON.stringify(date)},${usageModelIdentity(provider, model).slice(1)}`;
+export function usageDailyModelIdentity(
+  date: string,
+  provider?: string,
+  model?: string,
+  authProfile?: string,
+): string {
+  return `[${JSON.stringify(date)},${usageModelIdentity(provider, model, authProfile).slice(1)}`;
 }
 
 function sessionActivityDates(usage: NonNullable<SessionUsageEntry["usage"]>): string[] {
@@ -118,6 +131,7 @@ function mergeModelUsage(
   const existing = map.get(key) ?? {
     provider: entry.provider,
     model,
+    ...(entry.authProfile ? { authProfile: entry.authProfile } : {}),
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
@@ -176,11 +190,12 @@ export function createUsageAggregateAccumulator() {
     usage: Pick<NonNullable<SessionUsageEntry["usage"]>, "dailyModelUsage"> | null,
   ) {
     for (const day of usage?.dailyModelUsage ?? []) {
-      const key = usageDailyModelIdentity(day.date, day.provider, day.model);
+      const key = usageDailyModelIdentity(day.date, day.provider, day.model, day.authProfile);
       const existing: SessionDailyModelUsage = dailyModels.get(key) ?? {
         date: day.date,
         provider: day.provider,
         model: day.model,
+        ...(day.authProfile ? { authProfile: day.authProfile } : {}),
         tokens: 0,
         cost: 0,
         count: 0,
@@ -233,7 +248,12 @@ export function createUsageAggregateAccumulator() {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of usage.modelUsage ?? []) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(
+        models,
+        usageModelIdentity(entry.provider, entry.model, entry.authProfile),
+        entry,
+        entry.model,
+      );
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
@@ -322,7 +342,12 @@ export function createUsageAggregateAccumulator() {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of aggregates.byModel) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(
+        models,
+        usageModelIdentity(entry.provider, entry.model, entry.authProfile),
+        entry,
+        entry.model,
+      );
     }
     for (const entry of aggregates.byProvider) {
       mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);

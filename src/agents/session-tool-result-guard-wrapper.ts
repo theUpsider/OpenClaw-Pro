@@ -78,6 +78,7 @@ function publishPersistedUserEnvelope(
 type GuardOptions = {
   agentId?: string;
   runId?: string;
+  authProfileId?: string;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   sessionKey?: string;
   config?: OpenClawConfig;
@@ -126,6 +127,7 @@ function createTranscriptRunContext(
   {
     agentId,
     runId,
+    authProfileId,
     sessionKey,
     prepareAssistantTranscriptMessage: initialPrepareAssistantTranscriptMessage,
     skipBeforeMessageWriteHooks,
@@ -279,6 +281,7 @@ function createTranscriptRunContext(
   };
   const context: TranscriptRunContext = {
     runId,
+    authProfileId,
     assistantErrorTranscript,
     suppressTranscriptOnlyAssistantPersistence,
     nextUserMessagePersistence:
