@@ -143,6 +143,25 @@ describe("ManagedWorktreeService", () => {
     });
   });
 
+  it("retires a missing workboard checkout without deleting the registered branch", async () => {
+    const owner = { ownerKind: "workboard" as const, ownerId: "card-1" };
+    const created = await materializeDownstreamFixture("missing-board", owner);
+    await git(repo, "worktree", "remove", "--force", created.path);
+    await expect(service.removeIfLosslessByPath(created.path, owner)).resolves.toBe(true);
+    expect(getRegistryWorktree(env, created.id)?.removedAt).toEqual(expect.any(Number));
+    await git(repo, "rev-parse", "--verify", "refs/heads/" + created.branch);
+  });
+
+  it("keeps a missing workboard binding pending when storage is unavailable", async () => {
+    const owner = { ownerKind: "workboard" as const, ownerId: "card-1" };
+    const created = await materializeDownstreamFixture("offline-board", owner);
+    await fs.rename(path.dirname(created.path), path.dirname(created.path) + "-offline");
+    await expect(service.removeIfLosslessByPath(created.path, owner)).rejects.toThrow(
+      "storage-unavailable",
+    );
+    expect(getRegistryWorktree(env, created.id)?.removedAt).toBeUndefined();
+  });
+
   it("does not remove a worktree owned by another caller", async () => {
     const created = await service.create({
       repoRoot: repo,

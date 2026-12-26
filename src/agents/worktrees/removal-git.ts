@@ -238,7 +238,7 @@ export async function requireManagedWorktreeHead(
     throw new WorktreeBranchMovedError(
       occupied
         ? `${record.branch} is checked out at ${occupied}; checkout and branch preserved.`
-        : `${record.branch} has commits the checkout HEAD lacks; checkout and branch preserved.`,
+        : `Registered branch ${branchRef} has commits the checkout HEAD lacks (HEAD=${head}; not a source HEAD comparison); checkout and branch preserved.`,
     );
   }
   return head;

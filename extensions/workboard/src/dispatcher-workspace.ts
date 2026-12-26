@@ -55,7 +55,7 @@ export async function cleanupWorkboardCardWorktree(params: {
   worktrees: WorkboardWorktreeCleanupRuntime;
   card: WorkboardCard;
   workspaceMutation?: WorkboardWorkspaceMutation;
-}): Promise<void> {
+}): Promise<"retained" | undefined> {
   const current = await params.store.get(params.card.id);
   const workspace = (params.workspaceMutation?.after ?? current)?.metadata?.automation?.workspace;
   if (
@@ -73,7 +73,7 @@ export async function cleanupWorkboardCardWorktree(params: {
     ownerId: params.card.id,
   });
   if (!removed && (await pathExists(workspace.path))) {
-    return;
+    return "retained";
   }
   if (params.workspaceMutation) {
     await params.store.compensateWorkspaceMutation(
@@ -93,6 +93,7 @@ export async function cleanupWorkboardCardWorktree(params: {
     },
     { expectedUpdatedAt: current.updatedAt },
   );
+  return undefined;
 }
 
 export async function resolveDispatchWorkspaceAccess(params: {

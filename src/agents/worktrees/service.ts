@@ -50,6 +50,7 @@ import {
   readLiveRegistryWorktreeByPath,
   readLiveRegistryWorktreeByOwner,
 } from "./registry-read.js";
+import { retireMissingRegistryWorktree } from "./registry-retirement.js";
 import {
   assertWorktreeRemovalAvailable,
   insertRegistryWorktree,
@@ -855,6 +856,39 @@ export class ManagedWorktreeService {
     );
     if (!record || !worktreeOwnerMatches(record, owner)) {
       return false;
+    }
+    if (!(await worktreePathExists(record.path))) {
+      // A false result plus an absent path lets Workboard clear its binding.
+      // Keep that obligation pending unless retirement actually succeeded.
+      return await withWorktreeMutationLease(
+        { ...guard, env: this.env, id: record.id },
+        async (lease) => {
+          const current = await readRegistryWorktreeForMutation({
+            env: this.env,
+            id: record.id,
+            commitGuard: lease.commitGuard,
+          });
+          lease.commitGuard();
+          if (!current || current.removedAt !== undefined) {
+            return true;
+          }
+          if (current.path !== record.path || !worktreeOwnerMatches(current, owner)) {
+            throw new Error("Worktree binding changed before retirement");
+          }
+          const result = await retireMissingRegistryWorktree(
+            this.env,
+            current,
+            Date.now(),
+            lease.commitGuard,
+          );
+          if (result.record && result.record.removedAt === undefined) {
+            throw new Error(
+              `Worktree retirement deferred: ${result.protection ?? "registry changed"}`,
+            );
+          }
+          return true;
+        },
+      );
     }
     return await this.removeIfLossless(record.id, guard);
   }
