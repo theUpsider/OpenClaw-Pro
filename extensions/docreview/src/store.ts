@@ -107,6 +107,9 @@ export type DocumentSnapshot = {
 
 export type StoreEvent = Record<string, unknown> & { type: string; at: string };
 
+const REVIEW_LOG_FILE = "review-log.jsonl";
+const LEGACY_REVIEW_LOG_FILE = "events.jsonl";
+
 function emptySnapshot(documentId: string, at: string): DocumentSnapshot {
   return { documentId, updatedAt: at, annotations: [], verdicts: [], speech: [] };
 }
@@ -304,17 +307,19 @@ export class DocReviewStore {
   }
 
   async appendEvent(documentId: string, event: StoreEvent): Promise<void> {
-    const file = path.join(this.documentDir(documentId), "events.jsonl");
+    const file = path.join(this.documentDir(documentId), REVIEW_LOG_FILE);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await fs.appendFile(file, `${JSON.stringify(event)}\n`);
   }
 
   async readEvents(documentId: string): Promise<StoreEvent[]> {
-    const raw = await fs
-      .readFile(path.join(this.documentDir(documentId), "events.jsonl"), "utf8")
-      .catch(() => "");
-    return raw
-      .split("\n")
+    const directory = this.documentDir(documentId);
+    const logs = await Promise.all([
+      fs.readFile(path.join(directory, LEGACY_REVIEW_LOG_FILE), "utf8").catch(() => ""),
+      fs.readFile(path.join(directory, REVIEW_LOG_FILE), "utf8").catch(() => ""),
+    ]);
+    return logs
+      .flatMap((raw) => raw.split("\n"))
       .filter((line) => line.trim().length > 0)
       .map((line) => JSON.parse(line) as StoreEvent);
   }
