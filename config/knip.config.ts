@@ -1444,6 +1444,55 @@ const config = {
     "extensions/knowledge/src/service.ts": ["exports"],
     "extensions/knowledge/src/source-descriptors.ts": ["exports"],
     "extensions/knowledge/src/storage-host.ts": ["exports"],
+    // DocReview's focused domain and format tests exercise these parser, validation, and
+    // formatting seams directly; production reaches them through the review service.
+    // model.test.ts resolves anchors, checks offset order, starts sessions, and derives verdicts.
+    "extensions/docreview/src/domain/anchors.ts": ["exports"],
+    "extensions/docreview/src/domain/session.ts": ["exports"],
+    "extensions/docreview/src/domain/verdict.ts": ["exports"],
+    // edit.test.ts asserts empty marker predicates.
+    "extensions/docreview/src/domain/model.ts": ["exports"],
+    // review.test.ts asserts the delivery-confirmation guard.
+    "extensions/docreview/src/domain/review.ts": ["exports"],
+    // docx.test.ts and docx-revisions.test.ts inspect DOCX parts through these helpers.
+    "extensions/docreview/src/formats/docx.ts": ["exports"],
+    // ingress.test.ts probes PDF and DOCX signatures directly.
+    "extensions/docreview/src/ingress.ts": ["exports"],
+    // config.test.ts exercises local base URL normalization through this seam.
+    "extensions/example/src/config.ts": ["exports"],
+    // decision-bridge.test.ts drives command construction, policy validation, routing, and
+    // rubric versioning through these exports and types; production only wires the registry,
+    // rejection types, and evaluator through lobster-runner and lobster-tool.
+    "extensions/lobster/src/decision-bridge.ts": ["exports", "types"],
+    // note-outline.test.ts asserts line counting, fallback splitting, section labels, and the
+    // lead-character budget.
+    "extensions/workboard/browser/lib/workboard/note-outline.ts": ["exports"],
+    // operator-attention.test.ts and store-operator-ask.test.ts assert attention tiers,
+    // reasons, timestamps, and unowned-inbox classification directly.
+    "extensions/workboard/browser/lib/workboard/operator-attention.ts": ["exports"],
+    // share-channel.test.ts exercises channel filtering and suggestion ordering.
+    "extensions/workboard/browser/lib/workboard/share-channel.ts": ["exports"],
+    // artifact-preview-source.test.ts pins preview-plan resolution.
+    "extensions/workboard/browser/pages/workboard/artifact-preview-source.ts": ["exports"],
+    // view-inbox-face.test.ts drives the decide delay through this constant.
+    "extensions/workboard/browser/pages/workboard/view-inbox-face.tsx": ["exports"],
+    // dispatcher-start-failure-cap.test.ts asserts the default start-failure cap.
+    "extensions/workboard/src/dispatcher.ts": ["exports"],
+    // file-access.test.ts exercises disposition building, root-bounded reads, and artifact path
+    // resolution directly.
+    "extensions/workboard/src/file-access.ts": ["exports"],
+    // openreview-feedback.test.ts derives comment IDs through this helper.
+    "extensions/workboard/src/openreview-feedback.ts": ["exports"],
+    // openreview-sync.test.ts drives attachment sync directly.
+    "extensions/workboard/src/openreview-sync.ts": ["exports"],
+    // store-review-requests.test.ts asserts request caps and normalization.
+    "extensions/workboard/src/store-review-requests.ts": ["exports"],
+    // store-review.test.ts asserts the review byte cap.
+    "extensions/workboard/src/store-review.ts": ["exports"],
+    // lifecycle-sync.tombstone.test.ts formats restart tombstones with this reason.
+    "extensions/workboard/src/store.ts": ["exports"],
+    // lifecycle-sync.dangling.test.ts formats dangling-session tombstones with this reason.
+    "extensions/workboard/src/store-workflow.ts": ["exports"],
     "src/infra/heartbeat-wake.ts": ["exports"],
     // Lazy loaders import these modules opaquely (media-understanding runner, config model
     // validation), which Knip counts as using every export until a bare namespace reference
