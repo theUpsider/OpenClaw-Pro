@@ -1097,8 +1097,14 @@ describe("Hyper harness mode", () => {
     const ladder = ["off", "minimal", "low", "medium", "high", "max"];
     const profile = (agentRuntime: string) =>
       resolveThinkingProfile({ ...customRow(), agentRuntime }).levels;
+    // Undeclared base levels keep the profile's fallback marker on this upstream shape.
     const expected = (ids: string[]) =>
-      ids.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id as ThinkLevel] }));
+      ids.map((id) => ({
+        id,
+        label: id,
+        rank: THINKING_LEVEL_RANKS[id as ThinkLevel],
+        ...(id === "off" || id === "minimal" ? { fallback: true as const } : {}),
+      }));
     expect(profile("codex")).toEqual(expected([...ladder, "ultra"]));
     expect(profile("")).toEqual(expected(ladder));
     const execution = {
