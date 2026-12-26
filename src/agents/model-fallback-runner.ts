@@ -148,7 +148,6 @@ async function runWithModelFallbackInternal<T>(
   }
   const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
-  await params.prepareCandidateChain?.(candidates);
   const authRuntime =
     !params.skipAuthProfileRuntime &&
     params.cfg &&

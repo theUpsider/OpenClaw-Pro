@@ -479,6 +479,7 @@ describe("chat composer queue reordering", () => {
     const onQueueMove = vi.fn();
     const { container } = renderQueue({ queue: items("abc"), onQueueMove });
     const rows = all(container, "item");
+    drag(rows[2]!, "dragstart", { dataTransfer: { setData: vi.fn() } });
     drag(rows[0]!, "drop", {
       dataTransfer: {
         types: ["application/x-openclaw-queued-message"],
