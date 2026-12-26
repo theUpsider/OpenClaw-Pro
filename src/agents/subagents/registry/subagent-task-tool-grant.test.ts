@@ -25,6 +25,40 @@ describe("subagent task tool grant", () => {
     expect(withSubagentTaskToolGrant(wake)).toEqual({ ...wake, runtimePluginToolGrant: grant });
   });
 
+  it.each(["ok", "error"])(
+    "scopes worker tools to the task across a route change (%s)",
+    (status) => {
+      const workerGrant = {
+        pluginId: "workboard",
+        toolNames: ["workboard_heartbeat", "workboard_complete", "workboard_block"],
+      };
+      const task = { ...paused, pluginToolGrant: workerGrant };
+      const turn = { ...wake, agentId: "main", model: "first" };
+      const resume = { ...turn, model: "fallback" };
+      latest.mockReturnValueOnce({
+        ...task,
+        pauseReason: undefined,
+        execution: { startedByPluginId: "workboard" },
+      });
+      expect(withSubagentTaskToolGrant(turn)).toEqual({
+        ...turn,
+        runtimePluginToolGrant: workerGrant,
+      });
+      latest.mockReturnValueOnce(task);
+      expect(withSubagentTaskToolGrant(resume)).toEqual({
+        ...resume,
+        runtimePluginToolGrant: workerGrant,
+      });
+      // The same session can receive late results after settlement, even after an error.
+      latest.mockReturnValueOnce({
+        ...task,
+        pauseReason: undefined,
+        execution: { ...task.execution, outcome: { status } },
+      });
+      expect(withSubagentTaskToolGrant(resume)).toBe(resume);
+    },
+  );
+
   it.each([
     ["a finished task", { ...paused, pauseReason: undefined }],
     ["a reset session", { ...paused, childSessionIdentity: { sessionId: "other" } }],
