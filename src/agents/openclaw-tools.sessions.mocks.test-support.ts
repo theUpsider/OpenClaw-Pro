@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { getRuntimeConfigSnapshot as readRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 
 const mocks = vi.hoisted(() => ({
   callGatewayMock: vi.fn(),
@@ -21,5 +22,6 @@ vi.mock("../config/config.js", () => ({
       agentToAgent: { enabled: true },
     },
   }),
+  getRuntimeConfigSnapshot: () => readRuntimeConfigSnapshot(),
   resolveGatewayPort: () => 18789,
 }));
