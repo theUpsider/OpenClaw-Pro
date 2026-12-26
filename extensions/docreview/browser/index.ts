@@ -1,6 +1,8 @@
 import { defineControlUiPlugin, type ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { mountReviewEditor, renderReviewBody, REVIEW_STYLES } from "../browser-api.js";
 import { createReviewClient } from "./client.js";
+import { layoutStyles } from "./layout-styles.js";
+import { mountReviewLayout } from "./layout.js";
 import { createLiveSpeech } from "./live-speech.js";
 
 const id = "docreview";
@@ -16,8 +18,9 @@ const mount: ControlUiView = (container, context) => {
   }
   const wrapper = container.ownerDocument.createElement("div");
   const root = wrapper.attachShadow({ mode: "open" });
-  root.innerHTML = `<style>${REVIEW_STYLES}</style><div class="openreview">${renderReviewBody()}</div>`;
+  root.innerHTML = `<style>${REVIEW_STYLES}${layoutStyles}</style><div class="openreview">${renderReviewBody()}</div>`;
   container.append(wrapper);
+  mountReviewLayout(root, host, signal);
   const editor = mountReviewEditor(root, {
     client: createReviewClient(host, signal),
     signal,
