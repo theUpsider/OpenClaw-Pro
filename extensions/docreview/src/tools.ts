@@ -142,6 +142,10 @@ export function createDocReviewTools(
         documentId: { type: "string" },
         revisionId: { type: "string" },
         reviewToken: { type: "string" },
+        requestId: {
+          type: "string",
+          description: "Copy the requestId from the OpenReview working context when present.",
+        },
         text: { type: "string" },
         appliedAnnotationIds: { type: "array", items: { type: "string" } },
         skipped: {
@@ -179,6 +183,8 @@ export function createDocReviewTools(
             documentId: requireString(params, "documentId"),
             revisionId: requireString(params, "revisionId"),
             reviewToken: requireString(params, "reviewToken"),
+            requestId:
+              params.requestId === undefined ? undefined : requireString(params, "requestId"),
             text: requireString(params, "text"),
             appliedAnnotationIds: params.appliedAnnotationIds,
             skipped: params.skipped,

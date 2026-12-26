@@ -7,6 +7,7 @@ export type AgentRevision = {
   documentId: string;
   revisionId: string;
   reviewToken: string;
+  requestId?: string;
   text: string;
   appliedAnnotationIds: string[];
   skipped: { annotationId: string; reason: string; noChange?: boolean }[];

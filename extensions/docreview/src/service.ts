@@ -1046,7 +1046,10 @@ export class DocReviewService {
       // "Einarbeiten und abnehmen": accepted on its own once every remark was applied or
       // asked for no change. A request that was reopened, decided or expired does not count.
       const lifecycle = snapshot.lifecycle ?? [];
-      const asked = latestIncorporation(lifecycle, base.id);
+      // An interrupted dispatch may leave a reservation behind. Only the turn
+      // issued for that reservation can auto-accept; legacy pairs lack both IDs.
+      const reservation = latestIncorporation(lifecycle, base.id);
+      const asked = reservation?.requestId === input.requestId ? reservation : undefined;
       const blocking = skipped.filter((entry) => !entry.noChange);
       let notAccepted: NotAcceptedReason | undefined;
       if (asked?.accept) {

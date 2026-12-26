@@ -446,6 +446,9 @@ it("starts the origin conversation with references only and refreshes the new re
       revisionId: "rev1",
       cardId: "card1",
       reviewToken: "afterSessionLookup",
+      requestId: ui.request.mock.calls.find(
+        ([method]) => method === "docreview.review.incorporate",
+      )![1].requestId,
     }),
   };
   expect(ui.openSession).toHaveBeenCalledWith(
