@@ -60,7 +60,7 @@
   padding-block-start: 8px;
   overflow-y: auto;
 
-  .chat-footer__context:not(
+  &:not(
     :has(
       > :not(
         .agent-chat__composer-notices,
