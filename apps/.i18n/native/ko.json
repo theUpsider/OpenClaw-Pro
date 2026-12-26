@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "정책",
     "native.android.d24114848abdff3a": "탭하여 복사",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}분",
     "native.android.d290ea075b936750": "Git 커밋이 복사되었습니다",
     "native.android.d2980db3a8a102e2": "노드 작업은 대상 앱이 포그라운드에 있을 때만 실행됩니다 (원격 경로를 통해 확인됨). 전역 작업과 동일 앱 내 작업은 여기서 사용할 수 있습니다.",

@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Chính sách",
     "native.android.d24114848abdff3a": "Chạm để sao chép",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes} phút",
     "native.android.d290ea075b936750": "Đã sao chép commit Git",
     "native.android.d2980db3a8a102e2": "Các thao tác trên nút chỉ chạy khi ứng dụng đích ở chế độ nền trước (được xác thực qua đường dẫn từ xa). Các thao tác toàn cục và thao tác trong cùng ứng dụng hoạt động tại đây.",

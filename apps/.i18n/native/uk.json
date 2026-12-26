@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Політика",
     "native.android.d24114848abdff3a": "Торкніться, щоб скопіювати",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}хв",
     "native.android.d290ea075b936750": "Коміт Git скопійовано",
     "native.android.d2980db3a8a102e2": "Дії вузла виконуються лише тоді, коли цільовий застосунок на передньому плані (перевіряється через віддалений шлях). Тут працюють глобальні дії та дії в межах того самого застосунку.",
