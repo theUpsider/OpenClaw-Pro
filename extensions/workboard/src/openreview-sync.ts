@@ -87,11 +87,11 @@ export function resolveWorkboardOpenReviewEnabled(pluginConfig: unknown): boolea
   return true;
 }
 
-export function workboardAttachmentReference(cardId: string, contentSha256: string): string {
+function workboardAttachmentReference(cardId: string, contentSha256: string): string {
   return `workboard-attachment:${cardId}:${contentSha256}`;
 }
 
-export function workboardArtifactReference(cardId: string, artifactPath: string): string {
+function workboardArtifactReference(cardId: string, artifactPath: string): string {
   return `workboard-artifact:${cardId}:${artifactPath}`;
 }
 
@@ -100,7 +100,7 @@ export function workboardArtifactReference(cardId: string, artifactPath: string)
  * the file's content identity (hash or path) makes the upsert a replay-safe update: a
  * second attachment with the same content, or a repeated backfill, lands on this entry.
  */
-export function workboardReviewRequestId(cardId: string, fileKey: string): string {
+function workboardReviewRequestId(cardId: string, fileKey: string): string {
   return `wba_${sha256Hex(`${cardId}:${fileKey}`).slice(0, 16)}`;
 }
 
@@ -205,7 +205,7 @@ function documentIdOf(ref: string): string | undefined {
   return undefined;
 }
 
-export type WorkboardTextReference = { kind: "url" | "path"; ref: string };
+type WorkboardTextReference = { kind: "url" | "path"; ref: string };
 
 function textRefsFrom(raw: unknown): WorkboardTextReference[] {
   if (typeof raw !== "string" || !raw) {
@@ -252,7 +252,7 @@ function commentBodiesOf(card: WorkboardCard): string[] {
 }
 
 /** Every distinct text reference of a card: notes first, then comments (youngest first). */
-export function cardTextReferences(card: WorkboardCard): WorkboardTextReference[] {
+function cardTextReferences(card: WorkboardCard): WorkboardTextReference[] {
   const refs: WorkboardTextReference[] = [];
   const seen = new Set<string>();
   const push = (list: WorkboardTextReference[]) => {
@@ -272,11 +272,11 @@ export function cardTextReferences(card: WorkboardCard): WorkboardTextReference[
 }
 
 /** Docreview reference/idempotency key for one text reference; deterministic, replay-safe. */
-export function workboardReferenceReference(cardId: string, ref: string): string {
+function workboardReferenceReference(cardId: string, ref: string): string {
   return `workboard-reference:${cardId}:${ref}`;
 }
 
-export type WorkboardReferenceSyncResult = {
+type WorkboardReferenceSyncResult = {
   ref: string;
   kind: "url" | "path";
   entryId: string;
@@ -295,7 +295,7 @@ const REFERENCE_REQUEST_FAILED = "The review request could not be recorded";
  * a deterministic reference; a refusal (format/roots) becomes a named `skipped` state. Never
  * throws for ingest problems; the caller decides how loud a failed state write is.
  */
-export async function syncWorkboardReferenceReview(params: {
+async function syncWorkboardReferenceReview(params: {
   store: WorkboardStore;
   gateway: OpenReviewGateway;
   card: WorkboardCard;
@@ -643,7 +643,7 @@ export async function syncWorkboardAttachmentReview(params: {
  * `skipped` state, never a workaround). URL-only artifacts get the same named state
  * for the missing host path.
  */
-export async function syncWorkboardArtifactReview(params: {
+async function syncWorkboardArtifactReview(params: {
   store: WorkboardStore;
   gateway: OpenReviewGateway;
   card: WorkboardCard;
@@ -707,14 +707,9 @@ export async function syncWorkboardArtifactReview(params: {
   return { review, request };
 }
 
-export type WorkboardReviewBackfillItemState =
-  | "created"
-  | "updated"
-  | "unchanged"
-  | "skipped"
-  | "error";
+type WorkboardReviewBackfillItemState = "created" | "updated" | "unchanged" | "skipped" | "error";
 
-export type WorkboardReviewBackfillItem = {
+type WorkboardReviewBackfillItem = {
   kind: "attachment" | "artifact" | "reference";
   id: string;
   label: string;
@@ -725,7 +720,7 @@ export type WorkboardReviewBackfillItem = {
   link?: string;
 };
 
-export type WorkboardReviewBackfillCard = {
+type WorkboardReviewBackfillCard = {
   cardId: string;
   title: string;
   items: WorkboardReviewBackfillItem[];

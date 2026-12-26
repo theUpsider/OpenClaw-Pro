@@ -21,7 +21,7 @@ import type {
 } from "./store-inputs.js";
 
 export const MAX_WORKBOARD_REVIEW_REQUESTS = 20;
-export const MAX_WORKBOARD_REVIEW_REQUEST_BYTES = 16 * 1024;
+const MAX_WORKBOARD_REVIEW_REQUEST_BYTES = 16 * 1024;
 
 const MAX_REVIEW_REQUEST_ID = 160;
 const MAX_REVIEW_REQUEST_LABEL = 200;

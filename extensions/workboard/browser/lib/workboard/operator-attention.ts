@@ -23,7 +23,7 @@ export const WORKBOARD_ATTENTION_REASON_TIERS = {
 export type AttentionReason = keyof typeof WORKBOARD_ATTENTION_REASON_TIERS;
 
 /** Tiers at or below this one are the operator's own steps; above it, housekeeping. */
-export const WORKBOARD_ATTENTION_HEADLINE_TIER = 1;
+const WORKBOARD_ATTENTION_HEADLINE_TIER = 1;
 
 /**
  * Statuses where an open card without an agent is still the operator's to place. A card that

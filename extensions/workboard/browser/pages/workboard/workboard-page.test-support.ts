@@ -13,8 +13,8 @@ import type {
 import { expect, onTestFinished, vi } from "vitest";
 import type { AgentsListResult } from "../../api/types.ts";
 import { createWorkboardCapability } from "../../lib/workboard/capability.ts";
-import type { WorkboardBoardSummary } from "../../lib/workboard/index.ts";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
+import type { WorkboardBoardSummary } from "../../lib/workboard/types.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { createViewContext } from "../../test/host.ts";
 import { afterWorkboardUpdate as settle } from "../../test/settle.ts";

@@ -35,10 +35,7 @@ export type VoiceTurn = {
 };
 
 /** Known: the dock agent is fixed before sending. Pending: a Board agent conversation is created on send. */
-export type VoiceAgent =
-  | { state: "known"; id: string }
-  | { state: "pending" }
-  | { state: "unknown" };
+type VoiceAgent = { state: "known"; id: string } | { state: "pending" } | { state: "unknown" };
 
 function agentName(host: ControlUiHost, id: string): string {
   return agentDisplayName(
@@ -92,7 +89,7 @@ function voiceTurnTarget(turn: VoiceTurn): string {
 }
 
 /** "Run by: <agent> · <target>": who runs the turn and what it is about. */
-export function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTurn }) {
+function VoiceAttributionLine(props: { host: ControlUiHost; turn: VoiceTurn }) {
   const agent = () => {
     const resolved = voiceTurnAgent(props.host, props.turn);
     return resolved.state === "known"

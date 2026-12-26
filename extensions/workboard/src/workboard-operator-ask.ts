@@ -22,13 +22,10 @@ export const WORKBOARD_ASK_MAX_LENGTH = 120;
  * its own copy for its existing readers). Never a value of the blocker kind: a card
  * must not be decidable through two different fields.
  */
-export const WORKBOARD_OPERATOR_ASK_DECISION_LABEL = "decision";
+const WORKBOARD_OPERATOR_ASK_DECISION_LABEL = "decision";
 
 /** Every reason a card can wait on the operator: the label case plus the two kinds. */
-export const WORKBOARD_OPERATOR_ASK_REASONS = [
-  "decision",
-  ...WORKBOARD_OPERATOR_ASK_KINDS,
-] as const;
+const WORKBOARD_OPERATOR_ASK_REASONS = ["decision", ...WORKBOARD_OPERATOR_ASK_KINDS] as const;
 export type WorkboardOperatorAskReason = (typeof WORKBOARD_OPERATOR_ASK_REASONS)[number];
 
 function hasDecisionLabel(label: string): boolean {

@@ -16,7 +16,7 @@
  */
 
 /** Fixed display order in the drawer, regardless of how the agent authored the note. */
-export const WORKBOARD_NOTE_SECTION_KEYS = ["stand", "nextStep", "evidence", "what"] as const;
+const WORKBOARD_NOTE_SECTION_KEYS = ["stand", "nextStep", "evidence", "what"] as const;
 
 export type WorkboardNoteSectionKey = (typeof WORKBOARD_NOTE_SECTION_KEYS)[number];
 
@@ -35,7 +35,7 @@ export const WORKBOARD_NOTES_LEAD_CHARS = 140;
 /** `Was` longer than this many non-empty lines collapses behind a disclosure. */
 export const WORKBOARD_NOTES_COLLAPSE_LINES = 3;
 
-export type WorkboardNoteSection = {
+type WorkboardNoteSection = {
   key: WorkboardNoteSectionKey;
   labelKey: string;
   text: string;

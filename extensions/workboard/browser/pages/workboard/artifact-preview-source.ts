@@ -1,6 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
-export type ArtifactPreviewAttempt =
+type ArtifactPreviewAttempt =
   | { method: "agents.workspace.get"; params: { agentId: string; path: string } }
   | {
       method: "sessions.files.get";
@@ -101,7 +101,7 @@ function errorCodes(error: unknown): string[] {
 }
 
 /** A refusal says the Gateway understood the request and declined it; it is not a transport fault. */
-export function isPreviewRefusal(error: unknown): boolean {
+function isPreviewRefusal(error: unknown): boolean {
   return errorCodes(error).some((code) => REFUSAL_CODES.has(code));
 }
 

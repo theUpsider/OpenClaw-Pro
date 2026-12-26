@@ -31,7 +31,7 @@ function asksOperator(card: WorkboardCard): boolean {
   );
 }
 
-export function openReviewCardContext(card: WorkboardCard): OpenReviewCardContext {
+function openReviewCardContext(card: WorkboardCard): OpenReviewCardContext {
   const ask = normalizeOptionalString(card.metadata?.automation?.ask);
   return {
     status: card.status,
@@ -73,8 +73,8 @@ export async function readOpenReviewCardContexts(
   return { cards };
 }
 
-export const OPENREVIEW_FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened"] as const;
-export type OpenReviewFeedbackOutcome = (typeof OPENREVIEW_FEEDBACK_OUTCOMES)[number];
+const OPENREVIEW_FEEDBACK_OUTCOMES = ["accepted", "returned", "reopened"] as const;
+type OpenReviewFeedbackOutcome = (typeof OPENREVIEW_FEEDBACK_OUTCOMES)[number];
 
 export type OpenReviewFeedbackInput = {
   cardId: string;
