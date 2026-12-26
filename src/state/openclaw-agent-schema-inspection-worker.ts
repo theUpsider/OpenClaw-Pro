@@ -97,6 +97,8 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
   let disposed = false;
   let busy = false;
   let processCount = 0;
+  let agentProcessCount = 0;
+  let activeProcessServedAgent = false;
   let inspectionCount = 0;
   let snapshotCount = 0;
   let sequence = 0;
@@ -111,6 +113,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     processCount += 1;
+    activeProcessServedAgent = false;
     const runtimeFailure = observeChildRuntime(child);
     const closed = createDeferredCore();
     const started: ReaderProcess = {
@@ -310,6 +313,10 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           input.pathname,
         );
         const active = (reader ??= startReader(timeoutMs));
+        if (kind === "agent" && !activeProcessServedAgent) {
+          activeProcessServedAgent = true;
+          agentProcessCount += 1;
+        }
         active.closeBudgetMs = timeoutMs;
         releasePrestart?.();
         releasePrestart = undefined;
@@ -473,6 +480,9 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
     },
     get processCount() {
       return processCount;
+    },
+    get agentProcessCount() {
+      return agentProcessCount;
     },
     get inspectionCount() {
       return inspectionCount;

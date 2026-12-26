@@ -742,7 +742,7 @@ export async function preflightOpenClawDatabaseSchemas(
   for (const [agentId, paths] of held) {
     (result.agentRefusals ??= []).push(createAgentDatabaseHeldRefusal(agentId, [...paths]));
   }
-  stats.schemaProcessCount += prestartedReader?.processCount ?? 0;
+  stats.schemaProcessCount += prestartedReader?.agentProcessCount ?? 0;
   options.onAgentInspection?.({
     ...stats,
     ...stateMetrics,

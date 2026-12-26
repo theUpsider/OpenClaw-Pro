@@ -214,7 +214,7 @@ export async function preflightAgentDatabasesBounded<T>(
     (result.agentRefusals ??= []).push(...deferredRefusals);
   }
   return {
-    schemaProcessCount: readers.reduce((count, reader) => count + reader.processCount, 0),
+    schemaProcessCount: readers.reduce((count, reader) => count + reader.agentProcessCount, 0),
     schemaInspectionCount: readers.reduce((count, reader) => count + reader.inspectionCount, 0),
     schemaSnapshotCount: readers.reduce((count, reader) => count + reader.snapshotCount, 0),
   };
