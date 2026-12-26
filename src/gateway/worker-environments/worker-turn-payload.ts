@@ -375,7 +375,10 @@ function fitLaunchDescriptor(
   }
 }
 
-function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
+function parseWorkerTurnProcessResult(
+  processResult: WorkerTurnProcessResult,
+  workerLocalInference: boolean,
+) {
   if (processResult.nodeLoss) {
     throw processResult.nodeLoss;
   }
@@ -395,7 +398,12 @@ function parseWorkerTurnProcessResult(processResult: WorkerTurnProcessResult) {
     throw new Error("Worker process returned invalid output");
   }
   if (result.status === "failed" && result.reason === "node-lost") {
-    throw new WorkerNodeLostError();
+    throw new WorkerNodeLostError({
+      path: workerLocalInference
+        ? "worker-local-disconnect-or-readmission-deadline"
+        : "worker-readmission-deadline",
+      detail: "the worker reported that it lost its Gateway connection",
+    });
   }
   if (result.status === "not-started") {
     throw new Error(result.errorText);
@@ -420,11 +428,15 @@ export async function finalizeWorkerTurnResult(
     >;
     signal: AbortSignal;
     startedAt: number;
+    workerLocalInference: boolean;
     onReply: (result: EmbeddedAgentRunResult) => void;
   },
 ) {
   const { turn, placement, transcriptTarget, promptContext } = params;
-  const runtimeResult = parseWorkerTurnProcessResult(params.processResult);
+  const runtimeResult = parseWorkerTurnProcessResult(
+    params.processResult,
+    params.workerLocalInference,
+  );
   params.assertInputAdmitted();
   const workerTurnFailed = runtimeResult.status === "failed";
 

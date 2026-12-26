@@ -832,6 +832,7 @@ export async function executeWorkerTurn(
         takeFinishingOutcome: () => takeFinishingOutcome(credential.deliveryId),
         signal,
         startedAt,
+        workerLocalInference: inferencePlacement === "worker",
       });
     } finally {
       await githubGrant?.revoke();

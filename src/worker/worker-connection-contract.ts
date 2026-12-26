@@ -79,6 +79,7 @@ export class WorkerAdmissionError extends Error {
 }
 
 export const WORKER_ADMISSION_DEADLINE_MS = 120_000;
+export const WORKER_READMISSION_DEADLINE_MS = 10 * 60_000;
 
 export class WorkerAdmissionDeadlineExceededError extends Error {
   constructor(diagnosis: string) {
