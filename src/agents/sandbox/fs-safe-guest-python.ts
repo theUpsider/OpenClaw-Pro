@@ -9,7 +9,7 @@ function replaceOnce(source: string, from: string, to: string): string {
   return source.replace(from, to);
 }
 
-export function applySandboxGuestNewFileModeFix(source: string): string {
+function applySandboxGuestNewFileModeFix(source: string): string {
   let patched = source;
   patched = replaceOnce(
     patched,

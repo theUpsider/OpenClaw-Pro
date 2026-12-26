@@ -17,7 +17,7 @@ type IncludedToolText = {
   requestSha256: string;
 };
 
-export type LoadedSkillReceipt = Omit<ReadFingerprint, "textSha256"> & {
+type LoadedSkillReceipt = Omit<ReadFingerprint, "textSha256"> & {
   runId: string;
   requestIndex: number;
   requestSha256: string;

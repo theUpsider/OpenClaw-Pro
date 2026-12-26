@@ -1511,6 +1511,60 @@ const config = {
     "src/gateway/openclaw-id/tunnel-principal.ts": ["types"],
     "src/gateway/openclaw-id/tunnel-runtime.ts": ["exports"],
     "src/gateway/openclaw-id/tunnel-supervisor.ts": ["exports", "types"],
+    // Test-only production export seams. The full-tree scan keeps auditing every export
+    // against the tests named here; production code reaches the same behavior internally.
+    // attempt-trajectory.test.ts and run-orchestrator.suspension.test.ts drive the trajectory seam.
+    "src/agents/embedded-agent-runner/run/attempt-trajectory.ts": ["exports"],
+    // goal-wait-subagent.test.ts drives resolveGoalWaitSessionKey.
+    "src/agents/goal-wait-invocation.ts": ["exports"],
+    // path-scope-policy.test.ts and path-scope-inheritance.test.ts assert these policy seams.
+    "src/agents/path-scope-policy.ts": ["exports"],
+    // Silent-turn reply tests compare the notice text through this constant.
+    "src/agents/reply-completion.ts": ["exports"],
+    // path-scope-inheritance.test.ts drives the spawn refusal seam.
+    "src/agents/spawn-requester-policy.ts": ["exports"],
+    // goal-wait-subagent.test.ts compares the unwakeable-run refusal text.
+    "src/agents/tools/goal-tools.ts": ["exports"],
+    // goal-continuation.test.ts drives the supersede predicate.
+    "src/auto-reply/reply/goal-continuation.ts": ["exports"],
+    // goal-verification.test.ts and goal-verification-coordinator.test.ts drive these seams.
+    "src/auto-reply/reply/goal-verification.ts": ["exports"],
+    // server.chat-goal-wait.product.test.ts imports the admitted-store list through startup.
+    "src/auto-reply/reply/goal-wait-startup.ts": ["exports"],
+    // goal-wait*, goal-tools, goal-wait-subagent, factory and gateway product tests drive these seams.
+    "src/auto-reply/reply/goal-wait.ts": ["exports"],
+    // reply-gate.test.ts asserts rubric versions, timeouts, purpose and question ids.
+    "src/auto-reply/reply/reply-gate.ts": ["exports"],
+    // status-reactions.quiet-lifecycle.test.ts asserts the quiet status reaction emoji set.
+    "src/channels/status-reactions.ts": ["exports"],
+    // agent-model-chain.test.ts drives agent model chain entry resolution.
+    "src/config/model-input.ts": ["exports"],
+    // config/sessions/goal-wait.test.ts asserts the default bounds and hard cap.
+    "src/config/sessions/goal-wait-config.ts": ["exports"],
+    // requester-owner-scope.test.ts drives the mismatch predicate and its typed result.
+    "src/cron/requester-owner-scope.ts": ["exports", "types"],
+    // run-admission-error.test.ts drives the refusal message builder.
+    "src/cron/run-admission-error.ts": ["exports"],
+    // config-reload.plugin-drain.test.ts asserts retry backoff bounds and the retry error class.
+    "src/gateway/config-reload-plugin-drain.ts": ["exports"],
+    // models-list-result.runtime-choices.test.ts drives the worker subscription matcher.
+    "src/gateway/server-methods/models-list-runtime-choices.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts builds settlement diagnostics through this seam.
+    "src/gateway/server-plugin-forked-turn.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts asserts the no-answer code, error and shape.
+    "src/gateway/server-plugin-subagent-runtime.ts": ["exports", "types"],
+    // risks.test.ts imports the payload walker through risks.ts; production uses it in-module.
+    "src/infra/command-analysis/risks.ts": ["exports"],
+    // tools-invoke-error-diagnostic.test.ts attaches the caller diagnostic through this seam.
+    "src/infra/error-diagnostics.ts": ["exports"],
+    // update-dev-branch.test.ts drives validation, env and refusal seams.
+    "src/infra/update-dev-branch.ts": ["exports"],
+    // service-child-group-anchor.input-lifetime.test.ts formats the anchor exit line here.
+    "src/process/supervisor/service-child-group-anchor-io.ts": ["exports"],
+    // worker-admission-rejection.test.ts drives record building and frame redaction.
+    "src/worker/worker-admission-rejection.ts": ["exports"],
+    // worker-connection-admission and worker-admission-handshake-harness tests drive these seams.
+    "src/worker/worker-connection-admission.ts": ["exports"],
   },
   workspaces: {
     ".": {
