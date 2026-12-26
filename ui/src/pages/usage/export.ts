@@ -78,14 +78,14 @@ function comparableAggregates(aggregates: SessionsUsageResult["aggregates"]) {
       tools: groupByIdentity(aggregates.tools.tools, (row) => row.name),
     },
     byModel: groupByIdentity(aggregates.byModel, (row) =>
-      usageModelIdentity(row.provider, row.model),
+      usageModelIdentity(row.provider, row.model, row.authProfile),
     ),
     byProvider: groupByIdentity(aggregates.byProvider, (row) => row.provider ?? "unknown"),
     byAgent: groupByIdentity(aggregates.byAgent, (row) => row.agentId),
     byChannel: groupByIdentity(aggregates.byChannel, (row) => row.channel),
     byCreator: groupByIdentity(aggregates.byCreator, (row) => row.key),
     modelDaily: groupByIdentity(aggregates.modelDaily, (row) =>
-      usageDailyModelIdentity(row.date, row.provider, row.model),
+      usageDailyModelIdentity(row.date, row.provider, row.model, row.authProfile),
     ),
   };
 }

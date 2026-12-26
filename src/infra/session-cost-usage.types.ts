@@ -31,6 +31,7 @@ export type ParsedTranscriptEntry = {
   costBreakdown?: CostBreakdown;
   provider?: string;
   model?: string;
+  authProfile?: string;
   stopReason?: string;
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
@@ -130,6 +131,7 @@ export type SessionDailyModelUsage = {
   date: string;
   provider?: string;
   model?: string;
+  authProfile?: string;
   tokens: number;
   cost: number;
   count: number;
@@ -153,6 +155,7 @@ export type SessionToolUsage = {
 export type SessionModelUsage = {
   provider?: string;
   model?: string;
+  authProfile?: string;
   count: number;
   totals: CostUsageTotals;
 };

@@ -37,9 +37,9 @@ export const ROW = {
   DAY_WIDTH: 1 + TOTALS_WIDTH + 6 + LATENCY_WIDTH,
   DAY_MESSAGES: 1 + TOTALS_WIDTH,
   DAY_LATENCY: 1 + TOTALS_WIDTH + 6,
-  MODEL_WIDTH: 3 + TOTALS_WIDTH,
+  MODEL_WIDTH: 4 + TOTALS_WIDTH,
   TOOL_WIDTH: 2,
-  DAY_MODEL_WIDTH: 6,
+  DAY_MODEL_WIDTH: 7,
   HOUR_VALUES: 79,
 } as const;
 const {
@@ -292,11 +292,13 @@ export function readUsageOverviewBatch(
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
+      const authProfile = name(values[cursor + 2]!);
       modelUsage.push({
         ...(provider === undefined ? {} : { provider }),
         ...(modelName === undefined ? {} : { model: modelName }),
-        count: values[cursor + 2]!,
-        totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
+        ...(authProfile === undefined ? {} : { authProfile }),
+        count: values[cursor + 3]!,
+        totals: withMissing(readTotals(values, cursor + 4), row, "m", model),
       });
       cursor += MODEL_WIDTH;
     }
@@ -312,13 +314,15 @@ export function readUsageOverviewBatch(
     for (let entry = 0; entry < dayModelCount; entry += 1) {
       const provider = name(values[cursor + 1]!);
       const modelName = name(values[cursor + 2]!);
+      const authProfile = name(values[cursor + 3]!);
       dailyModelUsage.push({
         date: strings[values[cursor]!]!,
         ...(provider === undefined ? {} : { provider }),
         ...(modelName === undefined ? {} : { model: modelName }),
-        tokens: values[cursor + 3]!,
-        cost: values[cursor + 4]!,
-        count: values[cursor + 5]!,
+        ...(authProfile === undefined ? {} : { authProfile }),
+        tokens: values[cursor + 4]!,
+        cost: values[cursor + 5]!,
+        count: values[cursor + 6]!,
       });
       cursor += DAY_MODEL_WIDTH;
     }

@@ -84,6 +84,7 @@ export interface AgentSessionConfig {
   resourceLoader: ResourceLoader;
   customTools?: ToolDefinition[];
   modelRegistry: ModelRegistry;
+  authProfileId?: string;
   allowedToolNames: string[];
   callableToolNames?: ReadonlySet<string>;
   extensionRunnerRef?: { current?: ExtensionRunner };

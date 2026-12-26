@@ -74,6 +74,7 @@ export abstract class AgentSessionBase {
   protected compactionAbortController: AbortController | undefined = undefined;
   protected autoCompactionAbortController: AbortController | undefined = undefined;
   readonly preserveSignedThinkingBeforeCompaction: boolean;
+  protected readonly modelAuthProfileId?: string;
   protected resolveCompactionThinkingLevel?: AgentSessionConfig["resolveCompactionThinkingLevel"];
 
   private extensionModifiedToolResultIds = new Set<string>();
@@ -116,6 +117,7 @@ export abstract class AgentSessionBase {
     this.customTools = config.customTools ?? [];
     this.cwd = config.cwd;
     this.sessionModelRegistry = config.modelRegistry;
+    this.modelAuthProfileId = config.authProfileId;
     this.extensionRunnerRef = config.extensionRunnerRef;
     this.allowedToolNames = new Set(config.allowedToolNames);
     this.withExternalSessionWriteSettlement = config.withSessionWriteSettlement;

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
@@ -72,6 +73,7 @@ type UserMessagePersistedCallback = (
 ) => void | Promise<void>;
 type MessageWriteContext = {
   runId?: string;
+  authProfileId?: string;
   assistantErrorTranscript?: AssistantErrorTranscript;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   nextUserMessagePersistence: NextUserMessagePersistence;
@@ -86,6 +88,24 @@ type MessageWriteContext = {
 };
 type AppendMessageOptions = Parameters<SessionManager["appendMessage"]>[1];
 type AppendReceipt = Awaited<ReturnType<SessionManager["appendMessageWithTranscriptAnchorAsync"]>>;
+
+function attachSessionTranscriptAuthProfile<T>(
+  message: T,
+  authProfileId: string | null | undefined,
+): T {
+  const normalizedProfile = normalizeOptionalString(authProfileId);
+  if (!normalizedProfile || !isRecord(message) || message.role !== "assistant") {
+    return message;
+  }
+  const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : {};
+  if (metadata.authProfileId === normalizedProfile) {
+    return message;
+  }
+  return {
+    ...message,
+    __openclaw: { ...metadata, authProfileId: normalizedProfile },
+  };
+}
 type AppendRequest = {
   message: AgentMessage;
   options?: AppendMessageOptions;
@@ -309,7 +329,10 @@ export function installSessionToolResultGuard(
     sessionTarget?: ReturnType<SessionManager["getSessionTarget"]>;
   }> {
     const assistantSource = readAgentAssistantSource(acknowledgementSource);
-    const runOwnedMessage = attachSessionTranscriptRunId(message, context.runId);
+    const runOwnedMessage = attachSessionTranscriptRunId(
+      attachSessionTranscriptAuthProfile(message, context.authProfileId),
+      context.runId,
+    );
     const parentEntryId = sessionManager.getLeafId();
     const originalTarget = sessionManager.getSessionTarget();
     const result = yield { append: { message: runOwnedMessage, options } };
@@ -508,7 +531,13 @@ export function installSessionToolResultGuard(
       (message.role === "assistant" || message.role === "toolResult") &&
       !Object.isFrozen(message)
     ) {
-      Object.assign(message, attachSessionTranscriptRunId(message, context.runId));
+      Object.assign(
+        message,
+        attachSessionTranscriptRunId(
+          attachSessionTranscriptAuthProfile(message, context.authProfileId),
+          context.runId,
+        ),
+      );
     }
     let nextMessage = message;
     if (message.role === "assistant") {

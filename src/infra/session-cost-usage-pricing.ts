@@ -120,6 +120,15 @@ export function readLargeUsageCostTranscriptRecord(json: string, includeTools = 
   fields.delete("content");
   fields.delete("details");
   const projected: Record<string, unknown> = readFields(fields);
+  const metadata = scanJsonObjectFields(message.text, ["__openclaw"]).last.get("__openclaw");
+  if (metadata?.kind === "object") {
+    const authProfile = scanJsonObjectFields(metadata.text, ["authProfileId"]).last.get(
+      "authProfileId",
+    );
+    if (authProfile?.kind === "string") {
+      projected["__openclaw"] = { authProfileId: JSON.parse(authProfile.text) as unknown };
+    }
+  }
   event.message = projected;
   if (
     projected.role === "custom" &&
@@ -192,6 +201,9 @@ export const parseUsageCostTranscriptRecord = (
   const model =
     (typeof message.model === "string" ? message.model : undefined) ??
     (typeof entry.model === "string" ? entry.model : undefined);
+  const authProfile = normalizeOptionalString(
+    asOptionalObjectRecord(message["__openclaw"])?.authProfileId ?? message.authProfileId,
+  );
 
   const costBreakdown = extractCostBreakdown(reported);
   const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
@@ -242,6 +254,7 @@ export const parseUsageCostTranscriptRecord = (
     costBreakdown,
     provider,
     model,
+    authProfile,
     stopReason,
     toolNames,
     toolResultCounts,

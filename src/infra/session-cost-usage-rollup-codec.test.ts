@@ -1,10 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { createUsageCalendar } from "../shared/usage-calendar.js";
 import * as fixtures from "./session-cost-usage-fixtures.test-support.js";
+import {
+  createUsageOverviewBatchBuilder,
+  readUsageOverviewBatch,
+} from "./session-cost-usage-overview-batch.js";
 import {
   decodeUsageCostPartition as decodePartition,
   partitionUsageCostRollup as partitionRollup,
 } from "./session-cost-usage-partitions.js";
+import { createUsageOverviewFold } from "./session-cost-usage-quarters-fold.js";
+import { createUsageQuarterRange, decodeUsageCostQuarters } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollup as decodeRollup,
   decodeUsageCostRollupEnvelope as decodeEnvelope,
@@ -83,6 +90,70 @@ it("rejects damaged or mismatched bodies and unsupported envelope versions", () 
     expect(decodeRollup(valueJson, original.pricingFingerprint, blob)).toBeUndefined();
   }
   expect(decodeRollup(encoded.valueJson, "different-pricing", encoded.blob)).toBeUndefined();
+});
+
+it("keeps totals stable while splitting one model across profiles through quarter and overview round-trips", () => {
+  const timestamp = Date.parse("2026-08-01T12:00:00Z");
+  const rollup = createSessionUsageRollupData();
+  for (const [authProfile, tokens] of [
+    ["anthropic:personal", 40],
+    ["anthropic:work", 60],
+  ] as const) {
+    appendSessionUsageRollupContribution(rollup, {
+      timestamp,
+      role: "assistant",
+      provider: "anthropic",
+      model: "claude",
+      authProfile,
+      toolNames: [],
+      toolResultCounts: { total: 0, errors: 0 },
+      usageTotals: {
+        ...rollup.untimestamped.totals,
+        input: tokens,
+        totalTokens: tokens,
+        totalCost: tokens / 2,
+        inputCost: tokens / 2,
+      },
+    });
+  }
+  const original = fixtures.createUsageRollupEntry(rollup, {
+    pricingFingerprint: "synthetic-pricing",
+    checkpoint: fixtures.createUsageCheckpoint(100, 1_000, 2),
+    scannedAt: 2_000,
+    parsedRecords: 2,
+    countedRecords: 2,
+  });
+  const partition = expectDefined(partitionRollup(original).partitions[0], "Expected partition");
+  const quarter = expectDefined(partition.quarters, "Expected encoded quarter");
+  const block = expectDefined(
+    decodeUsageCostQuarters(partition.date, quarter.valueJson, quarter.blob),
+    "Expected decoded quarter",
+  );
+  expect(block.models).toEqual([
+    ["anthropic", "claude", "anthropic:personal"],
+    ["anthropic", "claude", "anthropic:work"],
+  ]);
+
+  const calendar = createUsageCalendar({ mode: "utc-offset", utcOffsetMinutes: 0 });
+  const fold = createUsageOverviewFold(createUsageQuarterRange({ calendar }));
+  const batchBuilder = createUsageOverviewBatchBuilder();
+  fold.addBlock(block);
+  fold.finishInto(batchBuilder);
+  const summary = expectDefined(
+    readUsageOverviewBatch(batchBuilder.finish(), true)[0],
+    "Expected overview summary",
+  );
+  expect(summary.totalTokens).toBe(100);
+  expect(summary.totalCost).toBe(50);
+  expect(
+    summary.modelUsage?.map((model) => [model.authProfile, model.totals.totalTokens]).toSorted(),
+  ).toEqual([
+    ["anthropic:personal", 40],
+    ["anthropic:work", 60],
+  ]);
+  expect(summary.modelUsage?.reduce((sum, model) => sum + model.totals.totalTokens, 0)).toBe(
+    summary.totalTokens,
+  );
 });
 
 it.each([

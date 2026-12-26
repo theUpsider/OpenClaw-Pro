@@ -136,6 +136,7 @@ type TestSessionOptions = Partial<
     | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
     | "callableToolNames"
+    | "authProfileId"
   >
 > & { extension?: Parameters<typeof createResourceLoader>[0] };
 

@@ -558,7 +558,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         signal: options.signal,
         recordUsage: (usage) =>
-          billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
+          billed.push({
+            usage,
+            provider: model.provider,
+            model: model.id,
+            ...(this.modelAuthProfileId ? { authProfileId: this.modelAuthProfileId } : {}),
+            timestamp: Date.now(),
+          }),
       });
     }
     options.onSummaryReady?.();
