@@ -5,6 +5,8 @@ import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 type SystemPromptToolListParams = {
   visibleTools: ReadonlyMap<string, string>;
   availableTools: ReadonlySet<string>;
+  /** Deferred-schema directory text; a tool it already names gets no mirror line. */
+  toolSchemaDirectoryPrompt?: string;
   codeModeActive?: boolean;
   promptSurface: AgentPromptSurfaceKind;
   acpSpawnRuntimeEnabled: boolean;
@@ -24,8 +26,9 @@ export type McpServerInstruction = {
  * these bytes, while a genuine capability change still does. The list sits ahead
  * of the conversation history, so any change here invalidates the whole cached
  * body; the tail `tools:[...]` array stays the authority for what is callable
- * this turn, and uncurated capability names stay owned by the deferred-schema
- * directory instead of gaining a bare duplicate line.
+ * this turn. Uncurated capability names, and any name the deferred-schema
+ * directory already lists, stay owned by that directory instead of gaining a
+ * duplicate line.
  *
  * Scope: this stabilizes admission changes only. When a tool stops being
  * constructed for a turn, the capability basis loses it too and the list moves
@@ -95,11 +98,14 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   };
 
   // Session-stable surface: names visible now, plus callable capabilities that
-  // carry curated guidance. Bare capability names are deliberately excluded so
-  // the deferred-schema directory remains their only listing.
+  // carry curated guidance. Bare capability names and names the deferred-schema
+  // directory lists are excluded so that directory remains their only listing.
+  const listedDeferred = new Set(
+    /^Deferred tools: (.+)$/mu.exec(params.toolSchemaDirectoryPrompt ?? "")?.[1]?.split(", "),
+  );
   const mirroredTools = new Set<string>(visibleTools.keys());
   for (const tool of availableTools) {
-    if (summaries[tool] !== undefined) {
+    if (summaries[tool] !== undefined && !listedDeferred.has(tool)) {
       mirroredTools.add(tool);
     }
   }

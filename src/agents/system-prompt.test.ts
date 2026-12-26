@@ -557,7 +557,7 @@ describe("buildAgentSystemPrompt", () => {
       );
       expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
       if (scenario.search) {
-        expect(prompt).toContain("For specialized, unfamiliar, or reusable workflows");
+        expect(prompt).toContain("Only when the task needs workflow instructions");
         expect(prompt).toContain(
           scenario.codeModeActive
             ? "search with `skills.search(query)` inside `exec`"

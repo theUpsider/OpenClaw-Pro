@@ -90,6 +90,20 @@ describe("Tooling mirror renders the session surface, not the turn's admission",
     expect(lines).not.toContain("- another_deferred_tool");
   });
 
+  // The deferred directory already names these; a curated line would list them twice.
+  it("does not repeat curated tools that the deferred directory already names", () => {
+    const lines = buildSystemPromptToolLines({
+      visibleTools: new Map([["read", "read"]]),
+      availableTools: new Set(["read", "gateway", "computer"]),
+      toolSchemaDirectoryPrompt: "Deferred tools: gateway\nCall dispatch_action.",
+      promptSurface: "openclaw_main",
+      acpSpawnRuntimeEnabled: true,
+    });
+
+    expect(lines.some((line) => line.startsWith("- gateway"))).toBe(false);
+    expect(lines.some((line) => line.startsWith("- computer:"))).toBe(true);
+  });
+
   // Visibility still owns names the session has no curated guidance for.
   it("keeps listing visible tools without a curated summary", () => {
     const lines = toolLines({ visible: ["read", "some_plugin_tool"], available: ["read"] });
