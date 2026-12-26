@@ -327,6 +327,8 @@ export async function createGatewayHttpTransport(params: {
       );
     },
     ingress: params.cfg.gateway?.portals?.ingress,
+    tailscaleServeHostname: params.cfg.gateway?.portals?.tailscaleServeHostname,
+    updateCanary: params.updateCanary,
     permanent: params.cfg.gateway?.portals?.permanent,
     managedTailscale: Boolean(managedTailscaleMode),
     gatewayOrigins: [
@@ -646,13 +648,17 @@ export async function createGatewayHttpTransport(params: {
 }
 
 function createPortalServiceForTransport(
-  options: Parameters<typeof createGatewayPortalService>[0],
+  options: Parameters<typeof createGatewayPortalService>[0] & { updateCanary?: boolean },
 ): ReturnType<typeof createGatewayPortalService> {
-  if (options.ingress || Object.keys(options.permanent ?? {}).length > 0) {
+  const pinnedServe = options.tailscaleServeHostname !== undefined;
+  let closed = pinnedServe && options.updateCanary === true;
+  if (
+    !closed &&
+    (pinnedServe || options.ingress || Object.keys(options.permanent ?? {}).length > 0)
+  ) {
     return createGatewayPortalService(options);
   }
   let service: GatewayPortalService | undefined;
-  let closed = false;
   return {
     startIngress: () => Promise.resolve(),
     startPermanent: () => undefined,

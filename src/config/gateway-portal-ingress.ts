@@ -16,6 +16,12 @@ export function isValidPortalIngressDomain(domain: string): boolean {
   );
 }
 
+export function isValidPortalServeHostname(hostname: string): boolean {
+  return (
+    isValidPortalIngressDomain(hostname) && /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/i.test(hostname)
+  );
+}
+
 export function portalIngressConflictsWithOrigin(domain: string, origin: string): boolean {
   try {
     const hostname = new URL(origin).hostname.toLowerCase();
