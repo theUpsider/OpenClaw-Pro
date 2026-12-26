@@ -226,12 +226,12 @@ describe("runEmbeddedAgentEntry", () => {
     expect(channel.reconciled).toEqual([fallbackRoute]);
   });
 
-  it("routes CLI candidates once and preflights their backend instead of the model harness", async () => {
+  it("routes CLI candidates once", async () => {
     state.cliBackends.add("fallback-provider");
     const routes: unknown[] = [];
 
     await runEntry({
-      runId: "cli-host-preflight",
+      runId: "cli-candidate-routes",
       runCandidate: async (provider, model, options) => {
         routes.push(options.route);
         return makeResult({
@@ -243,9 +243,6 @@ describe("runEmbeddedAgentEntry", () => {
     });
 
     expect(routes).toEqual([{ kind: "embedded" }, { kind: "cli", backend: "fallback-provider" }]);
-    expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([
-      "primary-provider",
-    ]);
   });
 
   it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
@@ -299,32 +296,33 @@ describe("runEmbeddedAgentEntry", () => {
     expect(runCandidate).toHaveBeenCalledOnce();
   });
 
-  it("registers lazy harness plugins before selecting preflight hosts", async () => {
+  it("registers lazy harness plugins for the candidate that actually runs", async () => {
     const events: string[] = [];
     state.ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
       events.push(`ensure:${(params as { provider: string }).provider}`);
     });
-    state.selectAgentHarness.mockImplementation(({ provider }: { provider: string }) => {
-      events.push(`select:${provider}`);
-      return {
-        id: `${provider}-harness`,
-        contextEngineHostCapabilities: [],
-      };
-    });
 
     await runEntry({
-      runId: "lazy-plugin-preflight",
+      runId: "lazy-plugin-candidate",
       harness: {
         ...createDirectHarness(),
         resolveRuntimeOverride: (provider) => `${provider}-harness`,
+      },
+      runCandidate: async (provider, model, options) => {
+        events.push(`run:${provider}`);
+        return makeResult({
+          provider,
+          model,
+          classification: options.isFallbackRetry ? undefined : "empty",
+        });
       },
     });
 
     expect(events).toEqual([
       "ensure:primary-provider",
-      "select:primary-provider",
+      "run:primary-provider",
       "ensure:fallback-provider",
-      "select:fallback-provider",
+      "run:fallback-provider",
     ]);
   });
 

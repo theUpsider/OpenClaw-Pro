@@ -60,37 +60,37 @@
   padding-block-start: 8px;
   overflow-y: auto;
 
-.chat-footer__context:not(
-  :has(
-    > :not(
-      .agent-chat__composer-notices,
-      .chat-composer-lit-content,
-      openclaw-plugin-contributions,
-      openclaw-chat-outbox-recovery
-    ),
-    > .agent-chat__composer-notices > :not(.chat-composer-lit-content),
-    > .agent-chat__composer-notices > .chat-composer-lit-content > *,
-    > .chat-composer-lit-content
-      > :not(openclaw-plugin-contributions, openclaw-chat-outbox-recovery),
-    > .chat-composer-lit-content > openclaw-plugin-contributions > :not(openclaw-plugin-view),
-    > .chat-composer-lit-content
-      > openclaw-plugin-contributions
-      > openclaw-plugin-view
-      > :not([data-plugin-view-root]),
-    > .chat-composer-lit-content
-      > openclaw-plugin-contributions
-      > openclaw-plugin-view
-      > [data-plugin-view-root]
-      > *,
-    > .chat-composer-lit-content > openclaw-chat-outbox-recovery > *,
-    > openclaw-plugin-contributions > :not(openclaw-plugin-view),
-    > openclaw-plugin-contributions > openclaw-plugin-view > :not([data-plugin-view-root]),
-    > openclaw-plugin-contributions > openclaw-plugin-view > [data-plugin-view-root] > *,
-    > openclaw-chat-outbox-recovery > *
-  )
-) {
-  display: none;
-}
+  &:not(
+    :has(
+      > :not(
+        .agent-chat__composer-notices,
+        .chat-composer-lit-content,
+        openclaw-plugin-contributions,
+        openclaw-chat-outbox-recovery
+      ),
+      > .agent-chat__composer-notices > :not(.chat-composer-lit-content),
+      > .agent-chat__composer-notices > .chat-composer-lit-content > *,
+      > .chat-composer-lit-content
+        > :not(openclaw-plugin-contributions, openclaw-chat-outbox-recovery),
+      > .chat-composer-lit-content > openclaw-plugin-contributions > :not(openclaw-plugin-view),
+      > .chat-composer-lit-content
+        > openclaw-plugin-contributions
+        > openclaw-plugin-view
+        > :not([data-plugin-view-root]),
+      > .chat-composer-lit-content
+        > openclaw-plugin-contributions
+        > openclaw-plugin-view
+        > [data-plugin-view-root]
+        > *,
+      > .chat-composer-lit-content > openclaw-chat-outbox-recovery > *,
+      > openclaw-plugin-contributions > :not(openclaw-plugin-view),
+      > openclaw-plugin-contributions > openclaw-plugin-view > :not([data-plugin-view-root]),
+      > openclaw-plugin-contributions > openclaw-plugin-view > [data-plugin-view-root] > *,
+      > openclaw-chat-outbox-recovery > *
+    )
+  ) {
+    display: none;
+  }
 
   & > * {
     flex-shrink: 0;

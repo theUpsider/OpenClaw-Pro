@@ -15,6 +15,7 @@ import { createCronServiceWithStateForTest } from "../service.test-harness.js";
 import { saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { waitForCronRunQueue } from "./run-queue.js";
+import { refreshCronScheduler } from "./scheduler-actor.js";
 import type { CronServiceDeps } from "./state.js";
 
 // Route scheduler leases through the real owner while capturing the owner's
@@ -22,6 +23,10 @@ import type { CronServiceDeps } from "./state.js";
 const leases = vi.hoisted(() => ({
   nativeLoss: [] as Array<() => void>,
   retire: [] as Array<() => Promise<void>>,
+  current: [] as Array<{
+    retire: () => Promise<void>;
+    release: () => Promise<void>;
+  }>,
   failAcquire: false,
 }));
 vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => {
@@ -54,6 +59,7 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
         onNativeLost,
       );
       leases.retire.push(() => lease.retire());
+      leases.current.push(lease);
       return lease;
     },
   };
@@ -64,6 +70,7 @@ const fixtures = setupCronRegressionFixtures({ prefix: "cron-lease-loss-" });
 async function startScheduler() {
   leases.nativeLoss.length = 0;
   leases.retire.length = 0;
+  leases.current.length = 0;
   leases.failAcquire = false;
   const { storePath } = fixtures.makeStorePath();
   const now = Date.now();
@@ -164,6 +171,61 @@ it.each(["native", "closed"] as const)(
     }
   },
 );
+
+it("keeps native-loss recovery when a deferred refresh hits the retired lease", async () => {
+  const { cron, state, clock, scheduler, log, channels, enqueued } = await startScheduler();
+  let releaseRetire = () => {};
+  const previousOp = state.op;
+  try {
+    clock.setTime(clock.clock.now() + 15_000);
+    const lost = channels.at(-1)!;
+    await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(), {
+      type: "cron.schedulerStop",
+      input: { storeKey: cronStoreKey(state.deps.storePath), channelName: lost.name },
+    });
+    const lease = leases.current.at(-1)!;
+    const retire = lease.retire.bind(lease);
+    let retireStarted!: () => void;
+    const retireEntered = new Promise<void>((resolve) => {
+      retireStarted = resolve;
+    });
+    const retireHeld = new Promise<void>((resolve) => {
+      releaseRetire = resolve;
+    });
+    lease.retire = async () => {
+      retireStarted();
+      await retireHeld;
+      return retire();
+    };
+    const operationGate = Promise.withResolvers<void>();
+    state.op = operationGate.promise;
+    refreshCronScheduler(state);
+    leases.nativeLoss.at(-1)!();
+    operationGate.resolve();
+    await retireEntered;
+    await vi.waitFor(() =>
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.stringContaining("lease is closed") }),
+        "cron: worker refresh delayed",
+      ),
+    );
+    releaseRetire();
+    await state.schedulerDrain;
+    expect(log.info).toHaveBeenCalledWith(
+      {},
+      "cron: scheduler reconnected after native worker loss",
+    );
+    expect(log.warn).not.toHaveBeenCalledWith({}, "cron: scheduler worker lease lost; re-arming");
+    await waitForCronRunQueue(state);
+    expect(enqueued()).toEqual(["upcoming"]);
+  } finally {
+    releaseRetire();
+    state.op = previousOp;
+    cron.stop();
+    await state.schedulerDrain;
+    await scheduler.stop();
+  }
+});
 
 it("gives up loudly after bounded re-arm attempts", async () => {
   const { cron, state, clock, scheduler, log, loseWorker } = await startScheduler();
