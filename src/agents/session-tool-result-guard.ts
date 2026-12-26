@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
@@ -11,7 +12,6 @@ import type {
   PluginHookBeforeMessageWriteResult,
 } from "../plugins/types.js";
 import {
-  attachSessionTranscriptAuthProfile,
   attachSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "../sessions/transcript-events.js";
@@ -88,6 +88,24 @@ type MessageWriteContext = {
 };
 type AppendMessageOptions = Parameters<SessionManager["appendMessage"]>[1];
 type AppendReceipt = Awaited<ReturnType<SessionManager["appendMessageWithTranscriptAnchorAsync"]>>;
+
+function attachSessionTranscriptAuthProfile<T>(
+  message: T,
+  authProfileId: string | null | undefined,
+): T {
+  const normalizedProfile = normalizeOptionalString(authProfileId);
+  if (!normalizedProfile || !isRecord(message) || message.role !== "assistant") {
+    return message;
+  }
+  const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : {};
+  if (metadata.authProfileId === normalizedProfile) {
+    return message;
+  }
+  return {
+    ...message,
+    __openclaw: { ...metadata, authProfileId: normalizedProfile },
+  };
+}
 type AppendRequest = {
   message: AgentMessage;
   options?: AppendMessageOptions;

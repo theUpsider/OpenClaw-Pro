@@ -64,8 +64,7 @@ type WriteThroughDatabase = UsageTablesDatabase &
 
 const readyStores = new WeakSet<object>();
 
-/** @internal */
-export function writeThroughReady(db: EngineConnection): boolean {
+function writeThroughReady(db: EngineConnection): boolean {
   if (readyStores.has(db)) {
     return true;
   }

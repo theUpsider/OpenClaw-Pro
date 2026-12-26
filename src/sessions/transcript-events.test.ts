@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  attachSessionTranscriptAuthProfile,
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
   onInternalSessionTranscriptUpdate,
@@ -67,19 +66,6 @@ it("does not assign output run ownership to user rows", () => {
   const message = { role: "user", content: "prompt" };
 
   expect(attachSessionTranscriptRunId(message, "run-owned")).toBe(message);
-});
-
-it("records the auth profile on assistant rows only", () => {
-  const message = { role: "assistant", content: [], __openclaw: { runId: "run-1" } };
-
-  expect(attachSessionTranscriptAuthProfile(message, "  anthropic:personal  ")).toEqual({
-    ...message,
-    __openclaw: { runId: "run-1", authProfileId: "anthropic:personal" },
-  });
-  expect(attachSessionTranscriptAuthProfile(message, " ")).toBe(message);
-  expect(
-    attachSessionTranscriptAuthProfile({ role: "user", content: [] }, "anthropic:personal"),
-  ).toEqual({ role: "user", content: [] });
 });
 
 it("does not expose file-only archive updates to public listeners", () => {
