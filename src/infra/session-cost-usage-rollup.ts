@@ -68,6 +68,7 @@ export type SessionUsageRollupContribution = {
   durationMs?: number;
   provider?: string;
   model?: string;
+  authProfile?: string;
   stopReason?: string;
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
@@ -177,10 +178,11 @@ function mergeTools(
 
 function mergeModels(target: Map<string, SessionModelUsage>, models: SessionModelUsage[]): void {
   for (const model of models) {
-    const modelRef = usageModelIdentity(model.provider, model.model);
+    const modelRef = usageModelIdentity(model.provider, model.model, model.authProfile);
     const existing = target.get(modelRef) ?? {
       provider: model.provider,
       model: model.model,
+      ...(model.authProfile ? { authProfile: model.authProfile } : {}),
       count: 0,
       totals: createEmptyCostUsageTotals(),
     };
@@ -238,14 +240,20 @@ export function appendSessionUsageRollupContribution(
   }
   if (contribution.usageTotals) {
     addCostUsageTotals(bucket.totals, contribution.usageTotals);
-    const { provider, model } = contribution;
+    const { provider, model, authProfile } = contribution;
     if (provider || model) {
-      const modelRef = usageModelIdentity(provider, model);
+      const modelRef = usageModelIdentity(provider, model, authProfile);
       let existing = bucket.models.find(
-        (entry) => usageModelIdentity(entry.provider, entry.model) === modelRef,
+        (entry) => usageModelIdentity(entry.provider, entry.model, entry.authProfile) === modelRef,
       );
       if (!existing) {
-        existing = { provider, model, count: 0, totals: createEmptyCostUsageTotals() };
+        existing = {
+          provider,
+          model,
+          ...(authProfile ? { authProfile } : {}),
+          count: 0,
+          totals: createEmptyCostUsageTotals(),
+        };
         bucket.models.push(existing);
       }
       existing.count += 1;
@@ -358,7 +366,7 @@ function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDaily
 
 function createDailyModelAccumulator() {
   return createDatedRowsAccumulator<SessionDailyModelUsage>(addDailyModelUsage, {
-    key: (row) => usageDailyModelIdentity(row.date, row.provider, row.model),
+    key: (row) => usageDailyModelIdentity(row.date, row.provider, row.model, row.authProfile),
   });
 }
 
@@ -634,6 +642,7 @@ export function buildSessionCostSummaryFromRollup(params: {
         date: dayKey,
         provider: model.provider,
         model: model.model,
+        ...(model.authProfile ? { authProfile: model.authProfile } : {}),
         tokens: model.totals.totalTokens,
         cost: model.totals.totalCost,
         count: model.count,

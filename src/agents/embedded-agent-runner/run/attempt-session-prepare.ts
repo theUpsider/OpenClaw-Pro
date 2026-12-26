@@ -142,6 +142,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
+    authProfileId: attempt.authProfileId,
     thinkingLevel: input.agentCoreThinkingLevel,
     thinkingExplicit: attempt.thinkingExplicit,
     tools: sessionToolAllowlist,
@@ -546,6 +547,7 @@ export async function prepareEmbeddedAttemptSessionManager(
   const sessionManager = guardSessionManager(unguardedSessionManager, {
     agentId: input.sessionAgentId,
     runId: attempt.runId,
+    authProfileId: attempt.authProfileId,
     sessionKey: attempt.sessionKey,
     config: attempt.config,
     contextWindowTokens:

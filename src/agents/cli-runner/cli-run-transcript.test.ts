@@ -331,6 +331,18 @@ it.each([0, 25])(
   },
 );
 
+it("persists the resolved CLI auth profile instead of the requested run profile", async () => {
+  const { runParams, target, persist } = await transcriptFixture("resolved-auth-profile");
+  await persist({
+    runParams: { ...runParams, authProfileId: "anthropic:requested" },
+    authProfileId: "anthropic:resolved",
+  });
+  const stored = await transcriptMessages(target);
+  expect(stored[0]).toMatchObject({
+    __openclaw: { authProfileId: "anthropic:resolved" },
+  });
+});
+
 it("hides Claude CLI notes until commentary is shown", async () => {
   const { runParams, target, persist } = await transcriptFixture("native-commentary");
   const collector = collectCliNativeReplies(runParams, "fixture-model");

@@ -7,7 +7,7 @@ import type { CostUsageTotals } from "./session-cost-usage.types.js";
 export const USAGE_COST_QUARTER_SCOPE = "session-cost-usage-quarters-v1";
 
 export const QUARTER_MS = 15 * 60 * 1000;
-const FORMAT = 3;
+const FORMAT = 4;
 
 export const TOTAL_FIELDS = [
   "input",
@@ -68,7 +68,7 @@ export type UsageCostQuarterBlock = {
   kinds: Uint8Array;
   offsets: Int32Array;
   sections: readonly [undefined, Uint32Array, Float64Array, Float64Array | undefined];
-  models: ReadonlyArray<readonly [string | null, string | null]>;
+  models: ReadonlyArray<readonly [string | null, string | null, string | null]>;
   tools: readonly string[];
   missingKeys: readonly string[];
   timedUsage?: readonly number[];
@@ -134,7 +134,7 @@ export function encodeUsageCostQuarters(
     }
     return found;
   };
-  const models: Array<[string | null, string | null]> = [];
+  const models: Array<[string | null, string | null, string | null]> = [];
   const modelIndex = new Map<string, number>();
   const tools: string[] = [];
   const toolIndex = new Map<string, number>();
@@ -171,10 +171,12 @@ export function encodeUsageCostQuarters(
     ]);
     pushMissing(QUARTER_MISSING, row, bucket.totals);
     for (const model of bucket.models) {
-      const id = dictionary(models, modelIndex, usageModelIdentity(model.provider, model.model), [
-        model.provider ?? null,
-        model.model ?? null,
-      ]);
+      const id = dictionary(
+        models,
+        modelIndex,
+        usageModelIdentity(model.provider, model.model, model.authProfile),
+        [model.provider ?? null, model.model ?? null, model.authProfile ?? null],
+      );
       const owned = bucket.models.length > 1 || !sameTotals(model.totals, bucket.totals);
       push(MODELS, [row, id, model.count, owned ? 1 : 0]);
       if (owned) {
@@ -239,12 +241,14 @@ const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 const isCountList = (value: unknown): value is number[] =>
   Array.isArray(value) && value.every((item) => Number.isSafeInteger(item) && item >= 0);
-const isModelList = (value: unknown): value is Array<[string | null, string | null]> =>
+const isModelList = (
+  value: unknown,
+): value is Array<[string | null, string | null, string | null]> =>
   Array.isArray(value) &&
   value.every(
     (item) =>
       Array.isArray(item) &&
-      item.length === 2 &&
+      item.length === 3 &&
       item.every((part) => part === null || typeof part === "string"),
   );
 

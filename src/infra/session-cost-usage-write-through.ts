@@ -71,7 +71,8 @@ function writeThroughReady(db: EngineConnection): boolean {
   if (
     isPostgresSqlConnection(db) ||
     !hasSessionUsageTables(db) ||
-    !tableHasColumn(db, "session_usage_sources", "applied_seq")
+    !tableHasColumn(db, "session_usage_sources", "applied_seq") ||
+    !tableHasColumn(db, "session_usage_models", "auth_profile")
   ) {
     return false;
   }
@@ -127,6 +128,7 @@ const MODEL_COLUMNS = [
   "quarter_time",
   "provider",
   "model",
+  "auth_profile",
   "calls",
   ...TOTAL_COLUMNS,
 ] as const satisfies ReadonlyArray<keyof SessionUsageModelRow>;
@@ -177,7 +179,7 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
         .values(boundRow(parameter, MODEL_COLUMNS))
         .onConflict((conflict) =>
           conflict
-            .columns(["source_id", "quarter_time", "provider", "model"])
+            .columns(["source_id", "quarter_time", "provider", "model", "auth_profile"])
             .doUpdateSet((eb) =>
               Object.fromEntries(
                 [...TOTAL_COLUMNS, "calls" as const].map((column) => [
@@ -579,6 +581,7 @@ function addTranscriptEventUsage(
       durationMs: entry.durationMs,
       provider: entry.provider,
       model: entry.model,
+      authProfile: entry.authProfile,
       stopReason: entry.stopReason,
       toolNames: entry.toolNames,
       toolResultCounts: entry.toolResultCounts,

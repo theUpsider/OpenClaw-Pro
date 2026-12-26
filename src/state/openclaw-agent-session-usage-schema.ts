@@ -11,7 +11,11 @@ import type { SessionUsageRows } from "../infra/session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteSchemaObjects } from "../infra/sqlite-schema-admission.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
-import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
+import {
+  getAdmittedSqliteSchemaFacts,
+  refreshAdmittedSqliteSchemaFacts,
+} from "../infra/sqlite-schema-facts.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import type { DB } from "./openclaw-agent-db.generated.js";
 import { ensureColumn, tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
@@ -185,6 +189,7 @@ CREATE TABLE IF NOT EXISTS session_usage_models (
   quarter_time INTEGER NOT NULL,
   provider TEXT NOT NULL,
   model TEXT NOT NULL,
+  auth_profile TEXT NOT NULL,
   calls INTEGER NOT NULL,
   input REAL NOT NULL,
   output REAL NOT NULL,
@@ -198,15 +203,15 @@ CREATE TABLE IF NOT EXISTS session_usage_models (
   cache_write_cost REAL NOT NULL,
   missing_cost_entries INTEGER NOT NULL,
   cache_unmeasured_input REAL NOT NULL,
-  PRIMARY KEY (source_id, quarter_time, provider, model),
+  PRIMARY KEY (source_id, quarter_time, provider, model, auth_profile),
   FOREIGN KEY (source_id, quarter_time)
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS session_usage_models_by_time ON session_usage_models (
-  quarter_time, source_id, provider, model, calls, input, output, cache_read, cache_write,
-  total_tokens, total_cost, input_cost, output_cost, cache_read_cost, cache_write_cost,
-  missing_cost_entries, cache_unmeasured_input
+  quarter_time, source_id, provider, model, auth_profile, calls, input, output, cache_read,
+  cache_write, total_tokens, total_cost, input_cost, output_cost, cache_read_cost,
+  cache_write_cost, missing_cost_entries, cache_unmeasured_input
 );
 
 CREATE TABLE IF NOT EXISTS session_usage_tools (
@@ -312,10 +317,74 @@ const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "family_key TEXT",
 ] as const;
 
+const SESSION_USAGE_MODELS_MIGRATION_TABLE = "session_usage_models_auth_profile_migration";
+const SESSION_USAGE_MODELS_COLUMNS_SQL = `
+  source_id, quarter_time, provider, model, auth_profile, calls, input, output, cache_read,
+  cache_write, total_tokens, total_cost, input_cost, output_cost, cache_read_cost,
+  cache_write_cost, missing_cost_entries, cache_unmeasured_input`;
+
+function ensureSessionUsageModelsAuthProfile(db: EngineConnection): void {
+  if (
+    isPostgresSqlConnection(db) ||
+    !tableExists(db, "session_usage_models") ||
+    tableHasColumn(db, "session_usage_models", "auth_profile")
+  ) {
+    return;
+  }
+  const migrate = (target: EngineConnection) => {
+    // sqlite-allow-raw: one canonical table rebuild adds the auth_profile primary-key column.
+    target.exec(`
+      DROP INDEX IF EXISTS session_usage_models_by_time;
+      CREATE TABLE ${SESSION_USAGE_MODELS_MIGRATION_TABLE} (
+        source_id INTEGER NOT NULL,
+        quarter_time INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        auth_profile TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        input REAL NOT NULL,
+        output REAL NOT NULL,
+        cache_read REAL NOT NULL,
+        cache_write REAL NOT NULL,
+        total_tokens REAL NOT NULL,
+        total_cost REAL NOT NULL,
+        input_cost REAL NOT NULL,
+        output_cost REAL NOT NULL,
+        cache_read_cost REAL NOT NULL,
+        cache_write_cost REAL NOT NULL,
+        missing_cost_entries INTEGER NOT NULL,
+        cache_unmeasured_input REAL NOT NULL,
+        PRIMARY KEY (source_id, quarter_time, provider, model, auth_profile),
+        FOREIGN KEY (source_id, quarter_time)
+          REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
+      ) STRICT;
+      INSERT INTO ${SESSION_USAGE_MODELS_MIGRATION_TABLE} (${SESSION_USAGE_MODELS_COLUMNS_SQL})
+        SELECT source_id, quarter_time, provider, model, '', calls, input, output, cache_read,
+          cache_write, total_tokens, total_cost, input_cost, output_cost, cache_read_cost,
+          cache_write_cost, missing_cost_entries, cache_unmeasured_input
+        FROM session_usage_models;
+      DROP TABLE session_usage_models;
+      ALTER TABLE ${SESSION_USAGE_MODELS_MIGRATION_TABLE} RENAME TO session_usage_models;
+      CREATE INDEX IF NOT EXISTS session_usage_models_by_time ON session_usage_models (
+        quarter_time, source_id, provider, model, auth_profile, calls, input, output, cache_read,
+        cache_write, total_tokens, total_cost, input_cost, output_cost, cache_read_cost,
+        cache_write_cost, missing_cost_entries, cache_unmeasured_input
+      );
+    `);
+  };
+  if (db.isTransaction) {
+    migrate(db);
+  } else {
+    runSqliteImmediateTransactionSync(db, () => migrate(db));
+  }
+  refreshAdmittedSqliteSchemaFacts(db);
+}
+
 export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: boolean } | false {
   if (isPostgresSqlConnection(db)) {
     return false;
   }
+  ensureSessionUsageModelsAuthProfile(db);
   ensureNativeSessionUsageSchema(db);
   ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
   let factsAdded = false;

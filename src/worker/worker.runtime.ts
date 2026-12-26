@@ -280,11 +280,11 @@ export async function runWorkerDescriptor(
     } else if (state.kind === "failed") {
       abortController.abort(
         wasAdmitted && state.error instanceof WorkerAdmissionDeadlineExceededError
-          ? new WorkerNodeLostError({ cause: state.error })
+          ? new WorkerNodeLostError({ path: "worker-readmission-deadline", cause: state.error })
           : state.error,
       );
     } else if (wasAdmitted && descriptor.assignment.inference === "runtime-local") {
-      abortController.abort(new WorkerNodeLostError());
+      abortController.abort(new WorkerNodeLostError({ path: "worker-local-disconnect" }));
     }
   });
 

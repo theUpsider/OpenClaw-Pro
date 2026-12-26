@@ -61,6 +61,7 @@ export type SessionUsageModelRow = UsageTotalsColumns & {
   quarter_time: number;
   provider: string;
   model: string;
+  auth_profile: string;
   calls: number;
 };
 
@@ -135,13 +136,15 @@ function addQuarter(
   for (const model of bucket.models) {
     const provider = model.provider ?? "";
     const name = model.model ?? "";
-    const key = JSON.stringify([provider, name]);
+    const authProfile = model.authProfile ?? "";
+    const key = JSON.stringify([provider, name, authProfile]);
     const current = models.get(key);
     if (!current) {
       models.set(key, {
         quarter_time: quarterTime,
         provider,
         model: name,
+        auth_profile: authProfile,
         calls: model.count,
         ...totalsColumns(model.totals),
       });
@@ -244,6 +247,7 @@ export function sessionUsageRollupFromRows(rows: SessionUsageRows): SessionUsage
       models.push({
         ...(model.provider ? { provider: model.provider } : {}),
         ...(model.model ? { model: model.model } : {}),
+        ...(model.auth_profile ? { authProfile: model.auth_profile } : {}),
         count: model.calls,
         totals: totalsFromColumns(model),
       });

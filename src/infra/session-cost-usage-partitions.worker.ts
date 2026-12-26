@@ -517,6 +517,7 @@ export function readSessionUsageGroupedRowsInDatabase(
     filter !== "in" &&
     !hasSessionUsageIndex(db, "session_usage_models_by_time") &&
     (outside("<", params.startMs) || outside(">", params.endMs));
+  const modelsHaveAuthProfile = tableHasColumn(db, "session_usage_models", "auth_profile");
   return {
     quarters: executeSqliteQuerySync(
       db,
@@ -541,23 +542,43 @@ export function readSessionUsageGroupedRowsInDatabase(
         .where(selected)
         .groupBy("quarter_time"),
     ).rows,
-    models: executeSqliteQuerySync(
-      db,
-      kysely
-        .selectFrom("session_usage_models")
-        .select((eb) => [
-          "quarter_time",
-          "provider",
-          "model",
-          eb.fn.sum<number>("calls").as("calls"),
-          ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
-        ])
-        .where(selected)
-        .$if(seekSources, (query) =>
-          query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
-        )
-        .groupBy(["quarter_time", "provider", "model"]),
-    ).rows,
+    models: modelsHaveAuthProfile
+      ? executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("session_usage_models")
+            .select((eb) => [
+              "quarter_time",
+              "provider",
+              "model",
+              "auth_profile",
+              eb.fn.sum<number>("calls").as("calls"),
+              ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
+            ])
+            .where(selected)
+            .$if(seekSources, (query) =>
+              query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
+            )
+            .groupBy(["quarter_time", "provider", "model", "auth_profile"]),
+        ).rows
+      : executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("session_usage_models")
+            .select((eb) => [
+              "quarter_time",
+              "provider",
+              "model",
+              eb.val("").as("auth_profile"),
+              eb.fn.sum<number>("calls").as("calls"),
+              ...TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)),
+            ])
+            .where(selected)
+            .$if(seekSources, (query) =>
+              query.where("source_id", "in", range.select("source_id").distinct().where(selected)),
+            )
+            .groupBy(["quarter_time", "provider", "model"]),
+        ).rows,
   };
 }
 
@@ -831,8 +852,10 @@ export function readSessionUsageSourceRowsInDatabase(
       .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
       throwIfCancelled?.();
-      const bytes = 192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
-      chargeRow(source_id, bytes)?.rows.models.push(row);
+      const authProfile = row.auth_profile ?? "";
+      const bytes =
+        192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0) + authProfile.length);
+      chargeRow(source_id, bytes)?.rows.models.push({ ...row, auth_profile: authProfile });
     }
     const liveAfterModels = liveAfterQuarters.filter((id) => bySourceId.has(id));
     if (liveAfterModels.length === 0) {

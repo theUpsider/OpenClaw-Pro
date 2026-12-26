@@ -61,6 +61,12 @@ export async function prepareWorkerTurnFailure(
   const { placements } = options;
   const nodeLoss = error instanceof WorkerNodeLostError ? error : undefined;
   let partialWritten = false;
+  if (nodeLoss) {
+    const detail = nodeLoss.detail ? ` detail=${nodeLoss.detail}` : "";
+    logWarn(
+      `Cloud worker node lost: path=${nodeLoss.path} session=${claim.sessionId} run=${claim.runId} environment=${placement.environmentId}${detail}`,
+    );
+  }
   try {
     if (persistAbandonedPartial && placements.validateTurnClaim(claim)) {
       await persistAbandonedPartial({ ...claim, missingToolResultText: nodeLoss?.message });

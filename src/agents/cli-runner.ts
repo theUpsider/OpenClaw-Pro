@@ -461,6 +461,7 @@ async function runPreparedCliAgentOwned(
       params,
       context.modelId,
       context.memoryScribe?.formatReport,
+      context.effectiveAuthProfileId,
     );
     const nativeOutput = await executePreparedCliRun(
       attemptContext,
@@ -691,6 +692,7 @@ async function runPreparedCliAgentOwned(
         const agentEndMessages = buildAgentEndMessages(lastAssistant);
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
+          authProfileId: context.effectiveAuthProfileId,
           ...resolveCliAssistantRows({
             output,
             deliveryText:

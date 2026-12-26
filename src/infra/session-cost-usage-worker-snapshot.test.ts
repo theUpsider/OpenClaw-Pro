@@ -37,6 +37,10 @@ import {
 } from "./session-cost-usage-worker-report.js";
 import { executeUsageCostWorker } from "./session-cost-usage-worker.js";
 import type { UsageCostWorkerInput } from "./session-cost-usage-worker.types.js";
+import {
+  applyTranscriptEventUsageInTransaction,
+  type TranscriptUsageCursor,
+} from "./session-cost-usage-write-through.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const fixture = vi.hoisted(() => ({
@@ -627,6 +631,73 @@ it("adds rollup facts to report tables created before them, again after a rollba
     expect(columns()).not.toContain("rollup_facts");
     ensureSessionUsageTables(db);
     expect(columns()).toContain("rollup_facts");
+  } finally {
+    db.close();
+  }
+});
+
+it("migrates session usage model rows to include an unknown auth profile", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
+    ensureSessionUsageTables(db);
+    db.exec(`
+      DROP TABLE session_usage_models;
+      CREATE TABLE session_usage_models (
+        source_id INTEGER NOT NULL,
+        quarter_time INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        calls INTEGER NOT NULL,
+        input REAL NOT NULL,
+        output REAL NOT NULL,
+        cache_read REAL NOT NULL,
+        cache_write REAL NOT NULL,
+        total_tokens REAL NOT NULL,
+        total_cost REAL NOT NULL,
+        input_cost REAL NOT NULL,
+        output_cost REAL NOT NULL,
+        cache_read_cost REAL NOT NULL,
+        cache_write_cost REAL NOT NULL,
+        missing_cost_entries INTEGER NOT NULL,
+        cache_unmeasured_input REAL NOT NULL,
+        PRIMARY KEY (source_id, quarter_time, provider, model),
+        FOREIGN KEY (source_id, quarter_time)
+          REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
+      ) STRICT;
+      INSERT INTO session_usage_models VALUES
+        (1, 0, 'anthropic', 'claude-sonnet-5-6', 2, 10, 5, 0, 0, 15, 0.5, 0.2, 0.3, 0, 0, 0, 0);
+    `);
+    const cursor: TranscriptUsageCursor = {};
+    applyTranscriptEventUsageInTransaction(
+      db,
+      { agentId: "main", sessionId: "legacy-models", storePath: "/tmp/legacy-models" },
+      1,
+      {},
+      cursor,
+      () => undefined,
+    );
+    expect(cursor.sourceId).toBeUndefined();
+    ensureSessionUsageTables(db);
+    const columns = db.prepare("PRAGMA table_info('session_usage_models')").all();
+    expect(columns.find((column) => column.name === "auth_profile")).toMatchObject({
+      notnull: 1,
+      pk: 5,
+    });
+    expect(
+      db
+        .prepare(`SELECT auth_profile, calls, total_tokens, total_cost FROM session_usage_models`)
+        .all(),
+    ).toEqual([{ auth_profile: "", calls: 2, total_tokens: 15, total_cost: 0.5 }]);
+    expect(
+      db
+        .prepare(
+          "SELECT 1 AS ok FROM sqlite_schema WHERE type = 'index' AND name = 'session_usage_models_by_time'",
+        )
+        .get(),
+    ).toEqual({ ok: 1 });
   } finally {
     db.close();
   }
