@@ -97,10 +97,9 @@ export function defineSessionPlacementModuleBoundaryTests(
     const gateway = await installMockGateway(page, {
       sessions: [initialSession],
       defaultAgentId: "cloud",
-      models: NEW_SESSION_MODEL_CATALOG.map((model) => ({
-        ...model,
-        agentRuntime: nativeRuntime(),
-      })),
+      models: NEW_SESSION_MODEL_CATALOG.map((model) =>
+        Object.assign({}, model, { agentRuntime: nativeRuntime() }),
+      ),
       operatorScopes: ["operator.admin", "operator.read", "operator.write"],
       deferredMethods: ["sessions.dispatch"],
       featureMethods: [
