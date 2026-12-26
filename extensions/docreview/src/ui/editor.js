@@ -677,8 +677,10 @@ export function mountReviewEditor(
     try {
       if (!writing) {
         await Promise.all([
-          !loadingList && loadDocuments(true),
-          state.review && !loadingReview && loadReview(state.documentId, null, true, true),
+          !loadingList ? loadDocuments(true) : Promise.resolve(),
+          state.review && !loadingReview
+            ? loadReview(state.documentId, null, true, true)
+            : Promise.resolve(),
         ]);
       }
     } finally {
