@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIdsStrict } from "../agents/agent-scope.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
