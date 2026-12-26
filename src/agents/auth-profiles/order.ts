@@ -3,6 +3,7 @@ import {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isProfilePaused } from "../auth-profile-pause.js";
 import {
   type ProviderAuthAliasLookupParams,
   resolveProviderIdForAuth,
@@ -28,6 +29,7 @@ export { resolveExplicitAuthOrderSelection };
 
 export type AuthProfileEligibilityReasonCode =
   | AuthCredentialReasonCode
+  | "paused"
   | "profile_missing"
   | "provider_mismatch"
   | "mode_mismatch";
@@ -91,6 +93,9 @@ export function resolveAuthProfileEligibility(params: {
   now?: number;
   includePendingOAuthRefresh?: boolean;
 }): AuthProfileEligibility {
+  if (isProfilePaused(params.profileId)) {
+    return { eligible: false, reasonCode: "paused" };
+  }
   const { matchesStoredProvider } = prepareProviderCompatibility(params);
   const cred = params.store.profiles[params.profileId];
   if (!cred) {
@@ -160,7 +165,7 @@ export function prependAuthProfilePin(
   resolution: AuthProfileOrderResolution,
   profileId: string | undefined,
 ): AuthProfileOrderResolution {
-  return profileId
+  return profileId && !isProfilePaused(profileId)
     ? {
         ...resolution,
         profileIds: [profileId, ...resolution.profileIds.filter((id) => id !== profileId)],

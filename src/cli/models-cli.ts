@@ -550,6 +550,50 @@ export function registerModelsCli(program: Command) {
   });
 
   auth
+    .command("pause <profileId>")
+    .description("Pause an auth profile globally until a condition is met")
+    .option("--until <iso>", "Future ISO timestamp with time zone")
+    .option(
+      "--until-automation <jobId>",
+      "Resume on the next trigger fire of an existing automation",
+    )
+    .option("--trigger <js>", "JavaScript resume condition")
+    .option("--until-quota <condition...>", "Quota comparison, e.g. usedPercent '<=' 50")
+    .option("--reason <text>", "Reason shown in status")
+    .action(
+      (
+        id: string,
+        opts: import("../commands/models/auth-pause.js").PauseOptions,
+        command: Command,
+      ) =>
+        withGlobalModelsRuntime(command, "auth pause", async ({ defaultRuntime }) => {
+          const { modelsAuthPauseCommand } = await import("../commands/models/auth-pause.js");
+          await modelsAuthPauseCommand(id, opts, defaultRuntime);
+        }),
+    );
+
+  auth
+    .command("resume <profileId>")
+    .description("Remove a global auth profile pause")
+    .action((id: string, _opts, command: Command) =>
+      withGlobalModelsRuntime(command, "auth resume", async ({ defaultRuntime }) => {
+        const { modelsAuthResumeCommand } = await import("../commands/models/auth-pause.js");
+        await modelsAuthResumeCommand(id, defaultRuntime);
+      }),
+    );
+
+  auth
+    .command("pauses")
+    .description("List global auth profile pauses")
+    .option("--json", "Output JSON", false)
+    .action((opts: { json: boolean }, command: Command) =>
+      withGlobalModelsRuntime(command, "auth pauses", async ({ defaultRuntime }) => {
+        const { modelsAuthPausesCommand } = await import("../commands/models/auth-pause.js");
+        modelsAuthPausesCommand(hasJsonOutput(opts), defaultRuntime);
+      }),
+    );
+
+  auth
     .command("list")
     .description("List saved auth profiles")
     .option("--provider <id>", "Filter by provider id")

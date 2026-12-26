@@ -575,6 +575,39 @@ Notes:
 - Anthropic: `setup-token`/`paste-token` are supported OpenClaw auth paths for `anthropic`, but OpenClaw prefers reusing the Claude CLI (`claude -p`) on the host when it is available.
 - `auth order get/set/clear` manages a per-agent auth profile order override for one provider in the SQLite auth store, separate from the `auth.order.<provider>` config key. `set` takes one or more profile ids in priority order. The stored order takes precedence over config for profile selection and CLI runtime routing. `clear` removes only the selected agent's override and reports the effective order, including any inherited shared order. Without an inherited order, selection falls back to config/round-robin ordering.
 
+## Pause a shared auth profile
+
+Use the exact ID from `models auth list`. A pause applies to that ID across agents
+sharing the local state directory. It does not remove credentials. A new pause
+replaces the previous condition. Choose exactly one:
+
+```bash
+openclaw models auth pause example:work --until 2030-01-02T09:00:00Z --reason "Maintenance"
+openclaw models auth pause example:work --until-quota usedPercent '<=' 50
+openclaw models auth pause example:work --trigger 'return { fire: false };'
+openclaw models auth pause example:work --until-automation WEATHER_JOB_ID
+openclaw models auth pauses --json
+openclaw models auth resume example:work
+```
+
+Use a future ISO timestamp with a time zone. For quota checks, quote the operator
+(`<`, `<=`, `>`, or `>=`) and use a percentage from 0 to 100. Only supply trusted
+JavaScript that returns an object with a boolean `fire` field. The Gateway resumes
+the profile when `fire` is true. Failed checks leave the pause in place. The quota
+check compares the highest reported usage across the profile's quota windows.
+The Gateway checks conditions once a minute; deadlines also expire at selection time.
+Inline scripts run in Code Mode without tools and require enabled cron triggers.
+For external data (for example, rain in Berlin), use the ID of an existing
+[automation](/automation/cron-jobs) with a script trigger. Its tools and permissions
+stay with that job. Only a trigger firing after the pause starts counts. Keep the
+job until the Gateway observes the fire; a missing job leaves the profile paused.
+Keep secrets out of scripts, command history, and the optional `--reason`.
+
+`models auth list` shows pauses for matching profiles. `models auth pauses` and
+`models status` show active pauses, reasons, and the last check when available,
+without the script source. For automation, read `auth.pauses` in `models status --json`.
+Use `resume` to clear a pause early.
+
 ## Related
 
 - [CLI reference](/cli)

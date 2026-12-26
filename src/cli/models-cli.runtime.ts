@@ -14,6 +14,9 @@ export function resolveModelAgentOption(command: Command): string | undefined {
 }
 
 type GlobalOnlyModelCommandName =
+  | "auth pause"
+  | "auth resume"
+  | "auth pauses"
   | "set"
   | "set-image"
   | "scan"

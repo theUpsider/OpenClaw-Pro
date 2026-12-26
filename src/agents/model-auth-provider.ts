@@ -18,6 +18,7 @@ import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state
 import { looksLikeSecretSentinel, mintSecretSentinel } from "../secrets/sentinel.js";
 import { resolveUserPath } from "../utils.js";
 import { resolveDefaultAgentDir } from "./agent-scope-config.js";
+import { isProfilePaused } from "./auth-profile-pause.js";
 import {
   type AuthProfileStore,
   externalCliDiscoveryForProviderAuth,
@@ -52,6 +53,12 @@ import { resolveProviderDisplayName } from "./provider-display-name.js";
 export type ProviderCredentialPrecedence = "profile-first" | "env-first";
 
 const log = createSubsystemLogger("model-auth");
+
+function assertNotPaused(profileId: string) {
+  if (isProfilePaused(profileId)) {
+    throw new Error(`Auth profile "${profileId}" is paused.`);
+  }
+}
 
 function assertAuthProfileNotRetired(params: {
   profileId: string;
@@ -132,6 +139,7 @@ export async function resolveProviderEntryApiKeyAuth(params: {
   if (!("profileId" in reference)) {
     return undefined;
   }
+  assertNotPaused(reference.profileId);
   assertAuthProfileNotRetired({
     profileId: reference.profileId,
     deprecatedProfileIds: new Set(
@@ -327,6 +335,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
     credential: AuthProfileStore["profiles"][string] | undefined,
     store: AuthProfileStore,
   ) => {
+    assertNotPaused(resolvedProfileId);
     const mode = resolved.profileType ?? credential?.type;
     const auth = authConfig.projectResolvedProfileAuth({
       apiKey: resolved.apiKey,
@@ -345,6 +354,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   };
 
   if (profileId) {
+    assertNotPaused(profileId);
     const awsSdkProfileAuth = authConfig.resolveConfiguredAwsSdkProfileAuth({
       cfg,
       provider,

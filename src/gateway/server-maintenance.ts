@@ -473,6 +473,18 @@ export function startGatewayMaintenanceTimers(params: {
     params.nodeSendToAllSubscribed("tick", payload);
   });
 
+  schedulePeriodic("auth-profile-pauses", 60_000, async () => {
+    if (scheduler.signal.aborted || isGatewayWorkAdmissionClosed()) {
+      return;
+    }
+    const { checkProfilePauses } = await import("./auth-profile-pause-checker.js");
+    await checkProfilePauses(
+      params.getRuntimeConfig,
+      scheduler.signal,
+      (id) => params.resolveGatewayContext?.()?.cron.getJob(id)?.state,
+    );
+  });
+
   let initialHealthRefresh = true;
   schedulePeriodic(
     "health",
