@@ -61,6 +61,7 @@ import {
 import {
   deriveStatus,
   effectiveVerdict,
+  latestIncorporation,
   type DocumentStatus,
   type LifecycleEntry,
   type NotAcceptedReason,
@@ -1045,12 +1046,10 @@ export class DocReviewService {
       // "Einarbeiten und abnehmen": accepted on its own once every remark was applied or
       // asked for no change. A request that was reopened, decided or expired does not count.
       const lifecycle = snapshot.lifecycle ?? [];
-      const asked = lifecycle.findLast(
-        (entry) => entry.type === "incorporate" && entry.baseRevisionId === base.id,
-      );
+      const asked = latestIncorporation(lifecycle, base.id);
       const blocking = skipped.filter((entry) => !entry.noChange);
       let notAccepted: NotAcceptedReason | undefined;
-      if (asked?.type === "incorporate" && asked.accept) {
+      if (asked?.accept) {
         if (lifecycle.some((entry) => entry.type === "reopened" && entry.at > asked.at)) {
           notAccepted = { reason: "reopened" };
         } else if (snapshot.verdicts.some((verdict) => verdict.decidedAt > asked.at)) {
@@ -1113,7 +1112,7 @@ export class DocReviewService {
         applied: applied.length,
         skipped: skipped.length,
       });
-      if (asked?.type === "incorporate" && asked.accept && !notAccepted) {
+      if (asked?.accept && !notAccepted) {
         await this.acceptLocked(document.id, { by: asked.by, auto: true });
       }
       return revision;
@@ -2478,11 +2477,46 @@ export class DocReviewService {
     documentId: string;
     accept?: boolean;
     by?: string;
+    revisionId?: string;
+    requestId?: string;
+    cancelRequestId?: string;
   }): Promise<ReviewActionResult> {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
+      const baseRevisionId = document.currentRevisionId;
+      if (input.revisionId !== undefined && input.revisionId !== baseRevisionId) {
+        throw new DocReviewError("invalid-input", "Revision changed; reload before incorporating");
+      }
+      const { requestId, cancelRequestId } = input;
+      if (requestId !== undefined && cancelRequestId !== undefined) {
+        throw new DocReviewError("invalid-input", "Cannot start and cancel in one request");
+      }
+      const id = requestId ?? cancelRequestId;
+      if (id !== undefined) {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+          throw new DocReviewError("invalid-input", "Expected a UUID v4 request identifier");
+        }
+        const at = this.timestamp();
+        const { lifecycle = [] } = await this.store.readSnapshot(document.id, at);
+        if (cancelRequestId !== undefined) {
+          if (latestIncorporation(lifecycle, baseRevisionId)?.requestId === cancelRequestId) {
+            await this.store.appendLifecycle(document.id, {
+              type: "incorporate-cancelled",
+              at,
+              by: input.by ?? this.defaultAuthor,
+              baseRevisionId,
+              requestId: cancelRequestId,
+            });
+          }
+          return;
+        }
+        if (lifecycle.some((entry) => entry.type === "incorporate" && entry.requestId === id)) {
+          throw new DocReviewError("invalid-input", "Incorporation request already recorded");
+        }
+      }
       await this.store.appendLifecycle(document.id, {
         type: "incorporate",
+        requestId,
         at: this.timestamp(),
         by: input.by ?? this.defaultAuthor,
         baseRevisionId: document.currentRevisionId,

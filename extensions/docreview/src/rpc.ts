@@ -477,6 +477,10 @@ export function registerDocReviewMethods(
   write("docreview.review.incorporate", async (params) =>
     service().incorporate({
       documentId: stringParam(params, "documentId"),
+      requestId: params.requestId === undefined ? undefined : stringParam(params, "requestId"),
+      revisionId: params.revisionId === undefined ? undefined : stringParam(params, "revisionId"),
+      cancelRequestId:
+        params.cancelRequestId === undefined ? undefined : stringParam(params, "cancelRequestId"),
       accept: params.accept === true,
     }),
   );

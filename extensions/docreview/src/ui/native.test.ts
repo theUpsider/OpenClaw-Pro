@@ -212,6 +212,7 @@ it("mounts the native page, joins the review RPCs and routes links and ingest vi
 it("disables all writes, including export and dynamic triage, on a read-only connection", async () => {
   const ui = mount("one", false);
   await ui.ready();
+  expect(ui.query("#toggle-bottom").disabled).toBe(false);
   expect(ui.query("#revise").title).toContain("write access");
   ui.request.mockClear();
   for (const selector of [
@@ -362,11 +363,14 @@ it("explains fallback and requires open accepted or edited remarks", async () =>
   expect(ui.query("#revise").title).toContain("No open");
 });
 
-function agentReview(session: { key: string; sessionId: string } | null) {
+function agentReview(session: { key: string; sessionId: string } | null, changeRevision = false) {
   let revised = false;
+  let token = "snapshot1";
   const ui = mount("one", true, (method, id) => {
     const revisionId = revised ? "rev2" : "rev1";
     if (method === "sessions.describe") {
+      token = "afterSessionLookup";
+      revised = changeRevision;
       return Promise.resolve({ session });
     }
     if (method === "docreview.status") {
@@ -408,7 +412,7 @@ function agentReview(session: { key: string; sessionId: string } | null) {
           cardId: "card1",
           fallback: false,
         },
-        reviewToken: "snapshot1",
+        reviewToken: token,
         currentRevision: {
           id: revisionId,
           appliedAnnotationIds: revised ? ["a"] : [],
@@ -441,12 +445,13 @@ it("starts the origin conversation with references only and refreshes the new re
       documentId: "one",
       revisionId: "rev1",
       cardId: "card1",
-      reviewToken: "snapshot1",
+      reviewToken: "afterSessionLookup",
     }),
   };
   expect(ui.openSession).toHaveBeenCalledWith(
-    expect.objectContaining({ sessionKey: session.key, agentId: "editor", context }),
+    expect.objectContaining({ sessionKey: session.key, agentId: "editor" }),
   );
+  expect(ui.openSession.mock.calls[0]![0]).not.toHaveProperty("context");
   const sends = ui.request.mock.calls.filter(([method]) => method === "chat.send");
   expect(sends).toHaveLength(1);
   expect(sends[0]![1]).toMatchObject({
@@ -472,6 +477,27 @@ it("starts the origin conversation with references only and refreshes the new re
   expect(ui.query("#annotations").textContent).toContain("Needs details");
   expect(ui.query("#annotations").textContent).toContain("Applied");
   expect(ui.query("#revise").disabled).toBe(false);
+});
+
+it("does not retarget a revision that changed during session lookup", async () => {
+  const ui = agentReview(null, true);
+  await ui.ready();
+  ui.query("#revise").click();
+  await vi.waitFor(() => expect(ui.root.textContent).toContain("Review changed."));
+  const attempts = ui.request.mock.calls.filter(
+    ([method]) => method === "docreview.review.incorporate",
+  );
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]![1].requestId).toEqual(expect.any(String));
+  expect(attempts[1]![1]).toEqual({
+    documentId: "one",
+    cancelRequestId: attempts[0]![1].requestId,
+  });
+  expect(ui.request.mock.calls.some(([method]) => method === "docreview.review.reopen")).toBe(
+    false,
+  );
+  expect(ui.openSession).not.toHaveBeenCalled();
+  expect(ui.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
 });
 
 it("creates a dock for the same agent when the source session no longer exists", async () => {

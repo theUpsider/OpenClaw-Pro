@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -275,6 +276,71 @@ describe("one-click decisions and the feedback outbox", () => {
     advance(61_000);
     await svc.deliverFeedback();
     expect(sent.wakes.map((wake) => wake.sessionKey)).toEqual(["agent:writer:main"]);
+  });
+
+  it("rejects stale starts and never revives older auto-accept when cancelling", async () => {
+    const svc = service({ cards: [], wakes: [] });
+    await svc.init();
+    const { document } = await ingest(svc, "Alpha beta", { agentId: "writer" });
+    const documentId = document.id;
+    const revisionId = document.currentRevisionId;
+    const first = randomUUID();
+    const second = randomUUID();
+    await expect(
+      svc.incorporate({ documentId, revisionId: "old", requestId: first }),
+    ).rejects.toThrow("Revision changed");
+    expect((await svc.reviewStatus(documentId)).state).toBe("new");
+    const remark = await svc.createAnnotation({
+      documentId,
+      tool: "note",
+      body: "Uppercase",
+      general: true,
+    });
+    await svc.incorporate({ documentId, revisionId, requestId: first, accept: true });
+    await svc.incorporate({ documentId, revisionId, requestId: second, accept: true });
+    expect((await svc.incorporate({ documentId, cancelRequestId: first })).status.state).toBe(
+      "incorporating",
+    );
+    await svc.incorporate({ documentId, cancelRequestId: second });
+    expect(
+      (await svc.incorporate({ documentId, cancelRequestId: second })).status.incorporate,
+    ).toBeUndefined();
+    advance(1000);
+    const read = await svc.readDocument(documentId);
+    await svc.revise(
+      {
+        documentId,
+        revisionId,
+        reviewToken: read.reviewToken,
+        text: "Alpha Beta",
+        appliedAnnotationIds: [remark.id],
+        skipped: [],
+      },
+      "writer",
+    );
+    expect((await svc.reviewStatus(documentId)).state).toBe("revised");
+  });
+
+  it("keeps an intervening decision and its queued feedback on dispatch failure", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent);
+    await svc.init();
+    const { document } = await ingest(svc, "Text", {
+      agentId: "writer",
+      sessionKey: "agent:writer:chat-1",
+    });
+    const documentId = document.id;
+    const requestId = randomUUID();
+    await svc.incorporate({ documentId, requestId, accept: true });
+    advance(1);
+    const decision = await svc.accept({ documentId });
+    const result = await svc.incorporate({ documentId, cancelRequestId: requestId });
+    expect(result.status.state).toBe("accepted");
+    expect(result.feedback).toEqual(decision.feedback);
+    advance(61_000);
+    await svc.deliverFeedback();
+    expect(sent.wakes).toHaveLength(1);
+    expect(sent.wakes[0]?.text).toContain('"outcome":"accepted"');
   });
 
   it("accepts on its own after Einarbeiten und abnehmen applied every remark", async () => {

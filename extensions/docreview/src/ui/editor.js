@@ -22,6 +22,8 @@ export function mountReviewEditor(
   let generation = 0;
   let waiting = null;
   let reviewRequest = 0;
+  let loadingReview = false;
+  let writeVersion = 0;
   let loadingList = false;
   let refreshList = false;
   let writing = false;
@@ -603,7 +605,7 @@ export function mountReviewEditor(
     return error?.message || "OpenReview request failed.";
   }
 
-  async function loadDocuments() {
+  async function loadDocuments(background = false) {
     if (!active()) {
       return;
     }
@@ -612,20 +614,34 @@ export function mountReviewEditor(
       return;
     }
     loadingList = true;
-    setRegion("documents", "loading");
-    el("documents-refresh").disabled = true;
+    const version = writeVersion;
+    if (!background) {
+      setRegion("documents", "loading");
+      el("documents-refresh").disabled = true;
+    }
     try {
       const rows = await client.list();
       if (!active()) {
+        return;
+      }
+      if (
+        background &&
+        (writing ||
+          version !== writeVersion ||
+          document.hidden ||
+          JSON.stringify(rows) === JSON.stringify(state.documents))
+      ) {
         return;
       }
       state.documents = rows;
       renderDocumentList();
       // The list always shows its sections ("Alles erledigt", archive), even when empty.
       setRegion("documents", rows.length || client.archived ? "ready" : "empty");
-      scheduleFeedbackRefresh(rows);
+      if (background && state.review) {
+        renderDecision();
+      }
     } catch (error) {
-      if (active()) {
+      if (active() && !background) {
         setRegion("documents", "error", errorMessage(error));
       }
     } finally {
@@ -640,34 +656,40 @@ export function mountReviewEditor(
     }
   }
 
-  // While a creator is about to be told, the line follows the outbox without a reload.
-  let feedbackTimer = null;
-  function scheduleFeedbackRefresh(rows) {
-    window.clearTimeout(feedbackTimer);
-    const pending = rows.some(
-      (entry) =>
-        entry.feedback &&
-        (entry.feedback.state === "pending" || entry.feedback.state === "sending"),
-    );
-    const incorporating = rows.some(
-      (entry) => entry.review && entry.review.state === "incorporating",
-    );
-    if (!pending && !incorporating) {
+  // An agent can edit a remark or change a decision without moving the revision.
+  // Read both views independently of list counts. Never replay a write.
+  let syncTimer = null;
+  let syncing = false;
+  function scheduleSync() {
+    window.clearTimeout(syncTimer);
+    if (active() && !document.hidden && !syncing) {
+      syncTimer = window.setTimeout(syncReviews, 5000);
+    }
+  }
+
+  async function syncReviews() {
+    if (!active() || syncing || document.hidden) {
       return;
     }
-    feedbackTimer = window.setTimeout(
-      function () {
-        if (active() && !writing) {
-          void loadDocuments().then(() => {
-            if (state.documentId && state.review) {
-              refreshReview();
-            }
-          });
-        }
-      },
-      pending ? 15_000 : 30_000,
-    );
+    syncing = true;
+    try {
+      if (!writing) {
+        await Promise.all([
+          !loadingList && loadDocuments(true),
+          state.review && !loadingReview && loadReview(state.documentId, null, true, true),
+        ]);
+      }
+    } finally {
+      syncing = false;
+      scheduleSync();
+    }
   }
+
+  on(document, "visibilitychange", () => {
+    window.clearTimeout(syncTimer);
+    void syncReviews();
+  });
+  on(signal, "abort", () => window.clearTimeout(syncTimer));
 
   // A completion belongs to this selection, even if the user goes A -> B -> A.
   async function write(run, success, failure) {
@@ -675,6 +697,7 @@ export function mountReviewEditor(
       return;
     }
     const owner = generation;
+    writeVersion++;
     writing = true;
     updateControls();
     try {
@@ -2079,10 +2102,12 @@ export function mountReviewEditor(
 
   // A refresh after a write keeps the page in place; remarks saved while it
   // loaded (speech) are kept, since remarks are never removed.
-  async function loadReview(id, after, refresh) {
+  async function loadReview(id, after, refresh, background = false) {
     if (!active()) {
       return;
     }
+    loadingReview = true;
+    const version = writeVersion;
     const request = ++reviewRequest;
     const previous = refresh && state.review ? state.review.annotations || [] : [];
     if (!refresh) {
@@ -2098,19 +2123,60 @@ export function mountReviewEditor(
       if (!active() || reviewRequest !== request) {
         return;
       }
+      if (
+        background &&
+        (document.hidden ||
+          writing ||
+          version !== writeVersion ||
+          state.editingId ||
+          live.mode !== "manual" ||
+          live.open.size ||
+          live.blocked.size)
+      ) {
+        return;
+      }
+      const changedRevision = state.review && state.review.revisionId !== review.revisionId;
+      if (
+        background &&
+        changedRevision &&
+        (currentPassage() ||
+          state.verdictChoice ||
+          changeView?.reverted.size ||
+          ["remark", "replacement", "verdict-note", "return-reason"].some(
+            (field) => el(field).value,
+          ))
+      ) {
+        return;
+      }
       const fresh = new Map((review.annotations || []).map((entry) => [entry.id, entry]));
-      for (const entry of previous) {
+      for (const entry of changedRevision ? [] : previous) {
         const known = fresh.get(entry.id);
         // The server leaves deleted remarks out; a locally deleted one stays deleted.
         if (!known && entry.deletedAt) {
           fresh.set(entry.id, entry);
           continue;
         }
-        if (!known || (entry.history || []).length > (known.history || []).length) {
+        if (
+          !background &&
+          (!known || (entry.history || []).length > (known.history || []).length)
+        ) {
           fresh.set(entry.id, entry);
         }
       }
       review.annotations = [...fresh.values()];
+      if (JSON.stringify(previous) !== JSON.stringify(review.annotations)) {
+        el("verdict-ack").checked = false;
+      }
+      if (background && JSON.stringify(review) === JSON.stringify(state.review)) {
+        return;
+      }
+      if (background) {
+        for (const id of state.selected) {
+          if (!fresh.has(id) || !isShown(fresh.get(id))) {
+            state.selected.delete(id);
+          }
+        }
+      }
       // A refresh after another remark's write keeps an open edit and its unsaved text.
       if (
         !refresh ||
@@ -2119,7 +2185,7 @@ export function mountReviewEditor(
       ) {
         state.editingId = null;
       }
-      if (state.review && state.review.revisionId !== review.revisionId) {
+      if (changedRevision) {
         // A new revision moves every anchor: old undo steps no longer apply.
         resetHistory();
         dropSelection();
@@ -2129,10 +2195,12 @@ export function mountReviewEditor(
         el("verdict-ack").checked = false;
         status("New revision loaded. Review the diff before continuing.");
         el("revision-history").open = true;
-        void loadDocuments();
+        if (!background) {
+          void loadDocuments();
+        }
       }
       state.review = review;
-      renderReview();
+      renderReview(background);
       setRegion("review", "ready");
       setRegion("verdict", "ready");
       if (after) {
@@ -2140,8 +2208,12 @@ export function mountReviewEditor(
       }
       void loadPreannotation(true);
     } catch (error) {
-      if (active() && reviewRequest === request) {
+      if (!background && active() && reviewRequest === request) {
         setReviewFailure(errorMessage(error));
+      }
+    } finally {
+      if (reviewRequest === request) {
+        loadingReview = false;
       }
     }
   }
@@ -2152,7 +2224,7 @@ export function mountReviewEditor(
     }
   }
 
-  function renderReview() {
+  function renderReview(background = false) {
     const review = state.review;
     const entry = review.document || {};
 
@@ -2165,10 +2237,12 @@ export function mountReviewEditor(
     const revision = slot("document-revision");
     revision.textContent = shortId(review.revisionId);
     revision.title = "Current revision: " + (review.revisionId || "none");
-    slot("annotate-error").textContent = "";
-    slot("writeback-error").textContent = "";
-    slot("selection").hidden = true;
-    renderDocText();
+    if (!background) {
+      slot("annotate-error").textContent = "";
+      slot("writeback-error").textContent = "";
+      slot("selection").hidden = true;
+    }
+    renderDocText(background);
     renderRemarks();
     renderVerdict();
     renderRevisionNote(review);
@@ -2180,8 +2254,8 @@ export function mountReviewEditor(
   }
 
   // Redrawing replaces the text nodes; on touch that would end the selection under the handles.
-  function renderDocText() {
-    const held = touching ? docSelection() : null;
+  function renderDocText(preserve = false) {
+    const held = touching || preserve ? docSelection() : null;
     dismissing = false;
     drawDocText();
     if (held) {
@@ -4209,32 +4283,7 @@ export function mountReviewEditor(
           revising = "";
           return;
         }
-        // Speech saves update cards in place. Fetch their new review token before dispatch.
-        const snapshot = review.speechChanged ? await client.review(review.document.id) : review;
-        if (!current()) {
-          revising = "";
-          return;
-        }
-        if (
-          snapshot.revisionId !== review.revisionId ||
-          snapshot.origin.agentId !== review.origin.agentId ||
-          snapshot.origin.sessionKey !== review.origin.sessionKey
-        ) {
-          throw new Error("Review changed. Refresh before starting.");
-        }
-        // Recorded first: the list shows "Wird eingearbeitet" and the revision knows
-        // whether to accept on its own once every remark was applied.
-        if (client.incorporate) {
-          await client.incorporate(review.document.id, accept);
-        }
-        try {
-          started = (await client.startRevision(snapshot, current)) === true;
-        } finally {
-          // No agent got the request: the document must not wait as "Wird eingearbeitet".
-          if (!started && client.incorporate && client.reopen) {
-            await client.reopen([review.document.id]).catch(() => undefined);
-          }
-        }
+        started = (await client.startRevision(review, current, accept)) === true;
         revising = "";
         updateRevisionControls();
       },
@@ -4862,7 +4911,8 @@ export function mountReviewEditor(
     if (!active() || !state.review || annotation.documentId !== state.documentId) {
       return;
     }
-    state.review.speechChanged = true;
+    writeVersion++;
+    el("verdict-ack").checked = false;
     const list = state.review.annotations || (state.review.annotations = []);
     const index = list.findIndex((entry) => entry.id === annotation.id);
     const previous = index < 0 ? null : list[index];
@@ -5115,7 +5165,7 @@ export function mountReviewEditor(
     el("ingest-submit").disabled = disabled;
     el("ingest-path").disabled = disabled;
     for (const control of root.querySelectorAll(
-      ".pane-editor button:not([data-info],[data-action],[data-speech],[data-view],[data-page-retry],[data-lifecycle]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input:not([data-lifecycle]), .pane-remarks input, textarea, select",
+      ".pane-editor button:not(#toggle-bottom,[data-info],[data-action],[data-speech],[data-view],[data-page-retry],[data-lifecycle]), .pane-remarks button:not([data-info],[data-action]), .pane-editor input:not([data-lifecycle]), .pane-remarks input, textarea, select",
     )) {
       control.disabled =
         disabled ||
@@ -5266,7 +5316,7 @@ export function mountReviewEditor(
       status("Auto-refresh stopped. The agent may still be working in the dock.");
     });
     on(el("refresh-review"), "click", () => refreshReview());
-    on(el("documents-refresh"), "click", loadDocuments);
+    on(el("documents-refresh"), "click", () => loadDocuments());
     on(el("ingest-form"), "submit", function (event) {
       event.preventDefault();
       ingest();
@@ -5362,6 +5412,7 @@ export function mountReviewEditor(
   bindTouch();
   updateControls();
   void loadDocuments();
+  scheduleSync();
   return {
     select,
     setWritable(value) {
@@ -5374,7 +5425,7 @@ export function mountReviewEditor(
       }
     },
     dispose() {
-      window.clearTimeout(feedbackTimer);
+      window.clearTimeout(syncTimer);
       window.clearTimeout(settle);
       window.clearTimeout(touchRead);
       stopWaiting();
