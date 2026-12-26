@@ -84,3 +84,25 @@ it("carries checker verdicts out of main's evidence list without evicting card r
   const updated = await store.update(patched.id, { metadata: {} });
   expect(updated.metadata?.automation).toMatchObject({ verifications: carried });
 });
+
+it("rotates oldest worker logs before refusing or losing a verification", async () => {
+  const store = createWorkboardSqliteTestStore();
+  const workerLogs = Array.from({ length: 28 }, (_, i) => ({
+    id: `log-${i}`,
+    message: "x".repeat(780),
+    level: "info" as const,
+    createdAt: i + 1,
+  }));
+  const card = await store.create({ title: "Busy worker", metadata: { workerLogs } });
+  expect(card.metadata?.workerLogs).toHaveLength(28);
+  const input = { scope: "検".repeat(300), note: "検".repeat(300), outcome: "confirmed" };
+  await store.verify(card.id, input, { ownerId: "reviewer" });
+  await store.addWorkerLog(card.id, { message: "latest".repeat(130) });
+  const stored = await store.get(card.id);
+  expect(stored?.metadata?.automation?.verifications).toMatchObject([input]);
+  const logs = stored?.metadata?.workerLogs ?? [];
+  expect(logs.at(-1)?.message).toBe("latest".repeat(130));
+  expect(logs.length).toBeGreaterThan(1);
+  expect(logs.length).toBeLessThan(29);
+  expect(logs.slice(0, -1)).toMatchObject(workerLogs.slice(1 - logs.length));
+});

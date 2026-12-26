@@ -94,6 +94,25 @@ function attachVerifications(metadata: WorkboardMetadata, verifications: Workboa
   return { ...metadata, automation: { ...metadata.automation, verifications } };
 }
 
+function fitVerifications(
+  metadata: WorkboardMetadata,
+  verifications: WorkboardVerification[],
+): WorkboardMetadata | undefined {
+  const next = attachVerifications(metadata, verifications);
+  // Only transient logs may give way to a verdict. Keep the newest suffix.
+  while (!fitsCardBudget(next)) {
+    if (!next.workerLogs?.length) {
+      return undefined;
+    }
+    if (next.workerLogs.length === 1) {
+      delete next.workerLogs;
+    } else {
+      next.workerLogs = next.workerLogs.slice(1);
+    }
+  }
+  return next;
+}
+
 export function normalizeWithoutVerifications(
   patch: unknown,
   existing: WorkboardCard,
@@ -116,8 +135,8 @@ export function withStoredVerifications(
     ...(options.automationVerifications ?? splitVerifications(existing).verifications),
   ];
   for (; verifications.length > 0; verifications.shift()) {
-    const next = attachVerifications(trimmed, verifications);
-    if (fitsCardBudget(next)) {
+    const next = fitVerifications(trimmed, verifications);
+    if (next) {
       return next;
     }
   }
@@ -125,7 +144,7 @@ export function withStoredVerifications(
 }
 
 export function verificationFits(card: WorkboardCard, record: WorkboardVerification): boolean {
-  return fitsCardBudget(attachVerifications(splitVerifications(card).metadata ?? {}, [record]));
+  return fitVerifications(splitVerifications(card).metadata ?? {}, [record]) !== undefined;
 }
 
 function cardHasId(entries: readonly { id: string }[] | undefined, id: string | undefined) {
