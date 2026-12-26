@@ -1542,7 +1542,7 @@ const config = {
     // config/sessions/goal-wait.test.ts asserts the default bounds and hard cap.
     "src/config/sessions/goal-wait-config.ts": ["exports"],
     // requester-owner-scope.test.ts drives the mismatch predicate and its typed result.
-    "src/cron/requester-owner-scope.ts": ["exports", "types"],
+    "src/cron/requester-owner-scope.ts": ["exports"],
     // run-admission-error.test.ts drives the refusal message builder.
     "src/cron/run-admission-error.ts": ["exports"],
     // config-reload.plugin-drain.test.ts asserts retry backoff bounds and the retry error class.
@@ -1552,7 +1552,7 @@ const config = {
     // server-plugin-subagent-runtime.fork.test.ts builds settlement diagnostics through this seam.
     "src/gateway/server-plugin-forked-turn.ts": ["exports"],
     // server-plugin-subagent-runtime.fork.test.ts asserts the no-answer code, error and shape.
-    "src/gateway/server-plugin-subagent-runtime.ts": ["exports", "types"],
+    "src/gateway/server-plugin-subagent-runtime.ts": ["exports"],
     // risks.test.ts imports the payload walker through risks.ts; production uses it in-module.
     "src/infra/command-analysis/risks.ts": ["exports"],
     // tools-invoke-error-diagnostic.test.ts attaches the caller diagnostic through this seam.
