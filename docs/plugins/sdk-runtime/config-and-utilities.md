@@ -354,13 +354,13 @@ Native RPC error messages retain their original text; `agent.wait` renders the
 supplemental diagnostic at its terminal result boundary.
 
 A tool that halts on purpose can opt its diagnostic into caller-visible responses
-instead: use `attachCallerErrorDiagnostic(error, text)`, and core's tool/HTTP/RPC
-failure surfaces append it with `formatErrorMessageForCaller(error, message)`.
-This is a deliberate, separate channel — an error carrying only a
-display diagnostic, or none, keeps the plain message, so a stack trace attached
-for a log never reaches a caller. The same masking and truncation apply: only
-credential shapes are removed, so keep anything the caller must not read out of
-the text.
+instead: pass `"caller"` to `attachErrorDiagnostic(error, text, "caller")`, and
+core's tool/HTTP/RPC failure surfaces append it with
+`formatErrorMessageForDisplay(error, message, "caller")`. This is a deliberate,
+separate channel — an error carrying only a display diagnostic, or none, keeps the
+plain message, so a stack trace attached for a log never reaches a caller. The same
+masking and truncation apply: only credential shapes are removed, so keep anything
+the caller must not read out of the text.
 
 Channel plugins must admit authenticated agent turns through their injected
 `api.runtime.agent.runCommandFromIngress(options, runtime)` capability. A named

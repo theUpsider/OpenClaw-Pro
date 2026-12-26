@@ -276,14 +276,15 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const nativeCommandGuidanceLines = normalizeUniqueStringEntries(
     params.nativeCommandGuidanceLines,
   );
+  const toolSchemaDirectoryPrompt = params.toolSchemaDirectoryPrompt?.trim();
   const toolLines = buildSystemPromptToolLines({
     visibleTools,
     availableTools,
+    toolSchemaDirectoryPrompt,
     codeModeActive: params.codeModeActive,
     promptSurface,
     acpSpawnRuntimeEnabled,
   });
-  const toolSchemaDirectoryPrompt = params.toolSchemaDirectoryPrompt?.trim();
   const renderOpenClawToolWorkflowHints =
     isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
 

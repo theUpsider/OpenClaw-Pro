@@ -11,12 +11,8 @@ export type {
   ControlUiAgentPickerProps,
   ControlUiComponentHandle,
   ControlUiComponents,
-  ControlUiComposerSendActionProps,
-  ControlUiComposerSessionControlsProps,
   ControlUiDashboardProps,
   ControlUiDialogProps,
-  ControlUiDictationControlProps,
-  ControlUiMarkdownProps,
 } from "./control-ui-components.js";
 export type { AgentsWorkspaceGetResult } from "@openclaw/gateway-protocol";
 export type { MemorySearchResponse } from "../../packages/memory-host-sdk/src/host/types.js";

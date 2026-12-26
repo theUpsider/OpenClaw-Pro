@@ -628,6 +628,7 @@ async function runWorkboardDispatch(
       }
       // Persist the workspace only inside the same claim-checked mutation that
       // prepares launch. A materialization await can outlive a claim handoff.
+      startingCardByStore.set(params.store, card.id);
       const prepared = await params.store.prepareExecutionLaunch(card.id, {
         requestedSessionKey: sessionKey,
         now,
@@ -685,35 +686,20 @@ async function runWorkboardDispatch(
         startedAt: now,
         updatedAt: now,
       };
-      const acceptedCard = {
-        ...launched,
-        sessionKey: acceptedSessionKey,
-        runId: run.runId,
-        execution: acceptedExecution,
-      };
-      const updated =
-        (await params.store
-          .acceptExecutionLaunch(card.id, {
-            expectedLaunch: prepared.launch,
-            acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
-            expectedSessionKey: sessionKey,
-            expectedRunId: runId,
-            sessionKey: acceptedSessionKey,
-            runId: run.runId,
-            execution: acceptedExecution,
-          })
-          .catch(() => undefined)) ?? acceptedCard;
-      addWorkboardOwnerSlot(startedOwners, ownerId, limitOf(card));
-      started.push({
-        cardId: updated.id,
-        title: updated.title,
-        sessionKey: acceptedSessionKey,
-        runId: run.runId,
-        ...(directCardId ? { card: updated } : {}),
-      });
+      const associated = await params.store
+        .acceptExecutionLaunch(card.id, {
+          expectedLaunch: prepared.launch,
+          acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
+          expectedSessionKey: sessionKey,
+          expectedRunId: runId,
+          sessionKey: acceptedSessionKey,
+          runId: run.runId,
+          execution: acceptedExecution,
+        })
+        .catch(() => undefined);
       // A worker already accepted this run. Logging must never revoke its
       // claim, block live execution, or reopen the owner's capacity slot.
-      await params.store
+      const logged = await params.store
         .addWorkerLog(
           card.id,
           {
@@ -725,6 +711,15 @@ async function runWorkboardDispatch(
           { ownerId, token: claimValue },
         )
         .catch(() => undefined);
+      const updated = logged ?? associated ?? launched;
+      addWorkboardOwnerSlot(startedOwners, ownerId, limitOf(card));
+      started.push({
+        cardId: updated.id,
+        title: updated.title,
+        sessionKey: acceptedSessionKey,
+        runId: run.runId,
+        ...(directCardId ? { card: updated } : {}),
+      });
     } catch (error) {
       const message = formatErrorMessage(error);
       startFailures.push({ cardId: card.id, title: card.title, error: message });

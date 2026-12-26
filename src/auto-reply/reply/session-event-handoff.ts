@@ -37,9 +37,9 @@ import {
   scheduledNoticeWrites,
 } from "../../infra/scheduled-notice.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { pluginInvocationContext } from "../../plugins/plugin-instance-scope.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { pluginInvocationContext } from "../../plugins/plugin-instance-scope.js";
 import {
   getGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,

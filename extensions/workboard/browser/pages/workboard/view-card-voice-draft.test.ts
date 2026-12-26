@@ -1,6 +1,6 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
 import { createWorkboardTestClient } from "../../lib/workboard/test/index-helpers.ts";
@@ -11,6 +11,7 @@ import { mountPage } from "./workboard-page.test-support.ts";
 
 // Test names map to the "New card: Sprachentwurf" row of docs/ui/screen-state-matrix.md.
 
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 type Microphone = HTMLButtonElement & { props: ControlUiDictationControlProps };
 
 function newCardDialog(

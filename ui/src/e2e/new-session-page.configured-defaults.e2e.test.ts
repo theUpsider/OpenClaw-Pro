@@ -1,6 +1,7 @@
 import path from "node:path";
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { expect, it } from "vitest";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import {
   controlUiBundledGatewayUrl,
   createControlUiMockBootstrapConfig,
@@ -58,6 +59,7 @@ suite.define(() => {
                   reasoning: true,
                   thinkingLevels,
                   supportsFastMode: true,
+                  agentRuntime: nativeRuntime(),
                 },
                 {
                   id: "gpt-4.1-mini",
@@ -66,6 +68,7 @@ suite.define(() => {
                   reasoning: true,
                   thinkingLevels,
                   supportsFastMode: true,
+                  agentRuntime: nativeRuntime(),
                 },
               ],
               ...(source === "identity"

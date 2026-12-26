@@ -38,7 +38,7 @@ export class MemoryIndexRevisionConflictError extends Error {
 }
 
 export type MemoryDatabasePublicationPlan = { mode: "incremental" | "full" };
-export type MemoryDatabaseChunkBatchKind =
+type MemoryDatabaseChunkBatchKind =
   | "chunks-delete"
   | "chunks-insert"
   | "vector-delete"

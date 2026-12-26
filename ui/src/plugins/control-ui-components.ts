@@ -56,17 +56,19 @@ export function createControlUiComponents(options: {
         apply(element, props, current);
       }
     };
+    let stopAbort: (() => void) | undefined;
     const dispose = () => {
       if (!active) {
         return;
       }
       active = false;
-      options.signal.removeEventListener("abort", dispose);
+      stopAbort?.();
+      stopAbort = undefined;
       unsubscribe?.();
       unlisten?.();
       element?.remove();
     };
-    options.signal.addEventListener("abort", dispose, { once: true });
+    stopAbort = listenTo(options.signal, "abort", dispose, { once: true });
     void load()
       .then((loaded) => {
         // Imports can finish after navigation or reload. The retired mount must

@@ -5,7 +5,7 @@ import { formatUiError } from "../format-error.ts";
 /** An artifact row's shareable part: its label and its web URL and/or host path. */
 export type ShareableArtifact = { label: string; href?: string; reference?: string };
 
-export type ShareAccount = { id: string; label: string };
+type ShareAccount = { id: string; label: string };
 
 export type ShareChannel = {
   id: string;

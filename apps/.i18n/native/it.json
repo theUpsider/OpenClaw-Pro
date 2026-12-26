@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Criterio",
     "native.android.d24114848abdff3a": "Tocca per copiare",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes} min",
     "native.android.d290ea075b936750": "Commit Git copiato",
     "native.android.d2980db3a8a102e2": "Le azioni del nodo vengono eseguite solo quando l'app di destinazione è in primo piano (verificato tramite il percorso remoto). Qui funzionano le azioni globali e quelle della stessa app.",

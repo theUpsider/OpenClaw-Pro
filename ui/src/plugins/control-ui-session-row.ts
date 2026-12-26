@@ -1,4 +1,4 @@
-import { createEffect, createSignal, type Accessor } from "solid-js";
+import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { parseAgentSessionKey, resolveUiDefaultAgentId } from "../lib/sessions/session-key.ts";
@@ -37,25 +37,24 @@ export function pluginSessionAgentId(context: ApplicationContext, target: Plugin
 export function observePluginSessionRow(
   target: PluginSessionTarget,
 ): Accessor<GatewaySessionRow | null> {
-  const [row, setRow] = createSignal<GatewaySessionRow | null>(null);
-  createEffect(
-    () => {
-      const context = target.context;
-      const key = target.sessionKey;
-      return context && key
-        ? { context, key, agentId: pluginSessionAgentId(context, target) }
-        : undefined;
-    },
-    (observed) => {
-      setRow(null);
-      if (!observed) {
-        return undefined;
-      }
-      const { context, key, agentId } = observed;
-      const observation = context.sessions.observeRow({ key, agentId }, (next) => setRow(next));
-      setRow(observation.row);
-      return () => observation.dispose();
-    },
-  );
-  return row;
+  const [revision, setRevision] = createSignal(0);
+  const observation = createMemo(() => {
+    const context = target.context;
+    const key = target.sessionKey;
+    if (!context || !key) {
+      return undefined;
+    }
+    const agentId = pluginSessionAgentId(context, target);
+    const observed = context.sessions.observeRow({ key, agentId }, () => {
+      // observeRow seeds its listener synchronously inside this computation; publish the
+      // change after the memo settles instead of writing a signal under an owned scope.
+      queueMicrotask(() => setRevision((value) => value + 1));
+    });
+    onCleanup(() => observed.dispose());
+    return observed;
+  });
+  return () => {
+    revision();
+    return observation()?.row ?? null;
+  };
 }

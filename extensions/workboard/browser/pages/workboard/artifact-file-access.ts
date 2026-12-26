@@ -1,4 +1,3 @@
-import type { WorkboardArtifact } from "@openclaw/workboard-contract";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 
 /**
@@ -59,8 +58,4 @@ export function artifactPathAccess(
   artifactId: string,
 ): WorkboardArtifactFileAccess | undefined {
   return access[artifactId];
-}
-
-export function artifactHasPath(artifact: WorkboardArtifact): boolean {
-  return Boolean(artifact.path?.trim());
 }

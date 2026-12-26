@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Zasada",
     "native.android.d24114848abdff3a": "Dotknij, aby skopiować",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes} min",
     "native.android.d290ea075b936750": "Skopiowano commit Git",
     "native.android.d2980db3a8a102e2": "Działania węzła są wykonywane tylko wtedy, gdy aplikacja docelowa jest na pierwszym planie (co jest weryfikowane za pośrednictwem ścieżki zdalnej). Działania globalne i działania w tej samej aplikacji działają tutaj.",

@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "ポリシー",
     "native.android.d24114848abdff3a": "タップしてコピー",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}分",
     "native.android.d290ea075b936750": "Gitコミットをコピーしました",
     "native.android.d2980db3a8a102e2": "ノードアクションは、対象のアプリがフォアグラウンドにある場合にのみ実行されます (リモートパス経由で検証済み). ここではグローバルアクションと同一アプリ内のアクションが動作します。",

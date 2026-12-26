@@ -13,7 +13,7 @@ import {
 
 registerNewSessionSetupEnglish();
 
-export function resolveHostedEnvironments(
+function resolveHostedEnvironments(
   catalog: ModelCatalogEntry[],
   currentModel: string,
   ready: boolean,

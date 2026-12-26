@@ -72,7 +72,7 @@ export type LobsterCommandContext = {
   stderr?: { write: (chunk: string) => unknown };
 };
 
-export type LobsterCommandResult = {
+type LobsterCommandResult = {
   output?: AsyncIterable<unknown> | unknown[];
   /**
    * Stops the pipeline at this stage. The engine rethrows a halted stage before applying

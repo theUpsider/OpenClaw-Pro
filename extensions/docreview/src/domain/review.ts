@@ -253,7 +253,7 @@ export function buildFeedbackText(input: {
 
 export type DeliveryRecipient = { channel: string; address: string };
 
-export type DeliveryItem = {
+type DeliveryItem = {
   recipient: DeliveryRecipient;
   text: string;
   attachments: readonly { name: string; path?: string }[];

@@ -69,7 +69,7 @@ const SECRET_KEY_SEGMENTS = new Set([
   "tokens",
 ]);
 
-export type WorkerAdmissionRejectionReason =
+type WorkerAdmissionRejectionReason =
   /** The judged frame failed a field the schema declares. */
   | "field-mismatch"
   /** The compiled predicate rejects a frame the schema accepts; `comparison.laggingKey` names it. */
@@ -80,7 +80,7 @@ export type WorkerAdmissionRejectionReason =
   | "undiagnosed";
 
 /** Result of judging the same frame twice: once against the schema, once against the predicate. */
-export type WorkerAdmissionRejectionComparison = Readonly<{
+type WorkerAdmissionRejectionComparison = Readonly<{
   schemaAccepted: boolean;
   predicateAccepted: boolean;
   /** Key the schema declares and the compiled predicate rejects. */

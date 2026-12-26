@@ -6,7 +6,7 @@ import {
 } from "./store-constants.js";
 
 /** Requested opt-in change; `maxConcurrentPerOwner: null` clears the stored ceiling. */
-export type WorkboardParallelismChange = {
+type WorkboardParallelismChange = {
   parallelizable?: boolean;
   maxConcurrentPerOwner?: number | null;
 };

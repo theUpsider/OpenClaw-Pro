@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "策略",
     "native.android.d24114848abdff3a": "轻点以复制",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}分钟",
     "native.android.d290ea075b936750": "已复制 Git 提交",
     "native.android.d2980db3a8a102e2": "节点操作仅在目标应用处于前台时运行（通过远程路径验证）。全局操作和同一应用内的操作在此可用。",

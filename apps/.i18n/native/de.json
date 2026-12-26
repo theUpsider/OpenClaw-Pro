@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Richtlinie",
     "native.android.d24114848abdff3a": "Zum Kopieren tippen",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}m",
     "native.android.d290ea075b936750": "Git-Commit kopiert",
     "native.android.d2980db3a8a102e2": "Knotenaktionen werden nur ausgeführt, wenn sich die Ziel-App im Vordergrund befindet (über den Remote-Pfad validiert). Globale Aktionen und Aktionen innerhalb derselben App funktionieren hier.",

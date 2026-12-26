@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { Dialog, Markdown } from "../../components/host-components.tsx";
 import { t } from "../../i18n/index.ts";
@@ -28,17 +28,15 @@ export function ArtifactPreviewDialog(props: {
     return current.state === "ready" ? current.markdown : undefined;
   });
   let disposed = false;
-  onCleanup(() => {
+  onSettled(() => () => {
     disposed = true;
   });
   // The target is fixed for the dialog's lifetime; a different row mounts a new dialog.
   void loadArtifactPreview({
-    ...untrack(() => ({
-      client: props.client,
-      path: props.path,
-      sessionKey: props.sessionKey,
-      agentId: props.agentId,
-    })),
+    client: props.client,
+    path: props.path,
+    sessionKey: props.sessionKey,
+    agentId: props.agentId,
     isCurrent: () => !disposed,
   }).then((result) => {
     if (disposed) {

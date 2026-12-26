@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { For, Show, createEffect, createMemo, merge } from "solid-js";
+import { For, Show, createEffect, createMemo, merge, onSettled } from "solid-js";
 import {
   AgentAvatar,
   SessionSummary,
@@ -178,8 +178,8 @@ function CardDetailsContent(
     editors.add(editor);
     return () => editors.delete(editor);
   };
-  const drawerOwner = createMemo(() => getWorkboardState(props.host));
-  createEffect(drawerOwner, (detailState) => {
+  onSettled(() => {
+    const detailState = getWorkboardState(props.host);
     detailEditors.set(detailState, editors);
     return () => {
       if (detailEditors.get(detailState) === editors) {

@@ -2,7 +2,7 @@
  * Annotation tools, in the two waves the review surface ships them.
  * Wave 1 is the first Control UI release, wave 2 follows in the same record shape.
  */
-export const ANNOTATION_TOOL_WAVES = {
+const ANNOTATION_TOOL_WAVES = {
   highlight: 1,
   underline: 1,
   strikethrough: 1,
@@ -24,7 +24,7 @@ export const ANNOTATION_TOOLS: readonly AnnotationTool[] = Object.keys(
 export const TRIAGE_STATES = ["pending", "accepted", "rejected", "edited"] as const;
 export type TriageState = (typeof TRIAGE_STATES)[number];
 
-export const RESOLUTION_STATES = ["open", "done"] as const;
+const RESOLUTION_STATES = ["open", "done"] as const;
 export type ResolutionState = (typeof RESOLUTION_STATES)[number];
 
 export const ANNOTATION_ORIGINS = ["agent", "human"] as const;
@@ -38,7 +38,7 @@ export type AnnotationVia = (typeof ANNOTATION_VIA)[number];
 
 export type TextRange = { start: number; end: number };
 
-export type PdfRect = { x: number; y: number; width: number; height: number };
+type PdfRect = { x: number; y: number; width: number; height: number };
 
 export type PdfRectAnchor = {
   kind: "pdf-rect";
@@ -66,7 +66,7 @@ export type OfficeRangeAnchor = {
 };
 
 /** A general note: it belongs to the review, not to a passage. */
-export type DocumentAnchor = { kind: "document" };
+type DocumentAnchor = { kind: "document" };
 
 export type AnnotationAnchor = PdfRectAnchor | TextQuoteAnchor | OfficeRangeAnchor | DocumentAnchor;
 
@@ -79,7 +79,7 @@ export type AnnotationReply = {
   offsetMs: number;
 };
 
-export const ANNOTATION_HISTORY_ACTIONS = [
+const ANNOTATION_HISTORY_ACTIONS = [
   "created",
   "triaged",
   "edited",
@@ -92,7 +92,7 @@ export const ANNOTATION_HISTORY_ACTIONS = [
   "deleted",
   "restored",
 ] as const;
-export type AnnotationHistoryAction = (typeof ANNOTATION_HISTORY_ACTIONS)[number];
+type AnnotationHistoryAction = (typeof ANNOTATION_HISTORY_ACTIONS)[number];
 
 /** Append-only log entry. Entries carry what changed, never a replacement record. */
 export type AnnotationHistoryEntry = {
@@ -148,7 +148,11 @@ export type Annotation = {
 };
 
 /** Marker tools: a mark on the text, the remark text is optional. */
-export const MARKER_TOOLS: readonly AnnotationTool[] = ["highlight", "underline", "strikethrough"];
+const MARKER_TOOLS: ReadonlySet<AnnotationTool> = new Set([
+  "highlight",
+  "underline",
+  "strikethrough",
+]);
 
 /** Tools a person may switch a remark to after it was created. */
 export const EDITABLE_TOOLS: readonly AnnotationTool[] = [
@@ -196,7 +200,7 @@ export function isQueued(annotation: Annotation): boolean {
 export function isEmptyMarker(annotation: Annotation): boolean {
   return (
     !isDeleted(annotation) &&
-    MARKER_TOOLS.includes(annotation.tool) &&
+    MARKER_TOOLS.has(annotation.tool) &&
     annotation.body.trim().length === 0 &&
     annotation.proposal === undefined &&
     annotation.replies.length === 0

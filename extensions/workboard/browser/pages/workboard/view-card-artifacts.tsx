@@ -4,7 +4,7 @@ import type {
   WorkboardAttachment,
   WorkboardReviewLink,
 } from "@openclaw/workboard-contract";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { isSafeWorkboardReviewRequestLink } from "../../../browser-api.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
@@ -397,7 +397,10 @@ export function CardArtifacts(props: {
   // One request per card, not one per row: the card owns the paths, so one answer covers
   // every path row. A card without path artifacts never asks, and rows the server did not
   // approve keep today's Copy path (and markdown Preview) behaviour.
-  const [fileAccess, setFileAccess] = createSignal<Record<string, WorkboardArtifactFileAccess>>({});
+  const [fileAccessResult, setFileAccessResult] = createSignal<{
+    key: string;
+    files: Record<string, WorkboardArtifactFileAccess>;
+  }>({ key: "", files: {} });
   const fileAccessTarget = createMemo(() => {
     const client = props.workboard.client;
     const card = props.card;
@@ -409,33 +412,26 @@ export function CardArtifacts(props: {
       .join("\n");
     return client && card.id && paths ? `${card.id}\u0000${paths}` : undefined;
   });
-  createEffect(fileAccessTarget, (key) => {
-    setFileAccess({});
-    if (!key) {
+  const fileAccessLoad = createMemo(() => {
+    const key = fileAccessTarget();
+    const client = props.workboard.client;
+    const cardId = props.card.id;
+    if (!key || !client) {
       return;
     }
-    const target = untrack(() => ({ client: props.workboard.client, cardId: props.card.id }));
-    if (!target.client) {
-      return;
-    }
-    let current = true;
-    void loadArtifactFileAccess(target.client, target.cardId).then(
-      (files) => {
-        if (current) {
-          setFileAccess(files);
-        }
-      },
-      () => {
-        // A failed lookup is not an error state of its own: the rows keep Copy path.
-        if (current) {
-          setFileAccess({});
-        }
-      },
-    );
-    onCleanup(() => {
-      current = false;
-    });
+    const publish = (files: Record<string, WorkboardArtifactFileAccess>) => {
+      if (fileAccessTarget() === key) {
+        setFileAccessResult({ key, files });
+      }
+    };
+    void loadArtifactFileAccess(client, cardId).then(publish, () => publish({}));
   });
+  const fileAccess = () => {
+    const key = fileAccessTarget();
+    fileAccessLoad();
+    const current = fileAccessResult();
+    return current.key === key ? current.files : {};
+  };
   return (
     <Show when={rows().length}>
       <section class="workboard-detail__section workboard-artifacts">

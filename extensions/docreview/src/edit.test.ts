@@ -203,7 +203,7 @@ describe("annotation edits (service and gateway)", () => {
       mark.id,
     ]);
     const events = (
-      await fs.readFile(path.join(dataDir, "documents", documentId, "events.jsonl"), "utf8")
+      await fs.readFile(path.join(dataDir, "documents", documentId, "review-log.jsonl"), "utf8")
     )
       .trim()
       .split("\n")

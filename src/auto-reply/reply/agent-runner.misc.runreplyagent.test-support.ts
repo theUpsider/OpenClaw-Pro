@@ -281,8 +281,8 @@ function setupAgentRunnerMocks(): void {
         prepareCandidateChain?: (chain: { provider: string; model: string }[]) => Promise<void>;
       },
     ) => {
-    await params.prepareCandidateChain?.([{ provider: params.provider, model: params.model }]);
-    const result = await runInitialModelFallbackAttempt(params);
+      await params.prepareCandidateChain?.([{ provider: params.provider, model: params.model }]);
+      const result = await runInitialModelFallbackAttempt(params);
       return {
         result,
         provider: params.provider,

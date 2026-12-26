@@ -28,9 +28,9 @@ const FORMAT_TOOLS = new Map<AnnotationTool, { name: string; value: string }>([
   ["strikethrough", { name: "w:strike", value: "true" }],
 ]);
 
-export type DocxTextSegment = { start: number; end: number; text: string };
-export type DocxTextRun = { simple: boolean; segments: DocxTextSegment[] };
-export type DocxParagraph = { index: number; start: number; end: number };
+type DocxTextSegment = { start: number; end: number; text: string };
+type DocxTextRun = { simple: boolean; segments: DocxTextSegment[] };
+type DocxParagraph = { index: number; start: number; end: number };
 
 export type DocxText = {
   part: string;

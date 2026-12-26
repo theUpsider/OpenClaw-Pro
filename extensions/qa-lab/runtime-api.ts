@@ -41,6 +41,7 @@ export {
   type QaBusThread,
   type QaBusWaitForInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
+export { reserveQaGatewayPort } from "./src/gateway-port-reservation.js";
 export { createQaLiveLaneGateway } from "./src/live-transports/shared/live-gateway.runtime.js";
 export { runLiveTransportQaSuiteCommand } from "./src/live-transports/shared/live-transport-suite.runtime.js";
 export {

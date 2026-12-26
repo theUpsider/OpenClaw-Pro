@@ -121,7 +121,12 @@ function decorateMarkdownAnchor(node: Element): void {
       return;
     }
     if (parseGitHubLinkTarget(url.href)) {
-      for (const element of [node, ...node.querySelectorAll("[title]")]) {
+      for (const element of [
+        node,
+        ...Array.from(node.getElementsByTagName("*")).filter((child) =>
+          child.hasAttribute("title"),
+        ),
+      ]) {
         const title = element.getAttribute("title");
         const hasContentName = !element.matches("progress") && hasMarkdownContentName(element);
         if (title && !hasContentName && !element.getAttribute("aria-label")?.trim()) {

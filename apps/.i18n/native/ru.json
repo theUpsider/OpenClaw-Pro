@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Политика",
     "native.android.d24114848abdff3a": "Нажмите, чтобы скопировать",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes}м",
     "native.android.d290ea075b936750": "Коммит Git скопирован",
     "native.android.d2980db3a8a102e2": "Действия узла выполняются только тогда, когда целевое приложение находится на переднем плане (проверяется через удалённый путь). Здесь работают глобальные действия и действия в том же приложении.",

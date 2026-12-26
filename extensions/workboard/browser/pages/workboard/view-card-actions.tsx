@@ -56,7 +56,7 @@ export async function moveCardToStatus(
     {
       host: props.host,
       client: props.client,
-      requestUpdate: props.onRequestUpdate,
+      requestRender: props.onRequestUpdate,
       connected: props.connected,
       ...(props.canWrite !== undefined ? { canWrite: props.canWrite } : {}),
     },

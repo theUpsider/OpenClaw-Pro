@@ -15,7 +15,7 @@ import type { DocumentFormat } from "./ingress.js";
  * the run at read-and-annotate rights on that one document.
  */
 
-export type PreAnnotationStatus =
+type PreAnnotationStatus =
   /** Never pre-reviewed (documents from before this feature, or a disabled config). */
   | "none"
   | "queued"
@@ -85,7 +85,7 @@ export type PreAnnotationPort = {
   writeState: (state: PreAnnotationState) => Promise<void>;
 };
 
-export type Suggestion = {
+type Suggestion = {
   quote: string;
   comment: string;
   replacement?: string;
@@ -97,7 +97,7 @@ const MAX_COMMENT = 2000;
 const MAX_REPLACEMENT = 4000;
 const MAX_TOKENS = 65_536;
 
-export function buildPreAnnotationPrompt(input: {
+function buildPreAnnotationPrompt(input: {
   name: string;
   format: DocumentFormat;
   text: string;
@@ -128,7 +128,7 @@ export function buildPreAnnotationPrompt(input: {
 }
 
 /** Reads the model answer; anything that is not the documented shape is refused by name. */
-export function parseSuggestions(raw: string): Suggestion[] {
+function parseSuggestions(raw: string): Suggestion[] {
   let text = raw.replace(/<think>[\s\S]*?<\/think>/giu, "").trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/u.exec(text);
   if (fenced?.[1]) {
@@ -192,7 +192,7 @@ function occurrences(text: string, quote: string): number[] {
 }
 
 /** A stable identity for "the same suggestion": same passage, same proposed change or remark. */
-export function suggestionKey(quote: string, change: string): string {
+function suggestionKey(quote: string, change: string): string {
   const normalize = (value: string) => value.replace(/\s+/gu, " ").trim().toLowerCase();
   return `${normalize(quote)}\u0000${normalize(change)}`;
 }
@@ -211,7 +211,7 @@ function annotationKey(annotation: Annotation): string | undefined {
  * Turns suggestions into `docreview_annotate` parameters. Only a quote that occurs exactly
  * once is anchored, so a suggestion can never land on the wrong one of two equal passages.
  */
-export function planAnnotations(input: {
+function planAnnotations(input: {
   source: PreAnnotationSource & { text: string };
   suggestions: Suggestion[];
   existing: Annotation[];
@@ -282,7 +282,7 @@ const REQUEST_ENDED =
 const RATE_LIMITED = /rate.?limit|\b429\b|too many requests|overloaded|quota|usage limit/iu;
 
 /** True when the next fallback model should be tried. */
-export function shouldFallBack(error: unknown, timedOut: boolean): boolean {
+function shouldFallBack(error: unknown, timedOut: boolean): boolean {
   if (timedOut) {
     return true;
   }
@@ -294,7 +294,7 @@ export function shouldFallBack(error: unknown, timedOut: boolean): boolean {
 }
 
 /** Names why a run did not finish: an unreachable or unauthorized model is "unavailable". */
-export function classifyFailure(
+function classifyFailure(
   error: unknown,
   model: string,
 ): { status: "failed" | "unavailable"; reason: string } {

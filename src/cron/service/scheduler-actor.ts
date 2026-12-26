@@ -512,11 +512,16 @@ function recoverClosedCronSchedulerLease(
   connection: ActorConnection,
   error: unknown,
 ): void {
-  if (error instanceof SqliteWorkerError && error.code === "closed") {
-    const lostLease = connection.lease;
-    if (lostLease) {
-      recoverLostCronSchedulerLease(state, lostLease);
-    }
+  if (
+    !(error instanceof SqliteWorkerError && error.code === "closed") ||
+    connection.nativeLost ||
+    recoveries.has(state)
+  ) {
+    return;
+  }
+  const lostLease = connection.lease;
+  if (lostLease) {
+    recoverLostCronSchedulerLease(state, lostLease);
   }
 }
 
@@ -532,7 +537,13 @@ function recoverLostCronSchedulerLease(
   lease: OpenClawStateWorkerLease,
 ): void {
   const connection = connections.get(state);
-  if (connection?.lease !== lease || !connection.armed || state.stopped) {
+  if (
+    connection?.lease !== lease ||
+    !connection.armed ||
+    state.stopped ||
+    connection.nativeLost ||
+    recoveries.has(state)
+  ) {
     return;
   }
   const generation = state.lifecycleGeneration;

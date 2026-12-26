@@ -4,15 +4,15 @@ import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { ComposerDictationOwner } from "../chat/composer-dictation.ts";
 import { ComposerMicrophoneOwner } from "../chat/composer-microphone-picker.ts";
-import type { NewSessionComposerTextareaController } from "./composer-controller.ts";
 
 registerNewSessionSetupEnglish();
 
 /** The draft that receives dictation; plugin hosts supply a transcript-only target. */
-export type DictationDraftTarget = Pick<
-  NewSessionComposerTextareaController,
-  "captureSelection" | "previewTranscript" | "insertTranscript"
->;
+type DictationDraftTarget = {
+  captureSelection(): void;
+  previewTranscript(transcript: string): string | undefined;
+  insertTranscript(transcript: string, late?: true): string | null;
+};
 
 type NewSessionDictationOptions = {
   textarea: DictationDraftTarget;
@@ -22,7 +22,7 @@ type NewSessionDictationOptions = {
   onMessage: (message: string) => void;
   onError: (message: string) => void;
   onSubmit: () => void;
-  requestUpdate: () => void;
+  requestRender: () => void;
   idleLabel?: () => string;
 };
 
@@ -38,7 +38,7 @@ export class NewSessionDictationControl {
 
   constructor(private readonly options: NewSessionDictationOptions) {
     this.devicePicker = new ComposerMicrophoneOwner();
-    this.devicePicker.subscribe(options.requestUpdate);
+    this.devicePicker.subscribe(options.requestRender);
   }
 
   dispose(): void {
@@ -93,7 +93,7 @@ export class NewSessionDictationControl {
         if (next !== null) {
           this.options.onMessage(next);
         }
-        this.options.requestUpdate();
+        this.options.requestRender();
       },
       onError: (message: string) => {
         if (ownsDraft()) {
@@ -104,7 +104,7 @@ export class NewSessionDictationControl {
     };
     this.dictation ??= new ComposerDictationOwner(dictationOptions);
     // The retained owner emits "change" for every phase; mirror pro's onStateChange.
-    this.dictationUnsubscribe ??= this.dictation.subscribe(() => this.options.requestUpdate());
+    this.dictationUnsubscribe ??= this.dictation.subscribe(() => this.options.requestRender());
     this.dictation.update(dictationOptions);
     const dictation = this.dictation;
 

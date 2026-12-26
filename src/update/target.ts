@@ -107,11 +107,9 @@ export async function gitTargetIsCurrent(
   if (!loaded || !/^[0-9a-f]{7,64}$/iu.test(loaded)) {
     return false;
   }
-  if (gitCommitPrefixesMatch(target.sha, loaded)) {
-    return true;
-  }
-  if (!target.replayedRoot) {
-    return false;
+  const sameCommit = gitCommitPrefixesMatch(target.sha, loaded);
+  if (sameCommit || !target.replayedRoot) {
+    return sameCommit;
   }
   const built = `${loaded}^{commit}`;
   const args = ["rev-parse", built, `${built}^{tree}`, `${target.sha}^{tree}`];
@@ -281,11 +279,8 @@ export async function resolveTarget(params: {
   const git = async (args: string[], allowMissing = false) => {
     const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
-      if (result.code === 0) {
-        return result.stdout.trim();
-      }
-      if (allowMissing && result.code === 1) {
-        return "";
+      if (result.code === 0 || (allowMissing && result.code === 1)) {
+        return result.code === 0 ? result.stdout.trim() : "";
       }
     }
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
@@ -301,30 +296,15 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
-  // Refuse a dev update that would silently retarget the install away from its own line
-  // (this is the release route used by `openclaw update` and by `gateway update.run`).
-  const updateBranchRefusal = await resolveDevUpdateBranchGuard({
+  // Refuse a dev update that would silently retarget the install away from its own line.
+  const refusal = await resolveDevUpdateBranchGuard({
     channel: params.channel,
     hasDevTarget: params.sha !== undefined || params.tag !== undefined,
     currentBranch: await git(["rev-parse", "--abbrev-ref", "HEAD"]),
-    readGitConfig: async (key) => {
-      const result = await runCommandWithTimeout(["git", "-C", checkout, "config", "--get", key], {
-        timeoutMs,
-        killProcessTree: true,
-      });
-      return result.code === 0 ? result.stdout.trim() || null : null;
-    },
+    readGitConfig: async (key) => (await git(["config", "--get", key], true)) || null,
   });
-  if (updateBranchRefusal) {
-    steps.push({
-      name: "update-branch-guard",
-      command: "git rev-parse --abbrev-ref HEAD",
-      cwd: checkout,
-      durationMs: 0,
-      exitCode: 1,
-      stderrTail: updateBranchRefusal.message,
-    });
-    throw new Error(`${updateBranchRefusal.reason}: ${updateBranchRefusal.message}`);
+  if (refusal) {
+    throw new Error(`${refusal.reason}: ${refusal.message}`);
   }
   const fetched = await fetchGitUpdateTarget({
     root: checkout,

@@ -91,9 +91,10 @@ export function CardDecision(props: {
     }
   };
   const onOptionsKeyDown = (event: KeyboardEvent) => {
-    const radios = [
-      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("[role='radio']"),
-    ];
+    const radios = Array.from((event.currentTarget as HTMLElement).children).filter(
+      (child): child is HTMLButtonElement =>
+        child instanceof HTMLButtonElement && child.getAttribute("role") === "radio",
+    );
     const index = radios.indexOf(event.target as HTMLButtonElement);
     if (index < 0) {
       return;

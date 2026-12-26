@@ -1673,6 +1673,7 @@
     "native.android.d21206329323d24f": "Politika",
     "native.android.d24114848abdff3a": "Kopyalamak için dokunun",
     "native.android.d27fdb292f6a2eb3": "Wait for Agents",
+    "native.android.7a11b2ff834e02af": "Wait for Goal",
     "native.android.d2858aa5b96bae08": "${minutes} dk",
     "native.android.d290ea075b936750": "Git commit'i kopyalandı",
     "native.android.d2980db3a8a102e2": "Düğüm eylemleri yalnızca hedef uygulama ön plandayken çalışır (uzak yol üzerinden doğrulanır). Genel eylemler ve aynı uygulamadaki eylemler burada çalışır.",

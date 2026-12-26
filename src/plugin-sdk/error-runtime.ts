@@ -19,12 +19,7 @@ export {
   readErrorName,
   toErrorObject,
 } from "../infra/errors.js";
-export {
-  attachCallerErrorDiagnostic,
-  attachErrorDiagnostic,
-  formatErrorMessageForCaller,
-  formatErrorMessageForDisplay,
-} from "../infra/error-diagnostics.js";
+export { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 export { materializeErrorStack } from "../infra/error-graph-internal.js";
 export {
   coerceErrorMessage,

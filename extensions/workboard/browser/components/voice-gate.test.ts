@@ -1,10 +1,6 @@
 import "../test/dom.setup.ts";
 import { render } from "@solidjs/web";
-import type {
-  ControlUiComposerSendActionProps,
-  ControlUiComposerSessionControlsProps,
-  ControlUiDictationControlProps,
-} from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveVoiceConversation } from "../lib/workboard/voice-board.ts";
@@ -13,6 +9,14 @@ import { afterWorkboardUpdate } from "../test/settle.ts";
 import { VoiceBoardControl } from "./voice-board-control.tsx";
 
 // Test names map to docs/ui/screen-state-matrix.md; the matrix cites the German titles.
+
+type ControlUiComposerSendActionProps = Parameters<
+  ControlUiComponents["mountComposerSendAction"]
+>[1];
+type ControlUiComposerSessionControlsProps = Parameters<
+  ControlUiComponents["mountComposerSessionControls"]
+>[1];
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 
 const planning = { id: "planning", kind: "cards" as const, name: "Planning" };
 let disposeRoot: (() => void) | undefined;

@@ -27,8 +27,8 @@ export const GOAL_WAIT_HARD_CAP_MS = 24 * 60 * 60 * 1000;
 export const GOAL_WAIT_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
 /** Largest accepted `seconds` value. */
 export const GOAL_WAIT_MAX_SECONDS = 86_400;
-export const GOAL_WAIT_REASON_MAX_CHARS = 200;
-export const GOAL_WAIT_EXPECT_MAX_CHARS = 200;
+const GOAL_WAIT_REASON_MAX_CHARS = 200;
+const GOAL_WAIT_EXPECT_MAX_CHARS = 200;
 
 const DISABLED: GoalWaitSettings = {
   enabled: false,

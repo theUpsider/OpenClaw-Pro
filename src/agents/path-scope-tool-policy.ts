@@ -9,7 +9,7 @@
  * model-provider policy created an import cycle, and a small owner with one job is the cheaper fix.
  */
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { resolvePathScopePolicy, type ResolvedPathScopePolicy } from "./path-scope-policy.js";
+import type { ResolvedPathScopePolicy } from "./path-scope-policy.js";
 import { wrapToolWithPathScopeGuard } from "./path-scope-tool-guard.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 
@@ -23,11 +23,6 @@ const PATH_SCOPE_PATH_PARAMS: Record<string, readonly string[]> = {
   view_image: ["path", "paths"],
   pdf: ["pdf", "pdfs"],
 };
-
-/** Names of the tools this module guards; exported for the coverage test. */
-export function listPathScopeGuardedToolNames(): readonly string[] {
-  return Object.keys(PATH_SCOPE_PATH_PARAMS).toSorted();
-}
 
 /** Apply an already-resolved policy to whichever tools in a list accept paths. */
 export function applyResolvedPathScopeToTools(
@@ -53,28 +48,5 @@ export function applyResolvedPathScopeToTools(
           ...(params.bridge ? { bridge: params.bridge } : {}),
         })
       : tool;
-  });
-}
-
-/** Resolve the run's policy and apply it to the path-taking tools in a finished list. */
-export function applyPathScopeToPathTakingTools(
-  tools: readonly AnyAgentTool[],
-  params: {
-    cfg?: import("../config/types.openclaw.js").OpenClawConfig;
-    agentId?: string;
-    modelProvider?: string;
-    modelId?: string;
-    resolutionCwd?: string;
-  },
-): AnyAgentTool[] {
-  return applyResolvedPathScopeToTools(tools, {
-    pathScopePolicy: resolvePathScopePolicy({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      modelProvider: params.modelProvider,
-      modelId: params.modelId,
-      cwd: params.resolutionCwd,
-    }),
-    resolutionCwd: params.resolutionCwd,
   });
 }

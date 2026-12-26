@@ -65,8 +65,6 @@ type UpdateSessionGoalStatusOptions = SessionGoalMutationTarget & {
   note?: string;
 };
 
-export const MODEL_UPDATABLE_SESSION_GOAL_STATUSES = ["complete", "blocked"] as const;
-
 function assertGoalTarget(entry: SessionEntry, options: SessionGoalMutationTarget): void {
   const goal = entry.goal;
   if (options.expectedGoalId !== undefined && goal?.id !== options.expectedGoalId) {

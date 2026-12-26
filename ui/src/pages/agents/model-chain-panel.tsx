@@ -190,6 +190,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
   return (
     <>
       <SettingsRow
+        info
         title={props.primaryLabel}
         control={
           <div class="model-chain model-chain--primary">
@@ -231,6 +232,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
         }
       />
       <SettingsRow
+        info
         title={t("agents.overview.fallbacks")}
         control={
           <ModelChainFallbacks

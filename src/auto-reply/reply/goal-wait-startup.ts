@@ -97,8 +97,6 @@ export async function reconcileGoalWaitsForStore(params: {
 export {
   listGoalWaitAdmittedStores,
   registerGoalWaitAdmittedStores,
-  resetGoalWaitAdmittedStores,
-  type GoalWaitAdmittedStore,
 } from "./goal-wait-admitted-stores.js";
 
 export type GoalWaitSwitchEnableRepair = {

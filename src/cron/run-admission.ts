@@ -33,8 +33,11 @@ import {
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
-import { buildCronRunAdmissionError } from "./run-admission-error.js";
-import type { MintedScheduledExecution } from "./scheduled-occurrence.js";
+import { resolveCronRunAdmissionError } from "./run-admission-error.js";
+import {
+  SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+  type MintedScheduledExecution,
+} from "./scheduled-occurrence.js";
 import type { CronExecutionIdentityAdmission } from "./service/state.js";
 
 export function prepareCronRunAdmission(params: {
@@ -64,9 +67,13 @@ export function prepareCronRunAdmission(params: {
   const { result } = params.scheduledExecution;
   if (result.status !== "ready") {
     // A scheduled run starts only with its admitted context; the run record and the
-    // job's failure notice carry this refusal.
-    const cause = result.status === "fail" ? result.error : `its conversation is ${result.reason}`;
-    throw new Error(buildCronRunAdmissionError(cause, { recreateHint: result.status !== "fail" }));
+    // job's failure notice carry this refusal. A cross-agent owner/store refusal names
+    // the concrete mismatch; every other cause stays verbatim.
+    throw new Error(
+      result.status === "fail"
+        ? resolveCronRunAdmissionError(result.error)
+        : SCHEDULED_PARENT_UNAVAILABLE_ERROR,
+    );
   }
   const operationalRunInstance = createOperationalRunInstanceRef(runId);
   const resolveGatewayContext =

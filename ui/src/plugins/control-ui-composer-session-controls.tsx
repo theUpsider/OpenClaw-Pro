@@ -1,11 +1,11 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { ControlUiComposerSessionControlsProps } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasUnrestrictedModelCatalogSnapshot } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../lib/model-catalog-store.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../lit/solid-bridge.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { readChatPaneMutationAccess } from "../pages/chat/chat-pane-session-controls.ts";
 import { switchChatModel, switchChatSetting } from "../pages/chat/chat-session.ts";
 import { ChatModelControls } from "../pages/chat/components/chat-model-controls.tsx";
@@ -32,26 +32,28 @@ function PluginComposerSessionControlsContent(props: PluginComposerSessionContro
   const row = observePluginSessionRow(props);
   const [revision, setRevision] = createSignal<object>({});
   const [pickerOpen, setPickerOpen] = createSignal(false);
-  const notify = () => setRevision({});
+  const notify = () =>
+    queueMicrotask(() => {
+      setRevision({});
+    });
   const catalog = new ModelCatalogReader(notify, { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS });
-  onCleanup(() => catalog.clear());
+  onSettled(() => () => catalog.clear());
   const agentId = () => (props.context ? pluginSessionAgentId(props.context, props) : "");
-  createEffect(
-    () => [props.context, props.revision, props.sessionKey, agentId()] as const,
-    ([context, , sessionKey, agent]) => {
-      if (!context) {
-        catalog.clear();
-        return;
-      }
-      // The composer's catalog scope: the conversation's agent, and the
-      // conversation once it exists, so its account choice applies.
-      if (
-        catalog.bind(context.gateway, { agentId: agent, ...(sessionKey ? { sessionKey } : {}) })
-      ) {
-        void catalog.read();
-      }
-    },
-  );
+  const catalogBinding = createMemo(() => {
+    const context = props.context;
+    const sessionKey = props.sessionKey;
+    void props.revision;
+    const agent = agentId();
+    if (!context) {
+      catalog.clear();
+      return;
+    }
+    // The composer's catalog scope: the conversation's agent, and the
+    // conversation once it exists, so its account choice applies.
+    if (catalog.bind(context.gateway, { agentId: agent, ...(sessionKey ? { sessionKey } : {}) })) {
+      void catalog.read();
+    }
+  });
   const sessionsResult = () => {
     const result = props.context?.sessions.state.result;
     const session = row();
@@ -95,10 +97,10 @@ function PluginComposerSessionControlsContent(props: PluginComposerSessionContro
           props.onError(message);
         }
       },
-      requestUpdate: notify,
     };
   });
   const controls = createMemo(() => {
+    catalogBinding();
     void revision();
     void props.revision;
     const context = props.context;

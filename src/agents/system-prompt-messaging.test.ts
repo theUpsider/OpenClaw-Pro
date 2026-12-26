@@ -51,9 +51,7 @@ describe("system prompt messaging routing", () => {
       runtimeInfo: { channel: testCase.channel, chatType: testCase.chatType },
     });
     expect(prompt.includes("## Silent Replies")).toBe(testCase.silent);
-    expect(prompt.includes("Only a reply that is entirely NO_REPLY is silent")).toBe(
-      testCase.silent,
-    );
+    expect(prompt.includes("Only that whole reply is silent.")).toBe(testCase.silent);
   });
 
   it.each(["webchat", "discord", "telegram"])(

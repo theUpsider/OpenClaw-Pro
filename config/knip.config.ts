@@ -1444,6 +1444,55 @@ const config = {
     "extensions/knowledge/src/service.ts": ["exports"],
     "extensions/knowledge/src/source-descriptors.ts": ["exports"],
     "extensions/knowledge/src/storage-host.ts": ["exports"],
+    // DocReview's focused domain and format tests exercise these parser, validation, and
+    // formatting seams directly; production reaches them through the review service.
+    // model.test.ts resolves anchors, checks offset order, starts sessions, and derives verdicts.
+    "extensions/docreview/src/domain/anchors.ts": ["exports"],
+    "extensions/docreview/src/domain/session.ts": ["exports"],
+    "extensions/docreview/src/domain/verdict.ts": ["exports"],
+    // edit.test.ts asserts empty marker predicates.
+    "extensions/docreview/src/domain/model.ts": ["exports"],
+    // review.test.ts asserts the delivery-confirmation guard.
+    "extensions/docreview/src/domain/review.ts": ["exports"],
+    // docx.test.ts and docx-revisions.test.ts inspect DOCX parts through these helpers.
+    "extensions/docreview/src/formats/docx.ts": ["exports"],
+    // ingress.test.ts probes PDF and DOCX signatures directly.
+    "extensions/docreview/src/ingress.ts": ["exports"],
+    // config.test.ts exercises local base URL normalization through this seam.
+    "extensions/example/src/config.ts": ["exports"],
+    // decision-bridge.test.ts drives command construction, policy validation, routing, and
+    // rubric versioning through these exports and types; production only wires the registry,
+    // rejection types, and evaluator through lobster-runner and lobster-tool.
+    "extensions/lobster/src/decision-bridge.ts": ["exports", "types"],
+    // note-outline.test.ts asserts line counting, fallback splitting, section labels, and the
+    // lead-character budget.
+    "extensions/workboard/browser/lib/workboard/note-outline.ts": ["exports"],
+    // operator-attention.test.ts and store-operator-ask.test.ts assert attention tiers,
+    // reasons, timestamps, and unowned-inbox classification directly.
+    "extensions/workboard/browser/lib/workboard/operator-attention.ts": ["exports"],
+    // share-channel.test.ts exercises channel filtering and suggestion ordering.
+    "extensions/workboard/browser/lib/workboard/share-channel.ts": ["exports"],
+    // artifact-preview-source.test.ts pins preview-plan resolution.
+    "extensions/workboard/browser/pages/workboard/artifact-preview-source.ts": ["exports"],
+    // view-inbox-face.test.ts drives the decide delay through this constant.
+    "extensions/workboard/browser/pages/workboard/view-inbox-face.tsx": ["exports"],
+    // dispatcher-start-failure-cap.test.ts asserts the default start-failure cap.
+    "extensions/workboard/src/dispatcher.ts": ["exports"],
+    // file-access.test.ts exercises disposition building, root-bounded reads, and artifact path
+    // resolution directly.
+    "extensions/workboard/src/file-access.ts": ["exports"],
+    // openreview-feedback.test.ts derives comment IDs through this helper.
+    "extensions/workboard/src/openreview-feedback.ts": ["exports"],
+    // openreview-sync.test.ts drives attachment sync directly.
+    "extensions/workboard/src/openreview-sync.ts": ["exports"],
+    // store-review-requests.test.ts asserts request caps and normalization.
+    "extensions/workboard/src/store-review-requests.ts": ["exports"],
+    // store-review.test.ts asserts the review byte cap.
+    "extensions/workboard/src/store-review.ts": ["exports"],
+    // lifecycle-sync.tombstone.test.ts formats restart tombstones with this reason.
+    "extensions/workboard/src/store.ts": ["exports"],
+    // lifecycle-sync.dangling.test.ts formats dangling-session tombstones with this reason.
+    "extensions/workboard/src/store-workflow.ts": ["exports"],
     "src/infra/heartbeat-wake.ts": ["exports"],
     // Lazy loaders import these modules opaquely (media-understanding runner, config model
     // validation), which Knip counts as using every export until a bare namespace reference
@@ -1462,6 +1511,60 @@ const config = {
     "src/gateway/openclaw-id/tunnel-principal.ts": ["types"],
     "src/gateway/openclaw-id/tunnel-runtime.ts": ["exports"],
     "src/gateway/openclaw-id/tunnel-supervisor.ts": ["exports", "types"],
+    // Test-only production export seams. The full-tree scan keeps auditing every export
+    // against the tests named here; production code reaches the same behavior internally.
+    // attempt-trajectory.test.ts and run-orchestrator.suspension.test.ts drive the trajectory seam.
+    "src/agents/embedded-agent-runner/run/attempt-trajectory.ts": ["exports"],
+    // goal-wait-subagent.test.ts drives resolveGoalWaitSessionKey.
+    "src/agents/goal-wait-invocation.ts": ["exports"],
+    // path-scope-policy.test.ts and path-scope-inheritance.test.ts assert these policy seams.
+    "src/agents/path-scope-policy.ts": ["exports"],
+    // Silent-turn reply tests compare the notice text through this constant.
+    "src/agents/reply-completion.ts": ["exports"],
+    // path-scope-inheritance.test.ts drives the spawn refusal seam.
+    "src/agents/spawn-requester-policy.ts": ["exports"],
+    // goal-wait-subagent.test.ts compares the unwakeable-run refusal text.
+    "src/agents/tools/goal-tools.ts": ["exports"],
+    // goal-continuation.test.ts drives the supersede predicate.
+    "src/auto-reply/reply/goal-continuation.ts": ["exports"],
+    // goal-verification.test.ts and goal-verification-coordinator.test.ts drive these seams.
+    "src/auto-reply/reply/goal-verification.ts": ["exports"],
+    // server.chat-goal-wait.product.test.ts imports the admitted-store list through startup.
+    "src/auto-reply/reply/goal-wait-startup.ts": ["exports"],
+    // goal-wait*, goal-tools, goal-wait-subagent, factory and gateway product tests drive these seams.
+    "src/auto-reply/reply/goal-wait.ts": ["exports"],
+    // reply-gate.test.ts asserts rubric versions, timeouts, purpose and question ids.
+    "src/auto-reply/reply/reply-gate.ts": ["exports"],
+    // status-reactions.quiet-lifecycle.test.ts asserts the quiet status reaction emoji set.
+    "src/channels/status-reactions.ts": ["exports"],
+    // agent-model-chain.test.ts drives agent model chain entry resolution.
+    "src/config/model-input.ts": ["exports"],
+    // config/sessions/goal-wait.test.ts asserts the default bounds and hard cap.
+    "src/config/sessions/goal-wait-config.ts": ["exports"],
+    // requester-owner-scope.test.ts drives the mismatch predicate and its typed result.
+    "src/cron/requester-owner-scope.ts": ["exports", "types"],
+    // run-admission-error.test.ts drives the refusal message builder.
+    "src/cron/run-admission-error.ts": ["exports"],
+    // config-reload.plugin-drain.test.ts asserts retry backoff bounds and the retry error class.
+    "src/gateway/config-reload-plugin-drain.ts": ["exports"],
+    // models-list-result.runtime-choices.test.ts drives the worker subscription matcher.
+    "src/gateway/server-methods/models-list-runtime-choices.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts builds settlement diagnostics through this seam.
+    "src/gateway/server-plugin-forked-turn.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts asserts the no-answer code, error and shape.
+    "src/gateway/server-plugin-subagent-runtime.ts": ["exports", "types"],
+    // risks.test.ts imports the payload walker through risks.ts; production uses it in-module.
+    "src/infra/command-analysis/risks.ts": ["exports"],
+    // tools-invoke-error-diagnostic.test.ts attaches the caller diagnostic through this seam.
+    "src/infra/error-diagnostics.ts": ["exports"],
+    // update-dev-branch.test.ts drives validation, env and refusal seams.
+    "src/infra/update-dev-branch.ts": ["exports"],
+    // service-child-group-anchor.input-lifetime.test.ts formats the anchor exit line here.
+    "src/process/supervisor/service-child-group-anchor-io.ts": ["exports"],
+    // worker-admission-rejection.test.ts drives record building and frame redaction.
+    "src/worker/worker-admission-rejection.ts": ["exports"],
+    // worker-connection-admission and worker-admission-handshake-harness tests drive these seams.
+    "src/worker/worker-connection-admission.ts": ["exports"],
   },
   workspaces: {
     ".": {
