@@ -4,7 +4,7 @@ import { MarkdownBlocks } from "../components/markdown-blocks-owner.ts";
 import { handleMarkdownCodeBlockClick } from "../components/markdown-code-blocks.ts";
 import { toSanitizedInlineMarkdownHtml, toSanitizedMarkdownHtml } from "../components/markdown.ts";
 import { SanitizedHtml } from "../components/solid/sanitized-html.tsx";
-import { defineSolidBridge, type SolidBridgeElement } from "../lit/solid-bridge.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import "../styles/sidebar-markdown.css";
 
 type PluginMarkdownProperties = { props: ControlUiMarkdownProps };
