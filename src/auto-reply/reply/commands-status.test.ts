@@ -586,7 +586,7 @@ describe("status fallback policy", () => {
     expect(await render()).not.toContain("Fallback chain:");
   });
 
-  it("shows aliased backups for a human pin but keeps host status strict", async () => {
+  it("shows the same aliased backups for a saved user pick in chat and host status", async () => {
     const config: OpenClawConfig = {
       ...cfg,
       agents: {
@@ -610,7 +610,7 @@ describe("status fallback policy", () => {
         includeTranscriptUsage: false,
       });
     expect((await render("external_user"))?.text).toContain("Fallback chain: backup/rescue");
-    expect((await render("internal_system"))?.text).not.toContain("Fallback chain:");
+    expect((await render("internal_system"))?.text).toContain("Fallback chain: backup/rescue");
     const active = await renderStatus({
       cfg: config,
       sessionEntry: withActiveStatusModelIdentity(pinned, { provider: "backup", model: "rescue" }),

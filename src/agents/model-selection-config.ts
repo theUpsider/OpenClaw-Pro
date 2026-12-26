@@ -103,7 +103,7 @@ export function resolveModelFallbackAvailability(params: {
   modelSelectionLocked?: boolean;
   modelFallbacksOverride?: string[];
   subagentSpawnLineage?: boolean;
-  selectionContext?: "chat";
+  selectionContext?: "chat" | "pinned";
 }): ModelFallbackAvailability {
   if (params.modelSelectionLocked) {
     return { kind: "disabled_by_model_selection_lock" };
@@ -131,7 +131,15 @@ export function resolveModelFallbackAvailability(params: {
       primary.provider !== selected.provider ||
       primary.model !== selected.model
     ) {
-      if (params.selectionContext === "chat" && params.modelOverrideSource === "user") {
+      const sessionPick =
+        selected &&
+        params.selectionContext !== "pinned" &&
+        !hiddenSubagent &&
+        !params.subagentSpawnLineage;
+      if (
+        params.modelOverrideSource === "user" &&
+        (sessionPick || params.selectionContext === "chat")
+      ) {
         const models = resolveConfiguredModelFallbacks(params);
         if (models.length > 0) {
           return modelFallbackAvailabilityFromModels(models, "explicit");

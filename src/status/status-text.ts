@@ -826,22 +826,20 @@ export async function buildStatusReplyParts(
       }) ??
       modelRefs.selected)
     : modelRefs.selected;
-  const isChatCli =
-    params.modelSelectionContext === "chat" &&
-    isExplicitCliSelection({
-      modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
-      runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
-      config: cfg,
-      ...fallbackModel,
-      agentId: statusAgentId,
-      authProfileId: fallbackSessionEntry?.authProfileOverride,
-      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-        provider: fallbackModel.provider,
-        entry: fallbackSessionEntry,
-        cfg,
-      }),
-      pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
-    });
+  const isCliPick = isExplicitCliSelection({
+    modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
+    runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
+    config: cfg,
+    ...fallbackModel,
+    agentId: statusAgentId,
+    authProfileId: fallbackSessionEntry?.authProfileOverride,
+    sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+      provider: fallbackModel.provider,
+      entry: fallbackSessionEntry,
+      cfg,
+    }),
+    pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
+  });
   const fallbacksOverride =
     params.modelFallbacksOverride ??
     modelFallbackOverrideFromAvailability(
@@ -851,8 +849,8 @@ export async function buildStatusReplyParts(
         sessionKey,
         fallbackSessionEntry,
         fallbackModel,
-        params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
-        isChatCli,
+        params.modelSelectionContext === "chat" && !isCliPick ? "chat" : undefined,
+        isCliPick,
       ),
     );
   const statusArgs = {

@@ -113,7 +113,29 @@ describe("resolveAgentConfig", () => {
     ).toEqual({ kind: "none_configured", source: "inherited" });
   });
 
-  it("keeps configured fallbacks for saved user selections matching the effective primary", () => {
+  it("keeps inherited fallbacks for a resolved user pick outside chat", () => {
+    const selection = {
+      cfg: agentConfig({
+        defaults: { model: modelConfig("fixture/primary", ["fixture/backup"]) },
+        entries: { main: {} },
+      }),
+      agentId: "main",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user" as const,
+    };
+    expect(resolveModelFallbackAvailability(selection)).toEqual({
+      kind: "disabled_by_model_override",
+    });
+    const pick = { ...selection, selectedModel: { provider: "fixture", model: "chosen" } };
+    expect(resolveModelFallbackAvailability(pick)).toEqual({
+      kind: "active",
+      source: "explicit",
+      models: ["fixture/backup"],
+    });
+    expect(resolveEffectiveModelFallbacks({ ...pick, selectionContext: "pinned" })).toEqual([]);
+  });
+
+  it("keeps configured fallbacks for saved user selections", () => {
     const cfg = agentConfig({
       defaults: {
         model: modelConfig("openai/gpt-5.4", ["anthropic/claude-sonnet-4-6"]),
@@ -143,7 +165,9 @@ describe("resolveAgentConfig", () => {
         selectedModel: { provider: "anthropic", model: "claude-sonnet-4-6" },
       }),
     ).toEqual(["openai/gpt-5.4"]);
-    expect(resolveEffectiveModelFallbacks({ ...selection, agentId: "worker" })).toEqual([]);
+    expect(resolveEffectiveModelFallbacks({ ...selection, agentId: "worker" })).toEqual([
+      "openai/gpt-5.4",
+    ]);
     expect(resolveModelFallbackAvailability({ ...selection, modelSelectionLocked: true })).toEqual({
       kind: "disabled_by_model_selection_lock",
     });
