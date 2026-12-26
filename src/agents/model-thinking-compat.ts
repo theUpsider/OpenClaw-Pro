@@ -118,7 +118,7 @@ export function resolveCatalogOwnedModelCompat(params: {
     configured?.supportsReasoningEffort === undefined &&
     configured?.reasoningEffortMap === undefined
   ) {
-    return thinkingOverrides
+    return Object.keys(thinkingOverrides).length > 0
       ? mergeProfileDefaultOrigin(
           { ...params.catalogCompat, ...thinkingOverrides },
           params.catalogCompat,
