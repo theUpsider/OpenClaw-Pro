@@ -25,6 +25,7 @@ import {
   entryMatchesAutoFallbackPrimaryProbe,
   markAutoFallbackPrimaryProbe,
 } from "../agent-scope.js";
+import { isExplicitCliSelection } from "../embedded-agent-runner/run-entry-runtime.js";
 import { buildRunEntryTerminal } from "../embedded-agent-runner/run-entry-terminal.js";
 import {
   runEmbeddedAgentEntry,
@@ -312,6 +313,26 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         provider,
         model,
       };
+      const pinnedHarnessId = resolveSessionPinnedHarnessId(sessionEntryForAttempt);
+      const resolveRuntimeOverride = (candidateProvider: string) =>
+        resolveSessionRuntimeOverrideForProvider({
+          provider: candidateProvider,
+          entry: sessionEntryForAttempt,
+          cfg,
+        });
+      const savedCliPick =
+        !hasExplicitRunOverride &&
+        storedModelOverrideSource === "user" &&
+        isExplicitCliSelection({
+          modelOverrideSource: storedModelOverrideSource,
+          config: cfg,
+          provider,
+          model,
+          agentId: sessionAgentId,
+          authProfileId: sessionEntryForAttempt?.authProfileOverride,
+          sessionRuntimeOverride: resolveRuntimeOverride(provider),
+          pinnedHarnessId,
+        });
       const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry)
         ? []
         : (params.opts.modelFallbacksOverride ??
@@ -322,7 +343,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             selectedModel: { provider, model },
             hasSessionModelOverride:
               hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
-            selectionContext: hasExplicitRunOverride ? "pinned" : undefined,
+            selectionContext: hasExplicitRunOverride || savedCliPick ? "pinned" : undefined,
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
             subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
             hasAutoFallbackProvenance:
@@ -368,7 +389,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbacksOverride: effectiveFallbacksOverride,
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
           resolveConfiguredAuthProfileId,
-          pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntryForAttempt),
+          pinnedHarnessId,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -423,12 +444,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           workspaceDir,
           sessionKey,
           preparation: { kind: "direct" },
-          resolveRuntimeOverride: (candidateProvider) =>
-            resolveSessionRuntimeOverrideForProvider({
-              provider: candidateProvider,
-              entry: sessionEntryForAttempt,
-              cfg,
-            }),
+          resolveRuntimeOverride,
           resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
             resolveCommandAuthProfileSelection({
               sessionEntry: resolveAttemptSessionEntry(candidateProvider, candidateModel),
