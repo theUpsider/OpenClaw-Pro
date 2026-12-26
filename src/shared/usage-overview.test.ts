@@ -94,12 +94,15 @@ it("filters sessions by auth profile and aggregates models per profile", () => {
   for (const row of rows) {
     accumulator.add(row);
   }
-  expect(
-    accumulator.finish().byModel.map((entry) => [entry.authProfile, entry.totals.totalTokens]),
-  ).toEqual([
+  const aggregates = accumulator.finish();
+  expect(aggregates.byModel.map((entry) => [entry.authProfile, entry.totals.totalTokens])).toEqual([
     ["anthropic:work", 20],
     ["anthropic:personal", 10],
   ]);
+  expect(aggregates.byProvider).toMatchObject([
+    { provider: "anthropic", count: 2, totals: { totalTokens: 30 } },
+  ]);
+  expect(aggregates.byProvider[0]).not.toHaveProperty("authProfile");
 });
 
 it("accounts for every supplied row without conflating matching session IDs or mutating usage", () => {

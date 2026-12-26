@@ -510,6 +510,29 @@ describe("guardSessionManager transcript visibility", () => {
     });
   });
 
+  it("keeps the auth profile per assistant message across profile switches", async () => {
+    const { sessionManager, target } = await openPersistedSessionManager();
+    guardSessionManager(sessionManager, {
+      runId: "personal-profile-run",
+      authProfileId: "anthropic:personal",
+    }).appendMessage(assistantText("Personal reply", 1));
+    guardSessionManager(sessionManager, {
+      runId: "work-profile-run",
+      authProfileId: "anthropic:work",
+    }).appendMessage(assistantText("Work reply", 2));
+    const messages = SessionManager.open(target).buildSessionContext().messages;
+    expect(messages).toMatchObject([
+      {
+        content: [{ type: "text", text: "Personal reply" }],
+        __openclaw: { authProfileId: "anthropic:personal" },
+      },
+      {
+        content: [{ type: "text", text: "Work reply" }],
+        __openclaw: { authProfileId: "anthropic:work" },
+      },
+    ]);
+  });
+
   it.each([{ privateCompletion: true as const }, { trigger: "memory" as const }])(
     "refreshes hidden run visibility before and after ordinary input (%j)",
     async (hiddenOptions) => {

@@ -127,11 +127,12 @@ function mergeModelUsage(
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
+  authProfile: SessionModelUsage["authProfile"],
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
     model,
-    ...(entry.authProfile ? { authProfile: entry.authProfile } : {}),
+    ...(authProfile ? { authProfile } : {}),
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
@@ -253,8 +254,9 @@ export function createUsageAggregateAccumulator() {
         usageModelIdentity(entry.provider, entry.model, entry.authProfile),
         entry,
         entry.model,
+        entry.authProfile,
       );
-      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
       mergeLatency(latency, usage.latency);
@@ -347,10 +349,11 @@ export function createUsageAggregateAccumulator() {
         usageModelIdentity(entry.provider, entry.model, entry.authProfile),
         entry,
         entry.model,
+        entry.authProfile,
       );
     }
     for (const entry of aggregates.byProvider) {
-      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined, undefined);
     }
     for (const entry of aggregates.byAgent) {
       mergeGroupedTotals(agents, entry.agentId, entry.totals);

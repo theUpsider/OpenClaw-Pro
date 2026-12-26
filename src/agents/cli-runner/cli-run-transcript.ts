@@ -92,6 +92,7 @@ export function collectCliNativeReplies(
   runParams: RunCliAgentParams,
   modelId: string,
   formatReport?: (text: string) => string | undefined,
+  authProfileId?: string,
 ) {
   const replies = new Map<string, CliNativeReply>();
   return {
@@ -116,6 +117,7 @@ export function collectCliNativeReplies(
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
         runParams,
+        authProfileId,
         text: "",
         modelId,
         stopReason: isAbortError(error) ? "aborted" : "error",
@@ -246,6 +248,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
 
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
+  authProfileId?: string;
   text: string;
   narrationOffset?: number;
   modelId: string;
@@ -310,6 +313,7 @@ export async function persistCliAssistantTranscript(params: {
       }
       await persistCliAssistantTranscript({
         runParams,
+        authProfileId: params.authProfileId,
         text: reply.text,
         modelId: params.modelId,
         ...("offset" in reply
@@ -399,12 +403,12 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(nativeMetadata || params.contextHandoff || runParams.authProfileId
+        ...(nativeMetadata || params.contextHandoff || params.authProfileId
           ? {
               __openclaw: {
                 ...nativeMetadata,
                 ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
-                ...(runParams.authProfileId && { authProfileId: runParams.authProfileId }),
+                ...(params.authProfileId && { authProfileId: params.authProfileId }),
               },
             }
           : {}),

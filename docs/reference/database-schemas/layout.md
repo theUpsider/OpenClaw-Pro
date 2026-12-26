@@ -926,6 +926,9 @@ agent schema version, and builds that do not know them ignore them:
 
 A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
 An empty auth profile string represents usage recorded before profiles were tracked or with no resolved profile.
+Older builds cannot write `session_usage_models` rows after this migration because their insert omits the
+NOT NULL `auth_profile` column; rolling back to such a build requires restoring the agent database from its
+pre-migration backup.
 The usage refresh writes directly to `session_usage_*` without writing `cache_entries` blobs. SQLite cleanup retires
 migrated quarter blobs but keeps existing `session-cost-usage-rollup-v3` and `session-cost-usage-projection-v2` rows,
 because older builds carry spend for unreadable transcripts forward only from them and rebuild quarters from
