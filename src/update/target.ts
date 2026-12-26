@@ -279,11 +279,8 @@ export async function resolveTarget(params: {
   const git = async (args: string[], allowMissing = false) => {
     const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
-      if (result.code === 0) {
-        return result.stdout.trim();
-      }
-      if (allowMissing && result.code === 1) {
-        return "";
+      if (result.code === 0 || (allowMissing && result.code === 1)) {
+        return result.code === 0 ? result.stdout.trim() : "";
       }
     }
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);

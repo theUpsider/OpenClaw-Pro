@@ -48,7 +48,6 @@ export async function prepareGitReinstall(params: {
   env: NodeJS.ProcessEnv;
 }) {
   const { checkout, revision, owner, prefix, runtime, cwd, env } = params;
-  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
   if ((await fs.realpath(servingGitReleaseSlot(prefix))) !== owner) {
     throw new Error("The saved Gateway release changed. Check the service and retry.");
   }
@@ -57,7 +56,7 @@ export async function prepareGitReinstall(params: {
     return;
   }
   const rebuilt = path.join(checkout, "dist/entry.js");
-  for (const updater of [rebuilt, launcher]) {
+  for (const updater of [rebuilt, path.join(prefix, GIT_RELEASE_LAUNCHER)]) {
     const args = [updater, "update", "--sha", revision, "--no-restart", "--yes"];
     const run = spawnSync(runtime, args, { cwd, env, encoding: "utf8" });
     if (run.error) {
@@ -71,12 +70,11 @@ export async function prepareGitReinstall(params: {
     const unsupported =
       /--sha needs a checkout that tracks an upstream branch|unknown option ['"]?--sha/;
     const retry = run.status === 0 ? next === previous : unsupported.test(output);
-    if (updater === rebuilt && retry) {
-      continue;
+    if (updater !== rebuilt || !retry) {
+      throw new Error(
+        output +
+          "\nCould not verify the requested Git revision and build for the next Gateway start.",
+      );
     }
-    throw new Error(
-      output +
-        "\nCould not verify the requested Git revision and build for the next Gateway start.",
-    );
   }
 }
