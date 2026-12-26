@@ -60,7 +60,7 @@ export async function linkReviewRequestOrigin(
  * How one file's review link resolved. `request` says what the review-request upsert
  * did: `none` when no request was written (skipped or failed before the upsert).
  */
-export type WorkboardFileSyncResult = {
+type WorkboardFileSyncResult = {
   review: WorkboardReviewLink;
   request: "created" | "updated" | "unchanged" | "none";
 };

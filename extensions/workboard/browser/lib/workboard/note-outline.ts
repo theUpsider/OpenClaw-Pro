@@ -18,7 +18,7 @@
 /** Fixed display order in the drawer, regardless of how the agent authored the note. */
 const WORKBOARD_NOTE_SECTION_KEYS = ["stand", "nextStep", "evidence", "what"] as const;
 
-export type WorkboardNoteSectionKey = (typeof WORKBOARD_NOTE_SECTION_KEYS)[number];
+type WorkboardNoteSectionKey = (typeof WORKBOARD_NOTE_SECTION_KEYS)[number];
 
 /** The i18n key per section; the module never renders text itself. */
 export const WORKBOARD_NOTE_SECTION_LABEL_KEYS: Readonly<Record<WorkboardNoteSectionKey, string>> =

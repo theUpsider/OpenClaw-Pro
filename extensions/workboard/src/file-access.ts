@@ -167,7 +167,7 @@ export function parseWorkboardFileRoots(pluginConfig: unknown): WorkboardFileRoo
   return roots;
 }
 
-export type WorkboardArtifactPathResolution = {
+type WorkboardArtifactPathResolution = {
   root: WorkboardFileRoot;
   /** Canonical host path rebuilt from its validated segments. */
   hostPath: string;

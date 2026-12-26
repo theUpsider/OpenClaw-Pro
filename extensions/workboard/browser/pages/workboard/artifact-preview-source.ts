@@ -7,7 +7,7 @@ type ArtifactPreviewAttempt =
       params: { sessionKey: string; path: string; agentId?: string };
     };
 
-export type ArtifactPreviewPlan =
+type ArtifactPreviewPlan =
   | { kind: "attempts"; attempts: ArtifactPreviewAttempt[] }
   | { kind: "unsupported" };
 

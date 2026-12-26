@@ -578,7 +578,7 @@ export type GoalWaitReconcileOutcome =
   | "inactive";
 
 /** Outcome of one accept-then-clear handoff. */
-export type GoalWaitDeliveryOutcome =
+type GoalWaitDeliveryOutcome =
   // The durable input owner accepted this wake; the matching wait was cleared.
   | "accepted"
   // The wake was attempted but not durably accepted; the wait stays stored.

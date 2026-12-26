@@ -10,7 +10,7 @@ import type {
 /** `pdf-rect` anchors describe where a mark sits; they never validate themselves. */
 type AnchorStatus = "exact" | "moved" | "ambiguous" | "missing" | "unresolved";
 
-export type AnchorResolution = {
+type AnchorResolution = {
   status: AnchorStatus;
   occurrences: number;
   hashMatches: boolean;
