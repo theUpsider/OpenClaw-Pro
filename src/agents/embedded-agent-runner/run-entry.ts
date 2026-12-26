@@ -2,7 +2,6 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { resolveWorkerPlacementCapabilities } from "../../gateway/worker-environments/placement-capabilities.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -18,7 +17,6 @@ import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
-import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -29,7 +27,6 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { getRegisteredAgentHarness } from "../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
-import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
@@ -254,15 +251,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     ) {
       return "openclaw";
     }
-    const selectedRuntime = requestedRuntime || !placementRuntime
-      ? requestedRuntime
-      : policy.runtimeSource === "implicit"
-        ? placementRuntime
-        : undefined;
+    const selectedRuntime =
+      requestedRuntime || !placementRuntime
+        ? requestedRuntime
+        : policy.runtimeSource === "implicit"
+          ? placementRuntime
+          : undefined;
     // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
     // its node sandbox, so an incompatible fallback must fail instead of running locally.
     assertRemoteExecRuntime(placementExecutionMode, provider, model, selectedRuntime);
-    return selectedRuntime
+    return selectedRuntime;
   };
   const resolveCandidateRoute = (
     provider: string,
@@ -427,62 +425,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
-        prepareCandidateChain: async (candidates) => {
-          for (const candidate of candidates) {
-            try {
-              const agentHarnessRuntimeOverride = resolveCandidateRuntime(
-                candidate.provider,
-                candidate.model,
-              );
-              await prepareHarnessRuntime({
-                provider: candidate.provider,
-                model: candidate.model,
-                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
-              });
-              const route = resolveCandidateRoute(
-                candidate.provider,
-                candidate.model,
-                agentHarnessRuntimeOverride,
-                candidate.configuredFallbackProfileId,
-              );
-              const backend =
-                route.kind === "cli"
-                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
-                      agentId: params.identity.agentId,
-                    })
-                  : undefined;
-              const host =
-                route.kind === "cli"
-                  ? buildGenericCliContextEngineHostSupport({
-                      backendId: backend?.id ?? route.backend,
-                      ...(backend?.contextEngineHostCapabilities
-                        ? { capabilities: backend.contextEngineHostCapabilities }
-                        : {}),
-                    })
-                  : (() => {
-                      const harness = selectAgentHarness({
-                        ...harnessContext(candidate.provider, candidate.model),
-                        agentHarnessRuntimeOverride,
-                      });
-                      return {
-                        id: `agent-harness:${harness.id}`,
-                        label: `agent harness "${harness.id}"`,
-                        capabilities: harness.contextEngineHostCapabilities ?? [],
-                      };
-                    })();
-              contextEngineLogicalTurnLease.selectForHost({
-                host,
-                operation: "agent-run",
-                requiresDurableCommit: false,
-              });
-            } catch {
-              contextEngineLogicalTurnLease.degradeBeforeStart(
-                "a model fallback candidate harness could not be validated before dispatch",
-              );
-              return;
-            }
-          }
-        },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
