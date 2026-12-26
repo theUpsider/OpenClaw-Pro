@@ -121,7 +121,12 @@ function decorateMarkdownAnchor(node: Element): void {
       return;
     }
     if (parseGitHubLinkTarget(url.href)) {
-      for (const element of [node, ...node.querySelectorAll("[title]")]) {
+      for (const element of [
+        node,
+        ...Array.from(node.getElementsByTagName("*")).filter((child) =>
+          child.hasAttribute("title"),
+        ),
+      ]) {
         const title = element.getAttribute("title");
         const hasContentName = !element.matches("progress") && hasMarkdownContentName(element);
         if (title && !hasContentName && !element.getAttribute("aria-label")?.trim()) {
@@ -371,7 +376,7 @@ function prepareSanitizedMarkdown(
 function stripInlineMarkdownControls(html: string): string {
   const template = document.createElement("template");
   template.innerHTML = html;
-  for (const element of [...template.content.querySelectorAll("a, button, input")]) {
+  for (const element of template.content.querySelectorAll("a, button, input")) {
     if (element instanceof HTMLInputElement) {
       element.remove();
       continue;

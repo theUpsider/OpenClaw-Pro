@@ -338,7 +338,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-mobile-people-grid.tsx":
     case "ui/src/pages/chat/components/chat-mobile-people-grid.css":
       return "chat-mobile-runtime";
-    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
     case "ui/src/components/neutral-mark-svg.ts":
       // Keep environment overrides and deferred favicon work out of the stale boot group.
       return "environment-presentation-runtime";

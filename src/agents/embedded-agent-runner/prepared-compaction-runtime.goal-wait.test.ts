@@ -37,17 +37,21 @@ const resolveModelAsyncMock = vi.fn(async (provider: string, modelId: string) =>
   logicalRef: { provider, model: modelId },
 }));
 
-vi.mock("./model.js", () => ({
+vi.mock("./model.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model.js")>()),
   createEmptyAgentDiscoveryStores: () => ({ authStorage, modelRegistry: emptyModelRegistry }),
   resolveModelAsync: resolveModelAsyncMock,
 }));
-vi.mock("../provider-model-normalization.runtime.js", () => ({
+vi.mock("../provider-model-normalization.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../provider-model-normalization.runtime.js")>()),
   normalizeProviderModelIdWithRuntime: vi.fn(() => undefined),
 }));
-vi.mock("../harness/runtime-plugin.js", () => ({
+vi.mock("../harness/runtime-plugin.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../harness/runtime-plugin.js")>()),
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
-vi.mock("../harness/selection.js", () => ({
+vi.mock("../harness/selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../harness/selection.js")>()),
   selectAgentHarness: vi.fn(() => ({
     id: "openclaw",
     label: "OpenClaw",
@@ -55,8 +59,12 @@ vi.mock("../harness/selection.js", () => ({
     runAttempt: vi.fn(),
   })),
 }));
-vi.mock("../prepared-model-runtime.js", () => ({ prepareModelRuntimeSnapshot: vi.fn() }));
-vi.mock("./run/setup.js", () => ({
+vi.mock("../prepared-model-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../prepared-model-runtime.js")>()),
+  prepareModelRuntimeSnapshot: vi.fn(),
+}));
+vi.mock("./run/setup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run/setup.js")>()),
   buildBeforeModelResolveAttachments: vi.fn(() => []),
   createNativeModelOwnedRuntimeModel: vi.fn(),
   resolveHookModelSelection: vi.fn(
@@ -66,7 +74,8 @@ vi.mock("./run/setup.js", () => ({
     }),
   ),
 }));
-vi.mock("./compaction-runtime-preparation.js", () => ({
+vi.mock("./compaction-runtime-preparation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./compaction-runtime-preparation.js")>()),
   resolveCompactionRuntimeSelection: ({
     provider,
     modelId,
@@ -95,7 +104,8 @@ vi.mock("./compaction-runtime-preparation.js", () => ({
     providerUsesProfileScopedModelMetadata: false,
   })),
 }));
-vi.mock("../runtime-plan/resolve-auth.js", () => ({
+vi.mock("../runtime-plan/resolve-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime-plan/resolve-auth.js")>()),
   resolvePreparedRuntimeAuthAttempts: vi.fn(async ({ model, attempts }) => ({
     model,
     auth: { apiKey: "test-api-key", mode: "api_key", source: "test" },
@@ -107,10 +117,12 @@ vi.mock("../../plugins/provider-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/provider-runtime.js")>()),
   prepareProviderRuntimeAuth: vi.fn(async () => undefined),
 }));
-vi.mock("../provider-runtime-auth-protection.js", () => ({
+vi.mock("../provider-runtime-auth-protection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../provider-runtime-auth-protection.js")>()),
   protectPreparedProviderRuntimeAuth: (value: unknown) => value,
 }));
-vi.mock("../provider-secret-egress.js", () => ({
+vi.mock("../provider-secret-egress.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../provider-secret-egress.js")>()),
   unwrapSecretSentinelsForProviderEgress: (value: unknown) => value,
   unwrapModelHeaderSentinelsForProviderEgress: (model: unknown) => model,
 }));

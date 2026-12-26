@@ -1,5 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardCard } from "./lib/workboard/test/index-helpers.ts";
@@ -9,6 +9,8 @@ import { createViewContext } from "./test/host.ts";
 import { voiceGateButton } from "./test/voice-gate.ts";
 import { createWorkboardWidget } from "./widgets.tsx";
 import { WorkboardWidgetModel } from "./widgets/runtime.ts";
+
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 
 function mountWidget(
   canMutate = true,

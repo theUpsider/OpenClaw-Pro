@@ -226,7 +226,9 @@ const toolSchemas = {
     parallelizable: parallelizableField(),
     maxConcurrentPerOwner: maxConcurrentPerOwnerField(),
     dispatchMode: dispatchModeField(),
-    scheduledAt: Type.Optional(Type.Number({ description: "Unix epoch milliseconds." })),
+    scheduledAt: Type.Optional(
+      Type.Number({ description: "Unix epoch milliseconds, not seconds." }),
+    ),
     decisionOptions: decisionOptionsField(),
     ask: askField(),
     askKind: askKindField(),

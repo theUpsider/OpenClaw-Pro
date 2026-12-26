@@ -414,8 +414,9 @@ describe("config form renderer", () => {
     });
     const fieldLabel = () =>
       container.querySelector("input.settings-input")?.getAttribute("aria-label");
-    // The locale chunk no longer carries hint copy; the first lookup starts its load.
-    expect(fieldLabel()).toBe(label);
+    // The locale chunk no longer carries hint copy; the first lookup shows the
+    // sentence-cased English fallback and starts its load.
+    expect(fieldLabel()).toBe("Gateway token");
     await vi.waitFor(() => expect(fieldLabel()).toBe(translated));
   });
 

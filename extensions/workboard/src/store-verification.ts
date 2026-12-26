@@ -11,6 +11,7 @@ import { cardHasRunAttempt } from "./store-card-helpers.js";
 import { MAX_CARD_METADATA_BYTES } from "./store-constants.js";
 import type { WorkboardUpdateCardOptions } from "./store-inputs.js";
 import {
+  metadataByteSize,
   normalizeBoundedString,
   normalizeMetadata,
   trimMetadataToBudget,
@@ -86,7 +87,7 @@ export function appendVerification(
 }
 
 function fitsCardBudget(metadata: WorkboardMetadata): boolean {
-  return Buffer.byteLength(JSON.stringify(metadata), "utf8") <= MAX_CARD_METADATA_BYTES;
+  return metadataByteSize(metadata) <= MAX_CARD_METADATA_BYTES;
 }
 
 function attachVerifications(metadata: WorkboardMetadata, verifications: WorkboardVerification[]) {
@@ -101,7 +102,6 @@ export function normalizeWithoutVerifications(
   return normalizeMetadata(patch, splitVerifications(existing).metadata, {
     automationLaunch: options.automationLaunch,
     allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
-    preserveProofId: options.preserveProofId,
     preserveNotificationId: options.preserveNotificationId,
   });
 }

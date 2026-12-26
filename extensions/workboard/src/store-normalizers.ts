@@ -516,6 +516,15 @@ export function normalizeDecisionOptions(
   return choices;
 }
 
+// `scheduledAt` is epoch milliseconds. A current date in epoch seconds reads as
+// January 1970, so the card would count as due at once and be started early.
+export function assertScheduledAtUnit(value: unknown) {
+  const numeric = Number(value);
+  if (numeric >= 1e9 && numeric < 1e11) {
+    throw new Error("scheduledAt must be Unix epoch milliseconds, not seconds.");
+  }
+}
+
 export function normalizeAutomation(
   value: unknown,
   fallback: WorkboardAutomation = {},
@@ -1086,7 +1095,6 @@ export function normalizeMetadata(
     allowDependencyLinks?: boolean;
     allowArchivedAt?: boolean;
     automationLaunch?: WorkboardLaunchState;
-    preserveProofId?: string;
     preserveNotificationId?: string;
   } = {},
 ): WorkboardMetadata {
@@ -1099,6 +1107,14 @@ export function normalizeMetadata(
     });
   }
   const record = isRecord(value) ? value : {};
+  // Raw metadata is a second way to write the schedule. An unchanged stored value passes,
+  // so a card that already holds seconds stays writable.
+  if (
+    isRecord(record.automation) &&
+    record.automation.scheduledAt !== fallback.automation?.scheduledAt
+  ) {
+    assertScheduledAtUnit(record.automation.scheduledAt);
+  }
   // The review family owns its own validation and bounds in `store-review.ts`; both
   // card writers funnel through here, so its two rules sit at the write path. The
   // resolved flag says whether *this write* introduced review data - the budget guard is
@@ -1296,8 +1312,13 @@ export function metadataIsEmpty(metadata: WorkboardMetadata | undefined): boolea
   return !metadata || Object.keys(metadata).length === 0;
 }
 
-function metadataByteSize(metadata: WorkboardMetadata): number {
-  return Buffer.byteLength(JSON.stringify(metadata), "utf8");
+/**
+ * Size of the metadata against `MAX_CARD_METADATA_BYTES`. Proof is bounded by its own
+ * count and field caps and is never a trim victim, so it stays out of this budget.
+ */
+export function metadataByteSize(metadata: WorkboardMetadata): number {
+  const { proof: _proof, ...budgeted } = metadata;
+  return Buffer.byteLength(JSON.stringify(budgeted), "utf8");
 }
 
 export function appendLinkPreservingDependencies(
@@ -1318,7 +1339,6 @@ export function appendLinkPreservingDependencies(
 export function trimMetadataToBudget(
   metadata: WorkboardMetadata,
   options: {
-    preserveProofId?: string;
     preserveNotificationId?: string;
     /**
      * True when this write carries review data that was not already stored. Only then does
@@ -1335,7 +1355,7 @@ export function trimMetadataToBudget(
 ): WorkboardMetadata {
   let next = removeUndefinedMetadataFields(metadata);
   // Refuse a review that crowds out the data it must not displace, before the trim can
-  // drop a comment or a proof to make room for it (R27). The existing order below is
+  // drop a comment or an artifact to make room for it (R27). The existing order below is
   // untouched: the review family is never a trim candidate at all. Gated on this write
   // introducing review data - a stored review is not ground for refusing a comment.
   if (options.reviewWritten) {
@@ -1351,7 +1371,6 @@ export function trimMetadataToBudget(
       "attempts",
       "diagnostics",
       "notifications",
-      "proof",
       "artifacts",
       "attachments",
       "workerLogs",
@@ -1362,10 +1381,9 @@ export function trimMetadataToBudget(
       if (!entries?.length) {
         continue;
       }
-      const preserveId = key === "proof" ? options.preserveProofId : options.preserveNotificationId;
       const index =
-        key === "proof" || key === "notifications"
-          ? (next[key]?.findIndex((entry) => entry.id !== preserveId) ?? -1)
+        key === "notifications"
+          ? (next[key]?.findIndex((entry) => entry.id !== options.preserveNotificationId) ?? -1)
           : key === "links"
             ? (next.links?.findIndex((link) => !isDependencyLink(link)) ?? -1)
             : 0;
@@ -1379,9 +1397,6 @@ export function trimMetadataToBudget(
       break;
     }
     if (metadataByteSize(next) >= currentSize) {
-      if (options.preserveProofId) {
-        throw new Error(`card metadata cannot retain proof: ${options.preserveProofId}`);
-      }
       if (options.preserveNotificationId) {
         throw new Error(
           `card metadata cannot retain notification: ${options.preserveNotificationId}`,

@@ -2,7 +2,7 @@ import type { WorkboardBoardSummary, WorkboardCard } from "@openclaw/workboard-c
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 
 /** Page marker the Control UI stamps on a chat turn started from the board surfaces. */
-export const VOICE_BOARD_PAGE = "workboard";
+const VOICE_BOARD_PAGE = "workboard";
 
 export type VoiceBoardBinding = {
   boardId: string;

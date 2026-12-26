@@ -9,6 +9,7 @@ import type { GatewaySessionRow, ModelCatalogEntry } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { successfulSessionPatch } from "../test-helpers/app-sidebar.ts";
 import { sessionMutationGatewayHello } from "../test-helpers/gateway-methods.ts";
+import { installModelPickerLayout } from "../test-helpers/model-picker-layout.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 
 const DOCK = "agent:main:dock-voice";
@@ -186,12 +187,15 @@ async function mountSessionControls(
 }
 
 it("applies a model choice to the target conversation through the session owner", async () => {
+  installModelPickerLayout();
   const controls = await mountSessionControls({ model: "gpt-5.6-luna", modelProvider: "openai" });
   expect(controls.request).toHaveBeenCalledWith(
     "models.list",
     expect.objectContaining({ agentId: "main", sessionKey: DOCK }),
     expect.anything(),
   );
+  expect(controls.trigger.getAttribute("aria-disabled")).toBe("false");
+  controls.trigger.click();
   const option = await vi.waitFor(() => {
     const found = controls.container.querySelector<HTMLButtonElement>(
       '[data-chat-model-option="openai/gpt-5.6-sol"]',
@@ -199,7 +203,9 @@ it("applies a model choice to the target conversation through the session owner"
     expect(found).not.toBeNull();
     return found!;
   });
-  expect(controls.trigger.textContent).toContain("GPT-5.6 Luna");
+  expect(controls.trigger.getAttribute("aria-label")).toContain("GPT-5.6 Luna");
+  expect(controls.trigger.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(controls.trigger.textContent).toBe("5.6 Luna");
 
   option.click();
   await vi.waitFor(() =>

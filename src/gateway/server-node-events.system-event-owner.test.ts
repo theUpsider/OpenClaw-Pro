@@ -148,7 +148,8 @@ it.each([
           ? expect.objectContaining({ handled: false, reason: "unmatched_exec_event" })
           : undefined,
       );
-      const text = event === "exec.finished" ? "owned exec result" : "Owned notification";
+      const notificationText = removed ? "Notification removed" : "Owned notification";
+      const text = event === "exec.finished" ? "owned exec result" : notificationText;
       // A targetless notification is owned by the same system agent, but now at
       // the node's own session rather than the ambient main session.
       const ownedSessionKey = explicit ? "global" : "agent:research:node-node-owner";

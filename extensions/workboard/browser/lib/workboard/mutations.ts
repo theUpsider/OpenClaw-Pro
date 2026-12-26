@@ -270,7 +270,7 @@ export async function moveWorkboardCard(
       preserveError: true,
     });
   }
-  return moved === true;
+  return moved;
 }
 
 type WorkboardCardMutationParams = WorkboardClientContext & {

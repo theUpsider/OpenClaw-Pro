@@ -98,23 +98,25 @@ suite.define(() => {
         const labels = detail.locator(".workboard-detail__text-trigger--labels");
         await labels.click();
         const picker = detail.getByRole("dialog", { name: "Labels" });
-        const search = picker.getByRole("searchbox");
-        await search.fill("rollout");
-        await search.press("Enter");
-        expect(await picker.getByRole("checkbox", { name: "rollout" }).isChecked()).toBe(true);
+        const newLabel = picker.getByLabel("New classification");
+        await newLabel.fill("rollout");
         const saveLabels = await gateway.deferNext(method);
-        await picker.getByRole("button", { name: "Save" }).click();
+        await picker.getByRole("button", { name: "Create", exact: true }).click();
         expect((await gateway.waitForRequest(method, { after: saveLabels })).params).toMatchObject({
           patch: { labels: ["release", "rollout"] },
         });
         await expect.poll(() => labels.textContent()).toContain("rollout");
         expect(await picker.isVisible()).toBe(false);
         await gateway.rejectDeferred(method, { message: "Labels could not be saved." });
-        await page.getByRole("alert").filter({ hasText: "Labels could not be saved" }).waitFor();
-        expect(await labels.textContent()).not.toContain("rollout");
+        await expect.poll(() => labels.textContent()).not.toContain("rollout");
         await expect.poll(() => labels.evaluate((el) => el === document.activeElement)).toBe(true);
         await labels.click();
-        expect(await picker.getByRole("checkbox", { name: "rollout" }).isChecked()).toBe(true);
+        const labelError = picker.locator(".workboard-palette__error");
+        await labelError.waitFor({ state: "visible" });
+        expect(await labelError.getAttribute("role")).toBe("alert");
+        expect(await labelError.textContent()).toContain("Labels could not be saved");
+        expect(await newLabel.inputValue()).toBe("rollout");
+        expect(await newLabel.getAttribute("aria-invalid")).toBe("true");
       },
     );
   });

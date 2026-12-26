@@ -38,6 +38,7 @@ import {
   workboardBoardOwnerSlotLimit,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
+import { WorkboardClaimRefusedError } from "./store-core.js";
 import type {
   WorkboardBlockInput,
   WorkboardCardPatch,
@@ -72,13 +73,6 @@ import { appendVerification, buildVerification, verificationFits } from "./store
 
 export const WORKBOARD_DANGLING_SESSION_REASON =
   "Linked session is missing; termination unconfirmed.";
-
-class WorkboardClaimRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ToolInputError";
-  }
-}
 
 function assertClaimIdentity(claim: WorkboardClaim, input: WorkboardHeartbeatInput): void {
   const token = normalizeOptionalString(input.token);
@@ -406,7 +400,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       {
         actor: scope ?? null,
         enforceStatusHolds: true,
-        preserveProofId: proofId ?? proof?.id,
         preserveNotificationId: notifications.at(-1)?.id,
         agentId: scope?.agentId,
         interaction: scope?.interaction,

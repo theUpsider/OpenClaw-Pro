@@ -3,11 +3,11 @@ import { EvaluationError } from "./errors.js";
 
 // The host bounds a batch at 1 MiB; our response cap is independent so a runaway
 // model cannot force the runtime to buffer an unbounded body.
-export const MAX_BATCH_BYTES = 1_048_576;
+const MAX_BATCH_BYTES = 1_048_576;
 export const MAX_RESPONSE_BYTES = 1_048_576;
 
 /** The only host-selected decision model this provider serves. */
-export const DECISION_MODEL_REF = "example/ds41-314113f8";
+const DECISION_MODEL_REF = "example/ds41-314113f8";
 /** The bare host model id, accepted because the host may pass either form. */
 export const DECISION_MODEL_ID = "ds41-314113f8";
 /** Served checkpoint name; the response `model` field must equal this exactly. */
@@ -17,9 +17,9 @@ const MAX_QUESTIONS = 32;
 const MAX_CHOICE_LABELS = 64;
 const MAX_SCORE_LEVELS = 10;
 
-export type PlannedChoiceLabel = { synthetic: string; real: string; description: DecisionEntry };
+type PlannedChoiceLabel = { synthetic: string; real: string; description: DecisionEntry };
 
-export type PlannedQuestion = {
+type PlannedQuestion = {
   synthetic: string;
   id: string;
   type: "choice" | "score" | "boolean";

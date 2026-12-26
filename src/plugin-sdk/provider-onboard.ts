@@ -7,6 +7,7 @@ import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selec
 import {
   modelForConfigWrite,
   normalizeAgentModelMapForConfig,
+  normalizeAgentModelFallbackForConfig,
   normalizeAgentModelRefForConfig,
 } from "../config/model-input.js";
 import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
@@ -368,10 +369,7 @@ export function applyAgentDefaultModelPrimary(
   const defaults = cfg.agents?.defaults;
   const model = defaults?.model;
   const normalizedFallbacks = (typeof model === "string" ? undefined : model?.fallbacks)?.map(
-    (entry) =>
-      typeof entry === "string"
-        ? normalizeAgentModelRefForConfig(entry)
-        : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
+    normalizeAgentModelFallbackForConfig,
   );
   const normalizedModels =
     defaults?.models === undefined ? undefined : normalizeAgentModelMapForConfig(defaults.models);

@@ -110,7 +110,6 @@ export function settleManualStatusTransition(params: {
   /** The operator (null actor) is the one settling, so acceptance is theirs to stamp. */
   acceptedByOperator?: boolean;
   nextNotificationSequence: () => number;
-  preserveProofId?: string;
   /**
    * Carried from the write's `reviewWritten`, so the trim that this settle runs with its
    * appended notification stays guarded for a review-bearing write (R27/A9).
@@ -218,7 +217,6 @@ export function settleManualStatusTransition(params: {
     metadata: trimMetadataToBudget(
       { ...finished.metadata, notifications },
       {
-        preserveProofId: params.preserveProofId,
         preserveNotificationId: notifications.at(-1)?.id,
         reviewWritten: params.reviewWritten,
         reviewRequestsWritten: params.reviewRequestsWritten,

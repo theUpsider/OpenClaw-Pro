@@ -21,7 +21,7 @@ type ChatSendActionProps = Pick<
     describedBy?: string;
   };
 
-export function chatSendAvailability(props: ChatSendActionProps) {
+function chatSendAvailability(props: ChatSendActionProps) {
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const sendDisabledReason = () =>
     props.canSend && canSubmitBeforeChatHistory(props.draft) ? null : props.submitDisabledReason;

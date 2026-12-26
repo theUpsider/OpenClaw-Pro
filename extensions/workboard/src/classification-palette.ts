@@ -26,7 +26,7 @@ function classificationKey(name: string): string {
   return name.trim().toLowerCase();
 }
 
-export function isWorkboardSystemLabel(label: string): boolean {
+function isWorkboardSystemLabel(label: string): boolean {
   return WORKBOARD_SYSTEM_LABELS.includes(classificationKey(label));
 }
 
@@ -41,9 +41,7 @@ function isClassificationColor(value: unknown): value is WorkboardClassification
   return WORKBOARD_CLASSIFICATION_COLORS.some((color) => color === value);
 }
 
-export function describeWorkboardClassifications(
-  palette: readonly WorkboardClassification[],
-): string {
+function describeWorkboardClassifications(palette: readonly WorkboardClassification[]): string {
   return palette.length === 0
     ? "none"
     : palette.map((entry) => `${entry.name} (${entry.color})`).join(", ");

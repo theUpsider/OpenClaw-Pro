@@ -243,7 +243,6 @@ patchedDependencies:
   '@discord/embedded-app-sdk@2.5.0': 016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd
   '@homebridge/ciao@1.3.12': 1aa69b0c9796f4c7f3255bcc8cdae0c2409c3ad040ecac5e915160f0e58e49ae
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
-  '@openclaw/fs-safe@0.29.1': 80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
   baileys@7.0.0-rc14: 4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069
@@ -318,7 +317,7 @@ importers:
         version: link:packages/ai
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       '@openclaw/proc-safe':
         specifier: 0.7.0
         version: 0.7.0
@@ -720,7 +719,7 @@ importers:
         version: 2.3.0
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       acpx:
         specifier: 0.26.0
         version: 0.26.0
@@ -1053,7 +1052,7 @@ importers:
         version: 0.180.0
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
@@ -1115,7 +1114,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       '@trycua/cua-driver':
         specifier: 0.37.0
         version: 0.37.0
@@ -1425,7 +1424,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -1635,7 +1634,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       dompurify:
         specifier: 3.5.0
         version: 3.5.0
@@ -1710,7 +1709,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -1772,7 +1771,7 @@ importers:
         version: 18.9.2
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
@@ -1828,7 +1827,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       '@solidjs/web':
         specifier: 2.0.5
         version: 2.0.5(solid-js@2.0.5)
@@ -1953,7 +1952,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2223,7 +2222,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       p-limit:
         specifier: 7.3.3
         version: 7.3.3
@@ -2304,7 +2303,7 @@ importers:
         version: 0.2.4
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       json5:
         specifier: 2.2.3
         version: 2.2.3
@@ -2451,7 +2450,7 @@ importers:
     dependencies:
       '@openclaw/fs-safe':
         specifier: 0.29.1
-        version: 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+        version: 0.29.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -3277,9 +3276,6 @@ importers:
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
-      '@lit/context':
-        specifier: 1.1.6
-        version: 1.1.6
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
@@ -3370,9 +3366,6 @@ importers:
       katex:
         specifier: 0.19.1
         version: 0.19.1
-      lit:
-        specifier: 3.3.3
-        version: 3.3.3
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3
@@ -4725,15 +4718,6 @@ packages:
   '@line/bot-sdk@11.5.0':
     resolution: {integrity: sha512-YgLhQ8X0RJums4Dbrg4T1e54LIyoVNxExbKXDFATsrLfKu7kjrgkHtWMRGR7w8EMBFiwLCTq0zprTUUAJeX93Q==}
     engines: {node: '>=22'}
-
-  '@lit-labs/ssr-dom-shim@1.6.0':
-    resolution: {integrity: sha512-VHb0ALPMTlgKjM6yIxxoQNnpKyUKLD04VzeQdsiXkMqkvYlAHxq9glGLmgbb889/1GsohSOAjvQYoiBppXFqrQ==}
-
-  '@lit/context@1.1.6':
-    resolution: {integrity: sha512-M26qDE6UkQbZA2mQ3RjJ3Gzd8TxP+/0obMgE5HfkfLhEEyYE3Bui4A5XHiGPjy0MUGAyxB3QgVuw2ciS0kHn6A==}
-
-  '@lit/reactive-element@2.1.2':
-    resolution: {integrity: sha512-pbCDiVMnne1lYUIaYNN5wrwQXDtHaYtg7YEFPeW+hws6U47WeFvISGUWekPGKWOP1ygrs0ef0o1VJMk1exos5A==}
 
   '@lydell/node-pty-darwin-arm64@1.2.0-beta.18':
     resolution: {integrity: sha512-gJizeNHkkKCoggtj5Q0yf4btK6dPfr7E063SrOh1jHXp3IyjiErU4KwT7Cn29qb/OY5pBo/Utctenl03MyBtAg==}
@@ -8888,15 +8872,6 @@ packages:
   linkify-it@6.1.0:
     resolution: {integrity: sha512-wJ/TwpSDTLepCrQoYWYIExIKg5Zchex2Nn5yk2mFnB+6PtdkHtyLx742md9csRjjOnGkKIS/RrbY7l8D6gT9Vw==}
 
-  lit-element@4.2.2:
-    resolution: {integrity: sha512-aFKhNToWxoyhkNDmWZwEva2SlQia+jfG0fjIWV//YeTaWrVnOxD89dPKfigCUspXFmjzOEUQpOkejH5Ly6sG0w==}
-
-  lit-html@3.3.3:
-    resolution: {integrity: sha512-el8M6jK2o3RXBnrSHX3ZKrsN8zEV63pSExTO1wYJz7QndGYZ8353e2a5PPX+qHe2aGayfnchQmkAojaWAREOIA==}
-
-  lit@3.3.3:
-    resolution: {integrity: sha512-fycuvZg/hkpozL00lm1pEJH5nN/lr9ZXd6mJI2HSN4+Bzc+LDNdEApJ6HFbPkdFNHLvOplIIuJvxkS4XUxqirw==}
-
   locate-path@5.0.0:
     resolution: {integrity: sha512-t7hw9pI+WvuwNJXwk5zVHpyhIqzg2qTlklJOf0mVxGSbe3Fp2VieZcduNYjaLDoy6p9uGpQEGWG87WpMKlNq8g==}
     engines: {node: '>=8'}
@@ -12681,16 +12656,6 @@ snapshots:
     dependencies:
       '@types/node': 26.6.11
 
-  '@lit-labs/ssr-dom-shim@1.6.0': {}
-
-  '@lit/context@1.1.6':
-    dependencies:
-      '@lit/reactive-element': 2.1.2
-
-  '@lit/reactive-element@2.1.2':
-    dependencies:
-      '@lit-labs/ssr-dom-shim': 1.6.0
-
   '@lydell/node-pty-darwin-arm64@1.2.0-beta.18':
     optional: true
 
@@ -13187,7 +13152,7 @@ snapshots:
       '@openclaw/fs-safe-win32-x64-msvc': 0.27.1
       jszip: 3.10.2
 
-  '@openclaw/fs-safe@0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)':
+  '@openclaw/fs-safe@0.29.1':
     optionalDependencies:
       '@openclaw/fs-safe-android-arm64': 0.29.1
       '@openclaw/fs-safe-darwin-arm64': 0.29.1
@@ -14607,7 +14572,8 @@ snapshots:
 
   '@types/tough-cookie@4.0.5': {}
 
-  '@types/trusted-types@2.0.7': {}
+  '@types/trusted-types@2.0.7':
+    optional: true
 
   '@types/unist@2.0.11': {}
 
@@ -14968,7 +14934,7 @@ snapshots:
   acpx@0.26.0:
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
-      '@openclaw/fs-safe': 0.29.1(patch_hash=80ecd0bc34a71f1755f04641f8f041d2b7b8793a53a5e49284abd7d117ac2d82)
+      '@openclaw/fs-safe': 0.29.1
       commander: 15.1.0
       skillflag: 0.2.1
       tsx: 4.23.15
@@ -16801,22 +16767,6 @@ snapshots:
   linkify-it@6.1.0:
     dependencies:
       uc.micro: 3.0.0
-
-  lit-element@4.2.2:
-    dependencies:
-      '@lit-labs/ssr-dom-shim': 1.6.0
-      '@lit/reactive-element': 2.1.2
-      lit-html: 3.3.3
-
-  lit-html@3.3.3:
-    dependencies:
-      '@types/trusted-types': 2.0.7
-
-  lit@3.3.3:
-    dependencies:
-      '@lit/reactive-element': 2.1.2
-      lit-element: 4.2.2
-      lit-html: 3.3.3
 
   locate-path@5.0.0:
     dependencies:

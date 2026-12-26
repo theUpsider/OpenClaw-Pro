@@ -811,6 +811,7 @@ src/config/sessions/artifacts.ts
 src/config/sessions/main-session-key.ts
 src/config/sessions/main-session.ts
 src/config/sessions/session-member-access-facts.ts
+src/config/sessions/session-message-rewrite-target.ts
 src/config/sessions/session-worker-execution-source.ts
 src/config/sessions/transcript-file-names.ts
 src/config/sessions/auth-profile-override-provenance.ts
@@ -1681,7 +1682,9 @@ src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
+src/media/media-reference-comparison.ts
 src/media/parse-output.ts
+src/media/parse.ts
 src/media/staged-inputs.ts
 src/memory-host-sdk/host/config-utils.ts
 src/memory/root-memory-files.ts
@@ -2103,6 +2106,7 @@ src/process/supervisor/service-child-group-anchor.ts
 src/process/supervisor/service-child-group-ownership.ts
 src/process/supervisor/service-child-output-relay.ts
 src/process/supervisor/service-child-protocol.ts
+src/process/supervisor/service-child-relay-diagnostics.ts
 src/process/supervisor/service-child-relay-hand-off.ts
 src/process/supervisor/service-child-relay-host.ts
 src/process/supervisor/service-child-relay-preparation.ts
@@ -2869,6 +2873,8 @@ packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
 packages/markdown-core/src/fences.ts
+packages/markdown-core/src/image-spans.ts
+packages/markdown-core/src/link-spans.ts
 packages/markdown-core/src/markdown-code-regions.ts
 packages/markdown-core/src/reasoning-tag-parser.ts
 packages/markdown-core/src/reasoning-tag-syntax.ts

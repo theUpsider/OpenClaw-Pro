@@ -1,11 +1,11 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { WorkboardBoardSummary, WorkboardCard } from "../../lib/workboard/index.ts";
 import {
   createWorkboardCard,
   createWorkboardTestClient,
 } from "../../lib/workboard/test/index-helpers.ts";
+import type { WorkboardBoardSummary, WorkboardCard } from "../../lib/workboard/types.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import { createWorkboardView, inlineEditor, textButton } from "./view.test-support.ts";

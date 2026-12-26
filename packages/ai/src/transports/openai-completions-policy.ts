@@ -1,5 +1,8 @@
 import type { resolveOpenAIRequestReasoning } from "../providers/openai-request-reasoning.js";
-import { isNativeOpenAIEndpoint, type ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  isNativeOpenAIEndpoint,
+  type ResolvedOpenAICompletionsCompat,
+} from "./openai-completions-compat.js";
 import type { OpenAIModeModel } from "./openai-transport-shared.js";
 
 export function applyCompletionsReasoningAndRouting(

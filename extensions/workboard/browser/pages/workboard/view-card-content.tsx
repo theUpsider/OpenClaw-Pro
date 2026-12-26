@@ -270,7 +270,12 @@ function labelOverflowRef(
     };
   };
 }
-export function CardLabelChip(input: { label: string; color?: string; class?: string }) {
+export function CardLabelChip(input: {
+  label: string;
+  color?: string;
+  class?: string;
+  ref?: (element: HTMLSpanElement) => void;
+}) {
   return (
     <span
       class={[
@@ -279,6 +284,7 @@ export function CardLabelChip(input: { label: string; color?: string; class?: st
         input.color ? "workboard-card__label--colored" : "",
       ]}
       style={input.color ? { "--workboard-label-color": input.color } : undefined}
+      ref={input.ref}
       title={input.label}
     >
       {/* The colored chip is a flex row, so its text needs its own truncating box. */}
@@ -340,10 +346,13 @@ export function CardMeta(input: {
    */
   maxLabels?: number;
 }) {
-  const labels = () =>
-    input.maxLabels === undefined
-      ? input.classification.orderedLabels
-      : input.classification.orderedLabels.slice(0, input.maxLabels);
+  const labels = createMemo(
+    () =>
+      input.maxLabels === undefined
+        ? input.classification.orderedLabels
+        : input.classification.orderedLabels.slice(0, input.maxLabels),
+    { equals: (a, b) => a.length === b.length && a.every((label, index) => label === b[index]) },
+  );
   const hiddenLabels = () => input.classification.orderedLabels.slice(labels().length);
   const chips = createElementRefs<HTMLElement>();
   let overflow: HTMLElement | undefined;

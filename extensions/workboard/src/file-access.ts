@@ -47,7 +47,7 @@ const ACTIVE_DOCUMENT_MIME_ESSENCES = new Set([
 ]);
 const ACTIVE_DOCUMENT_EXTENSION = /\.(?:html?|xhtml|svg)$/i;
 
-export type WorkboardFileBaseUrl = {
+type WorkboardFileBaseUrl = {
   /** Scheme + host + port exactly as configured, without userinfo/query/fragment. */
   origin: string;
   /** Path prefix without a trailing slash; empty when the base URL has no path. */
@@ -167,7 +167,7 @@ export function parseWorkboardFileRoots(pluginConfig: unknown): WorkboardFileRoo
   return roots;
 }
 
-export type WorkboardArtifactPathResolution = {
+type WorkboardArtifactPathResolution = {
   root: WorkboardFileRoot;
   /** Canonical host path rebuilt from its validated segments. */
   hostPath: string;
@@ -240,7 +240,7 @@ export async function readWorkboardFileWithinRoot(input: {
   return bytes && bytes.byteLength <= MAX_PINNED_BYTES_PER_FILE ? bytes : undefined;
 }
 
-export type WorkboardFileGrant = {
+type WorkboardFileGrant = {
   hostPath: string;
   fileName: string;
   /** Digest of the pinned bytes; the grant identity for this one resolved resource. */
@@ -249,7 +249,7 @@ export type WorkboardFileGrant = {
   expiresAt: number;
 };
 
-export type WorkboardFileMint = { url: string; expiresAt: string };
+type WorkboardFileMint = { url: string; expiresAt: string };
 
 export type WorkboardFileAccessStore = {
   /** Pins one resolved resource and returns its opaque, short-TTL URL. */

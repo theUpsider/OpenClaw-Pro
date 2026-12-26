@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { SessionPlacementRecovery } from "../lib/sessions/session-placement-recovery.ts";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { openChatModelPicker } from "../test-helpers/select-picker-e2e.ts";
 import {
@@ -253,6 +254,7 @@ suite.define(() => {
       name: "Luna",
       reasoning: true,
       effectiveFastMode: true,
+      agentRuntime: nativeRuntime(),
     };
     const personal = personalModelScenario(model, account, { commands: [] });
     const agents = createCloudAgentsListResponse();
@@ -273,7 +275,7 @@ suite.define(() => {
         },
         "environments.list": {
           environments: [],
-          profiles: [createStandardCloudProfile()],
+          profiles: [createStandardCloudProfile({ executionModes: ["worker-turn"] })],
         },
         "worktrees.branches": cloudWorkspaceResponses()["worktrees.branches"],
         "chat.send": { runId: "run-create-recovery", status: "started" },

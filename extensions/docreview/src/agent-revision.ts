@@ -1,11 +1,13 @@
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Annotation } from "./domain/model.js";
 import { DocReviewError } from "./errors.js";
-import { asNonEmptyString, asRecord } from "./json.js";
+import { asNonEmptyString } from "./json.js";
 
 export type AgentRevision = {
   documentId: string;
   revisionId: string;
   reviewToken: string;
+  requestId?: string;
   text: string;
   appliedAnnotationIds: string[];
   skipped: { annotationId: string; reason: string; noChange?: boolean }[];
@@ -30,7 +32,7 @@ export function validateOutcomes(input: AgentRevision, remarks: Annotation[], so
     return id;
   });
   const skipped = input.skipped.map((item) => {
-    const row = asRecord(item);
+    const row = asOptionalRecord(item);
     const annotationId = asNonEmptyString(row?.annotationId);
     const reason = asNonEmptyString(row?.reason);
     if (!annotationId || !reason || !remaining.delete(annotationId)) {

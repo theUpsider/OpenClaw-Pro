@@ -1,11 +1,11 @@
 import { UI_APPEARANCE_TYPEFACE_VALUES } from "../../../packages/gateway-protocol/src/schema/ui-appearance-typefaces.ts";
 import { isBuiltinThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { DEFAULT_THEME_TYPEFACE } from "./default-typeface.ts";
+import { DEFAULT_THEME_TYPEFACE, type TypefaceId } from "./default-typeface.ts";
 import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 import type { ThemeName } from "./theme.ts";
 
-export type TypefaceId = (typeof UI_APPEARANCE_TYPEFACE_VALUES)[number];
+export type { TypefaceId };
 type TypefacePair = { ui: TypefaceId; chat: TypefaceId };
 
 const FONT_FALLBACKS = {

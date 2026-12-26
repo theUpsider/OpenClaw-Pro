@@ -1,9 +1,11 @@
 export { DocReviewService, createDocReviewService } from "./src/service.js";
 export type {
   CreateAnnotationRequest,
+  DictationRequest,
   DocReviewServiceOptions,
   ReviewStatus,
 } from "./src/service.js";
+export type { ReviewSnapshot } from "./src/domain/review.js";
 export type {
   DocumentRecord,
   DocumentSource,

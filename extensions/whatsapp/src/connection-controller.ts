@@ -801,28 +801,23 @@ export class WhatsAppConnectionController {
     // otherwise be refused with "Another process owns this WhatsApp connection" even
     // though the File-Lock PID is our own. Release the lease whenever the Baileys socket
     // is confirmed closed; an unconfirmed close keeps fail-closed ownership.
-    let teardownError: unknown;
     try {
       await this.closeCurrentConnection();
       await this.finishPendingSocketCleanup();
-    } catch (error) {
-      teardownError = error;
-    }
-    try {
-      this.runtimeContextLease?.dispose();
     } finally {
-      this.runtimeContextLease = null;
       try {
-        this.pendingOwnerContextLease?.dispose();
+        this.runtimeContextLease?.dispose();
       } finally {
-        this.pendingOwnerContextLease = null;
-        if (!this.socketCloseUnconfirmed) {
-          await this.releaseConnectionOwnership();
+        this.runtimeContextLease = null;
+        try {
+          this.pendingOwnerContextLease?.dispose();
+        } finally {
+          this.pendingOwnerContextLease = null;
+          if (!this.socketCloseUnconfirmed) {
+            await this.releaseConnectionOwnership();
+          }
         }
       }
-    }
-    if (teardownError !== undefined) {
-      throw teardownError;
     }
   }
 

@@ -51,9 +51,9 @@ export const WORKBOARD_SYSTEM_LABELS: readonly string[] = [WORKBOARD_PARALLELIZA
  */
 export const MAX_WORKBOARD_CLASSIFICATIONS = 10;
 /** Lowest accepted configured ceiling; keeps every existing (10-slot) board valid. */
-export const MIN_WORKBOARD_CLASSIFICATIONS = 10;
+const MIN_WORKBOARD_CLASSIFICATIONS = 10;
 /** Highest accepted configured ceiling; bounds the palette UI and stored payloads. */
-export const MAX_WORKBOARD_CLASSIFICATIONS_CEILING = 30;
+const MAX_WORKBOARD_CLASSIFICATIONS_CEILING = 30;
 
 /**
  * Resolve an operator-supplied `maxClassifications` value. An absent value keeps the

@@ -1,7 +1,7 @@
 import { createMemo, type Accessor } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
-import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
+import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { t as translate } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";

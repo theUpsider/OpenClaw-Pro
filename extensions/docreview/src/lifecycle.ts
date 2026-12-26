@@ -19,7 +19,7 @@ export type CardFactsPort = (cardIds: readonly string[]) => Promise<Map<string, 
 const AUTOSYNC_PREFIXES = ["workboard-attachment:", "workboard-artifact:", "workboard-reference:"];
 
 /** Every source is the Workboard's automatic attachment sync (rule of 2026-12-14). */
-export function isWorkboardAutosync(document: DocumentRecord): boolean {
+function isWorkboardAutosync(document: DocumentRecord): boolean {
   return (
     document.sources.length > 0 &&
     document.sources.every((source) =>

@@ -68,11 +68,12 @@ type HookSessionPolicyResolved = {
 
 export type HookSessionKeySource = "request" | "mapping-static" | "mapping-templated";
 
+const UNRESOLVED_HOOKS_TOKEN_MESSAGE =
+  "hooks.token has an unresolved environment reference; supply the configured secret or disable hooks";
+
 export class UnresolvedHooksTokenError extends Error {
-  constructor() {
-    super(
-      "hooks.token has an unresolved environment reference; supply the configured secret or disable hooks",
-    );
+  constructor(message = UNRESOLVED_HOOKS_TOKEN_MESSAGE) {
+    super(message);
     this.name = "UnresolvedHooksTokenError";
   }
 }

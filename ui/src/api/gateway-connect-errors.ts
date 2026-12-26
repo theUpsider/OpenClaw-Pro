@@ -65,6 +65,9 @@ export function resolveBrowserGatewayClose(
       retry: nativeAuthError.retryable,
       notify: true,
       pendingError: nativeAuthError,
+      // The native bridge owns the refusal cooldown. A transport attempt here
+      // would keep the next retry slow even after a successful grant.
+      reconnectDelayMs: nativeAuthError.retryAfterMs,
     };
   }
   const accessDenial = readGatewayOperatorAccessClose(context.code, context.reason);

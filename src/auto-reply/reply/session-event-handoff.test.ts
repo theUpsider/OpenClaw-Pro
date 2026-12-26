@@ -853,7 +853,10 @@ describe("session event target custody", () => {
   }) => {
     const target = await captureTarget("main", sessionKey, { env });
     const previousDispatch = dispatch.getMockImplementation();
-    dispatch.mockImplementation(() => {});
+    dispatch.mockImplementation(async () => ({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+    }));
     try {
       const contextKey = "acp-spawn:run-forward:progress:assistant:unknown";
       const first = enqueueEvent("codex: first", {

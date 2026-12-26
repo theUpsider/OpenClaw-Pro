@@ -116,7 +116,6 @@ export type SessionGoalWait = Static<typeof SessionGoalWaitSchema>;
 export type SessionGoalVerification = Static<typeof SessionGoalVerificationSchema>;
 export type SessionGoalAttention = Static<typeof SessionGoalAttentionSchema>;
 export type SessionGoalStatus = SessionGoal["status"];
-export type SessionGoalVerificationOutcome = SessionGoalVerification["outcome"];
 
 const GoalOperationIdentity = {
   sessionKey: NonEmptyString,

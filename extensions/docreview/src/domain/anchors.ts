@@ -8,9 +8,9 @@ import type {
 } from "./model.js";
 
 /** `pdf-rect` anchors describe where a mark sits; they never validate themselves. */
-export type AnchorStatus = "exact" | "moved" | "ambiguous" | "missing" | "unresolved";
+type AnchorStatus = "exact" | "moved" | "ambiguous" | "missing" | "unresolved";
 
-export type AnchorResolution = {
+type AnchorResolution = {
   status: AnchorStatus;
   occurrences: number;
   hashMatches: boolean;
@@ -18,7 +18,7 @@ export type AnchorResolution = {
   note?: string;
 };
 
-export function normalizeNewlines(value: string): string {
+function normalizeNewlines(value: string): string {
   return value.replace(/\r\n?/g, "\n");
 }
 

@@ -27,8 +27,3 @@ export function registerGoalWaitAdmittedStores(stores: readonly GoalWaitAdmitted
 export function listGoalWaitAdmittedStores(): readonly GoalWaitAdmittedStore[] {
   return [...admitted.values()];
 }
-
-/** Test seam: drop the admitted-store list between fixtures. */
-export function resetGoalWaitAdmittedStores(): void {
-  admitted.clear();
-}

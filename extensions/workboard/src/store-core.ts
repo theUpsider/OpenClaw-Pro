@@ -150,7 +150,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -179,7 +178,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata | undefined,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -498,7 +496,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const classificationChange = await classified.commit();
     options.onClassifications?.(classificationChange);
     for (const parentId of resolvedParentIds) {
-      card = await this.linkCardsDirect(parentId, card.id, now, {        allowStatusOnlyActiveChild: true,
+      card = await this.linkCardsDirect(parentId, card.id, now, {
+        allowStatusOnlyActiveChild: true,
         scope,
       });
     }
@@ -662,7 +661,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         // acceptance; a reviewer's acceptance leaves the result unseen for the operator.
         acceptedByOperator: options.actor === null,
         nextNotificationSequence: () => this.nextNotificationSequence(now),
-        preserveProofId: options.preserveProofId,
         // The settle appends a notification and runs its own trim; without the flag that
         // trim is unguarded and would shed a comment for the review in the same write.
         reviewWritten: metadataWriteOptions.reviewWritten,
@@ -800,8 +798,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         expectedUpdatedAt,
         options.ownerSlot,
       );
-      if (result === "owner_busy") {
-        throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
+      if (typeof result === "object") {
+        const { count, limit } = result.ownerBusy;
+        throw new WorkboardClaimRefusedError(
+          `Owner ${options.ownerSlot.ownerId} already has active Workboard work. Active: ${count}, limit: ${limit}. Claim this card after a slot frees.`,
+        );
       }
       updated = result === "updated";
     } else {
@@ -1154,6 +1155,14 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return card;
     }
     return await this.updateCard(card, { status: target });
+  }
+}
+
+export class WorkboardClaimRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // The name lets Gateway tool invocation return the actionable message.
+    this.name = "ToolInputError";
   }
 }
 
