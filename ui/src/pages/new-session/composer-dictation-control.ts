@@ -9,7 +9,7 @@ import type { NewSessionComposerTextarea } from "./composer-textarea.ts";
 registerNewSessionSetupEnglish();
 
 /** The draft that receives dictation; plugin hosts supply a transcript-only target. */
-export type DictationDraftTarget = Pick<
+type DictationDraftTarget = Pick<
   NewSessionComposerTextarea,
   "captureSelection" | "previewTranscript" | "insertTranscript"
 >;
