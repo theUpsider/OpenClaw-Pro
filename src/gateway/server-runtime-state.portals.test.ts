@@ -7,7 +7,8 @@ import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
-vi.mock("../infra/tailscale.js", () => ({
+vi.mock("../infra/tailscale.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/tailscale.js")>()),
   claimTailscaleServePort: vi.fn(),
   getTailnetHostnameAfterServe: vi.fn(),
 }));
