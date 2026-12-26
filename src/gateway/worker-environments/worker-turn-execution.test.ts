@@ -34,8 +34,8 @@ import {
   CORE_WORKER_LAUNCH_TOOL_NAMES,
   resolveCoreToolExecutionLocation,
 } from "../../agents/tool-catalog.js";
-import { disposeGoalWaitTimers, peekGoalWaitTimer } from "../../auto-reply/reply/goal-wait.js";
 import { RUN_GRANTED_TOOLS_HEADING } from "../../agents/tool-search-directory.js";
+import { disposeGoalWaitTimers, peekGoalWaitTimer } from "../../auto-reply/reply/goal-wait.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,

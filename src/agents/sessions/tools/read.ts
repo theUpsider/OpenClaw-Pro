@@ -322,7 +322,9 @@ async function resolveReadToolPathFromAbsolute(
     };
   }
   const suggestion = suggestPaths
-    ? await suggestLocalReadPaths(absolutePath, (candidate) => isAdmissibleSuggestion(ops, candidate))
+    ? await suggestLocalReadPaths(absolutePath, (candidate) =>
+        isAdmissibleSuggestion(ops, candidate),
+      )
     : "";
   throw Object.assign(
     new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
