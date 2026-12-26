@@ -1,11 +1,9 @@
 import { z } from "zod";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import {
-  listProfilePauses,
-  pauseProfile,
-  resumeProfile,
-  type ProfilePause,
-} from "../../agents/auth-profile-pause.js";
+import type { ProfilePause } from "../../agents/auth-profile-pause.js";
+import type { OwnerRequest } from "../../cli/local-state-owner.js";
+import { callGateway } from "../../gateway/call.js";
+import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 
 export type PauseOptions = {
@@ -78,31 +76,46 @@ export async function modelsAuthPauseCommand(id: string, opts: PauseOptions, run
   if (opts.reason !== undefined && (!reason || /\p{Cc}/u.test(opts.reason))) {
     throw new Error("--reason requires a single non-empty line.");
   }
-  await pauseProfile({ profileId, ...parsePauseCondition(opts), ...(reason ? { reason } : {}) });
+  await callGateway({
+    method: "models.auth.pause",
+    scopes: [ADMIN_SCOPE],
+    params: { profileId, ...parsePauseCondition(opts), ...(reason ? { reason } : {}) },
+  });
   runtime.log(terminalText`Paused ${profileId}.`);
 }
 
 export async function modelsAuthResumeCommand(id: string, runtime: RuntimeEnv) {
-  await resumeProfile(checkedId(id));
+  await callGateway({
+    method: "models.auth.resume",
+    scopes: [ADMIN_SCOPE],
+    params: { profileId: checkedId(id) },
+  });
   runtime.log(terminalText`Resumed ${id}.`);
 }
 
-export function profilePauseSummaries() {
-  return listProfilePauses().map(
-    ({ profileId, reason, until, quota, automation, trigger, lastCheck, failed }) => ({
-      profileId,
-      reason,
-      until,
-      quota,
-      automation,
-      hasTrigger: trigger ? true : undefined,
-      lastCheck,
-      failed,
-    }),
-  );
+type PauseSummary = Omit<ProfilePause, "id" | "trigger"> & { hasTrigger?: boolean };
+
+async function profilePauseSummaries(requestOwner?: OwnerRequest) {
+  const method = "models.auth.pauses";
+  const { pauses } = requestOwner
+    ? await requestOwner<{ pauses: PauseSummary[] }>(method, {})
+    : await callGateway<{ pauses: PauseSummary[] }>({
+        method,
+        params: {},
+        scopes: [ADMIN_SCOPE],
+        timeoutMs: 3000,
+      });
+  if (!Array.isArray(pauses)) {
+    throw new Error("Invalid Gateway auth pause response.");
+  }
+  return pauses;
 }
 
-export function formatProfilePause(pause: ReturnType<typeof profilePauseSummaries>[number]) {
+export async function tryProfilePauseSummaries(requestOwner?: OwnerRequest) {
+  return profilePauseSummaries(requestOwner).catch(() => []);
+}
+
+export function formatProfilePause(pause: PauseSummary) {
   const condition =
     pause.until !== undefined
       ? new Date(pause.until).toISOString()
@@ -115,17 +128,14 @@ export function formatProfilePause(pause: ReturnType<typeof profilePauseSummarie
   return terminalText`paused until ${condition}${pause.reason ? `; reason: ${pause.reason}` : ""}; last check: ${checked}${pause.failed ? " (failed)" : ""}`;
 }
 
-export function logProfilePauses(
-  pauses: ReturnType<typeof profilePauseSummaries>,
-  runtime: RuntimeEnv,
-) {
+export function logProfilePauses(pauses: PauseSummary[], runtime: RuntimeEnv) {
   for (const pause of pauses) {
     runtime.log(terminalText`- ${pause.profileId}: ${formatProfilePause(pause)}`);
   }
 }
 
-export function modelsAuthPausesCommand(json: boolean, runtime: RuntimeEnv) {
-  const pauses = profilePauseSummaries();
+export async function modelsAuthPausesCommand(json: boolean, runtime: RuntimeEnv) {
+  const pauses = await profilePauseSummaries();
   if (json) {
     writeRuntimeJson(runtime, { pauses });
   } else if (pauses.length) {

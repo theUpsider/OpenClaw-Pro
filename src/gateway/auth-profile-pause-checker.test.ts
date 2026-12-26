@@ -48,17 +48,28 @@ it("requires a boolean fire from the automation condition and fails closed on ru
     "return {fire:false};",
     "return {fire:'true'};",
     "throw Error();",
+    "emitJson({fire:true});",
   ].map((trigger, i) => ({ profileId: base.profileId, trigger, id: String(i) }));
   for (const fire of [true, false, "true"]) {
     headless.mockResolvedValueOnce({ status: "completed", output: [], value: { fire } });
   }
   headless.mockResolvedValueOnce({ status: "failed", error: "failed" });
+  headless.mockResolvedValueOnce({
+    status: "completed",
+    output: [{ type: "json", value: { fire: true } }],
+  });
   list.mockReturnValue(rows);
   await run();
   expect(headless.mock.calls.map(([request]) => request.code)).toEqual(
     rows.map((row) => row.trigger),
   );
-  expect(record.mock.calls.map(([, result]) => result)).toEqual(["fire", "wait", "error", "error"]);
+  expect(record.mock.calls.map(([, result]) => result)).toEqual([
+    "fire",
+    "wait",
+    "error",
+    "error",
+    "error",
+  ]);
 });
 
 it("respects disabled automation triggers", async () => {

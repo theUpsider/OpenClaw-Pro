@@ -577,8 +577,9 @@ Notes:
 
 ## Pause a shared auth profile
 
-Use the exact ID from `models auth list`. A pause applies to that ID across agents
-sharing the local state directory. It does not remove credentials. A new pause
+`models auth pause`, `models auth resume`, and `models auth pauses` require a running
+Gateway and `operator.admin` access. Use the exact ID from `models auth list`.
+A pause applies to that ID across agents sharing the Gateway's state directory. It does not remove credentials. A new pause
 replaces the previous condition. Choose exactly one:
 
 ```bash
@@ -606,7 +607,9 @@ Keep secrets out of scripts, command history, and the optional `--reason`.
 `models auth list` shows pauses for matching profiles. `models auth pauses` and
 `models status` show active pauses, reasons, and the last check when available,
 without the script source. For automation, read `auth.pauses` in `models status --json`.
-Use `resume` to clear a pause early.
+If the Gateway cannot provide pause details, `models auth list` and `models status`
+omit them. Use `models auth pauses` to distinguish an empty list from a failed
+request. Use `resume` to clear a pause early.
 
 ## Related
 

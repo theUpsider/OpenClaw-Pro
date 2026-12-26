@@ -53,3 +53,25 @@ export async function writeConfigMachineStateAsync(
       : undefined,
   );
 }
+
+// Pause mutations retain their request authority through the worker's commit boundary.
+export async function writeProfilePausesAsync(
+  value: unknown,
+  assertCurrent: (stage?: "transaction" | "commit") => void,
+) {
+  const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
+  const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
+  const context = captureOpenClawStateWorkerContext({});
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({ type: "machineState.write", input: { key: "authProfiles.pauses", value } }),
+    {
+      assertCurrent: () => assertCurrent(),
+      createAdmission: createSqliteWorkerWriteAdmission(
+        ({ stage }) => assertCurrent(stage === "commit" ? "commit" : "transaction"),
+        [context.admission.databasePath],
+      ),
+    },
+  );
+}

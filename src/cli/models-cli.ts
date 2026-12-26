@@ -149,7 +149,12 @@ export function runAuthModelCommand<T extends object>(
               import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
             >("models.authStatus", agent ? { agentId: agent } : {});
             const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
-            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
+            await renderGatewayModelsAuthList(
+              status,
+              { provider, agent, json },
+              defaultRuntime,
+              requestOwner,
+            );
           }
         : orderGet
           ? async ({ requestOwner }) => {
@@ -589,7 +594,7 @@ export function registerModelsCli(program: Command) {
     .action((opts: { json: boolean }, command: Command) =>
       withGlobalModelsRuntime(command, "auth pauses", async ({ defaultRuntime }) => {
         const { modelsAuthPausesCommand } = await import("../commands/models/auth-pause.js");
-        modelsAuthPausesCommand(hasJsonOutput(opts), defaultRuntime);
+        await modelsAuthPausesCommand(hasJsonOutput(opts), defaultRuntime);
       }),
     );
 

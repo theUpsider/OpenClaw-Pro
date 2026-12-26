@@ -174,6 +174,9 @@ it("delegates models auth list to the live owner via models.authStatus without l
       },
     ],
   });
+  mocks.gateway.mockResolvedValueOnce({
+    pauses: [{ profileId: "openrouter:default", reason: "maintenance", hasTrigger: true }],
+  });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth list --provider openrouter");
@@ -186,6 +189,13 @@ it("delegates models auth list to the live owner via models.authStatus without l
     allowLocalBackendAuthNone: true,
   });
   const output = log.mock.calls.flat().join("\n");
+  expect(mocks.gateway.mock.calls[1]?.[0]).toMatchObject({
+    method: "models.auth.pauses",
+    params: {},
+    scopes: ["operator.admin"],
+    localPortOverride: 18789,
+  });
+  expect(output).toContain("maintenance");
   expect(output).toContain("openrouter:default");
   expect(output).toContain(
     "blocked:subscription_plan via provider_error for model openrouter/test-model until 2026-12-10T12:00:00.000Z",
@@ -218,6 +228,7 @@ it("does not report env shadowing when models.authStatus omits shadowedByProfile
       },
     ],
   });
+  mocks.gateway.mockRejectedValueOnce(new Error("admin required"));
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
 
   await runAuth("auth list --provider openrouter");

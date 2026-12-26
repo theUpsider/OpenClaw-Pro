@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  loadProfilePauses,
   pauseProfile,
   resumeProfile,
   isProfilePaused,
@@ -14,6 +15,7 @@ const profileId = "anthropic:personal";
 const other = "anthropic:work";
 it("overrides order, preferences and re-pins without changing cooldowns", async () => {
   await withOpenClawTestState({ layout: "home" }, async (state) => {
+    await loadProfilePauses();
     const store = {
       version: 1,
       profiles: {
@@ -62,10 +64,12 @@ it("overrides order, preferences and re-pins without changing cooldowns", async 
 });
 it("persists across readers, serializes writes and ignores stale checker results", async () => {
   await withOpenClawTestState({ layout: "home" }, async () => {
+    await loadProfilePauses();
     await Promise.all([
       pauseProfile({ profileId, trigger: "return {fire:false}" }),
       pauseProfile({ profileId: other, until: Date.now() + 60000 }),
     ]);
+    await loadProfilePauses();
     expect(listProfilePauses()).toHaveLength(2);
     const first = listProfilePauses().find((p) => p.profileId === profileId);
     if (!first) {
@@ -81,5 +85,29 @@ it("persists across readers, serializes writes and ignores stale checker results
     await resumeProfile(profileId);
     await recordPauseCheck(first, "wait");
     expect(listProfilePauses().map((p) => p.profileId)).toEqual([other]);
+  });
+});
+it("does not publish or persist a revoked pause", async () => {
+  await withOpenClawTestState({ layout: "home" }, async () => {
+    await loadProfilePauses();
+    const { writeProfilePausesAsync } = await import("../state/config-machine-state-async.js");
+    const stages: string[] = [];
+    await expect(
+      writeProfilePausesAsync(
+        [{ profileId, id: "revoked", until: Date.now() + 60000 }],
+        (stage) => {
+          if (stage) {
+            stages.push(stage);
+          }
+          if (stage === "commit") {
+            throw new Error("authority revoked");
+          }
+        },
+      ),
+    ).rejects.toThrow();
+    expect(stages).toContain("commit");
+    expect(isProfilePaused(profileId)).toBe(false);
+    await loadProfilePauses();
+    expect(isProfilePaused(profileId)).toBe(false);
   });
 });

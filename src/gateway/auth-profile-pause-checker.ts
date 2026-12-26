@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   listProfilePauses,
   recordPauseCheck,
@@ -27,7 +28,6 @@ async function checkTrigger(
   const { clearToolSearchCatalog, createToolSearchCatalogRef, registerHeadlessToolSearchCatalog } =
     await import("../agents/tool-search-catalog.js");
   const { triggerStateNamespace } = await import("../cron/trigger-script-headless.js");
-  const { parseTriggerResult } = await import("../cron/trigger-script-result.js");
   signal.throwIfAborted();
   const catalogRef = createToolSearchCatalogRef();
   try {
@@ -42,8 +42,10 @@ async function checkTrigger(
     if (result.status !== "completed") {
       return "error";
     }
-    const parsed = parseTriggerResult(result);
-    return parsed.kind === "error" ? "error" : parsed.fire ? "fire" : "wait";
+    if (!isRecord(result.value) || typeof result.value.fire !== "boolean") {
+      return "error";
+    }
+    return result.value.fire ? "fire" : "wait";
   } finally {
     clearToolSearchCatalog({ catalogRef });
   }

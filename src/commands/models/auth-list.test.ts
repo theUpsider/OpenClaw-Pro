@@ -6,6 +6,7 @@ import {
   createOAuthRefreshCredential,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as gateway from "../../gateway/call.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
@@ -101,6 +102,7 @@ const block = (
 describe("modelsAuthListCommand", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(gateway, "callGateway").mockResolvedValue({ pauses: [] });
     mocks.loadModelsConfig.mockReset().mockResolvedValue({} as OpenClawConfig);
     mocks.ensureAuthProfileStore.mockReset();
     mocks.resolveAuthStatePathForDisplayAsync
@@ -109,6 +111,17 @@ describe("modelsAuthListCommand", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("adds Gateway pauses to local profiles only when available", async () => {
+    const profileId = "anthropic:work";
+    setOAuthProfile(profileId, "anthropic", {});
+    const pause = { profileId, reason: "maintenance", hasTrigger: true };
+    vi.mocked(gateway.callGateway)
+      .mockResolvedValueOnce({ pauses: [pause] })
+      .mockRejectedValueOnce(new Error("offline"));
+    expectProfile((await list({ json: true })).jsonPayloads[0], { id: profileId, pause });
+    expect((await list()).logs.join("\n")).not.toContain("maintenance");
+  });
 
   it.each([NOW - 1, NOW])(
     "omits expired cooldown and disabled diagnostics (until=%s)",

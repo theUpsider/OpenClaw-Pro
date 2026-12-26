@@ -1,5 +1,5 @@
 import chalk from "chalk";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as terminalTable from "../../../packages/terminal-core/src/table.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -185,6 +185,10 @@ const restoreMocks = Object.values(mocks).flatMap((mock) => {
     },
   ];
 });
+beforeEach(() => {
+  vi.spyOn(gateway, "callGateway").mockRejectedValue(new Error("Gateway unavailable"));
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   for (const restore of restoreMocks) {
@@ -251,6 +255,13 @@ it.each([false, true])("keeps exact configured aliases (reverse=%s)", async (rev
   expect.soft(payload.aliases).toEqual({ flat, nested });
   expect.soft(payload.allowed).toEqual([nested, flat]);
   expect.soft(payload.utilityModel.ref).toBe(nested);
+});
+
+it("reports Gateway pauses and omits them when unavailable", async () => {
+  const pauses = [{ profileId: "example:work", hasTrigger: true, reason: "maintenance" }];
+  vi.mocked(gateway.callGateway).mockResolvedValueOnce({ pauses });
+  expect((await jsonStatus()).payload.auth).toMatchObject({ pauses });
+  expect((await jsonStatus()).payload.auth).not.toHaveProperty("pauses");
 });
 
 it("keeps configured model controls out of text status while preserving JSON", async () => {

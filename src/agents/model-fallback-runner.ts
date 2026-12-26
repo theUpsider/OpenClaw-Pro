@@ -79,6 +79,7 @@ import {
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
+import { normalizeProviderId } from "./model-ref-shared.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
@@ -293,7 +294,9 @@ async function runWithModelFallbackInternal<T>(
     const pinnedProfile =
       candidate.profile?.trim() ||
       candidate.configuredFallbackProfileId?.trim() ||
-      (isPrimary ? params.inheritedProfileId?.trim() || userLockedAuthProfileId : undefined) ||
+      (isPrimary || candidate.provider === normalizeProviderId(params.provider)
+        ? params.inheritedProfileId?.trim() || userLockedAuthProfileId
+        : undefined) ||
       configuredPin;
     if (pinnedProfile && isProfilePaused(pinnedProfile)) {
       await skipPaused();

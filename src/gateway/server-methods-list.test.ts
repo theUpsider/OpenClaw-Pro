@@ -27,6 +27,12 @@ it.each([
   ["openclaw.setup.options", "operator.admin", { since: "2026.11" }],
   ["models.authProfileRename", "operator.admin", { since: "2026.11", controlPlaneWrite: true }],
   [
+    "models.auth.pause models.auth.resume",
+    "operator.admin",
+    { since: "2026.12", controlPlaneWrite: true },
+  ],
+  ["models.auth.pauses", "operator.admin", { since: "2026.12" }],
+  [
     "toolUsage.import toolUsage.reset",
     "operator.admin",
     { since: "2026.11", controlPlaneWrite: true },
