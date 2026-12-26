@@ -65,7 +65,7 @@ export async function cleanupWorkboardCardWorktree(params: {
     !workspace?.path ||
     !workspace.sourcePath
   ) {
-    return;
+    return undefined;
   }
   const removed = await params.worktrees.removeIfLossless({
     path: workspace.path,
@@ -80,7 +80,7 @@ export async function cleanupWorkboardCardWorktree(params: {
       params.workspaceMutation.before,
       params.workspaceMutation.after,
     );
-    return;
+    return undefined;
   }
   await params.store.update(
     current.id,
