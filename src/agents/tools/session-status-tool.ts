@@ -696,7 +696,9 @@ export function createSessionStatusTool(opts?: {
               (opts?.trigger === "user" || (!opts?.trigger && input?.kind === "external_user")) &&
               !isHostGeneratedInputProvenance(input)
                 ? "chat"
-                : undefined,
+                : isLiveRunSession
+                  ? "pinned"
+                  : undefined,
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,

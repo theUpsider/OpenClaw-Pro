@@ -849,7 +849,7 @@ export async function buildStatusReplyParts(
         sessionKey,
         fallbackSessionEntry,
         fallbackModel,
-        params.modelSelectionContext === "chat" && !isCliPick ? "chat" : undefined,
+        params.modelSelectionContext,
         isCliPick,
       ),
     );

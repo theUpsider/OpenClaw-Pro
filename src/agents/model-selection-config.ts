@@ -210,7 +210,7 @@ export function resolveSessionModelFallbackAvailability(
   sessionKey: string | undefined,
   entry: SessionEntry | undefined,
   selectedModel?: ModelRef,
-  selectionContext?: "chat",
+  selectionContext?: "chat" | "pinned",
   modelSelectionLocked?: boolean,
 ): ModelFallbackAvailability {
   return resolveModelFallbackAvailability({

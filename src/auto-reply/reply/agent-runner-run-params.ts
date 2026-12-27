@@ -66,7 +66,8 @@ export function resolveModelSelectionFallbackPolicy(
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
-    selectionContext,
+    // A steering compatibility check or host turn must not authorize a route change.
+    selectionContext: selectionContext ?? "pinned",
     ...(automation
       ? {
           hasSessionModelOverride: false,
