@@ -386,6 +386,43 @@ export async function markRequesterTurnYieldedInRuns(params: {
   }
 }
 
+export async function clearRequesterTurnYieldedInRuns(params: {
+  requesterSessionKey: string;
+  requesterAgentId?: string;
+  requesterTurnRunId: string;
+  runs: Map<string, SubagentRunRecord>;
+  transfer: RequesterInitialTransfer;
+}): Promise<number> {
+  const requesterSessionKey = params.requesterSessionKey.trim();
+  const requesterTurnRunId = params.requesterTurnRunId.trim();
+  if (!requesterSessionKey || !requesterTurnRunId) {
+    return 0;
+  }
+  const selectedEntries = [...params.runs.values()].filter(
+    (entry) =>
+      entry.requesterSessionKey === requesterSessionKey &&
+      (!params.requesterAgentId || resolveRecordedRequester(entry) === params.requesterAgentId) &&
+      entry.requesterTurnRunId === requesterTurnRunId &&
+      hasRequesterTurnYielded(entry),
+  );
+  if (selectedEntries.length === 0) {
+    return 0;
+  }
+  await params.transfer({
+    entries: selectedEntries,
+    mutate: (entries) => {
+      for (const entry of entries) {
+        if (!hasRequesterTurn(entry, requesterTurnRunId)) {
+          throw new SubagentRegistryMutationRejectedError("Requester child changed its turn");
+        }
+        entry.requesterTurnYielded = undefined;
+      }
+    },
+    finish: () => {},
+  });
+  return selectedEntries.length;
+}
+
 export async function settleRequesterTurnAfterSessionSpawns(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;

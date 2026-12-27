@@ -3,6 +3,7 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import type {
   ExecutedToolCallOutcome,
   FinalizedToolCallEntry,
+  ReadyPreparedToolCall,
   StartedToolCall,
 } from "./agent-loop-tool-execution.js";
 import type { ExecutedToolCallBatch } from "./agent-stream-response.js";
@@ -45,18 +46,30 @@ export async function drainToolCallGroup(
   entries: readonly FinalizedToolCallEntry[],
   primary: ExecutedToolCallBatch["fatal"],
   settle: (call: StartedToolCall, outcome: ExecutedToolCallOutcome) => Promise<void>,
+  disposeEntry: (entry: ReadyPreparedToolCall) => void = (entry) => entry.execution.dispose(),
+  settleRejected?: (call: StartedToolCall, reason: unknown) => Promise<void>,
 ): Promise<ExecutedToolCallBatch["fatal"]> {
   let failure: ExecutedToolCallBatch["fatal"];
   if (started.length > 0) {
-    const outcomes = await Promise.allSettled(
-      started.map(async (call) => ({ call, result: await call.outcome })),
-    );
-    for (const outcome of outcomes) {
+    const outcomes = await Promise.allSettled(started.map((call) => call.outcome));
+    for (let index = 0; index < outcomes.length; index++) {
+      const outcome = outcomes[index];
+      const call = started[index];
+      if (!outcome || !call) {
+        continue;
+      }
       if (outcome.status === "rejected") {
         failure = mergeToolExecutionFailure(failure ?? primary, outcome.reason);
+        if (settleRejected) {
+          try {
+            await settleRejected(call, outcome.reason);
+          } catch (error) {
+            failure = mergeToolExecutionFailure(failure ?? primary, error);
+          }
+        }
       } else {
         try {
-          await settle(outcome.value.call, outcome.value.result);
+          await settle(call, outcome.value);
         } catch (error) {
           failure = mergeToolExecutionFailure(failure ?? primary, error);
         }
@@ -66,7 +79,7 @@ export async function drainToolCallGroup(
   for (const entry of entries) {
     if ("kind" in entry) {
       try {
-        entry.execution.dispose();
+        disposeEntry(entry);
       } catch (error) {
         failure = mergeToolExecutionFailure(failure ?? primary, error);
       }

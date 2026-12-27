@@ -380,6 +380,7 @@ export async function launchParallelToolCalls(
   entries: FinalizedToolCallEntry[],
   toolPlan: ToolPlanState,
   onStarted?: (started: StartedToolCall) => void,
+  isAwaited?: (toolCall: AgentToolCall) => boolean,
 ): Promise<ParallelToolCallLaunches> {
   const ready = entries.flatMap((entry, index) => ("kind" in entry ? [{ entry, index }] : []));
   const result: ParallelToolCallLaunches = { started: [], completed: [] };
@@ -392,14 +393,26 @@ export async function launchParallelToolCalls(
   };
   let cursor = 0;
   let finish!: () => void;
+  let launchQueued = false;
   const done = new Promise<void>((resolve) => {
     finish = resolve;
   });
+  let launchNext = (): void => {};
+  const scheduleLaunchNext = () => {
+    if (launchQueued) {
+      return;
+    }
+    launchQueued = true;
+    queueMicrotask(() => {
+      launchQueued = false;
+      launchNext();
+    });
+  };
   const recordStarted = (started: StartedToolCall) => {
     result.started.push(started);
     onStarted?.(started);
   };
-  const launchNext = () => {
+  launchNext = () => {
     const current = ready[cursor++];
     if (!current || result.rejected) {
       finish();
@@ -420,7 +433,7 @@ export async function launchParallelToolCalls(
       if (launchState.outcome) {
         recordStarted({ ...current, outcome: launchState.outcome });
       }
-      queueMicrotask(launchNext);
+      scheduleLaunchNext();
     };
     const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
@@ -433,7 +446,7 @@ export async function launchParallelToolCalls(
         if (!started) {
           result.completed.push({ ...current, outcome: completed });
           onStarted?.({ ...current, outcome });
-          queueMicrotask(launchNext);
+          scheduleLaunchNext();
         }
       },
       (error: unknown) => {
@@ -442,6 +455,17 @@ export async function launchParallelToolCalls(
         finish();
       },
     );
+    if (!started && isAwaited) {
+      const awaited = isAwaited;
+      queueMicrotask(() => {
+        if (started || result.rejected || launchQueued) {
+          return;
+        }
+        if (ready.slice(cursor).some(({ entry }) => awaited(entry.toolCall))) {
+          scheduleLaunchNext();
+        }
+      });
+    }
   };
   launchNext();
   await done;

@@ -49,6 +49,7 @@ import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js"
 import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wake-mutation.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
+  clearRequesterTurnYieldedInRuns,
   commitRequesterTransfer,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
@@ -592,6 +593,19 @@ export class SubagentLifecycleController {
       }
     }
   };
+
+  clearRequesterTurnYielded = async (args: {
+    requesterSessionKey: string;
+    requesterAgentId?: string;
+    requesterTurnRunId: string;
+    assertCurrent?: () => void;
+    stateContext?: OpenClawStateWorkerContext;
+  }) =>
+    clearRequesterTurnYieldedInRuns({
+      ...args,
+      runs: this.options.runs,
+      transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
+    });
 
   settleRequesterTurnAfterSessionSpawns = (
     args: {

@@ -87,7 +87,7 @@ type SubagentYieldClaim =
   | "nothing-pending"
   | "task-children-pending"
   | "pending-work"
-  | { messageWaitRegistered: boolean };
+  | { messageWaitRegistered: boolean; rollback?: () => Promise<void> };
 
 export async function claimSubagentYieldInRuns(params: {
   runId: string;
@@ -142,6 +142,7 @@ export async function claimSubagentYieldInRuns(params: {
     }
   };
   let published = false;
+  let rollback: (() => Promise<void>) | undefined = undefined;
   const claim = await mutateSubagentRuns(
     [params.runId],
     (rows) => {
@@ -153,8 +154,12 @@ export async function claimSubagentYieldInRuns(params: {
       if (entry.waitForMessage) {
         return { value: { messageWaitRegistered } };
       }
+      const previousRequesterSettleWake = entry.requesterSettleWake
+        ? structuredClone(entry.requesterSettleWake)
+        : undefined;
+      const pauseNoticeAdded = messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice;
       const next = { ...entry, waitForMessage: true as const };
-      if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
+      if (pauseNoticeAdded) {
         next.requesterSettleWake = {
           ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),
           batchRunIds: entry.requesterSettleWake?.batchRunIds ?? [entry.runId],
@@ -169,6 +174,39 @@ export async function claimSubagentYieldInRuns(params: {
           },
         };
       }
+      rollback = async () => {
+        await mutateSubagentRuns(
+          [params.runId],
+          (currentRows) => {
+            const current = currentRows.get(params.runId);
+            if (
+              !current?.waitForMessage ||
+              !expected ||
+              !isSameSubagentRunOwner(current, expected)
+            ) {
+              return { value: undefined };
+            }
+            const restored: SubagentRunRecord = { ...current };
+            delete restored.waitForMessage;
+            if (pauseNoticeAdded) {
+              if (previousRequesterSettleWake === undefined) {
+                delete restored.requesterSettleWake;
+              } else {
+                restored.requesterSettleWake = previousRequesterSettleWake;
+              }
+            }
+            return {
+              value: undefined,
+              postimages: new Map([[current.runId, restored]]),
+            };
+          },
+          {
+            runs: params.runs,
+            context: params.context,
+            assertCurrent: params.assertCurrent,
+          },
+        );
+      };
       return { value: { messageWaitRegistered }, postimages: new Map([[entry.runId, next]]) };
     },
     {
@@ -189,7 +227,7 @@ export async function claimSubagentYieldInRuns(params: {
       published ? "published" : undefined,
     );
   }
-  return claim;
+  return rollback ? { ...claim, rollback } : claim;
 }
 
 export function markSubagentRunPausedAfterYield(params: {

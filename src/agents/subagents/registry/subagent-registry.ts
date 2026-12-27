@@ -547,6 +547,7 @@ const publicApi = createSubagentRegistryPublicApi({
   restoreOnce: (context) => subagentRestorer.restoreOnce(true, context),
   settleRequesterTurn: settleRequesterTurnAfterSessionSpawns,
   markRequesterYielded: subagentLifecycleController.markRequesterTurnYielded,
+  clearRequesterYielded: subagentLifecycleController.clearRequesterTurnYielded,
 });
 
 export const getSubagentRunByRunId = publicApi.getSubagentRunByRunId;
@@ -670,6 +671,7 @@ export async function activateSubagentRegistry(
 }
 export const settleRequesterAfterSessionSpawns = publicApi.settleRequesterAfterSessionSpawns;
 export const markRequesterTurnYielded = publicApi.markRequesterTurnYielded;
+export const clearRequesterTurnYielded = publicApi.clearRequesterTurnYielded;
 export const claimSubagentYield = publicApi.claimSubagentYield;
 export const listUnsettledRequesterChildren = publicApi.listUnsettledRequesterChildren;
 export type { UnsettledRequesterChild } from "./subagent-registry-requester-yield.js";

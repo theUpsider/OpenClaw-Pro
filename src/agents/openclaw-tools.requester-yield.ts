@@ -8,13 +8,19 @@ import {
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
-import { listRunningSessions, listUnclaimedExecExits } from "./bash-process-registry.js";
+import {
+  listRunningSessions,
+  listUnclaimedExecExits,
+  retireExecExitWakes,
+  retireExecYieldWake,
+} from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import type {
   SessionsYieldClaimResult,
+  SessionsYieldClaimRollback,
   SessionsYieldIntent,
   SessionsYieldRuntimeClaim,
 } from "./tools/sessions-yield-tool.js";
@@ -78,6 +84,28 @@ export function createRequesterYieldCallback(params: {
     ? { agentId: params.requesterAgentId, sessionKey: requesterSessionKey }
     : undefined;
   const runId = params.requesterTurnRunId;
+  const withRollback = (
+    result: SessionsYieldClaimResult,
+    rollbacks: readonly SessionsYieldClaimRollback[],
+  ): SessionsYieldClaimResult => {
+    if (rollbacks.length === 0 || !params.abortSignal) {
+      return result;
+    }
+    const rollback = async () => {
+      for (const release of rollbacks.toReversed()) {
+        await release();
+      }
+    };
+    if (typeof result === "object" && result !== null) {
+      return Object.assign(result, { rollback });
+    }
+    return result === true && params.abortSignal ? { claimed: true, rollback } : result;
+  };
+  const runRollbacks = async (rollbacks: readonly SessionsYieldClaimRollback[]) => {
+    for (const release of rollbacks.toReversed()) {
+      await release();
+    }
+  };
   const listChildren = async (key: string, excludeRequesterTurnRunId?: string) => {
     const { listUnsettledRequesterChildren } =
       await import("./subagents/registry/subagent-registry.js");
@@ -89,20 +117,34 @@ export function createRequesterYieldCallback(params: {
   };
   if (!participationCeiling && isSchedulerOwnedRequesterYield(params)) {
     return async () => {
+      const rollbacks: SessionsYieldClaimRollback[] = [];
       const execs = listYieldAwaitableExecs(requesterChat);
       if (execs.length > 0) {
         await awaitExecsForYield(execs);
-        return isCronRunSessionKey(requesterSessionKey)
-          ? { resumesInPlace: true }
-          : { execWakeArmed: true };
+        rollbacks.push(async () => {
+          await Promise.all(retireExecExitWakes(execs));
+        });
+        return withRollback(
+          isCronRunSessionKey(requesterSessionKey)
+            ? { resumesInPlace: true }
+            : { execWakeArmed: true },
+          rollbacks,
+        );
       }
       const claim = await params.claimYieldCompletion?.();
-      return claim === true ||
+      if (typeof claim === "object" && claim.rollback) {
+        rollbacks.push(claim.rollback);
+      }
+      const claimed =
+        claim === true ||
         (claim && claim.pendingChildren.length > 0) ||
         !requesterSessionKey ||
-        (await listChildren(requesterSessionKey)).length > 0
-        ? { schedulerOwned: true }
-        : false;
+        (await listChildren(requesterSessionKey)).length > 0;
+      if (!claimed) {
+        await runRollbacks(rollbacks);
+        return false;
+      }
+      return withRollback({ schedulerOwned: true }, rollbacks);
     };
   }
   if (!params.claimYieldCompletion && !requesterSessionKey) {
@@ -116,6 +158,7 @@ export function createRequesterYieldCallback(params: {
     agentId: params.requesterAgentId,
   });
   const claimCompletion: YieldCompletionClaim = async (intent) => {
+    const rollbacks: SessionsYieldClaimRollback[] = [];
     if (params.oneShotCliRun && processScopeKey) {
       const jobs = await import("./embedded-agent-runner/run/attempt-run-jobs.js");
       const sent: string[] = [];
@@ -134,10 +177,13 @@ export function createRequesterYieldCallback(params: {
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);
+    if (typeof runtimeClaim === "object" && runtimeClaim.rollback) {
+      rollbacks.push(runtimeClaim.rollback);
+    }
     let completionClaimed = runtimeClaim === true;
     let pendingWork = false;
     if (requesterChat && runId) {
-      const { markRequesterTurnYielded, claimSubagentYield } =
+      const { markRequesterTurnYielded, clearRequesterTurnYielded, claimSubagentYield } =
         await import("./subagents/registry/subagent-registry.js");
       const markYielded = () =>
         markRequesterTurnYielded({
@@ -146,9 +192,18 @@ export function createRequesterYieldCallback(params: {
           requesterTurnRunId: runId,
         });
       const marked = await (withCronAuthority ? withCronAuthority(markYielded) : markYielded());
+      if (marked > 0) {
+        rollbacks.push(async () => {
+          await clearRequesterTurnYielded({
+            requesterSessionKey: requesterChat.sessionKey,
+            requesterAgentId: requesterChat.agentId,
+            requesterTurnRunId: runId,
+          });
+        });
+      }
       completionClaimed ||= marked > 0;
       if (participationCeiling) {
-        return completionClaimed;
+        return completionClaimed ? withRollback(true, rollbacks) : false;
       }
       const claim = await claimSubagentYield({
         runId,
@@ -161,7 +216,10 @@ export function createRequesterYieldCallback(params: {
             listUnclaimedExecExits(requesterChat, processScopeKey).length > 0),
       });
       if (typeof claim === "object") {
-        return claim;
+        if (claim.rollback) {
+          rollbacks.push(claim.rollback);
+        }
+        return withRollback(claim, rollbacks);
       }
       pendingWork = claim === "pending-work";
       completionClaimed ||= claim === "task-children-pending";
@@ -174,38 +232,58 @@ export function createRequesterYieldCallback(params: {
       const exited = listUnclaimedExecExits(requesterChat, processScopeKey);
       if (exited.length > 0) {
         const { collectFinishedProcess } = await import("./bash-tools.process.js");
-        return {
-          exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
-        };
+        return withRollback(
+          {
+            exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
+          },
+          rollbacks,
+        );
       }
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
       await awaitExecsForYield(execs, runId, wakeOwners);
-      return { execWakeArmed: true };
+      rollbacks.push(async () => {
+        await Promise.all(
+          runId && requesterChat
+            ? retireExecYieldWake(runId, requesterChat.sessionKey, requesterChat.agentId)
+            : retireExecExitWakes(execs),
+        );
+      });
+      return withRollback({ execWakeArmed: true }, rollbacks);
     }
     if (completionClaimed) {
-      return true;
+      return withRollback(true, rollbacks);
     }
     if (pendingWork) {
-      return {
-        error:
-          "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
-      };
+      return withRollback(
+        {
+          error:
+            "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
+        },
+        rollbacks,
+      );
     }
     const pendingChildren =
       typeof runtimeClaim === "object" ? [...runtimeClaim.pendingChildren] : [];
     if (requesterSessionKey) {
       pendingChildren.push(...(await listChildren(requesterSessionKey, runId)));
     }
-    return pendingChildren.length > 0 ? { pendingChildren } : false;
+    if (pendingChildren.length > 0) {
+      return withRollback({ pendingChildren }, rollbacks);
+    }
+    await runRollbacks(rollbacks);
+    return false;
   };
   return async (intent) => {
     const result = await claimCompletion(intent);
     if (
       requesterSessionKey &&
       (result === true ||
-        (typeof result === "object" && ("pendingChildren" in result || "execWakeArmed" in result)))
+        (typeof result === "object" &&
+          ("pendingChildren" in result ||
+            "execWakeArmed" in result ||
+            ("claimed" in result && result.claimed === true))))
     ) {
       void import("./subagents/registry/subagent-registry-typing.js")
         .then(({ startRequesterWaitTypingSafely }) =>

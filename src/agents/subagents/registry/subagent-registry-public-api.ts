@@ -36,6 +36,7 @@ export function createSubagentRegistryPublicApi(config: {
   restoreOnce: (context?: OpenClawStateWorkerContext) => Promise<void>;
   settleRequesterTurn: SubagentLifecycleController["settleRequesterTurnAfterSessionSpawns"];
   markRequesterYielded: SubagentLifecycleController["markRequesterTurnYielded"];
+  clearRequesterYielded?: SubagentLifecycleController["clearRequesterTurnYielded"];
 }) {
   const { runs, restoreOnce, settleRequesterTurn } = config;
   const readRuns = () => getSubagentRunsSnapshotForRead(runs);
@@ -294,6 +295,22 @@ export function createSubagentRegistryPublicApi(config: {
     return result;
   }
 
+  async function clearRequesterTurnYielded(
+    params: Parameters<SubagentLifecycleController["clearRequesterTurnYielded"]>[0],
+  ): Promise<number> {
+    if (!config.clearRequesterYielded) {
+      return 0;
+    }
+    const stateContext = params.stateContext ?? captureOpenClawStateWorkerContext();
+    const assertCurrent = () => {
+      assertSubagentRegistryWriteSourceCurrent(stateContext);
+      params.assertCurrent?.();
+    };
+    assertCurrent();
+    await restoreOnce(stateContext);
+    return await config.clearRequesterYielded({ ...params, stateContext, assertCurrent });
+  }
+
   async function listUnsettledRequesterChildren(params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
@@ -340,6 +357,7 @@ export function createSubagentRegistryPublicApi(config: {
     countActiveRunsForSession: countActiveSubagentRunsForSession.bind(null, runs),
     settleRequesterAfterSessionSpawns: settleRequesterTurn,
     markRequesterTurnYielded,
+    clearRequesterTurnYielded,
     listUnsettledRequesterChildren,
   };
 }

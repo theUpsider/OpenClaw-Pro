@@ -539,6 +539,7 @@ type ToolBatchTracker = {
     signal?: AbortSignal,
   ) => Promise<void>;
   settle: (toolCall: AgentToolCall) => void;
+  isAwaited: (toolCall: AgentToolCall) => boolean;
 };
 
 function createToolBatchTracker(toolCalls: readonly AgentToolCall[]): ToolBatchTracker {
@@ -584,6 +585,14 @@ function createToolBatchTracker(toolCalls: readonly AgentToolCall[]): ToolBatchT
       }
       settled.add(toolCall);
       flush();
+    },
+    isAwaited: (toolCall) => {
+      for (const waiter of waiters) {
+        if (waiter.matches(toolCall)) {
+          return true;
+        }
+      }
+      return false;
     },
   };
 }
@@ -631,6 +640,15 @@ async function executeToolCallGroups(
     let thrown: ExecutedToolCallBatch["fatal"];
     const ordered: Array<FinalizedToolCallOutcome | undefined> = [];
     const settlements = new Map<number, Promise<FinalizedToolCallOutcome>>();
+    const reportedSettlements = new Set<number>();
+    const disposedEntries = new Set<ReadyPreparedToolCall>();
+    const disposeEntry = (entry: ReadyPreparedToolCall): void => {
+      if (disposedEntries.has(entry)) {
+        return;
+      }
+      disposedEntries.add(entry);
+      entry.execution.dispose();
+    };
     const settle = (
       index: number,
       entry: ReadyPreparedToolCall,
@@ -642,9 +660,24 @@ async function executeToolCallGroups(
       }
       const pending = (async () => {
         try {
-          const finalized = await completeStartedToolCall(batch, entry, await outcome, sequential);
-          ordered[index] = finalized;
-          return finalized;
+          let executed: ExecutedToolCallOutcome;
+          try {
+            executed = await outcome;
+          } catch (error) {
+            try {
+              disposeEntry(entry);
+            } catch (disposeError) {
+              throw mergeToolExecutionFailure({ error }, disposeError).error;
+            }
+            throw error;
+          }
+          try {
+            const finalized = await completeStartedToolCall(batch, entry, executed, sequential);
+            ordered[index] = finalized;
+            return finalized;
+          } finally {
+            disposedEntries.add(entry);
+          }
         } finally {
           batch.toolBatch?.settle(entry.toolCall);
         }
@@ -684,27 +717,55 @@ async function executeToolCallGroups(
         ordered[index] = "kind" in entry ? undefined : entry;
       }
 
+      const toolBatch = batch.toolBatch;
       const launched =
         steeringMessages.length > 0
           ? undefined
-          : await launchParallelToolCalls(entries, batch.toolPlan, (call) => {
-              void settle(call.index, call.entry, call.outcome);
-            });
+          : await launchParallelToolCalls(
+              entries,
+              batch.toolPlan,
+              (call) => {
+                void settle(call.index, call.entry, call.outcome);
+              },
+              toolBatch ? (toolCall) => toolBatch.isAwaited(toolCall) : undefined,
+            );
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
       started = launched?.started ?? [];
       const startedIndices = new Set(started.map(({ index }) => index));
       if (!sequential && launched?.started.length && !launched.rejected) {
         batch.onParallelStarted?.();
       }
-      for (const { index, entry, outcome } of launched?.completed ?? []) {
-        await settle(index, entry, outcome);
+      const completedCalls = launched?.completed ?? [];
+      if (completedCalls.length > 0) {
+        const completedSettlements = completedCalls.map(({ index, entry, outcome }) => ({
+          index,
+          settlement: settle(index, entry, outcome),
+        }));
+        const settledCompletions = await Promise.allSettled(
+          completedSettlements.map(({ settlement }) => settlement),
+        );
+        let completionFailure: ExecutedToolCallBatch["fatal"];
+        for (let index = 0; index < settledCompletions.length; index++) {
+          const result = settledCompletions[index];
+          if (result?.status !== "rejected") {
+            continue;
+          }
+          const completed = completedSettlements[index];
+          if (completed) {
+            reportedSettlements.add(completed.index);
+          }
+          completionFailure = mergeToolExecutionFailure(completionFailure, result.reason);
+        }
+        if (completionFailure) {
+          throw completionFailure.error;
+        }
       }
       const skippedIndex =
         steeringMessages.length > 0 ? 0 : (launched?.rejected?.index ?? entries.length);
       if (steeringMessages.length > 0) {
         for (const entry of entries) {
           if ("kind" in entry) {
-            entry.execution.dispose();
+            disposeEntry(entry);
           }
         }
       }
@@ -713,10 +774,10 @@ async function executeToolCallGroups(
         if (!entry || !("kind" in entry) || startedIndices.has(index) || ordered[index]) {
           continue;
         }
-        if (!sequential) {
-          entry.execution.dispose();
-        }
         try {
+          if (!sequential) {
+            disposeEntry(entry);
+          }
           ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
             reason: fatal ? "admission" : "steering",
             args: entry.execution.args,
@@ -728,11 +789,24 @@ async function executeToolCallGroups(
         }
       }
       if (launched) {
+        const startedSettlements = started.map(({ index, entry, outcome }) => ({
+          index,
+          settlement: settle(index, entry, outcome),
+        }));
         const settled = await Promise.allSettled(
-          started.map(({ index, entry, outcome }) => settle(index, entry, outcome)),
+          startedSettlements.map(({ settlement }) => settlement),
         );
         started = [];
         fatal = mergeRejectedToolOutcomes(fatal, settled);
+        for (let index = 0; index < settled.length; index++) {
+          if (settled[index]?.status !== "rejected") {
+            continue;
+          }
+          const startedSettlement = startedSettlements[index];
+          if (startedSettlement) {
+            reportedSettlements.add(startedSettlement.index);
+          }
+        }
       }
       try {
         for (const finalized of ordered) {
@@ -749,12 +823,36 @@ async function executeToolCallGroups(
       thrown = mergeToolExecutionFailure(fatal, error);
     } finally {
       const startedIndices = new Set(started.map(({ index }) => index));
+      const pendingCompletions = [...settlements.entries()].filter(
+        ([index]) => !startedIndices.has(index) && !reportedSettlements.has(index),
+      );
+      if (pendingCompletions.length > 0) {
+        const results = await Promise.allSettled(
+          pendingCompletions.map(([, settlement]) => settlement),
+        );
+        for (let index = 0; index < results.length; index++) {
+          const result = results[index];
+          if (result?.status !== "rejected") {
+            continue;
+          }
+          const pending = pendingCompletions[index];
+          if (pending) {
+            reportedSettlements.add(pending[0]);
+          }
+          thrown = mergeToolExecutionFailure(thrown ?? fatal, result.reason);
+        }
+      }
       for (const [index, entry] of entries.entries()) {
-        if (!("kind" in entry) || startedIndices.has(index) || ordered[index]) {
+        if (
+          !("kind" in entry) ||
+          startedIndices.has(index) ||
+          ordered[index] ||
+          settlements.has(index)
+        ) {
           continue;
         }
         try {
-          entry.execution.dispose();
+          disposeEntry(entry);
         } catch (error) {
           thrown = mergeToolExecutionFailure(thrown ?? fatal, error);
         } finally {
@@ -770,6 +868,20 @@ async function executeToolCallGroups(
             const finalized = await settle(index, entry, outcome);
             messages.push(await emitToolResultMessage(finalized, batch.emit));
             finalizedCalls.push(finalized);
+          },
+          disposeEntry,
+          async (call, reason) => {
+            const settlement = settlements.get(call.index);
+            if (!settlement) {
+              return;
+            }
+            try {
+              await settlement;
+            } catch (error) {
+              if (error !== reason) {
+                throw error;
+              }
+            }
           },
         )) ?? thrown;
     }

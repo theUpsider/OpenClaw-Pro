@@ -1018,8 +1018,7 @@ describe("sessions_yield sibling batch settlement", () => {
       dispose: () => {},
     }));
     let spawnExecuted = false;
-    let startedDisposed = false;
-    let laterDisposed = false;
+    const disposedByCall = new Map<string, number>();
     const spawn = { ...makeTool("spawn"), name: "sessions_spawn" };
     attachInternalToolExecutionPreparer(spawn, async ({ toolCallId }) => ({
       kind: "ready",
@@ -1035,11 +1034,7 @@ describe("sessions_yield sibling batch settlement", () => {
         return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
       },
       dispose: () => {
-        if (toolCallId === "spawn-started") {
-          startedDisposed = true;
-        } else {
-          laterDisposed = true;
-        }
+        disposedByCall.set(toolCallId, (disposedByCall.get(toolCallId) ?? 0) + 1);
       },
     }));
     const claims = vi.fn(() => false);
@@ -1087,8 +1082,8 @@ describe("sessions_yield sibling batch settlement", () => {
     try {
       expect(settled).toBe(false);
       expect(claims).not.toHaveBeenCalled();
-      expect(laterDisposed).toBe(true);
-      expect(startedDisposed).toBe(false);
+      expect(disposedByCall.get("spawn-later")).toBe(1);
+      expect(disposedByCall.get("spawn-started")).toBeUndefined();
     } finally {
       startedGate.resolve();
       await setImmediate();
@@ -1104,12 +1099,369 @@ describe("sessions_yield sibling batch settlement", () => {
     expect(aggregate.cause).toBe(admissionFailure);
     expect(aggregate.errors).toEqual([admissionFailure, completionFailure]);
     expect(spawnExecuted).toBe(false);
-    expect(startedDisposed).toBe(true);
+    expect(disposedByCall.get("spawn-started")).toBe(1);
+    expect(disposedByCall.get("spawn-later")).toBe(1);
     expect(claims).toHaveBeenCalledOnce();
     expect(onYield).not.toHaveBeenCalled();
     expect(toolResultMessages(events).map((message) => message.toolCallId)).toEqual([
       "yield-first",
       "spawn-started",
     ]);
+  });
+
+  it("launches a sibling spawn past an earlier admission that depends on yield", async () => {
+    const admissionEntered = createDeferred();
+    const admissionRelease = createDeferred();
+    const order: string[] = [];
+    let spawnFinished = false;
+    const blocked = makeTool("blocked");
+    attachInternalToolExecutionPreparer(blocked, async () => ({
+      kind: "ready",
+      args: {},
+      execute: async (onImplementationStart) => {
+        admissionEntered.resolve();
+        await admissionRelease.promise;
+        onImplementationStart?.();
+        order.push("blocked:started");
+        return { content: [{ type: "text" as const, text: "blocked result" }], details: {} };
+      },
+      dispose: () => {},
+    }));
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        spawnFinished = true;
+        order.push("spawn:finished");
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const claims = vi.fn(() => {
+      order.push("claim");
+      admissionRelease.resolve();
+      return spawnFinished;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent, events } = captureAgent([spawn, blocked, tool], {}, [
+      [
+        yieldCall("yield-first"),
+        makeCall("blocked", "blocked-1"),
+        makeCall("sessions_spawn", "spawn-1"),
+      ],
+      answer,
+    ]);
+
+    const run = agent.prompt("start");
+    await admissionEntered.promise;
+    await setImmediate();
+    try {
+      expect(claims).toHaveBeenCalledOnce();
+      expect(spawnFinished).toBe(true);
+      expect(onYield).toHaveBeenCalledOnce();
+    } finally {
+      admissionRelease.resolve();
+      await run;
+    }
+
+    expect(order).toEqual(["spawn:finished", "claim", "blocked:started"]);
+    expect(toolResultMessages(events).map((message) => message.toolCallId)).toEqual([
+      "yield-first",
+      "blocked-1",
+      "spawn-1",
+    ]);
+  });
+
+  it("drains every pre-start completion before cleanup releases yield or returns", async () => {
+    const firstFailure = new Error("first pre-start completion failed");
+    const secondFailure = new Error("second pre-start completion failed");
+    const secondCompletionEntered = createDeferred();
+    const secondCompletionRelease = createDeferred();
+    let secondCompletionFinished = false;
+    const claimSnapshots: boolean[] = [];
+    const disposedByCall = new Map<string, number>();
+    const spawn = { ...makeTool("spawn"), name: "sessions_spawn" };
+    attachInternalToolExecutionPreparer(spawn, async ({ toolCallId }) => ({
+      kind: "ready",
+      args: {},
+      execute: async () => ({
+        content: [{ type: "text" as const, text: "accepted" }],
+        details: {},
+      }),
+      dispose: () => {
+        disposedByCall.set(toolCallId, (disposedByCall.get(toolCallId) ?? 0) + 1);
+      },
+    }));
+    const claims = vi.fn(() => {
+      claimSnapshots.push(secondCompletionFinished);
+      return false;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent, events } = captureAgent(
+      [spawn, tool],
+      {
+        runtime: localErrorRuntime(secondFailure),
+        afterToolCall: async ({ toolCall }) => {
+          if (toolCall.id === "spawn-b") {
+            secondCompletionEntered.resolve();
+            await secondCompletionRelease.promise;
+            secondCompletionFinished = true;
+            throw secondFailure;
+          }
+          return undefined;
+        },
+      },
+      [
+        [
+          yieldCall("yield-first"),
+          makeCall("sessions_spawn", "spawn-a"),
+          makeCall("sessions_spawn", "spawn-b"),
+        ],
+        answer,
+      ],
+    );
+    agent.subscribe((event) => {
+      if (event.type === "tool_execution_end" && event.toolCallId === "spawn-a") {
+        throw firstFailure;
+      }
+    });
+
+    let settled = false;
+    let rejection: unknown;
+    const run = agent.prompt("start").then(
+      () => {
+        settled = true;
+      },
+      (error: unknown) => {
+        settled = true;
+        rejection = error;
+      },
+    );
+    await secondCompletionEntered.promise;
+    await setImmediate();
+    try {
+      expect(claimSnapshots).toEqual([]);
+      expect(settled).toBe(false);
+    } finally {
+      secondCompletionRelease.resolve();
+      await setImmediate();
+      if (!settled) {
+        agent.abort(new Error("test cleanup"));
+      }
+      await run;
+    }
+
+    expect(claimSnapshots).toEqual([true]);
+    expect(onYield).not.toHaveBeenCalled();
+    expect(rejection).toBeInstanceOf(AggregateError);
+    const aggregate = rejection as AggregateError;
+    expect(aggregate.cause).toBe(firstFailure);
+    expect(aggregate.errors).toEqual([firstFailure, secondFailure]);
+    expect(disposedByCall.get("spawn-a")).toBe(1);
+    expect(disposedByCall.get("spawn-b")).toBe(1);
+    expect(toolResultMessages(events).map((message) => message.toolCallId)).toEqual([
+      "yield-first",
+    ]);
+  });
+});
+
+describe("sessions_yield cancellation and steered input races", () => {
+  const answer = [{ type: "text" as const, text: "done" }];
+  const yieldCall = (id: string, args: Record<string, unknown> = {}) => ({
+    ...makeCall("sessions_yield", id),
+    arguments: args,
+  });
+
+  function gatedSpawn() {
+    const started = createDeferred();
+    const release = createDeferred();
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        started.resolve();
+        await release.promise;
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    return { spawn, started, release };
+  }
+
+  it("rolls back an acquired claim when cancellation lands while claiming", async () => {
+    const controller = new AbortController();
+    const abortReason = new Error("cancelled during claim");
+    const claimEntered = createDeferred();
+    const claimRelease = createDeferred();
+    const rollbackRelease = createDeferred();
+    const rollback = vi.fn(async () => {
+      await rollbackRelease.promise;
+    });
+    const claimYield = vi.fn(async () => {
+      claimEntered.resolve();
+      await claimRelease.promise;
+      return {
+        pendingChildren: [
+          {
+            runId: "child",
+            childSessionKey: "agent:main:subagent:child",
+            state: "running" as const,
+            wakeArmed: true,
+          },
+        ],
+        rollback,
+      };
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", claimYield, onYield });
+    let outcome: { status: "resolved" | "rejected"; value: unknown } | undefined;
+    const run = tool.execute("yield-cancel", {}, controller.signal).then(
+      (value) => {
+        outcome = { status: "resolved", value };
+      },
+      (error: unknown) => {
+        outcome = { status: "rejected", value: error };
+      },
+    );
+    await claimEntered.promise;
+    controller.abort(abortReason);
+    claimRelease.resolve();
+    await setImmediate();
+    try {
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(outcome).toBeUndefined();
+      expect(onYield).not.toHaveBeenCalled();
+    } finally {
+      rollbackRelease.resolve();
+      await run;
+    }
+
+    expect(outcome).toEqual({ status: "rejected", value: abortReason });
+    expect(onYield).not.toHaveBeenCalled();
+  });
+
+  it("surfaces cancellation and rollback failures together without yielding", async () => {
+    const controller = new AbortController();
+    const abortReason = new Error("cancelled during claim");
+    const rollbackFailure = new Error("claim rollback failed");
+    const claimEntered = createDeferred();
+    const claimRelease = createDeferred();
+    const rollback = vi.fn(() => {
+      throw rollbackFailure;
+    });
+    const claimYield = vi.fn(async () => {
+      claimEntered.resolve();
+      await claimRelease.promise;
+      return { pendingChildren: [], rollback };
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", claimYield, onYield });
+    const execution = tool.execute("yield-cancel", {}, controller.signal);
+    await claimEntered.promise;
+    controller.abort(abortReason);
+    claimRelease.resolve();
+    const rejection = await execution.catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(AggregateError);
+    const aggregate = rejection as AggregateError;
+    expect(aggregate.cause).toBe(abortReason);
+    expect(aggregate.errors).toEqual([abortReason, rollbackFailure]);
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(onYield).not.toHaveBeenCalled();
+  });
+
+  it("does not yield when an unrollbacked claim completes after cancellation", async () => {
+    const controller = new AbortController();
+    const abortReason = new Error("cancelled during claim");
+    const claimEntered = createDeferred();
+    const claimRelease = createDeferred();
+    const claimYield = vi.fn(async () => {
+      claimEntered.resolve();
+      await claimRelease.promise;
+      return true;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", claimYield, onYield });
+    const execution = tool.execute("yield-cancel", {}, controller.signal);
+    await claimEntered.promise;
+    controller.abort(abortReason);
+    claimRelease.resolve();
+    await expect(execution).rejects.toBe(abortReason);
+    expect(onYield).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "without an acknowledgment", acknowledgment: undefined },
+    { label: "with a previously supplied acknowledgment", acknowledgment: "Working on it." },
+  ])(
+    "requires acknowledgment when fresh steered input arrives while waiting for a sibling spawn $label",
+    async ({ acknowledgment }) => {
+      const operation = {};
+      const { spawn, started, release } = gatedSpawn();
+      const claims = vi.fn(() => true);
+      const onYield = vi.fn();
+      const tool = createSessionsYieldTool({
+        sessionId: "s",
+        claimYield: claims,
+        onYield,
+        claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+      });
+      const { agent, events } = captureAgent([spawn, tool], {}, [
+        [
+          makeCall("sessions_spawn", "spawn-1"),
+          yieldCall("yield-1", acknowledgment ? { acknowledgment } : {}),
+        ],
+        answer,
+      ]);
+
+      const run = agent.prompt("start");
+      await started.promise;
+      noteReplyOperationSteeredUserInput(operation);
+      release.resolve();
+      await run;
+
+      expect(claims).toHaveBeenCalledOnce();
+      expect(onYield).not.toHaveBeenCalled();
+      expect(toolResultMessages(events)).toContainEqual(
+        expect.objectContaining({
+          toolCallId: "yield-1",
+          details: { status: "acknowledgment_required" },
+        }),
+      );
+    },
+  );
+
+  it("accepts a supplied acknowledgment for steered input that predates sibling waiting", async () => {
+    const operation = {};
+    noteReplyOperationSteeredUserInput(operation);
+    const { spawn, started, release } = gatedSpawn();
+    const claims = vi.fn(() => true);
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({
+      sessionId: "s",
+      claimYield: claims,
+      onYield,
+      claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+    });
+    const { agent, events } = captureAgent([spawn, tool], {}, [
+      [
+        makeCall("sessions_spawn", "spawn-1"),
+        yieldCall("yield-1", { acknowledgment: "Working on it." }),
+      ],
+      answer,
+    ]);
+
+    const run = agent.prompt("start");
+    await started.promise;
+    release.resolve();
+    await run;
+
+    expect(claims).toHaveBeenCalledOnce();
+    expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", "Working on it.", undefined);
+    expect(toolResultMessages(events)).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "yield-1",
+        details: { status: "yielded", acknowledgment: "Working on it." },
+      }),
+    );
   });
 });
