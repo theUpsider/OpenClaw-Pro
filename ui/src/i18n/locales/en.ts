@@ -36,6 +36,7 @@ type EnglishCatalog = TranslationMap & {
   linkReader: TranslationMap;
   openclawId: TranslationMap;
   accessPage: TranslationMap;
+  atlasPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -1000,6 +1001,7 @@ const startupEnglish = {
     templates: "Templates",
     cloudWorkers: "Cloud environments",
     chat: "Chat",
+    atlas: "Atlas",
     dashboards: "Dashboards",
     custodian: "OpenClaw",
     profile: "Profile",
@@ -1912,6 +1914,7 @@ const startupEnglish = {
   openclawId: {},
 
   accessPage: {},
+  atlasPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

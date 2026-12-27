@@ -710,23 +710,32 @@ export function DashboardsView(props: {
         docsUrl="https://docs.openclaw.ai/web/dashboards"
         class="dashboards-header"
         actions={
-          <Show when={props.data?.result?.sessions.length ? props.data : undefined}>
-            {(data) => (
-              <div class="dashboards-tools">
-                <DashboardSearch
-                  query={props.filters.query}
-                  onQueryChange={(query) => props.handlers.onFilterChange({ query })}
-                />
-                <DashboardAuthorFilter
-                  authors={dashboardAuthors(data())}
-                  selfId={props.gatewaySnapshot?.selfUser?.id}
-                  filters={props.filters}
-                  handlers={props.handlers}
-                />
-                <DashboardDisplayMenu filters={props.filters} handlers={props.handlers} />
-              </div>
-            )}
-          </Show>
+          <>
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => props.handlers.onNavigate?.("atlas")}
+            >
+              {t("tabs.atlas")}
+            </button>
+            <Show when={props.data?.result?.sessions.length ? props.data : undefined}>
+              {(data) => (
+                <div class="dashboards-tools">
+                  <DashboardSearch
+                    query={props.filters.query}
+                    onQueryChange={(query) => props.handlers.onFilterChange({ query })}
+                  />
+                  <DashboardAuthorFilter
+                    authors={dashboardAuthors(data())}
+                    selfId={props.gatewaySnapshot?.selfUser?.id}
+                    filters={props.filters}
+                    handlers={props.handlers}
+                  />
+                  <DashboardDisplayMenu filters={props.filters} handlers={props.handlers} />
+                </div>
+              )}
+            </Show>
+          </>
         }
       />
       <SettingsWorkspace>

@@ -12,6 +12,7 @@ import { registerAgentsHomeEnglish } from "../../ui/src/i18n/locales/en-agents-h
 import { registerApprovalsEnglish } from "../../ui/src/i18n/locales/en-approvals.ts";
 import { registerAppsEnglish } from "../../ui/src/i18n/locales/en-apps.ts";
 import { registerAssistantContextEnglish } from "../../ui/src/i18n/locales/en-assistant-context.ts";
+import { registerAtlasEnglish } from "../../ui/src/i18n/locales/en-atlas.ts";
 import { registerBoardDocumentEnglish } from "../../ui/src/i18n/locales/en-board-document.ts";
 import { registerBoardWebsiteEnglish } from "../../ui/src/i18n/locales/en-board-website.ts";
 import { registerBoardEnglish } from "../../ui/src/i18n/locales/en-board.ts";
@@ -243,6 +244,7 @@ const sourceFiles = [
   "en-openclaw-id.ts",
   "en-openclaw-id-dialogs.ts",
   "en-access.ts",
+  "en-atlas.ts",
   "en-plugin-consent.ts",
   "en-plugin-management.ts",
   "en-portals.ts",
@@ -854,6 +856,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerOpenClawIdEnglish.catalog,
     registerOpenClawIdDialogsEnglish.catalog,
     registerAccessEnglish.catalog,
+    registerAtlasEnglish.catalog,
     registerPluginConsentEnglish.catalog,
     registerPluginManagementEnglish.catalog,
     registerPortalsEnglish.catalog,

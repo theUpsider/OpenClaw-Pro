@@ -30,6 +30,7 @@ const enRouteSubtitles = {
     templates: "Explore and add official Templates.",
     cloudWorkers: "Manage repository snapshots and cloud devices.",
     chat: "Gateway chat for quick interventions.",
+    atlas: "Trace your work and catch up on changes.",
     dashboards: "Tasks with saved dashboards.",
     custodian: "System setup and care.",
     config: "Legacy settings route; opens Appearance.",

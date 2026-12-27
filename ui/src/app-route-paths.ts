@@ -48,6 +48,7 @@ const APP_ROUTE_DEFINITIONS = {
   chat: { path: "/chat" },
   terminal: { path: "/terminal" },
   dashboard: { path: "/dashboard" },
+  atlas: { path: "/atlas" },
   dashboards: { path: "/dashboards" },
   custodian: { path: "/custodian" },
   "new-session": { path: "/new" },

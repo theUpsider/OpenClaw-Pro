@@ -51,6 +51,29 @@ Returning to a retained task preserves widget interactions and reading position;
 changed content refreshes in place. Older tasks may reload when reopened. A browser
 reload or a change of Gateway or signed-in user clears these retained views.
 
+## Pick up work in Atlas
+
+Select **Atlas** in Dashboards or the command palette, or open `/atlas`.
+The map reads the first available pages of boards and cards, threads, projects,
+review documents, and automations. **Sources & access** shows which lists
+responded, when, and where to load another page. The agent selector limits
+threads, not the other lists. Missing access or an unloaded page can leave a
+connection without a target.
+
+Select an item to inspect its links. **For me** filters operator decisions and
+requests for input, not all reviews or external blockers. Use **Your mapping**
+to put an item in a place, including **SMS** (Systematic Mapping Study).
+Select **Unassigned** to undo it. This changes neither permissions nor the
+original item. Follow an original link in a new tab to act, then refresh Atlas.
+
+**Confirm loaded set** records a comparison point for the items currently
+loaded. **What changed?** compares snapshots, not a complete history. Items
+outside the checkpoint may be old. Opening Atlas never confirms changes.
+The browser saves mappings, a resume reference, and checkpoint fingerprints
+per profile, gateway and scope, without titles or raw IDs. Without profile
+storage these last only while the view stays open. **Clear local view** removes
+the current scope's preferences.
+
 ## Arrange your task
 
 The main area and side panel can show either the dashboard or chat. Browser,
