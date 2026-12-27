@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -14,7 +15,11 @@ import {
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
-import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import type {
+  RequesterSettleWakeState,
+  SubagentCompletionRequest,
+  SubagentRunRecord,
+} from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
@@ -87,7 +92,50 @@ type SubagentYieldClaim =
   | "nothing-pending"
   | "task-children-pending"
   | "pending-work"
-  | { messageWaitRegistered: boolean };
+  | { messageWaitRegistered: boolean; rollback?: () => Promise<void> };
+
+const CLAIMED_WAKE_FIELDS = [
+  "pauseNotice",
+  "status",
+  "attemptCount",
+  "privateInput",
+  "nextAttemptAt",
+  "lastError",
+  "batchRunIds",
+] as const satisfies readonly (keyof RequesterSettleWakeState)[];
+
+function restoreRequesterSettleWakeAfterClaim(
+  current: RequesterSettleWakeState,
+  claimed: RequesterSettleWakeState,
+  previous: RequesterSettleWakeState | undefined,
+): RequesterSettleWakeState | undefined {
+  if (!previous) {
+    if (isDeepStrictEqual(current, claimed)) {
+      return undefined;
+    }
+    const preserved: RequesterSettleWakeState = { ...current };
+    if (isDeepStrictEqual(current.pauseNotice, claimed.pauseNotice)) {
+      delete preserved.pauseNotice;
+    }
+    return preserved;
+  }
+  const restored: Partial<RequesterSettleWakeState> = { ...current };
+  for (const field of CLAIMED_WAKE_FIELDS) {
+    if (!isDeepStrictEqual(current[field], claimed[field])) {
+      continue;
+    }
+    if (Object.hasOwn(previous, field)) {
+      Reflect.set(restored, field, structuredClone(previous[field]));
+    } else {
+      Reflect.deleteProperty(restored, field);
+    }
+  }
+  return {
+    ...restored,
+    status: restored.status ?? previous.status,
+    attemptCount: restored.attemptCount ?? previous.attemptCount,
+  };
+}
 
 export async function claimSubagentYieldInRuns(params: {
   runId: string;
@@ -142,6 +190,7 @@ export async function claimSubagentYieldInRuns(params: {
     }
   };
   let published = false;
+  let rollback: (() => Promise<void>) | undefined = undefined;
   const claim = await mutateSubagentRuns(
     [params.runId],
     (rows) => {
@@ -153,9 +202,14 @@ export async function claimSubagentYieldInRuns(params: {
       if (entry.waitForMessage) {
         return { value: { messageWaitRegistered } };
       }
+      const previousRequesterSettleWake = entry.requesterSettleWake
+        ? structuredClone(entry.requesterSettleWake)
+        : undefined;
+      const pauseNoticeAdded = messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice;
       const next = { ...entry, waitForMessage: true as const };
-      if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
-        next.requesterSettleWake = {
+      let claimedRequesterSettleWake: RequesterSettleWakeState | undefined;
+      if (pauseNoticeAdded) {
+        claimedRequesterSettleWake = {
           ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),
           batchRunIds: entry.requesterSettleWake?.batchRunIds ?? [entry.runId],
           pauseNotice: {
@@ -168,7 +222,49 @@ export async function claimSubagentYieldInRuns(params: {
             ).toString("utf16le"),
           },
         };
+        next.requesterSettleWake = claimedRequesterSettleWake;
       }
+      rollback = async () => {
+        await mutateSubagentRuns(
+          [params.runId],
+          (currentRows) => {
+            const current = currentRows.get(params.runId);
+            if (
+              !current?.waitForMessage ||
+              !expected ||
+              !isSameSubagentRunOwner(current, expected)
+            ) {
+              return { value: undefined };
+            }
+            const restored: SubagentRunRecord = { ...current };
+            delete restored.waitForMessage;
+            if (pauseNoticeAdded && claimedRequesterSettleWake && current.requesterSettleWake) {
+              const restoredWake = restoreRequesterSettleWakeAfterClaim(
+                current.requesterSettleWake,
+                claimedRequesterSettleWake,
+                previousRequesterSettleWake,
+              );
+              if (restoredWake) {
+                restored.requesterSettleWake = restoredWake;
+              } else {
+                delete restored.requesterSettleWake;
+              }
+            }
+            if (isDeepStrictEqual(restored, current)) {
+              return { value: undefined };
+            }
+            return {
+              value: undefined,
+              postimages: new Map([[current.runId, restored]]),
+            };
+          },
+          {
+            runs: params.runs,
+            context: params.context,
+            assertCurrent: params.assertCurrent,
+          },
+        );
+      };
       return { value: { messageWaitRegistered }, postimages: new Map([[entry.runId, next]]) };
     },
     {
@@ -189,7 +285,7 @@ export async function claimSubagentYieldInRuns(params: {
       published ? "published" : undefined,
     );
   }
-  return claim;
+  return rollback ? { ...claim, rollback } : claim;
 }
 
 export function markSubagentRunPausedAfterYield(params: {

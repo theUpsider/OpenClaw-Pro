@@ -10,6 +10,12 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  makeTool,
+  toolResultMessages,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
@@ -19,6 +25,10 @@ import { bindScheduledExecutionContext } from "../cron/execution-context-registr
 import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import {
+  claimSteeredUserInputAcknowledgmentGate,
+  noteReplyOperationSteeredUserInput,
+} from "../sessions/reply-operation-steered-input.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -44,6 +54,7 @@ import { settleRequesterRun } from "./requester-run-settlement.js";
 import * as persistence from "./subagents/registry/subagent-registry-persistence.js";
 import { mutateSubagentRuns } from "./subagents/registry/subagent-registry-persistence.js";
 import { readLiveSessionSubagentYieldWait } from "./subagents/registry/subagent-registry-read.js";
+import * as subagentRegistry from "./subagents/registry/subagent-registry.js";
 import { markSubagentRunTerminated } from "./subagents/registry/subagent-registry.js";
 import {
   addSubagentRunForTests,
@@ -1263,6 +1274,309 @@ describe("requester yield ownership", () => {
       expect(onYield).not.toHaveBeenCalled();
     },
   );
+
+  it("rolls back a real requester claim when fresh steered input requires acknowledgment", async () => {
+    const operation = {};
+    const spawnStarted = createDeferredCore();
+    const releaseSpawn = createDeferredCore();
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        spawnStarted.resolve();
+        await releaseSpawn.promise;
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child",
+      childSessionKey: "agent:main:subagent:child",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({
+      sessionId: "requester-session",
+      claimYield: createRequesterYieldCallback({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterTurnRunId: "run-requester",
+      }),
+      claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+      onYield,
+    });
+    const { agent, events } = captureAgent([spawn, tool], {}, [
+      [
+        makeCall("sessions_spawn", "spawn-1"),
+        {
+          ...makeCall("sessions_yield", "yield-1"),
+          arguments: { acknowledgment: "Working on it." },
+        },
+      ],
+      [{ type: "text" as const, text: "done" }],
+    ]);
+    const run = agent.prompt("start");
+    await spawnStarted.promise;
+    noteReplyOperationSteeredUserInput(operation);
+    releaseSpawn.resolve();
+    await run;
+
+    expect(onYield).not.toHaveBeenCalled();
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBeUndefined();
+    expect(toolResultMessages(events)).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "yield-1",
+        details: expect.objectContaining({ status: "acknowledgment_required" }),
+      }),
+    );
+  });
+
+  it("rolls back a real requester mark when the subagent claim throws", async () => {
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child",
+      childSessionKey: "agent:main:subagent:child",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const claimFailure = new Error("claim failed");
+    const claimSpy = vi
+      .spyOn(subagentRegistry, "claimSubagentYield")
+      .mockRejectedValue(claimFailure);
+    try {
+      const claim = createRequesterYieldCallback({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterTurnRunId: "run-requester",
+      });
+      assert(claim);
+      await expect(claim()).rejects.toBe(claimFailure);
+      expect(claimSpy).toHaveBeenCalledOnce();
+      expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBeUndefined();
+    } finally {
+      claimSpy.mockRestore();
+    }
+  });
+
+  it("runs remaining real rollback releases when an owned release throws", async () => {
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child",
+      childSessionKey: "agent:main:subagent:child",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const releaseFailure = new Error("owned release failed");
+    const released: string[] = [];
+    const runtimeRollback = vi.fn(() => {
+      released.push("runtime");
+    });
+    const claimSpy = vi.spyOn(subagentRegistry, "claimSubagentYield").mockResolvedValue({
+      messageWaitRegistered: true,
+      rollback: async () => {
+        released.push("claim");
+        throw releaseFailure;
+      },
+    });
+    try {
+      const claim = createRequesterYieldCallback({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterTurnRunId: "run-requester",
+        claimYieldCompletion: () => ({ pendingChildren: [], rollback: runtimeRollback }),
+      });
+      assert(claim);
+      const result = await claim({ waitFor: "message" });
+      assert(result && typeof result === "object" && "rollback" in result);
+      const rollback = result.rollback;
+      assert(typeof rollback === "function");
+      await expect(Promise.resolve(rollback.call(result))).rejects.toBe(releaseFailure);
+      expect(released).toEqual(["claim", "runtime"]);
+      expect(runtimeRollback).toHaveBeenCalledOnce();
+      expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBeUndefined();
+    } finally {
+      claimSpy.mockRestore();
+    }
+  });
+
+  it("rolls back a real requester mark on execution cancellation without a factory abort signal", async () => {
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child",
+      childSessionKey: "agent:main:subagent:child",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const controller = new AbortController();
+    const abortReason = new Error("execution cancelled");
+    const claimEntered = createDeferredCore();
+    const claimRelease = createDeferredCore();
+    const tool = createSessionsYieldTool({
+      sessionId: "requester-session",
+      claimYield: createRequesterYieldCallback({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterTurnRunId: "run-requester",
+        claimYieldCompletion: async () => {
+          claimEntered.resolve();
+          await claimRelease.promise;
+          return false;
+        },
+      }),
+      onYield: vi.fn(),
+    });
+    const execution = tool.execute("yield-cancel", {}, controller.signal);
+    await claimEntered.promise;
+    controller.abort(abortReason);
+    claimRelease.resolve();
+    await expect(execution).rejects.toBe(abortReason);
+    expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBeUndefined();
+  });
+
+  it("rolls back a real subagent message-wait claim when fresh steered input requires acknowledgment", async () => {
+    const runner = await seedNativeChild({
+      runId: "run-requester",
+      childSessionKey: "agent:main:subagent:runner",
+      childAgentId: "main",
+    });
+    const operation = {};
+    const spawnStarted = createDeferredCore();
+    const releaseSpawn = createDeferredCore();
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        spawnStarted.resolve();
+        await releaseSpawn.promise;
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({
+      sessionId: "runner-session",
+      claimYield: createRequesterYieldCallback({
+        requesterSessionKey: runner.childSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: runner.runId,
+      }),
+      claimAcknowledgmentGate: () => claimSteeredUserInputAcknowledgmentGate(operation),
+      onYield,
+    });
+    const { agent, events } = captureAgent([spawn, tool], {}, [
+      [
+        makeCall("sessions_spawn", "spawn-1"),
+        {
+          ...makeCall("sessions_yield", "yield-1"),
+          arguments: { waitFor: "message", acknowledgment: "Working on it." },
+        },
+      ],
+      [{ type: "text" as const, text: "done" }],
+    ]);
+    const run = agent.prompt("start");
+    await spawnStarted.promise;
+    noteReplyOperationSteeredUserInput(operation);
+    releaseSpawn.resolve();
+    await run;
+
+    const stored = getSubagentRunByRunId(runner.runId);
+    expect(stored?.waitForMessage).toBeUndefined();
+    expect(stored?.requesterSettleWake).toBeUndefined();
+    expect(onYield).not.toHaveBeenCalled();
+    expect(toolResultMessages(events)).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "yield-1",
+        details: expect.objectContaining({ status: "acknowledgment_required" }),
+      }),
+    );
+  });
+
+  it("rolls back only the real requester marks owned by the failed claim", async () => {
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child-a",
+      childSessionKey: "agent:main:subagent:child-a",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child-b",
+      childSessionKey: "agent:main:subagent:child-b",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const claim = createRequesterYieldCallback({
+      requesterSessionKey: "agent:main:main",
+      requesterAgentId: "main",
+      requesterTurnRunId: "run-requester",
+    });
+    assert(claim);
+    const result = await claim();
+    assert(result && typeof result === "object" && "rollback" in result);
+    const rollback = result.rollback;
+    assert(typeof rollback === "function");
+    expect(getSubagentRunByRunId("run-child-a")?.requesterTurnYielded).toBe(true);
+    expect(getSubagentRunByRunId("run-child-b")?.requesterTurnYielded).toBe(true);
+
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-concurrent",
+      childSessionKey: "agent:main:subagent:concurrent",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const concurrentWake = {
+      status: "dispatching" as const,
+      attemptCount: 1,
+      batchRunIds: ["run-child-a"],
+      rearmGeneration: 2,
+      requesterYieldBatch: true as const,
+    };
+    await mutateSubagentRuns(["run-child-a", "run-concurrent"], (rows) => {
+      const ownedNext = structuredClone(rows.get("run-child-a")!);
+      ownedNext.requesterSettleWake = concurrentWake;
+      const concurrentNext = structuredClone(rows.get("run-concurrent")!);
+      concurrentNext.requesterTurnYielded = true;
+      return {
+        value: undefined,
+        postimages: new Map([
+          ["run-child-a", ownedNext],
+          ["run-concurrent", concurrentNext],
+        ]),
+      };
+    });
+
+    await rollback.call(result);
+
+    expect(getSubagentRunByRunId("run-child-a")?.requesterTurnYielded).toBeUndefined();
+    expect(getSubagentRunByRunId("run-child-a")?.requesterSettleWake).toEqual(concurrentWake);
+    expect(getSubagentRunByRunId("run-child-b")?.requesterTurnYielded).toBeUndefined();
+    expect(getSubagentRunByRunId("run-concurrent")?.requesterTurnYielded).toBe(true);
+  });
+
+  it("rolls back a requester mark that throws after publication", async () => {
+    await seedRequiredChild("agent:main:main", {
+      runId: "run-child",
+      childSessionKey: "agent:main:subagent:child",
+      requesterTurnRunId: "run-requester",
+      execution: { status: "running" },
+    });
+    const markFailure = new Error("mark validation failed after publish");
+    const realMark = subagentRegistry.markRequesterTurnYielded;
+    const markSpy = vi
+      .spyOn(subagentRegistry, "markRequesterTurnYielded")
+      .mockImplementation(async (params) => {
+        await realMark(params);
+        throw markFailure;
+      });
+    try {
+      const claim = createRequesterYieldCallback({
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        requesterTurnRunId: "run-requester",
+      });
+      assert(claim);
+      await expect(claim()).rejects.toBe(markFailure);
+      expect(markSpy).toHaveBeenCalledOnce();
+      expect(getSubagentRunByRunId("run-child")?.requesterTurnYielded).toBeUndefined();
+    } finally {
+      markSpy.mockRestore();
+    }
+  });
 
   it("does not persist or yield after a runtime claim failure", async () => {
     await seedRequiredChild("agent:main:main");

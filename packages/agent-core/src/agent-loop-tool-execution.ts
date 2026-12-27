@@ -68,7 +68,10 @@ export type ExecutedToolCallOutcome = {
 export type ReadyToolCallExecution = {
   kind: "ready";
   args: unknown;
-  execute: (onImplementationStart?: () => void) => Promise<ExecutedToolCallOutcome>;
+  execute: (
+    onImplementationStart?: () => void,
+    onAdmissionFailure?: () => void,
+  ) => Promise<ExecutedToolCallOutcome>;
   dispose: () => void;
 };
 
@@ -192,10 +195,18 @@ export async function prepareToolCallExecution(
       kind: "ready",
       args,
       dispose,
-      async execute(onImplementationStart) {
+      async execute(onImplementationStart, onAdmissionFailure) {
         let executionStarted = false;
+        let admissionFailureReported = false;
         let implementationStartError: { error: unknown } | undefined;
         let executionFailure: ExecutedToolCallBatch["fatal"];
+        const reportAdmissionFailure = () => {
+          if (executionStarted || admissionFailureReported) {
+            return;
+          }
+          admissionFailureReported = true;
+          onAdmissionFailure?.();
+        };
         try {
           if (signal?.aborted) {
             return {
@@ -252,6 +263,7 @@ export async function prepareToolCallExecution(
           }
         } catch (error) {
           executionFailure = { error };
+          reportAdmissionFailure();
           throw error;
         } finally {
           await finishUpdates(executionFailure, dispose);
@@ -360,7 +372,10 @@ export type ToolPlanState = {
   executionStarted: boolean;
 };
 
-export type ReadyPreparedToolCall = PreparedToolCall & { execution: ReadyToolCallExecution };
+export type ReadyPreparedToolCall = PreparedToolCall & {
+  execution: ReadyToolCallExecution;
+  sourceToolCall: AgentToolCall;
+};
 
 export type FinalizedToolCallEntry = FinalizedToolCallOutcome | ReadyPreparedToolCall;
 
@@ -368,6 +383,12 @@ export type StartedToolCall = {
   index: number;
   entry: ReadyPreparedToolCall;
   outcome: Promise<ExecutedToolCallOutcome>;
+};
+
+export type RejectedToolCallAdmission = {
+  index: number;
+  entry: ReadyPreparedToolCall;
+  error: unknown;
 };
 
 type ParallelToolCallLaunches = {
@@ -379,66 +400,139 @@ type ParallelToolCallLaunches = {
 export async function launchParallelToolCalls(
   entries: FinalizedToolCallEntry[],
   toolPlan: ToolPlanState,
+  onStarted?: (started: StartedToolCall) => void,
+  isAwaited?: (toolCall: AgentToolCall) => boolean,
+  onAdmissionRejected?: (rejected: RejectedToolCallAdmission) => void,
 ): Promise<ParallelToolCallLaunches> {
   const ready = entries.flatMap((entry, index) => ("kind" in entry ? [{ entry, index }] : []));
   const result: ParallelToolCallLaunches = { started: [], completed: [] };
-  const preparations: Promise<void>[] = [];
+  const admissionPromises: Promise<void>[] = [];
+  let admissionFailed = false;
   const reject = (index: number, error: unknown) => {
     result.rejected = {
-      index: result.rejected?.index ?? index,
+      index: result.rejected ? Math.min(result.rejected.index, index) : index,
       error: mergeToolExecutionFailure(result.rejected, error).error,
     };
   };
   let cursor = 0;
   let finish!: () => void;
+  let launchQueued = false;
   const done = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  const launchNext = () => {
+  let launchNext = (): void => {};
+  const scheduleLaunchNext = () => {
+    if (launchQueued) {
+      return;
+    }
+    launchQueued = true;
+    queueMicrotask(() => {
+      launchQueued = false;
+      launchNext();
+    });
+  };
+  const recordStarted = (started: StartedToolCall) => {
+    result.started.push(started);
+    onStarted?.(started);
+  };
+  launchNext = () => {
     const current = ready[cursor++];
-    if (!current || result.rejected) {
+    if (!current || result.rejected || admissionFailed) {
       finish();
       return;
     }
-    let resolvePreparation = () => {};
-    preparations.push(
+    let resolveAdmission = () => {};
+    admissionPromises.push(
       new Promise<void>((resolve) => {
-        resolvePreparation = resolve;
+        resolveAdmission = resolve;
       }),
     );
+    let admitted = false;
+    const admit = () => {
+      if (admitted) {
+        return;
+      }
+      admitted = true;
+      resolveAdmission();
+    };
     const launchState: { outcome?: Promise<ExecutedToolCallOutcome> } = {};
     let started = false;
+    let startRecorded = false;
+    const recordStart = () => {
+      if (startRecorded || !launchState.outcome) {
+        return;
+      }
+      startRecorded = true;
+      recordStarted({ ...current, outcome: launchState.outcome });
+    };
     const onStart = () => {
+      if (started) {
+        return;
+      }
       started = true;
-      resolvePreparation();
       toolPlan.executionStarted = true;
       if (launchState.outcome) {
-        result.started.push({ ...current, outcome: launchState.outcome });
+        recordStart();
+        admit();
       }
-      queueMicrotask(launchNext);
+      scheduleLaunchNext();
     };
-    const outcome = current.entry.execution.execute(onStart);
+    const outcome = current.entry.execution.execute(onStart, () => {
+      admissionFailed = true;
+    });
     launchState.outcome = outcome;
     if (started) {
-      result.started.push({ ...current, outcome });
+      recordStart();
+      admit();
     }
     void outcome.then(
       (completed) => {
-        resolvePreparation();
         if (!started) {
           result.completed.push({ ...current, outcome: completed });
-          queueMicrotask(launchNext);
+          onStarted?.({ ...current, outcome });
+          admit();
+          scheduleLaunchNext();
         }
       },
       (error: unknown) => {
-        resolvePreparation();
+        if (!started) {
+          let admissionError = error;
+          try {
+            onAdmissionRejected?.({
+              index: current.index,
+              entry: current.entry,
+              error,
+            });
+          } catch (callbackError) {
+            admissionError = mergeToolExecutionFailure({ error }, callbackError).error;
+          }
+          reject(current.index, admissionError);
+          admit();
+          finish();
+          return;
+        }
         reject(current.index, error);
         finish();
       },
     );
+    if (!started && isAwaited) {
+      const awaited = isAwaited;
+      queueMicrotask(() => {
+        if (started || result.rejected || admissionFailed || launchQueued) {
+          return;
+        }
+        if (ready.slice(cursor).some(({ entry }) => awaited(entry.sourceToolCall))) {
+          scheduleLaunchNext();
+        }
+      });
+    }
   };
   launchNext();
   await done;
-  await Promise.all(preparations);
-  return result;
+  await Promise.all(admissionPromises);
+  return {
+    started: [...result.started],
+    completed: [...result.completed],
+    ...(result.rejected ? { rejected: { ...result.rejected } } : {}),
+  };
 }

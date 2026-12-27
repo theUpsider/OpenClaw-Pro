@@ -20,19 +20,22 @@ const ACKNOWLEDGMENT_REQUIRED_NOTE =
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
 
+export type SessionsYieldClaimRollback = () => void | Promise<void>;
+type SessionsYieldClaimRollbackFields = { rollback?: SessionsYieldClaimRollback };
 export type SessionsYieldRuntimeClaim =
   | boolean
-  | { pendingChildren: readonly UnsettledRequesterChild[] };
+  | ({ pendingChildren: readonly UnsettledRequesterChild[] } & SessionsYieldClaimRollbackFields);
 export type SessionsYieldClaimResult =
   | SessionsYieldRuntimeClaim
-  | { schedulerOwned: true }
-  | { resumesInPlace: true }
-  | { execWakeArmed: true }
-  | { messageWaitRegistered: boolean }
-  | {
+  | ({ claimed: true } & SessionsYieldClaimRollbackFields)
+  | ({ schedulerOwned: true } & SessionsYieldClaimRollbackFields)
+  | ({ resumesInPlace: true } & SessionsYieldClaimRollbackFields)
+  | ({ execWakeArmed: true } & SessionsYieldClaimRollbackFields)
+  | ({ messageWaitRegistered: boolean } & SessionsYieldClaimRollbackFields)
+  | ({
       exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
-    }
-  | { error: string };
+    } & SessionsYieldClaimRollbackFields)
+  | ({ error: string } & SessionsYieldClaimRollbackFields);
 export type SessionsYieldIntent = { waitFor?: "message"; acknowledgment?: string };
 export type SessionsYieldCallback = (
   message: string,
@@ -54,6 +57,31 @@ function hasResumingPendingChild(children: readonly unknown[]): boolean {
       Reflect.get(child, "wakeArmed") === true &&
       Reflect.get(child, "state") !== "paused",
   );
+}
+
+type YieldClaimRollbackOutcome = { failed: false } | { failed: true; error: unknown };
+
+async function rollbackYieldClaim(claim: unknown): Promise<YieldClaimRollbackOutcome> {
+  if (typeof claim !== "object" || claim === null) {
+    return { failed: false };
+  }
+  const rollback = Reflect.get(claim, "rollback");
+  if (typeof rollback !== "function") {
+    return { failed: false };
+  }
+  try {
+    await Reflect.apply(rollback, claim, []);
+    return { failed: false };
+  } catch (error) {
+    return { failed: true, error };
+  }
+}
+
+async function releaseClaim(claim: unknown): Promise<void> {
+  const outcome = await rollbackYieldClaim(claim);
+  if (outcome.failed) {
+    throw outcome.error;
+  }
 }
 
 export function isResumingAlreadyPendingSessionsYieldResult(
@@ -138,7 +166,7 @@ export function createSessionsYieldTool(opts?: {
     description:
       'End this turn only to await registered child completions or wake-armed background commands (their exit resumes this session). If nothing can resume you, reply to the user now; this tool will keep your turn open. Return completed work normally. Does not message other sessions. Omit waitFor when yielding for your own children. Set waitFor:"message" only for an active subagent task waiting for its requester, not a new human conversation in a kept child session. For background tools, follow their continuation instructions. Automation turns end here; the scheduler delivers child output under the job delivery policy. Collector runs require explicit collection instead.',
     parameters: SessionsYieldToolSchema,
-    execute: async (_toolCallId, args) => {
+    execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const message = readToolStringParam(params, "message") || "Turn yielded.";
       const acknowledgment = readToolStringParam(params, "acknowledgment") || undefined;
@@ -152,17 +180,38 @@ export function createSessionsYieldTool(opts?: {
       if (!opts?.onYield) {
         return jsonResult({ status: "error", error: "Yield not supported in this context" });
       }
-      if (getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults) {
+      const executionContext = getAgentToolExecutionContext();
+      if (executionContext?.hasUnobservedAsyncToolResults) {
         return jsonResult({
           status: "deferred",
           message:
             "Earlier async tool results from this response arrive with this result. Use them, then yield again only if external work still requires waiting.",
         });
       }
+      if (acknowledgment) {
+        opts.claimAcknowledgmentGate?.();
+      }
+      await executionContext?.toolBatch?.waitForSiblingToolCalls(
+        (toolCall) => normalizeToolPolicyName(toolCall.name) === "sessions_spawn",
+        signal,
+      );
+      signal?.throwIfAborted();
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
       );
+      if (signal?.aborted) {
+        const rollbackOutcome = await rollbackYieldClaim(claim);
+        if (rollbackOutcome.failed) {
+          throw new AggregateError(
+            [signal.reason, rollbackOutcome.error],
+            "Yield cancellation rollback failed",
+            { cause: signal.reason },
+          );
+        }
+        signal.throwIfAborted();
+      }
       if (typeof claim === "object" && "exitedExecs" in claim) {
+        await releaseClaim(claim);
         return attachInternalToolResultAcknowledgement(
           jsonResult({
             status: "exec_exited",
@@ -177,6 +226,14 @@ export function createSessionsYieldTool(opts?: {
         );
       }
       if (typeof claim === "object" && "error" in claim) {
+        const rollbackOutcome = await rollbackYieldClaim(claim);
+        if (rollbackOutcome.failed) {
+          throw new AggregateError(
+            [new Error(claim.error), rollbackOutcome.error],
+            "Yield claim rollback failed",
+            { cause: rollbackOutcome.error },
+          );
+        }
         return jsonResult({ status: "error", error: claim.error });
       }
       if (claim !== true && typeof claim !== "object") {
@@ -192,10 +249,9 @@ export function createSessionsYieldTool(opts?: {
         typeof claim === "object" && "pendingChildren" in claim ? claim.pendingChildren : undefined;
       const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
       const acknowledgmentGate =
-        !acknowledgment && (!pendingChildren || resumingPendingChild)
-          ? opts.claimAcknowledgmentGate?.()
-          : undefined;
+        !pendingChildren || resumingPendingChild ? opts.claimAcknowledgmentGate?.() : undefined;
       if (acknowledgmentGate === "required") {
+        await releaseClaim(claim);
         return jsonResult({
           status: "acknowledgment_required",
           note: ACKNOWLEDGMENT_REQUIRED_NOTE,
@@ -213,6 +269,7 @@ export function createSessionsYieldTool(opts?: {
             pendingChildren,
           });
         }
+        await releaseClaim(claim);
         return jsonResult({
           status: "already_pending",
           message: formatPendingChildrenMessage(pendingChildren),
@@ -225,6 +282,7 @@ export function createSessionsYieldTool(opts?: {
           : undefined;
       const resumesInPlace = typeof claim === "object" && "resumesInPlace" in claim;
       const requesterExecWake = typeof claim === "object" && "execWakeArmed" in claim;
+      const claimed = typeof claim === "object" && "claimed" in claim;
       const execWakeArmed = resumesInPlace || requesterExecWake;
       await (execWakeArmed
         ? opts.onYield(message, acknowledgment, messageWaitRegistered, {
@@ -239,7 +297,7 @@ export function createSessionsYieldTool(opts?: {
           ? {
               note: "Turn ended. The scheduler delivers child output under the job's delivery policy.",
             }
-          : waitFor === "message" && (claim === true || requesterExecWake)
+          : waitFor === "message" && (claim === true || claimed || requesterExecWake)
             ? { note: WAIT_FOR_NOT_APPLIED_NOTE }
             : {}),
       });

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import {
   createOpenClawTestState,
@@ -17,12 +18,14 @@ import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
+  clearRequesterTurnYieldedInRuns,
   listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
 } from "./subagent-registry-requester-yield.js";
 import { createRequesterInitialTransferFixture } from "./subagent-registry-requester-yield.test-support.js";
+import { claimSubagentYieldInRuns } from "./subagent-registry-run-pause.js";
 import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryChangesToSqlite,
@@ -207,6 +210,208 @@ describe("markRequesterTurnYieldedInRuns", () => {
       expect(enumeration).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
+      subagentRuns.clear();
+    }
+  });
+});
+
+describe("clearRequesterTurnYieldedInRuns", () => {
+  it("clears only owned marks and preserves concurrent child and wake mutations", async () => {
+    subagentRuns.clear();
+    try {
+      const owned = {
+        ...makeRun("owned", false),
+        requesterAgentId: "main",
+        childAgentId: "main",
+        execution: { status: "running" as const, startedAt: 1_000 },
+        delivery: { status: "pending" as const },
+      };
+      subagentRuns.set(owned.runId, owned);
+      const ownedRunIds: string[] = [];
+      await markRequesterTurnYieldedInRuns({
+        preparedAuthority: null,
+        requesterSessionKey: REQUESTER,
+        requesterAgentId: "main",
+        requesterTurnRunId: REQUESTER_TURN,
+        runs: subagentRuns,
+        transfer: createRequesterInitialTransferFixture(subagentRuns),
+        onOwnedMutations: (runIds) => ownedRunIds.push(...runIds),
+      });
+      expect(ownedRunIds).toEqual(["owned"]);
+
+      const concurrent = {
+        ...makeRun("concurrent", true),
+        requesterAgentId: "main",
+        childAgentId: "main",
+        execution: { status: "running" as const, startedAt: 1_000 },
+        delivery: { status: "pending" as const },
+      };
+      subagentRuns.set(concurrent.runId, concurrent);
+      saveSubagentRegistryChangesToSqlite(subagentRuns, ["concurrent"]);
+
+      const concurrentWake = {
+        status: "dispatching" as const,
+        attemptCount: 2,
+        batchRunIds: ["owned"],
+        rearmGeneration: 4,
+        requesterYieldBatch: true as const,
+        lastError: "concurrent update",
+      };
+      await mutateSubagentRuns(["owned"], (rows) => {
+        const ownedNext = structuredClone(rows.get("owned")!);
+        ownedNext.requesterSettleWake = concurrentWake;
+        return {
+          value: undefined,
+          postimages: new Map([["owned", ownedNext]]),
+        };
+      });
+
+      const cleared = await clearRequesterTurnYieldedInRuns({
+        requesterSessionKey: REQUESTER,
+        requesterAgentId: "main",
+        requesterTurnRunId: REQUESTER_TURN,
+        runIds: ownedRunIds,
+        runs: subagentRuns,
+        transfer: createRequesterInitialTransferFixture(subagentRuns),
+      });
+      expect(cleared).toBe(1);
+      expect(subagentRuns.get("owned")?.requesterTurnYielded).toBeUndefined();
+      expect(subagentRuns.get("owned")?.requesterSettleWake).toEqual(concurrentWake);
+      expect(subagentRuns.get("concurrent")?.requesterTurnYielded).toBe(true);
+      const stored = loadSubagentRegistryFromSqlite();
+      expect(stored.get("owned")?.requesterTurnYielded).toBeUndefined();
+      expect(stored.get("owned")?.requesterSettleWake).toEqual(concurrentWake);
+      expect(stored.get("concurrent")?.requesterTurnYielded).toBe(true);
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+});
+
+describe("claimSubagentYieldInRuns rollback", () => {
+  function seedRunner(runId: string, wake?: SubagentRunRecord["requesterSettleWake"]) {
+    subagentRuns.clear();
+    const runner = runningRun(runId, wake ? { requesterSettleWake: wake } : {});
+    subagentRuns.set(runId, runner);
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [runId]);
+    return runner;
+  }
+
+  it("preserves concurrent wake updates when rolling back a pause notice claim", async () => {
+    const runId = "run-runner-wake";
+    const runner = seedRunner(runId, {
+      status: "pending",
+      attemptCount: 1,
+      batchRunIds: [runId],
+      rearmGeneration: 2,
+      requesterYieldBatch: true,
+      lastError: "previous update",
+    });
+    try {
+      const claim = await claimSubagentYieldInRuns({
+        runId,
+        sessionKey: runner.childSessionKey,
+        agentId: "main",
+        waitForMessage: true,
+        acknowledgment: "Paused for update",
+        hasPendingWork: () => false,
+        hasArmedEarlierChildren: () => false,
+        runs: subagentRuns,
+        context: captureOpenClawStateWorkerContext(),
+        assertCurrent: () => {},
+      });
+      expect(claim).toMatchObject({ messageWaitRegistered: true });
+      if (typeof claim !== "object" || !claim.rollback) {
+        throw new Error("expected a rollback for the pause notice claim");
+      }
+      expect(subagentRuns.get(runId)?.waitForMessage).toBe(true);
+      expect(subagentRuns.get(runId)?.requesterSettleWake?.pauseNotice?.acknowledgment).toBe(
+        "Paused for update",
+      );
+
+      await mutateSubagentRuns([runId], (rows) => {
+        const current = rows.get(runId)!;
+        const next = {
+          ...current,
+          requesterSettleWake: {
+            ...current.requesterSettleWake!,
+            status: "dispatching" as const,
+            attemptCount: 3,
+            nextAttemptAt: 777,
+            lastError: "concurrent update",
+          },
+        };
+        return { value: undefined, postimages: new Map([[runId, next]]) };
+      });
+      await claim.rollback();
+
+      const after = subagentRuns.get(runId);
+      expect(after?.waitForMessage).toBeUndefined();
+      expect(after?.requesterSettleWake).toMatchObject({
+        status: "dispatching",
+        attemptCount: 3,
+        nextAttemptAt: 777,
+        lastError: "concurrent update",
+        batchRunIds: [runId],
+        rearmGeneration: 2,
+        requesterYieldBatch: true,
+      });
+      expect(after?.requesterSettleWake?.pauseNotice).toBeUndefined();
+      const stored = loadSubagentRegistryFromSqlite().get(runId);
+      expect(stored?.waitForMessage).toBeUndefined();
+      expect(stored?.requesterSettleWake).toMatchObject({
+        status: "dispatching",
+        attemptCount: 3,
+        nextAttemptAt: 777,
+        lastError: "concurrent update",
+      });
+      expect(stored?.requesterSettleWake?.pauseNotice).toBeUndefined();
+    } finally {
+      subagentRuns.clear();
+    }
+  });
+
+  it("keeps a concurrent wake mutation when the claim created the first wake", async () => {
+    const runId = "run-runner-first-wake";
+    const runner = seedRunner(runId);
+    try {
+      const claim = await claimSubagentYieldInRuns({
+        runId,
+        sessionKey: runner.childSessionKey,
+        agentId: "main",
+        waitForMessage: true,
+        acknowledgment: "Paused for update",
+        hasPendingWork: () => false,
+        hasArmedEarlierChildren: () => false,
+        runs: subagentRuns,
+        context: captureOpenClawStateWorkerContext(),
+        assertCurrent: () => {},
+      });
+      if (typeof claim !== "object" || !claim.rollback) {
+        throw new Error("expected a rollback for the pause notice claim");
+      }
+      await mutateSubagentRuns([runId], (rows) => {
+        const current = rows.get(runId)!;
+        const next = {
+          ...current,
+          requesterSettleWake: {
+            ...current.requesterSettleWake!,
+            status: "dispatching" as const,
+            attemptCount: 4,
+          },
+        };
+        return { value: undefined, postimages: new Map([[runId, next]]) };
+      });
+      await claim.rollback();
+
+      const after = subagentRuns.get(runId);
+      expect(after?.waitForMessage).toBeUndefined();
+      expect(after?.requesterSettleWake).toMatchObject({
+        status: "dispatching",
+        attemptCount: 4,
+      });
+      expect(after?.requesterSettleWake?.pauseNotice).toBeUndefined();
+    } finally {
       subagentRuns.clear();
     }
   });

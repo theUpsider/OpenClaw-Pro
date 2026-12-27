@@ -7,10 +7,18 @@ export type AgentToolPendingInput = {
   subscribe: (listener: () => void) => () => void;
 };
 
+export interface AgentToolBatchContext {
+  waitForSiblingToolCalls(
+    predicate: (toolCall: AgentToolCall) => boolean,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
 export interface AgentToolExecutionContext {
   assistantMessage: AssistantMessage;
   toolCall: AgentToolCall;
   pendingInput?: AgentToolPendingInput;
+  toolBatch?: AgentToolBatchContext;
   hasUnobservedAsyncToolResults?: boolean;
 }
 
