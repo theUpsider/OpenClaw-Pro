@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -225,6 +226,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
+    let recheckRequesterRefresh: ((job: CronStoredJob) => boolean) | undefined;
     let keepExecutionSource = passiveHost;
     let editorProfileId =
       callerScope?.personalProfileId ??
@@ -588,6 +590,55 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        // A channel owner has no gateway recovery snapshot. Refresh only requester
+        // provenance, never issue a new execution source for a tools-only no-op.
+        const authority = client?.internal?.operatorRunAuthority;
+        const sender = authority?.channelOwner;
+        const canRefreshRequester = (job: CronStoredJob) => {
+          const sourceSeal = job.operatorSource;
+          const requester = resolveCronRequesterProvenanceForJob(
+            job,
+            callerScope,
+          )?.channelRequester;
+          return Boolean(
+            sender &&
+            requester &&
+            authority.grant.owner &&
+            !authority.openclawIdPrincipal &&
+            !authority.participationCeiling &&
+            sender.channelId === requester.channel &&
+            sender.accountId === requester.accountId &&
+            sender.senderId === requester.senderId &&
+            job.owner?.sessionKey === creatorScope?.sessionKey &&
+            creatorScope?.sessionKey &&
+            job.owner?.accountId === requester.accountId &&
+            job.scheduledToolPolicy?.mode === "account" &&
+            !changingOwner &&
+            !job.pendingOwnerProfileId &&
+            !job.ownerTransferPending &&
+            !job.requiresOperatorSource &&
+            !requiresStreamExec &&
+            !job.streamOperatorSource &&
+            sourceSeal?.source.kind === "gateway" &&
+            !sourceSeal.source.snapshot.openclawIdPrincipal &&
+            !sourceSeal.source.snapshot.participationCeiling &&
+            sourceSeal.source.snapshot.profileId === authority.profileId &&
+            authority.profileId === job.ownerProfileId &&
+            sourceSeal.executionRevision === operatorSourceExecutionRevision &&
+            sourceSeal.executionRevision === resolveCronOperatorExecutionRevision(job) &&
+            singleField &&
+            patch.payload &&
+            Object.keys(patch.payload).every((key) => key === "kind" || key === "toolsAllow") &&
+            job.payload.kind === "agentTurn" &&
+            toolsAllow &&
+            isDeepStrictEqual(toolsAllow, job.payload.toolsAllow),
+          );
+        };
+        const refreshRequester = canRefreshRequester(currentJob);
+        if (refreshRequester) {
+          recheckRequesterRefresh = canRefreshRequester;
+          expectedRevision ??= resolveCronJobConfigRevision(currentJob);
+        }
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -597,7 +648,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
-            retainExecutionSource: keepExecutionSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource || refreshRequester ? true : undefined,
             scriptExecutionUnchanged:
               currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
                 ? true
@@ -770,6 +821,14 @@ export const cronHandlers: GatewayRequestHandlers = {
                     actualConfigRevision,
                   );
                 }
+              }
+              // Transfer offers are deliberately excluded from the config revision.
+              if (recheckRequesterRefresh && !recheckRequesterRefresh(lockedJob)) {
+                throw new AutomationEditError(
+                  lockedJob.pendingOwnerProfileId || lockedJob.ownerTransferPending
+                    ? "transfer"
+                    : "changed",
+                );
               }
               if (ownerDeviceAction === "replace" && lockedJob.pendingOwnerProfileId) {
                 throw new AutomationEditError("transfer");
