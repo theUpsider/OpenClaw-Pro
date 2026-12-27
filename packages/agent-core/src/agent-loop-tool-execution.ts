@@ -436,6 +436,7 @@ export async function launchParallelToolCalls(
         resolvePreparation();
         if (!started) {
           result.completed.push({ ...current, outcome: completed });
+          onStarted?.({ ...current, outcome });
           queueMicrotask(launchNext);
         }
       },

@@ -768,6 +768,19 @@ async function executeToolCallGroups(
     } catch (error) {
       thrown = mergeToolExecutionFailure(fatal, error);
     } finally {
+      const startedIndices = new Set(started.map(({ index }) => index));
+      for (const [index, entry] of entries.entries()) {
+        if (!("kind" in entry) || startedIndices.has(index) || ordered[index]) {
+          continue;
+        }
+        try {
+          entry.execution.dispose();
+        } catch (error) {
+          thrown = mergeToolExecutionFailure(thrown ?? fatal, error);
+        } finally {
+          batch.toolBatch?.settle(entry.toolCall);
+        }
+      }
       // A local persistence failure cannot release another accepted tool while it still runs.
       thrown =
         (await drainToolCallGroup(
