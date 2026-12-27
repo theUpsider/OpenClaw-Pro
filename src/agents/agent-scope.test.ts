@@ -177,6 +177,36 @@ describe("resolveAgentConfig", () => {
     });
   });
 
+  it("keeps pinned same-primary user selections strict", () => {
+    const cfg = agentConfig({
+      defaults: { model: modelConfig("fixture/primary", ["fixture/backup"]) },
+      entries: { main: {} },
+    });
+    const selection = {
+      cfg,
+      agentId: "main",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user" as const,
+      selectedModel: { provider: "fixture", model: "primary" },
+    };
+    expect(resolveModelFallbackAvailability(selection)).toEqual({
+      kind: "active",
+      models: ["fixture/backup"],
+      source: "inherited",
+    });
+    expect(resolveModelFallbackAvailability({ ...selection, selectionContext: "chat" })).toEqual({
+      kind: "active",
+      models: ["fixture/backup"],
+      source: "inherited",
+    });
+    expect(resolveModelFallbackAvailability({ ...selection, selectionContext: "pinned" })).toEqual({
+      kind: "disabled_by_model_override",
+    });
+    expect(resolveEffectiveModelFallbacks({ ...selection, selectionContext: "pinned" })).toEqual(
+      [],
+    );
+  });
+
   describe("modelFallbackOverrideFromAvailability", () => {
     const projectionRows: Array<[string, ModelFallbackAvailability]> = [
       [

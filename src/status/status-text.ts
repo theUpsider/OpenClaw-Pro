@@ -846,19 +846,20 @@ export async function buildStatusReplyParts(
       : params.modelSelectionContext === "chat"
         ? "chat"
         : undefined;
-  const fallbacksOverride =
-    params.modelFallbacksOverride ??
-    modelFallbackOverrideFromAvailability(
-      resolveSessionModelFallbackAvailability(
-        cfg,
-        statusAgentId,
-        sessionKey,
-        fallbackSessionEntry,
-        fallbackModel,
-        statusModelSelectionContext,
-        isCliPick,
-      ),
-    );
+  const fallbacksOverride = isCliPick
+    ? []
+    : (params.modelFallbacksOverride ??
+      modelFallbackOverrideFromAvailability(
+        resolveSessionModelFallbackAvailability(
+          cfg,
+          statusAgentId,
+          sessionKey,
+          fallbackSessionEntry,
+          fallbackModel,
+          statusModelSelectionContext,
+          isCliPick,
+        ),
+      ));
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,

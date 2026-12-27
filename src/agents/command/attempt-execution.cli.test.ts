@@ -563,6 +563,7 @@ describe("CLI attempt execution", () => {
     sessionStore: Record<string, SessionEntry>;
     runId: string;
     privateCompletion?: true;
+    modelFallbacksOverride?: string[];
     samePrimarySavedCli?: boolean;
     configuredSelection?: {
       cfg: OpenClawConfig;
@@ -595,7 +596,8 @@ describe("CLI attempt execution", () => {
     const opts: RunAgentAttemptParams["opts"] = {
       ...(params.configuredSelection?.opts ?? {
         message: "outer fallback",
-        modelFallbacksOverride: savedCliPick ? undefined : ["claude-cli/opus"],
+        modelFallbacksOverride:
+          params.modelFallbacksOverride ?? (savedCliPick ? undefined : ["claude-cli/opus"]),
       }),
       ...(params.privateCompletion === true ? { privateCompletion: true as const } : {}),
     };
@@ -1068,6 +1070,24 @@ describe("CLI attempt execution", () => {
       ...session,
       runId: "saved-cli-same-primary",
       samePrimarySavedCli: true,
+    });
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+  });
+
+  it("keeps a saved CLI selection strict when command fallback overrides are supplied", async () => {
+    const session = await createCliSession("agent:main:saved-cli-command-fallbacks", {
+      ...makeSessionEntry("saved-cli-command-fallbacks"),
+      providerOverride: "claude-cli",
+      modelOverride: "sonnet",
+      modelOverrideSource: "user",
+    });
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await runOuterCliFallback({
+      ...session,
+      runId: "saved-cli-command-fallbacks",
+      modelFallbacksOverride: ["claude-cli/opus"],
     });
     expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
       expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),

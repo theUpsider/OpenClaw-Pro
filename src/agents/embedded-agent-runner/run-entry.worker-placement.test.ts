@@ -405,7 +405,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
           outcome: "completed",
           model: "fallback-model",
         });
-        expect(placement.resolveRuntimeOverride).toHaveBeenCalledOnce();
+        expect(placement.resolveRuntimeOverride).toHaveBeenCalledTimes(3);
       }
       for (const [prepared] of state.ensureSelectedAgentHarnessPlugin.mock.calls) {
         if (selection !== "configured") {
@@ -419,4 +419,92 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       }
     },
   );
+
+  it("selects the runtime from the placement state refreshed before dispatch", async () => {
+    let runtimeReads = 0;
+    installPlacement(
+      vi.fn(async () => (++runtimeReads >= 2 ? "openclaw" : undefined)),
+      true,
+      "worker-turn",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-runtime-refresh" },
+      harness: createDirectHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("openclaw");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({
+      outcome: "completed",
+      model: OPENAI_DEVICE_MODEL,
+    });
+  });
+
+  it("revalidates the effective runtime after harness preparation", async () => {
+    const originalRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "dev-run-late-harness", "default");
+    onTestFinished(() => {
+      if (originalRegistry) {
+        setActivePluginRegistry(originalRegistry, "dev-run-late-harness-restore", "default");
+        return;
+      }
+      resetPluginRuntimeStateForTest();
+    });
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    state.ensureSelectedAgentHarnessPlugin.mockImplementation(async () => {
+      registerAgentHarness({
+        id: "late-harness",
+        label: "late harness",
+        supports: () => ({ supported: true }),
+        async runAttempt() {
+          throw new Error("unused");
+        },
+      });
+    });
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-late-harness" },
+      harness: createDirectHarness("/tmp/workspace", "late-harness"),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker.*late-harness/);
+    expect(runCandidate).not.toHaveBeenCalled();
+  });
 });

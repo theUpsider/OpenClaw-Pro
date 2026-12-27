@@ -559,6 +559,45 @@ it("keeps a non-chat host turn strict on a user pin while direct chat keeps back
     });
   }));
 
+it("keeps a same-primary user pin strict on host turns while direct chat keeps backups", () =>
+  withState(async (state) => {
+    const config = structuredClone(cfg);
+    config.agents!.entries = {
+      main: { model: { primary: "fixture/configured", fallbacks: ["fixture/z"] } },
+    };
+    await seedSession("high", {
+      providerOverride: "fixture",
+      modelOverride: "configured",
+      modelOverrideSource: "user",
+    });
+    const queued = enqueue(state, "host event same primary", {
+      config,
+      provider: "fixture",
+      model: "configured",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user",
+    });
+    expect(
+      resolveModelFallbackOptions({
+        ...queued.run,
+        inputProvenance: { kind: "internal_system" },
+      }),
+    ).toMatchObject({
+      model: "configured",
+      modelFallbackAvailability: { kind: "disabled_by_model_override" },
+      fallbacksOverride: [],
+    });
+    expect(
+      resolveModelFallbackOptions({
+        ...queued.run,
+        inputProvenance: { kind: "external_user" },
+      }),
+    ).toMatchObject({
+      model: "configured",
+      fallbacksOverride: ["fixture/z"],
+    });
+  }));
+
 it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
   "pins a named agent default over the mapping for %s until a null patch",
   (key) =>

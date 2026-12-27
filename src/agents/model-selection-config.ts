@@ -125,12 +125,12 @@ export function resolveModelFallbackAvailability(params: {
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
     const selected = params.selectedModel;
     const primary = selected && resolveDefaultModelForAgent(params);
-    if (
-      !selected ||
-      !primary ||
-      primary.provider !== selected.provider ||
-      primary.model !== selected.model
-    ) {
+    const matchesPrimary =
+      selected !== undefined &&
+      primary !== undefined &&
+      primary.provider === selected.provider &&
+      primary.model === selected.model;
+    if (!matchesPrimary) {
       const sessionPick =
         selected &&
         params.selectionContext !== "pinned" &&
@@ -145,6 +145,9 @@ export function resolveModelFallbackAvailability(params: {
           return modelFallbackAvailabilityFromModels(models, "explicit");
         }
       }
+      return { kind: "disabled_by_model_override" };
+    }
+    if (params.selectionContext === "pinned") {
       return { kind: "disabled_by_model_override" };
     }
     hasSessionModelOverride = false;

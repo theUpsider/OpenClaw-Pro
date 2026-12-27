@@ -333,25 +333,26 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           sessionRuntimeOverride: resolveRuntimeOverride(provider),
           pinnedHarnessId,
         });
-      const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry)
-        ? []
-        : (params.opts.modelFallbacksOverride ??
-          resolveEffectiveModelFallbacks({
-            cfg,
-            agentId: sessionAgentId,
-            sessionKey,
-            selectedModel: { provider, model },
-            hasSessionModelOverride:
-              hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
-            modelSelectionLocked: savedCliPick,
-            selectionContext: hasExplicitRunOverride || savedCliPick ? "pinned" : undefined,
-            modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
-            subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
-            hasAutoFallbackProvenance:
-              (!hasExplicitRunOverride ||
-                params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
-              hasStoredAutoFallbackProvenance,
-          }));
+      const effectiveFallbacksOverride =
+        isModelSelectionLocked(sessionEntry) || savedCliPick
+          ? []
+          : (params.opts.modelFallbacksOverride ??
+            resolveEffectiveModelFallbacks({
+              cfg,
+              agentId: sessionAgentId,
+              sessionKey,
+              selectedModel: { provider, model },
+              hasSessionModelOverride:
+                hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
+              modelSelectionLocked: savedCliPick,
+              selectionContext: hasExplicitRunOverride || savedCliPick ? "pinned" : undefined,
+              modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
+              subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
+              hasAutoFallbackProvenance:
+                (!hasExplicitRunOverride ||
+                  params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
+                hasStoredAutoFallbackProvenance,
+            }));
 
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};
       attemptMediaTaskIds = liveSwitchMediaTaskIds;

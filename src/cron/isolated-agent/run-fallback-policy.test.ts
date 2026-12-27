@@ -144,6 +144,15 @@ it.each<FallbackCase>([
     [],
   ],
   [
+    "user session selection matching the configured primary",
+    makeConfig(["fallback/model-b"]),
+    {
+      selectedModel: { provider: "anthropic", model: "claude-opus-4-6" },
+      sessionModelOverrideSource: "user",
+    },
+    [],
+  ],
+  [
     "automatic session selection",
     makeConfig(["fallback/model-b"]),
     { sessionModelOverrideSource: "auto" },
@@ -186,6 +195,26 @@ it.each([
     {
       provider: "ollama",
       model: "qwen3:32b",
+      routeOrigin: "requested",
+      routeResolution: "resolved",
+    },
+  ]);
+});
+
+it("keeps cron preflight strict for a user selection matching the configured primary", () => {
+  expect(
+    resolveCronPreflightCandidates({
+      cfg: makeConfig(["openai/gpt-5.4"]),
+      agentId: "main",
+      provider: "anthropic",
+      model: "claude-opus-4-6",
+      job: makeJob(),
+      sessionModelOverrideSource: "user",
+    }),
+  ).toStrictEqual([
+    {
+      provider: "anthropic",
+      model: "claude-opus-4-6",
       routeOrigin: "requested",
       routeResolution: "resolved",
     },

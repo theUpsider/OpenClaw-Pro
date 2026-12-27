@@ -635,7 +635,7 @@ describe("status fallback policy", () => {
       },
     };
     const entry = { ...pinned, providerOverride: "claude-cli" };
-    const render = () =>
+    const render = (overrides: Partial<StatusTextParams> = {}) =>
       renderStatus({
         cfg: config,
         sessionEntry: entry,
@@ -645,8 +645,12 @@ describe("status fallback policy", () => {
         modelSelectionContext: "chat",
         modelAuthOverride: "native",
         activeModelAuthOverride: "native",
+        ...overrides,
       });
     expect(await render()).not.toContain("Fallback chain:");
+    expect(await render({ modelFallbacksOverride: ["backup/rescue"] })).not.toContain(
+      "Fallback chain:",
+    );
     applyModelOverrideToSessionEntry({
       entry,
       selection: { provider: "claude-cli", model: "chosen", isDefault: true },
