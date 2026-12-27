@@ -53,38 +53,27 @@ reload or a change of Gateway or signed-in user clears these retained views.
 
 ## Pick up work in Atlas
 
-Select **Atlas** in Dashboards or the command palette, or open `/atlas`.
-The map reads the first available pages of boards and cards, threads, projects,
-review documents, and automations. **Sources & access** shows which lists
-responded, when, and where to load another page. The agent selector limits
-threads, not the other lists. Missing access or an unloaded page can leave a
-connection without a target. **Partial** means the counts are not totals.
-Select **Scan up to 5 more pages** to check more cards, including pages
-after archived items. Repeat until the button disappears. Inspect **Sources &
-access** for failures or skipped records. Refresh starts at the first page.
+Open **Atlas** from Dashboards, the command palette or `/atlas`. Counts
+marked **Partial** cover loaded items only. Check **Sources & access** for
+missing pages or permissions. The agent selector limits threads only.
+Repeat **Scan up to 5 more pages** to reach older cards. Refresh starts over.
 
-Select an item to inspect its links. **For me** filters operator decisions and
-requests for input, not all reviews or external blockers. Atlas uses exact
-board IDs for Work (`arbeit`, `work`), Personal (`privat`, `private`), Operations
-(`ops`) and Experiments (`experimente`, `experiments`). Personal labels take
-precedence. On other boards, including the mixed default board, `research`
-and `promotion` labels point to Research. Titles never determine a place.
+**For me** shows decisions and input requests, not reviews or external waits.
+Inspect an item to follow recorded links or act in the original.
 
-Select **SMS** (Systematic Mapping Study) to search thread titles beyond
-the first page, including archived threads. Switch to the full study name
-for another search. Matches are candidates, not assignments. Atlas excludes
-threads marked as SMS messaging from study suggestions. In the inspector,
-use **Your mapping** to override a default for one item, ignore defaults,
-or return to the default. This changes neither permissions nor the original
-item. Follow an original link in a new tab to act, then refresh Atlas.
+Board IDs set defaults: `arbeit`/`work`, `ops`, `experimente`/`experiments`,
+`privat`/`private`. Personal labels take precedence. On other boards,
+`research`/`promotion` labels indicate Research. **Your mapping** overrides
+or disables defaults per item without changing originals or permissions.
 
-**Confirm loaded set** records a comparison point for the items currently
-loaded. **What changed?** compares snapshots, not a complete history. Items
-outside the checkpoint may be old. Opening Atlas never confirms changes.
-The browser saves mappings, a resume reference, and checkpoint fingerprints
-per profile, gateway and scope, without titles or raw IDs. Without profile
-storage these last only while the view stays open. **Clear local view** removes
-the current scope's preferences.
+**SMS** searches thread titles including archives. Try the full study name
+too. Matches never assign a place. SMS messaging threads are excluded.
+
+**Confirm loaded set** saves a checkpoint. **What changed?** compares
+snapshots, not history. Newly loaded items may be old. This browser stores
+mappings, resume references and fingerprints per profile, gateway and scope,
+without titles or raw IDs. Without profile storage they're temporary.
+**Clear local view** removes these preferences.
 
 ## Arrange your task
 
