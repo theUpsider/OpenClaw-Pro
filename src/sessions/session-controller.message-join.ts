@@ -279,7 +279,7 @@ async function prepareLegacyReplySteeringAuthority(
     const fallbackRoute = operation?.automaticFallbackRoute;
     const fallbackSelection =
       routeOnlyMismatch || (collaborativeCaller && activeRouteDiffers)
-        ? resolveModelSelectionFallbackPolicy(followupRun.run)
+        ? resolveModelSelectionFallbackPolicy(followupRun.run, followupRun.run.config, "pinned")
         : undefined;
     const compatibleFallbackRoute =
       selectedRoute !== undefined &&

@@ -689,16 +689,15 @@ export function createSessionStatusTool(opts?: {
             agentId,
             fallbackSessionEntry: scopedResolved.entry,
             modelFallbacksOverride: runModes?.modelFallbacksOverride,
-            modelSelectionContext:
-              isLiveRunSession &&
-              !opts?.oneShotCliRun &&
-              !opts?.skipPreparedUserTurnMessage &&
-              (opts?.trigger === "user" || (!opts?.trigger && input?.kind === "external_user")) &&
-              !isHostGeneratedInputProvenance(input)
+            modelSelectionContext: !isLiveRunSession
+              ? undefined
+              : !opts?.oneShotCliRun &&
+                  !opts?.skipPreparedUserTurnMessage &&
+                  (opts?.trigger === "user" ||
+                    (!opts?.trigger && input?.kind === "external_user")) &&
+                  !isHostGeneratedInputProvenance(input)
                 ? "chat"
-                : isLiveRunSession
-                  ? "pinned"
-                  : undefined,
+                : "pinned",
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,

@@ -56,7 +56,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
-  selectionContext?: "chat",
+  selectionContext?: "chat" | "pinned",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
@@ -66,8 +66,7 @@ export function resolveModelSelectionFallbackPolicy(
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
-    // A steering compatibility check or host turn must not authorize a route change.
-    selectionContext: selectionContext ?? "pinned",
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -98,7 +97,7 @@ export function resolveModelFallbackOptions(
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
       resolveReplyRunTrigger({ followupRun: { run } }) === "user"
       ? "chat"
-      : undefined,
+      : "pinned",
   );
   return {
     cfg: config,

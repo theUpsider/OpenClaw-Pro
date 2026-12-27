@@ -840,6 +840,12 @@ export async function buildStatusReplyParts(
     }),
     pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
   });
+  const statusModelSelectionContext =
+    params.modelSelectionContext === "pinned" || isCliPick
+      ? "pinned"
+      : params.modelSelectionContext === "chat"
+        ? "chat"
+        : undefined;
   const fallbacksOverride =
     params.modelFallbacksOverride ??
     modelFallbackOverrideFromAvailability(
@@ -849,7 +855,7 @@ export async function buildStatusReplyParts(
         sessionKey,
         fallbackSessionEntry,
         fallbackModel,
-        params.modelSelectionContext,
+        statusModelSelectionContext,
         isCliPick,
       ),
     );

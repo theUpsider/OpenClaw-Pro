@@ -2,7 +2,6 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import { resolveWorkerPlacementCapabilities } from "../../gateway/worker-environments/placement-capabilities.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -254,15 +253,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     ) {
       return "openclaw";
     }
-    const selectedRuntime = requestedRuntime || !placementRuntime
-      ? requestedRuntime
-      : policy.runtimeSource === "implicit"
-        ? placementRuntime
-        : undefined;
+    const selectedRuntime =
+      requestedRuntime || !placementRuntime
+        ? requestedRuntime
+        : policy.runtimeSource === "implicit"
+          ? placementRuntime
+          : undefined;
     // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
     // its node sandbox, so an incompatible fallback must fail instead of running locally.
     assertRemoteExecRuntime(placementExecutionMode, provider, model, selectedRuntime);
-    return selectedRuntime
+    return selectedRuntime;
   };
   const resolveCandidateRoute = (
     provider: string,
@@ -427,62 +427,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
-        prepareCandidateChain: async (candidates) => {
-          for (const candidate of candidates) {
-            try {
-              const agentHarnessRuntimeOverride = resolveCandidateRuntime(
-                candidate.provider,
-                candidate.model,
-              );
-              await prepareHarnessRuntime({
-                provider: candidate.provider,
-                model: candidate.model,
-                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
-              });
-              const route = resolveCandidateRoute(
-                candidate.provider,
-                candidate.model,
-                agentHarnessRuntimeOverride,
-                candidate.configuredFallbackProfileId,
-              );
-              const backend =
-                route.kind === "cli"
-                  ? resolveCliBackendConfig(route.backend, params.selection.cfg, {
-                      agentId: params.identity.agentId,
-                    })
-                  : undefined;
-              const host =
-                route.kind === "cli"
-                  ? buildGenericCliContextEngineHostSupport({
-                      backendId: backend?.id ?? route.backend,
-                      ...(backend?.contextEngineHostCapabilities
-                        ? { capabilities: backend.contextEngineHostCapabilities }
-                        : {}),
-                    })
-                  : (() => {
-                      const harness = selectAgentHarness({
-                        ...harnessContext(candidate.provider, candidate.model),
-                        agentHarnessRuntimeOverride,
-                      });
-                      return {
-                        id: `agent-harness:${harness.id}`,
-                        label: `agent harness "${harness.id}"`,
-                        capabilities: harness.contextEngineHostCapabilities ?? [],
-                      };
-                    })();
-              contextEngineLogicalTurnLease.selectForHost({
-                host,
-                operation: "agent-run",
-                requiresDurableCommit: false,
-              });
-            } catch {
-              contextEngineLogicalTurnLease.degradeBeforeStart(
-                "a model fallback candidate harness could not be validated before dispatch",
-              );
-              return;
-            }
-          }
-        },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
@@ -631,6 +575,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
+            const dispatchPlacementExecutionMode = await resolveSessionPlacementExecutionMode(
+              params.identity,
+            );
+            assertCurrent();
+            assertRemoteExecRuntime(
+              dispatchPlacementExecutionMode,
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+            );
             const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const route = resolveCandidateRoute(
               provider,
@@ -638,6 +592,27 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               agentHarnessRuntimeOverride,
               runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
             );
+            try {
+              await prepareHarnessRuntime({
+                provider,
+                model,
+                ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
+              });
+              if (route.kind === "cli") {
+                resolveCliBackendConfig(route.backend, params.selection.cfg, {
+                  agentId: params.identity.agentId,
+                });
+              } else {
+                selectAgentHarness({
+                  ...harnessContext(provider, model),
+                  agentHarnessRuntimeOverride,
+                });
+              }
+            } catch {
+              contextEngineLogicalTurnLease.degradeBeforeStart(
+                "a model fallback candidate harness could not be validated before dispatch",
+              );
+            }
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             const result = await params

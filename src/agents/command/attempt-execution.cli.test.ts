@@ -563,6 +563,7 @@ describe("CLI attempt execution", () => {
     sessionStore: Record<string, SessionEntry>;
     runId: string;
     privateCompletion?: true;
+    samePrimarySavedCli?: boolean;
     configuredSelection?: {
       cfg: OpenClawConfig;
       opts: RunAgentAttemptParams["opts"];
@@ -583,7 +584,10 @@ describe("CLI attempt execution", () => {
       agents: {
         defaults: {
           model: savedCliPick
-            ? { primary: "fixture/default", fallbacks: ["fixture/backup"] }
+            ? {
+                primary: params.samePrimarySavedCli ? "claude-cli/sonnet" : "fixture/default",
+                fallbacks: ["fixture/backup"],
+              }
             : { primary: "claude-cli/sonnet", fallbacks: ["claude-cli/opus"] },
         },
       },
@@ -1047,6 +1051,24 @@ describe("CLI attempt execution", () => {
     });
     runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
     await runOuterCliFallback({ ...session, runId: "saved-cli-pick" });
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+  });
+
+  it("keeps a saved CLI selection equal to the configured primary strict", async () => {
+    const session = await createCliSession("agent:main:saved-cli-same-primary", {
+      ...makeSessionEntry("saved-cli-same-primary"),
+      providerOverride: "claude-cli",
+      modelOverride: "sonnet",
+      modelOverrideSource: "user",
+    });
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await runOuterCliFallback({
+      ...session,
+      runId: "saved-cli-same-primary",
+      samePrimarySavedCli: true,
+    });
     expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
       expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
     );

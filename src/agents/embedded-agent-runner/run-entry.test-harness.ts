@@ -49,6 +49,7 @@ export function setupRunEntryTestState() {
     state.finalizedAttempts.length = 0;
     state.cliBackends.clear();
     state.ensureSelectedAgentHarnessPlugin.mockReset().mockResolvedValue(undefined);
+    state.selectAgentHarness.mockClear();
     state.runWithModelFallback
       .mockReset()
       .mockImplementation(async (params: FallbackRunnerParams) => {
