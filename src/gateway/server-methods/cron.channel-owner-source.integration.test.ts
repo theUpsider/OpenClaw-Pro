@@ -163,146 +163,177 @@ function createFixture() {
   return { storePath, service, context, makeJob };
 }
 
-it.each(["owner", "account", "thread", "guest", "changed tools"])("WhatsApp %s", async (mode) => {
-  const parentSessionKey = sessionKey;
-  const callerKey = mode === "thread" ? parentSessionKey + "-other" : parentSessionKey;
-  const missing = mode === "guest",
-    account = mode === "account" ? "other" : accountId;
-  const host = createHostIngressFixture("whatsapp", cfg);
-  const senderId = missing ? "guest" : "owner-1";
-  const msg = ingressMessage("whatsapp", callerKey, senderId, { accountId: account });
-  const channelIngress = await host.ingress.resolveStable(
-    ingressInput(msg, { identity: { authentication: "verified" } }),
-  );
-  const requester = resolveReplyCronChannelRequester(
-    host.buildContext({ ...msg, channelIngress }),
-    { channel: "whatsapp", senderId, accountId: account },
-  );
-  expect(!!requester).toBe(!missing);
-  const facts = decideChannelOwnerPrincipal(cfg, {
-    channelId: "whatsapp",
-    accountId: account,
-    senderId,
-  });
-  expect(!!facts).toBe(!missing);
-  const admitted = facts
-    ? captureChannelOperatorRunAuthority({ ...facts, getRuntimeConfig: () => cfg })
-    : undefined;
-  replaceSessionEntrySync(
-    { sessionKey: parentSessionKey },
-    { sessionId, updatedAt: 1, lifecycleRevision: "policy-recovery" },
-  );
-  const { storePath, service, context, makeJob } = createFixture();
-  const owner = { agentId: "main", sessionKey: parentSessionKey, accountId };
-  const policy = cronAccountPolicy(parentSessionKey, accountId);
-  const toolsAllow = ["message"];
-  const profileId = "gateway-owner";
-  if (facts) expect(facts.profileId).toBe(profileId);
-  const operatorSource = {
-    kind: "gateway" as const,
-    version: 1 as const,
-    agentId: "main",
-    sourceRunId: "test-source",
-    snapshot: {
-      profileId,
-      scopes: ["operator.admin"],
-      assignedRole: null,
-      githubLogin: null,
-      grant: null,
-      aliasBindingIds: [],
-      authPolicy: {
-        generation: "" as const,
-        grantGeneration: "fixture",
-        role: "operator" as const,
-        authMethod: "token" as const,
-      },
-      controlUiAdmin: true,
-      localOperator: true,
-      sourceIngress: "control-ui" as const,
-    },
-  };
-  const created = await service.add(
-    makeJob({
-      owner,
-      sessionKey: parentSessionKey,
-      sessionTarget: "current",
-      trigger: { script: "return {fire:false};" },
-      payload: { kind: "agentTurn", message: "Read the saved checkpoint", toolsAllow },
-    }),
-    {
-      scheduledToolPolicy: policy,
-      operatorSource,
-      createdActor: { type: "human", source: "profile", id: profileId },
-    },
-  );
-  const before = expectDefined((await loadCronStore(storePath)).jobs[0], "initial job");
-  expect(before.toolsAllowProvenance).toBeUndefined();
-  expect(before).toMatchObject({
-    ownerProfileId: profileId,
-    operatorSource: { source: operatorSource },
-    scheduledToolPolicy: policy,
-  });
-
-  await withAgentManagement(
-    async (identity) => {
-      vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
-        async <T>(method: string, _options: unknown, params: unknown) => {
-          const client = createSyntheticPluginRuntimeClient();
-          client.internal = {
-            ...client.internal,
-            operatorRunAuthority: admitted,
-            agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
-          };
-          const respond = await callCron(context, method, requireRecord(params, "Cron request"), {
-            client,
-          });
-          const [ok, result, error] = expectDefined(respond.mock.calls[0], "response");
-          if (!ok) {
-            throw new Error(error?.message);
-          }
-          return result as T;
+it.each(["owner", "account", "thread", "guest", "changed tools", "transfer race"])(
+  "WhatsApp %s",
+  async (mode) => {
+    const parentSessionKey = sessionKey;
+    const callerKey = mode === "thread" ? parentSessionKey + "-other" : parentSessionKey;
+    const missing = mode === "guest",
+      account = mode === "account" ? "other" : accountId;
+    const host = createHostIngressFixture("whatsapp", cfg);
+    const senderId = missing ? "guest" : "owner-1";
+    const msg = ingressMessage("whatsapp", callerKey, senderId, { accountId: account });
+    const channelIngress = await host.ingress.resolveStable(
+      ingressInput(msg, { identity: { authentication: "verified" } }),
+    );
+    const requester = resolveReplyCronChannelRequester(
+      host.buildContext({ ...msg, channelIngress }),
+      { channel: "whatsapp", senderId, accountId: account },
+    );
+    expect(Boolean(requester)).toBe(!missing);
+    const facts = decideChannelOwnerPrincipal(cfg, {
+      channelId: "whatsapp",
+      accountId: account,
+      senderId,
+    });
+    expect(Boolean(facts)).toBe(!missing);
+    const admitted = facts
+      ? captureChannelOperatorRunAuthority({ ...facts, getRuntimeConfig: () => cfg })
+      : undefined;
+    replaceSessionEntrySync(
+      { sessionKey: parentSessionKey },
+      { sessionId, updatedAt: 1, lifecycleRevision: "policy-recovery" },
+    );
+    const { storePath, service, context, makeJob } = createFixture();
+    const owner = { agentId: "main", sessionKey: parentSessionKey, accountId };
+    const policy = cronAccountPolicy(parentSessionKey, accountId);
+    const toolsAllow = ["message"];
+    const profileId = "gateway-owner";
+    if (facts) {
+      expect(facts.profileId).toBe(profileId);
+    }
+    const operatorSource = {
+      kind: "gateway" as const,
+      version: 1 as const,
+      agentId: "main",
+      sourceRunId: "test-source",
+      snapshot: {
+        profileId,
+        scopes: ["operator.admin"],
+        assignedRole: null,
+        githubLogin: null,
+        grant: null,
+        aliasBindingIds: [],
+        authPolicy: {
+          generation: "" as const,
+          grantGeneration: "fixture",
+          role: "operator" as const,
+          authMethod: "token" as const,
         },
-      );
-      const tool = createCronTool({
-        runId: identity.operationalRunInstance.runId,
-        agentSessionKey: callerKey,
-        agentAccountId: account,
-        creatorToolAllowlist: [...toolsAllow, "read"],
-      });
-      const update = tool.execute("reauthorize", {
-        action: "update",
-        jobId: created.id,
-        job: { payload: { toolsAllow: mode === "changed tools" ? ["read"] : toolsAllow } },
-      });
-      if (mode === "owner" || mode === "account" || mode === "thread") await update;
-      else await expect(update).rejects.toThrow();
-    },
-    {
-      origin: { kind: "external", channel: "whatsapp" },
-      channel: "whatsapp",
-      sessionKey: callerKey,
-      account,
-      missing,
-      channelRequester: missing ? undefined : requester,
-    },
-  );
+        controlUiAdmin: true,
+        localOperator: true,
+        sourceIngress: "control-ui" as const,
+      },
+    };
+    const created = await service.add(
+      makeJob({
+        owner,
+        sessionKey: parentSessionKey,
+        sessionTarget: "current",
+        trigger: { script: "return {fire:false};" },
+        payload: { kind: "agentTurn", message: "Read the saved checkpoint", toolsAllow },
+      }),
+      {
+        scheduledToolPolicy: policy,
+        operatorSource,
+        createdActor: { type: "human", source: "profile", id: profileId },
+      },
+    );
+    const before = expectDefined((await loadCronStore(storePath)).jobs[0], "initial job");
+    expect(before.toolsAllowProvenance).toBeUndefined();
+    expect(before).toMatchObject({
+      ownerProfileId: profileId,
+      operatorSource: { source: operatorSource },
+      scheduledToolPolicy: policy,
+    });
 
-  const persisted = (await loadCronStore(storePath)).jobs[0]!;
-  expect(persisted.operatorSource).toEqual(before.operatorSource);
-  expect(persisted).toMatchObject({ payload: { toolsAllow } });
-  if (mode !== "owner") {
-    expect(persisted.toolsAllowProvenance?.channelRequester).toBeUndefined();
-    return;
-  }
-  expect(persisted.toolsAllowProvenance?.channelRequester).toEqual(requester);
-  expect(persisted).toMatchObject({
-    owner,
-    scheduledToolPolicy: policy,
-    payload: { toolsAllow },
-    toolsAllowProvenance: {
+    if (mode === "transfer race") {
+      const updateLocked = service.updateWithPrecondition.bind(service);
+      vi.spyOn(service, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
+        await service.update(created.id, { ownerProfileId: "other-profile" });
+        expect((await loadCronStore(storePath)).jobs[0]?.pendingOwnerProfileId).toBe(
+          "other-profile",
+        );
+        return updateLocked(...args);
+      });
+    }
+    await withAgentManagement(
+      async (identity) => {
+        vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
+          async <T>(method: string, _options: unknown, params: unknown) => {
+            const client = createSyntheticPluginRuntimeClient();
+            client.internal = {
+              ...client.internal,
+              operatorRunAuthority: admitted,
+              agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
+            };
+            const respond = await callCron(context, method, requireRecord(params, "Cron request"), {
+              client,
+            });
+            const [ok, result, error] = expectDefined(respond.mock.calls[0], "response");
+            if (!ok) {
+              throw new Error(error?.message);
+            }
+            return result as T;
+          },
+        );
+        const tool = createCronTool({
+          runId: identity.operationalRunInstance.runId,
+          agentSessionKey: callerKey,
+          agentAccountId: account,
+          creatorToolAllowlist: [...toolsAllow, "read"],
+        });
+        const update = tool.execute("reauthorize", {
+          action: "update",
+          jobId: created.id,
+          job: { payload: { toolsAllow: mode === "changed tools" ? ["read"] : toolsAllow } },
+        });
+        if (mode === "guest") {
+          await expect(update).rejects.toThrow(
+            "Current authenticated requester authority is required to reauthorize this automation.",
+          );
+        } else if (mode === "changed tools") {
+          await expect(update).rejects.toThrow(
+            "The original authenticated authority could not be retained for this automation.",
+          );
+        } else if (mode === "transfer race") {
+          await expect(update).rejects.toThrow(
+            "This automation is paused until the new owner accepts it.",
+          );
+        } else {
+          await update;
+        }
+      },
+      {
+        origin: { kind: "external", channel: "whatsapp" },
+        channel: "whatsapp",
+        sessionKey: callerKey,
+        account,
+        missing,
+        channelRequester: missing ? undefined : requester,
+      },
+    );
+
+    const persisted = (await loadCronStore(storePath)).jobs[0]!;
+    expect(persisted.operatorSource).toEqual(before.operatorSource);
+    expect(persisted).toMatchObject({
+      owner,
+      ownerProfileId: profileId,
+      scheduledToolPolicy: policy,
+      payload: before.payload,
+    });
+    expect(persisted.pendingOwnerProfileId).toBe(
+      mode === "transfer race" ? "other-profile" : undefined,
+    );
+    if (mode === "guest" || mode === "changed tools" || mode === "transfer race") {
+      expect(persisted.toolsAllowProvenance).toBeUndefined();
+      return;
+    }
+    expect(persisted.toolsAllowProvenance).toEqual({
       version: 1,
       source: "authenticated-requester",
       callerOrigin: { kind: "external", channel: "whatsapp" },
-    },
-  });
-});
+      ...(mode === "owner" ? { channelRequester: requester } : {}),
+    });
+  },
+);
