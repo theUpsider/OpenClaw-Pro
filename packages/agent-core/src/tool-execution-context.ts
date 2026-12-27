@@ -8,15 +8,21 @@ export type AgentToolPendingInput = {
   subscribe: (listener: () => void) => () => void;
 };
 
+export interface AgentToolBatchContext {
+  waitForSiblingToolCalls(
+    predicate: (toolCall: AgentToolCall) => boolean,
+    signal?: AbortSignal,
+  ): Promise<void>;
+}
+
 /** Internal assistant-turn context for one concrete tool invocation. */
 export interface AgentToolExecutionContext {
   assistantMessage: AssistantMessage;
   toolCall: AgentToolCall;
   pendingInput?: AgentToolPendingInput;
+  toolBatch?: AgentToolBatchContext;
   /** Earlier async calls in this response have not reached a subsequent model request. */
   hasUnobservedAsyncToolResults?: boolean;
-  /** Wait for matching sources in this parallel group, not ordered transcript commits. */
-  waitForSiblingTools?: (name: string) => Promise<void>;
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();

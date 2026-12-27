@@ -323,41 +323,157 @@ describe("sessions_yield under the tool repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
-  it.each([false, true])(
-    "waits for same-batch spawn without blocking siblings (yield first=%s)",
-    async (yieldFirst) => {
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let registered = false;
-      const spawn = makeTool("sessions_spawn");
-      spawn.execute = async () => {
-        await gate;
+  it("claims a child spawned earlier in the same tool batch", async () => {
+    let registered = false;
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
         registered = true;
-        return { content: [], details: {} };
-      };
-      const sibling = makeTool("sibling");
-      sibling.execute = async () => {
-        release();
-        return { content: [], details: {} };
-      };
-      const onYield = vi.fn();
-      const tool = createSessionsYieldTool({
-        sessionId: "s",
-        onYield,
-        claimYield: () => registered,
-      });
-      const calls = [makeCall("sessions_spawn"), makeCall("sessions_yield")];
-      const { agent } = captureAgent([spawn, tool, sibling], {}, [
-        [...(yieldFirst ? calls.toReversed() : calls), makeCall("sibling")],
-        answer,
-      ]);
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const claims = vi.fn(() => registered);
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent } = captureAgent([spawn, tool], {}, [
+      [
+        makeCall("sessions_spawn", "spawn-1"),
+        { ...makeCall("sessions_yield", "yield-1"), arguments: {} },
+      ],
+      answer,
+    ]);
 
-      await agent.prompt("start");
-      expect(onYield).toHaveBeenCalledOnce();
-    },
-  );
+    await agent.prompt("start");
+
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("waits to claim a child spawned later in the same tool batch when yield starts first", async () => {
+    const spawnProgress: string[] = [];
+    const claimSnapshots: Array<{ registered: boolean; spawnFinished: boolean }> = [];
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        spawnProgress.push("started");
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
+        spawnProgress.push("finished");
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const claims = vi.fn(() => {
+      const spawnFinished = spawnProgress.includes("finished");
+      claimSnapshots.push({ registered: spawnFinished, spawnFinished });
+      return spawnFinished;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent, events } = captureAgent([spawn, tool], {}, [
+      [
+        { ...makeCall("sessions_yield", "yield-first"), arguments: {} },
+        makeCall("sessions_spawn", "spawn-later"),
+      ],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(claims).toHaveBeenCalledOnce();
+    expect(claimSnapshots).toEqual([{ registered: true, spawnFinished: true }]);
+    expect(onYield).toHaveBeenCalledOnce();
+    expect(toolResultMessages(events)).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "yield-first",
+        details: { status: "yielded" },
+      }),
+    );
+  });
+
+  it("waits for every sibling spawn before claiming", async () => {
+    const finished = new Set<string>();
+    const claimSnapshots: string[][] = [];
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async (toolCallId: string) => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, toolCallId === "spawn-slow" ? 30 : 5);
+        });
+        finished.add(toolCallId);
+        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
+      },
+    };
+    const claims = vi.fn(() => {
+      claimSnapshots.push([...finished].toSorted());
+      return finished.size === 2;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent } = captureAgent([spawn, tool], {}, [
+      [
+        { ...makeCall("sessions_yield", "yield-first"), arguments: {} },
+        makeCall("sessions_spawn", "spawn-slow"),
+        makeCall("sessions_spawn", "spawn-fast"),
+      ],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(claims).toHaveBeenCalledOnce();
+    expect(claimSnapshots).toEqual([["spawn-fast", "spawn-slow"]]);
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("returns nothing_pending after waiting for a refused sibling spawn", async () => {
+    let spawnFinished = false;
+    const claimSnapshots: boolean[] = [];
+    const spawn = {
+      ...makeTool("spawn"),
+      name: "sessions_spawn",
+      execute: async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 20);
+        });
+        spawnFinished = true;
+        return {
+          content: [{ type: "text" as const, text: "forbidden" }],
+          details: { status: "forbidden", error: "not allowed" },
+        };
+      },
+    };
+    const claims = vi.fn(() => {
+      claimSnapshots.push(spawnFinished);
+      return false;
+    });
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const { agent, events } = captureAgent([spawn, tool], {}, [
+      [
+        { ...makeCall("sessions_yield", "yield-first"), arguments: {} },
+        makeCall("sessions_spawn", "spawn-refused"),
+      ],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(claims).toHaveBeenCalledOnce();
+    expect(claimSnapshots).toEqual([true]);
+    expect(onYield).not.toHaveBeenCalled();
+    expect(toolResultMessages(events)).toContainEqual(
+      expect.objectContaining({
+        toolCallId: "yield-first",
+        details: expect.objectContaining({ status: "nothing_pending" }),
+      }),
+    );
+  });
 
   it("preserves a later tool's repeat streak across mixed-batch result finalization", async () => {
     const claims = vi.fn(() => false);

@@ -530,7 +530,75 @@ async function executeToolCalls(
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }
-  return executeToolCallGroups(batch, toolCalls, sequential);
+  batch.toolBatch = sequential ? undefined : createToolBatchTracker(toolCalls);
+  try {
+    return await executeToolCallGroups(batch, toolCalls, sequential);
+  } finally {
+    for (const toolCall of toolCalls) {
+      batch.toolBatch?.settle(toolCall);
+    }
+  }
+}
+
+type ToolBatchWaiter = {
+  matches: (toolCall: AgentToolCall) => boolean;
+  resolve: () => void;
+  cleanup: () => void;
+};
+
+type ToolBatchTracker = {
+  waitForToolCalls: (
+    matches: (toolCall: AgentToolCall) => boolean,
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  settle: (toolCall: AgentToolCall) => void;
+};
+
+function createToolBatchTracker(toolCalls: readonly AgentToolCall[]): ToolBatchTracker {
+  const settled = new Set<AgentToolCall>();
+  const waiters = new Set<ToolBatchWaiter>();
+  const allSettled = (matches: (toolCall: AgentToolCall) => boolean) =>
+    toolCalls.every((toolCall) => !matches(toolCall) || settled.has(toolCall));
+  const flush = () => {
+    for (const waiter of waiters) {
+      if (!allSettled(waiter.matches)) {
+        continue;
+      }
+      waiter.cleanup();
+      waiter.resolve();
+    }
+  };
+  return {
+    waitForToolCalls: async (matches, signal) => {
+      signal?.throwIfAborted();
+      if (allSettled(matches)) {
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const waiter: ToolBatchWaiter = { matches, resolve, cleanup: () => {} };
+        const onAbort = () => {
+          waiter.cleanup();
+          reject(signal?.reason instanceof Error ? signal.reason : new Error("Operation aborted"));
+        };
+        waiter.cleanup = () => {
+          waiters.delete(waiter);
+          signal?.removeEventListener("abort", onAbort);
+        };
+        waiters.add(waiter);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) {
+          onAbort();
+        }
+      });
+    },
+    settle: (toolCall) => {
+      if (settled.has(toolCall)) {
+        return;
+      }
+      settled.add(toolCall);
+      flush();
+    },
+  };
 }
 
 export type ToolBatchContext = {
@@ -545,6 +613,7 @@ export type ToolBatchContext = {
   onParallelStarted?: () => void;
   onTerminalLoop?: () => void;
   hasUnobservedAsyncToolResults: boolean;
+  toolBatch?: ToolBatchTracker;
   toolPlan: ToolPlanState;
   waitForPrevious?: () => Promise<void>;
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
@@ -579,9 +648,13 @@ async function executeToolCallGroups(
       entry: ReadyPreparedToolCall,
       outcome: ExecutedToolCallOutcome,
     ) => {
-      const finalized = await completeStartedToolCall(batch, entry, outcome, sequential);
-      ordered[index] = finalized;
-      return finalized;
+      try {
+        const finalized = await completeStartedToolCall(batch, entry, outcome, sequential);
+        ordered[index] = finalized;
+        return finalized;
+      } finally {
+        batch.toolBatch?.settle(entry.toolCall);
+      }
     };
     try {
       // Sequential groups commit before preparing the next call. Parallel groups
@@ -595,6 +668,7 @@ async function executeToolCallGroups(
           const entry = await prepareToolCallEntry(batch, toolCall);
           entries.push(entry);
           if (!("kind" in entry)) {
+            batch.toolBatch?.settle(toolCall);
             await emitToolExecutionEnd(entry, batch);
           }
           if (sequential || batch.signal?.aborted) {
@@ -649,12 +723,16 @@ async function executeToolCallGroups(
         if (!sequential) {
           entry.execution.dispose();
         }
-        ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
-          reason: fatal ? "admission" : "steering",
-          args: entry.execution.args,
-          startEmitted: true,
-          hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, entry.toolCall),
-        });
+        try {
+          ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
+            reason: fatal ? "admission" : "steering",
+            args: entry.execution.args,
+            startEmitted: true,
+            hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, entry.toolCall),
+          });
+        } finally {
+          batch.toolBatch?.settle(entry.toolCall);
+        }
       }
       if (launched) {
         // A later admission rejection cannot settle the batch before its active prefix.
@@ -711,12 +789,16 @@ async function executeToolCallGroups(
       if (!toolCall) {
         continue;
       }
-      const finalized = await completeUnstartedToolCall(batch, toolCall, {
-        reason: skippedReason,
-        hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
-      });
-      messages.push(await emitToolResultMessage(finalized, batch.emit));
-      finalizedCalls.push(finalized);
+      try {
+        const finalized = await completeUnstartedToolCall(batch, toolCall, {
+          reason: skippedReason,
+          hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
+        });
+        messages.push(await emitToolResultMessage(finalized, batch.emit));
+        finalizedCalls.push(finalized);
+      } finally {
+        batch.toolBatch?.settle(toolCall);
+      }
     }
   } catch (error) {
     throw mergeToolExecutionFailure(fatal, error).error;
@@ -737,6 +819,7 @@ async function prepareToolCallEntry(
   toolCall: AgentToolCall,
 ): Promise<FinalizedToolCallEntry> {
   const hideFromChannelProgress = hidesToolCallFromChannelProgress(batch, toolCall);
+  const toolBatch = batch.toolBatch;
   await emitToolExecutionStart(batch, toolCall, hideFromChannelProgress);
   const preparation = await prepareToolCall(batch, toolCall);
   if (preparation.kind === "immediate") {
@@ -764,6 +847,15 @@ async function prepareToolCallEntry(
           ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
           : undefined,
       toolCall: preparation.toolCall,
+      toolBatch: toolBatch
+        ? {
+            waitForSiblingToolCalls: (predicate, waitSignal) =>
+              toolBatch.waitForToolCalls(
+                (candidate) => candidate !== toolCall && predicate(candidate),
+                waitSignal,
+              ),
+          }
+        : undefined,
       hasUnobservedAsyncToolResults:
         batch.hasUnobservedAsyncToolResults ||
         batch.assistantMessage.content

@@ -68,10 +68,7 @@ export type ExecutedToolCallOutcome = {
 export type ReadyToolCallExecution = {
   kind: "ready";
   args: unknown;
-  execute: (
-    onImplementationStart?: () => void,
-    waitForSiblingTools?: AgentToolExecutionContext["waitForSiblingTools"],
-  ) => Promise<ExecutedToolCallOutcome>;
+  execute: (onImplementationStart?: () => void) => Promise<ExecutedToolCallOutcome>;
   dispose: () => void;
 };
 
@@ -195,8 +192,7 @@ export async function prepareToolCallExecution(
       kind: "ready",
       args,
       dispose,
-      async execute(onImplementationStart, waitForSiblingTools) {
-        scopedExecutionContext.waitForSiblingTools = waitForSiblingTools;
+      async execute(onImplementationStart) {
         let executionStarted = false;
         let implementationStartError: { error: unknown } | undefined;
         let executionFailure: ExecutedToolCallBatch["fatal"];
@@ -425,19 +421,7 @@ export async function launchParallelToolCalls(
       // pre-source completion advances below.
       queueMicrotask(launchNext);
     };
-    const outcome = current.entry.execution.execute(onStart, async (name) => {
-      const matches = (entry: ReadyPreparedToolCall) =>
-        entry !== current.entry && entry.tool.name === name;
-      if (!ready.some(({ entry }) => matches(entry))) {
-        return;
-      }
-      // A matching source may follow the caller. Wait for launch, not completion
-      // of unrelated siblings (which may themselves depend on the caller).
-      await done;
-      await Promise.all(
-        result.started.filter(({ entry }) => matches(entry)).map((call) => call.outcome),
-      );
-    });
+    const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
     if (started) {
       result.started.push({ ...current, outcome });

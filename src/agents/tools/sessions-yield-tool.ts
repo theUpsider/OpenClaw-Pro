@@ -168,16 +168,18 @@ export function createSessionsYieldTool(opts?: {
       if (!opts?.onYield) {
         return jsonResult({ status: "error", error: "Yield not supported in this context" });
       }
-      if (getAgentToolExecutionContext()?.hasUnobservedAsyncToolResults) {
+      const executionContext = getAgentToolExecutionContext();
+      if (executionContext?.hasUnobservedAsyncToolResults) {
         return jsonResult({
           status: "deferred",
           message:
             "Earlier async tool results from this response arrive with this result. Use them, then yield again only if external work still requires waiting.",
         });
       }
-      // Registration completes inside spawn, before its tool result is published.
-      await getAgentToolExecutionContext()?.waitForSiblingTools?.("sessions_spawn");
-      signal?.throwIfAborted();
+      await executionContext?.toolBatch?.waitForSiblingToolCalls(
+        (toolCall) => normalizeToolPolicyName(toolCall.name) === "sessions_spawn",
+        signal,
+      );
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
       );
