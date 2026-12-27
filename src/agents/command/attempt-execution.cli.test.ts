@@ -1094,6 +1094,50 @@ describe("CLI attempt execution", () => {
     );
   });
 
+  it("keeps an explicit CLI run pick equal to the configured primary strict with command fallbacks", async () => {
+    const model = "claude-sonnet-4-6";
+    const modelRef = `anthropic/${model}`;
+    const sessionKey = "agent:main:explicit-cli-run-fallbacks";
+    const sessionEntry = makeSessionEntry("explicit-cli-run-fallbacks");
+    const sessionStore = { [sessionKey]: sessionEntry };
+    await writeSessionStoreSeed(sessionStore);
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      agents: {
+        entries: { main: { workspace: tmpDir } },
+        defaults: {
+          model: { primary: modelRef, fallbacks: ["backup/rescue"] },
+          modelPolicy: { allow: [modelRef, "backup/rescue"] },
+          models: { [modelRef]: { agentRuntime: { id: "claude-cli" } } },
+          thinkingDefault: "off",
+        },
+      },
+    };
+    const { metadataSnapshot, pluginRegistry } = createCliImageCapabilityPlugins(model);
+    setActivePluginRegistry(pluginRegistry);
+    const opts: RunAgentAttemptParams["opts"] = {
+      message: "explicit CLI run",
+      model: modelRef,
+      allowModelOverride: true,
+      modelFallbacksOverride: ["backup/rescue"],
+      thinking: "off",
+    };
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, () =>
+      runOuterCliFallback({
+        sessionKey,
+        sessionEntry,
+        sessionStore,
+        runId: "explicit-cli-run-fallbacks",
+        configuredSelection: { cfg, opts, metadataSnapshot },
+      }),
+    );
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+    expect(runCliAgentMock).toHaveBeenCalledOnce();
+  });
+
   it("forwards private completion from command options to the embedded entry", async () => {
     const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
       "agent:main:private-completion-forward",

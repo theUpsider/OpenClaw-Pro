@@ -320,11 +320,13 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           entry: sessionEntryForAttempt,
           cfg,
         });
-      const savedCliPick =
-        !hasExplicitRunOverride &&
-        storedModelOverrideSource === "user" &&
+      const explicitCliPick =
+        (hasExplicitRunOverride ||
+          storedModelOverrideSource === "user" ||
+          sessionEntryForAttempt?.agentRuntimeOverrideSource === "user") &&
         isExplicitCliSelection({
-          modelOverrideSource: storedModelOverrideSource,
+          modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
+          runtimeOverrideSource: sessionEntryForAttempt?.agentRuntimeOverrideSource,
           config: cfg,
           provider,
           model,
@@ -334,7 +336,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           pinnedHarnessId,
         });
       const effectiveFallbacksOverride =
-        isModelSelectionLocked(sessionEntry) || savedCliPick
+        isModelSelectionLocked(sessionEntry) || explicitCliPick
           ? []
           : (params.opts.modelFallbacksOverride ??
             resolveEffectiveModelFallbacks({
@@ -344,8 +346,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               selectedModel: { provider, model },
               hasSessionModelOverride:
                 hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
-              modelSelectionLocked: savedCliPick,
-              selectionContext: hasExplicitRunOverride || savedCliPick ? "pinned" : undefined,
+              modelSelectionLocked: explicitCliPick,
+              selectionContext: hasExplicitRunOverride || explicitCliPick ? "pinned" : undefined,
               modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
               subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
               hasAutoFallbackProvenance:

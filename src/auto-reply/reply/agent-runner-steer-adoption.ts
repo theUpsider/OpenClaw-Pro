@@ -319,6 +319,7 @@ export async function runActiveReplySteer(
       assertCurrent: assertReadCurrent,
       collaborativeCaller,
       delivery: steeringDelivery,
+      sessionEntry: params.sessionEntry,
       continuation:
         inboundCaller && params.steeringIntent?.kind === "continue-existing"
           ? {

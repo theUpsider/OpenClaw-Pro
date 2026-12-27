@@ -20,9 +20,13 @@ const INCAPABLE_PROVIDER = "incapable-provider";
 const capabilitiesFor = (provider: string): ContextEngineHostCapability[] =>
   provider === INCAPABLE_PROVIDER ? [] : ["assemble-before-prompt"];
 
+const ensureSelectedAgentHarnessPluginMock = vi.hoisted(() =>
+  vi.fn(async (_params: { provider?: string }) => undefined),
+);
+
 // mock-isolation: no harness plugin is loaded; host capabilities are keyed by provider.
 vi.mock("../harness/runtime-plugin.js", () => ({
-  ensureSelectedAgentHarnessPlugin: async () => undefined,
+  ensureSelectedAgentHarnessPlugin: ensureSelectedAgentHarnessPluginMock,
 }));
 vi.mock("../harness/selection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../harness/selection.js")>()),
@@ -42,6 +46,7 @@ const config: OpenClawConfig = {
 beforeAll(captureContextEngineRegistryStateForTests);
 beforeEach(async () => {
   runtimeConfig.setRuntimeConfigSnapshot(config);
+  ensureSelectedAgentHarnessPluginMock.mockReset().mockResolvedValue(undefined);
   await resetContextEngineRuntimeQuarantineForTests();
   await registerLegacyContextEngine();
   await registerContextEngineForOwner(
@@ -296,5 +301,53 @@ describe("context engine across a model fallback chain", () => {
       cliBackendsTesting.resetDepsForTest();
     }
     expect(served).toEqual([["incapable-cli", "cli", "legacy"]]);
+  });
+
+  it("keeps local fallback dispatch when candidate harness preparation fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    ensureSelectedAgentHarnessPluginMock.mockImplementation(async (params) => {
+      if (params.provider === "fallback-provider") {
+        throw new Error("local harness preparation failed");
+      }
+    });
+    const served: Array<[string, string]> = [];
+    const root = tempDirs.make("openclaw-run-entry-context-engine-");
+    await runEmbeddedAgentEntry({
+      selection: {
+        cfg: config,
+        provider: "primary-provider",
+        model: "primary-model",
+        agentDir: root,
+        manifestPlugins: [],
+        fallbacksOverride: ["fallback-provider/model"],
+      },
+      identity: {
+        runId: "local-prepare-failure",
+        sessionId: "session-local-prepare-failure",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+      },
+      harness: createDirectHarness(root),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        if (provider === "primary-provider") {
+          throw new FailoverError(`${provider} is down`, {
+            reason: "server_error",
+            provider,
+            model,
+          });
+        }
+        const effective = options.contextEngineLogicalTurnLease.begin();
+        served.push([provider, effective.engine.info.id]);
+        return makeResult({ provider, model });
+      },
+    });
+    expect(served).toEqual([["fallback-provider", "legacy"]]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "a model fallback candidate harness could not be validated before dispatch",
+      ),
+    );
   });
 });
