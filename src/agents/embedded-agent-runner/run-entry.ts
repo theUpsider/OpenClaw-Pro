@@ -621,6 +621,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             );
             for (let placementAttempt = 0; ; placementAttempt += 1) {
               let candidateHost: ContextEngineHostSupport | undefined;
+              let preparationFailed = false;
               let preparationError: unknown;
               try {
                 await prepareHarnessRuntime({
@@ -650,6 +651,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   };
                 }
               } catch (error) {
+                preparationFailed = true;
                 preparationError = error;
               }
               const preparedPlacementRuntime = await resolveSessionPlacementRuntimeOverride(
@@ -682,7 +684,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 continue;
               }
               if (preparedPlacementExecutionMode === "remote-exec") {
-                if (preparationError !== undefined) {
+                if (preparationFailed) {
                   const effectiveRuntime =
                     agentHarnessRuntimeOverride ??
                     resolveEffectiveAgentRuntime({
@@ -707,7 +709,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   { requirePositiveCompatibility: true },
                 );
               }
-              if (preparationError !== undefined) {
+              if (preparationFailed) {
                 contextEngineLogicalTurnLease.degradeBeforeStart(
                   "a model fallback candidate harness could not be validated before dispatch",
                 );
