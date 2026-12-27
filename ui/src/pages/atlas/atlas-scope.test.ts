@@ -131,3 +131,27 @@ it("isolates local resume, bindings and checkpoints from legacy and distinct rec
   expect(same.snapshot.saved.baseline?.items[same.row.token]).toBe(same.row.fingerprint);
   same.owner.stop();
 });
+
+it("forgets a persisted checkpoint even after a storage write fails", async () => {
+  const storage = createStorageMock();
+  vi.stubGlobal("localStorage", storage);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const { scope } = observeTestGateway();
+  const snapshots: Snapshot[] = [];
+  const owner = createAtlas(scope(), (value) => snapshots.push(value));
+  await owner.start();
+  owner.confirm();
+  expect(storage.length).toBe(1);
+  const write = vi.spyOn(storage, "setItem").mockImplementation(() => {
+    throw new Error("Quota exceeded");
+  });
+  owner.confirm();
+  expect(snapshots.at(-1)?.local).toBe(false);
+  owner.confirm();
+  expect(write).toHaveBeenCalledTimes(1);
+  owner.forget();
+  owner.stop();
+  expect(storage.length).toBe(0);
+});

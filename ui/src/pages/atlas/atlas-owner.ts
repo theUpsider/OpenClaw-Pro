@@ -207,6 +207,7 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
   let retired = scope.signal?.aborted ?? false;
   const storage = getSafeLocalStorage();
   let storageKey: string | undefined;
+  let writable = false;
   let saved: Preferences = { bindings: {} };
   const feeds: Snapshot["feeds"] = {};
   const requests = new Map<Slot, AbortController>();
@@ -218,7 +219,7 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
   const stopAbort = scope.signal ? listen(scope.signal, "abort", stop, { once: true }) : undefined;
   const emit = () => {
     if (!retired) {
-      publish({ feeds: { ...feeds }, saved, local: Boolean(storageKey) });
+      publish({ feeds: { ...feeds }, saved, local: writable });
     }
   };
   function store(value: Preferences) {
@@ -226,11 +227,11 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
       return;
     }
     saved = value;
-    if (storageKey) {
+    if (storageKey && writable) {
       try {
         storage?.setItem(storageKey, JSON.stringify(saved));
       } catch {
-        storageKey = undefined;
+        writable = false;
       }
     }
     emit();
@@ -351,6 +352,7 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
           saved = savedView.parse(JSON.parse(raw));
         }
         storageKey = key;
+        writable = true;
       } catch {
         storageKey = undefined;
       }
@@ -398,7 +400,7 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
         try {
           storage?.removeItem(storageKey);
         } catch {
-          storageKey = undefined;
+          writable = false;
         }
       }
       emit();
