@@ -48,6 +48,7 @@ import {
   isAgentToolExecutionAvailable,
   isAgentToolRunPolicyDenied,
 } from "../agent-tool-availability.js";
+import { isProfilePaused } from "../auth-profile-pause.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -444,6 +445,9 @@ async function prepareCliRunContextWithinReadFence(
         provider: params.provider,
         includePendingOAuthRefresh: true,
       })[0]?.trim() || undefined;
+  }
+  if (effectiveAuthProfileId && isProfilePaused(effectiveAuthProfileId)) {
+    throw new Error(`Auth profile "${effectiveAuthProfileId}" is paused.`);
   }
   let authCredential = effectiveAuthProfileId
     ? authStore?.profiles[effectiveAuthProfileId]

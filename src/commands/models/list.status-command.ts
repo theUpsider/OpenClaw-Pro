@@ -89,6 +89,7 @@ import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { stripRedundantProviderPrefix } from "../../shared/model-key.js";
 import { resolveUserPath, shortenHomePath } from "../../utils.js";
+import { tryProfilePauseSummaries, logProfilePauses } from "./auth-pause.js";
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 import {
   getModelCatalogWarnings,
@@ -1068,6 +1069,7 @@ async function runModelsStatusCommand(
         return 0;
       })();
 
+      const pauses = await tryProfilePauseSummaries();
       if (opts.json) {
         writeRuntimeJson(runtime, {
           configPath,
@@ -1084,6 +1086,7 @@ async function runModelsStatusCommand(
           aliases,
           allowed,
           auth: {
+            ...(pauses.length ? { pauses } : {}),
             storePath: await resolveAuthStorePathForDisplayAsync(agentDir),
             shellEnvFallback: {
               enabled: shellFallbackEnabled,
@@ -1293,6 +1296,10 @@ async function runModelsStatusCommand(
         }
       }
 
+      if (pauses.length) {
+        logSection("Paused auth profiles");
+        logProfilePauses(pauses, runtime);
+      }
       if (unusableProfiles.length > 0) {
         logSection("Unavailable auth profiles");
         for (const profile of unusableProfiles) {

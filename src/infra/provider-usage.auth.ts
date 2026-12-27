@@ -190,6 +190,9 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.requiredAuthProfileId
+          ? { usageProbe: true, allowProfileFallback: false }
+          : {}),
       });
       params.state.signal?.throwIfAborted();
     } catch {
@@ -272,6 +275,7 @@ async function resolveOAuthToken(params: {
         profileId,
         agentDir: params.state.agentDir,
         allowProfileFallback: !params.state.requiredAuthProfileId,
+        ...(params.state.requiredAuthProfileId ? { usageProbe: true } : {}),
       });
       params.state.signal?.throwIfAborted();
       if (

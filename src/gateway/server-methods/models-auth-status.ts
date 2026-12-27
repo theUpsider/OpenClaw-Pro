@@ -63,6 +63,7 @@ import {
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
+import { profilePauseHandlers } from "./models-auth-pause.js";
 import { modelsAuthRefreshHandlers } from "./models-auth-refresh.js";
 import { readModelAuthStatusFacts } from "./models-auth-status-facts.js";
 import { readProviderUsage } from "./models-auth-status-usage-cache.js";
@@ -290,6 +291,7 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
 }
 
 export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
+  ...profilePauseHandlers,
   ...modelsAuthRefreshHandlers,
   "models.authSetApiKey": async (options) => {
     const { params, respond, context, client } = options;

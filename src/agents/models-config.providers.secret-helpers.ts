@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
+import { isProfilePaused } from "./auth-profile-pause.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveEnvApiKey, type EnvApiKeyLookupOptions } from "./model-auth-env.js";
@@ -160,6 +161,9 @@ export function resolveApiKeyFromProfiles(params: {
   | undefined {
   const ids = params.profileIds ?? listProfilesForProvider(params.store, params.provider);
   for (const id of ids) {
+    if (isProfilePaused(id)) {
+      continue;
+    }
     const credential = params.store.profiles[id];
     if (!credential || (params.profileIds && credential.type === "api_key" && credential.setup)) {
       continue;

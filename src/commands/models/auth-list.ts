@@ -12,9 +12,11 @@ import {
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import type { OwnerRequest } from "../../cli/local-state-owner.js";
 import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { shortenHomePath } from "../../utils.js";
+import { formatProfilePause, tryProfilePauseSummaries } from "./auth-pause.js";
 import { loadModelsConfig } from "./load-config.js";
 import { resolveModelsTargetAgent } from "./shared.js";
 
@@ -38,6 +40,7 @@ export async function modelsAuthListCommand(
         }
       : undefined,
   );
+  const pauses = new Map((await tryProfilePauseSummaries()).map((p) => [p.profileId, p]));
   const summaries = [];
   for (const [profileId, profile] of Object.entries(store.profiles)) {
     const usage = readAuthProfileUsageStats(store, profileId);
@@ -70,6 +73,7 @@ export async function modelsAuthListCommand(
         : undefined;
     summaries.push({
       id: profileId,
+      ...(pauses.has(profileId) ? { pause: pauses.get(profileId) } : {}),
       provider: resolveProviderIdForAuth(profile.provider, {
         config: cfg,
         storedCredential: true,
@@ -143,6 +147,9 @@ export async function modelsAuthListCommand(
       const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
       details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
     }
+    if (profile.pause) {
+      details.push(formatProfilePause(profile.pause));
+    }
     if (profile.disabledUntil) {
       details.push(
         `disabled${profile.disabledReason ? `:${profile.disabledReason}` : ""} until ${profile.disabledUntil}`,
@@ -154,11 +161,12 @@ export async function modelsAuthListCommand(
   }
 }
 
-export function renderGatewayModelsAuthList(
+export async function renderGatewayModelsAuthList(
   status: ModelAuthStatusResult,
   opts: { provider?: string; agent?: string; json?: boolean },
   runtime: RuntimeEnv,
-): void {
+  requestOwner: OwnerRequest,
+): Promise<void> {
   if (status.unavailable) {
     throw new Error(status.unavailable.message);
   }
@@ -172,6 +180,9 @@ export function renderGatewayModelsAuthList(
       resolveProviderIdForAuth(entry.authProvider ?? entry.provider) === provider
     );
   });
+  const pauses = new Map(
+    (await tryProfilePauseSummaries(requestOwner)).map((p) => [p.profileId, p]),
+  );
   const profiles = matchingProviders
     .flatMap((entry) => {
       const normalizedProvider = resolveProviderIdForAuth(entry.authProvider ?? entry.provider);
@@ -188,6 +199,7 @@ export function renderGatewayModelsAuthList(
             : profile.profileId;
         return {
           id: profile.profileId,
+          ...(pauses.has(profile.profileId) ? { pause: pauses.get(profile.profileId) } : {}),
           provider: normalizedProvider,
           type: profile.type,
           label,
@@ -287,6 +299,9 @@ export function renderGatewayModelsAuthList(
     if (profile.cooldownUntil) {
       const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
       details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
+    }
+    if (profile.pause) {
+      details.push(formatProfilePause(profile.pause));
     }
     if (profile.disabledUntil) {
       details.push(

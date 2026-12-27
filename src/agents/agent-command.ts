@@ -35,6 +35,7 @@ import {
   repairAgentCommandSessionTranscript,
 } from "./agent-command-session-effect.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
+import { ensureProfilePausesLoaded } from "./auth-profile-pause.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
@@ -646,6 +647,7 @@ export async function agentCommand(
   runtime: RuntimeEnv = defaultRuntime,
   deps?: CliDeps,
 ) {
+  await ensureProfilePausesLoaded();
   const { localIngress } = executionIdentity;
   return await agentCommandWithAdmissionIngress(opts, localIngress, runtime, deps);
 }

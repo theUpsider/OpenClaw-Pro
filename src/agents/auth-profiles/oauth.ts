@@ -15,6 +15,7 @@ import {
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { resolveRegisteredAgentIdForDir } from "../agent-dir-registry.js";
+import { isProfilePaused } from "../auth-profile-pause.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { authProfilesLog, CLAUDE_CLI_PROFILE_ID } from "./constants.js";
 import {
@@ -108,6 +109,7 @@ type ResolveApiKeyForProfileParams = {
   store: AuthProfileStore;
   profileId: string;
   agentDir?: string;
+  usageProbe?: boolean;
   forceRefresh?: boolean;
   allowProfileFallback?: boolean;
   signal?: AbortSignal;
@@ -245,6 +247,12 @@ function authProfileSecretRefKey(
 export async function resolveApiKeyForProfile(
   params: ResolveApiKeyForProfileParams,
 ): Promise<ResolveApiKeyForProfileResult | null> {
+  if (
+    !(params.usageProbe && params.allowProfileFallback === false) &&
+    isProfilePaused(params.profileId)
+  ) {
+    return null;
+  }
   const scopedParams = { ...params, agentDir: resolveRuntimeAuthProfileAgentDir(params.agentDir) };
   params.signal?.throwIfAborted();
   const resolved = isUserModelAuthProfileId(params.profileId)
@@ -477,7 +485,11 @@ async function resolveApiKeyForProfileOwned(
             provider: cred.provider,
             legacyProfileId: profileId,
           });
-    if (fallbackProfileId && fallbackProfileId !== profileId) {
+    if (
+      fallbackProfileId &&
+      fallbackProfileId !== profileId &&
+      !isProfilePaused(fallbackProfileId)
+    ) {
       try {
         const fallbackResolved = await tryResolveOAuthProfile({
           cfg,

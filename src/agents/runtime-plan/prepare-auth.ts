@@ -4,6 +4,7 @@ import {
   pluginProviderAuthUnavailable,
   resolveProviderAuthScope,
 } from "../../plugins/provider-auth-scope.js";
+import { isProfilePaused } from "../auth-profile-pause.js";
 import { isPendingOAuthRefreshFence } from "../auth-profiles/oauth-refresh-marker.js";
 import {
   prependAuthProfilePin,
@@ -140,7 +141,9 @@ export function preparedAgentRuntimeProfileAttemptHasCandidate(params: {
     params.attempt.profileId,
   ];
   return profileIds.some(
-    (profileId) => !isProfileInCooldown(params.store, profileId, undefined, params.modelId),
+    (profileId) =>
+      !isProfilePaused(profileId) &&
+      !isProfileInCooldown(params.store, profileId, undefined, params.modelId),
   );
 }
 
@@ -257,6 +260,19 @@ export function prepareAgentRuntimeAuth(
       resolveProviderIdForAuth(authProfileSelectionProvider, input)
       ? undefined
       : input.sessionAuthProfileId;
+  const pinned =
+    input.requiredAuthProfileId ??
+    (input.sessionAuthProfileSource === "user" || input.sessionAuthProfileSource === "user-link"
+      ? sessionAuthProfileId?.trim()
+      : undefined);
+  if (pinned && isProfilePaused(pinned)) {
+    throw createAuthProfileCooldownError({
+      store: input.authProfileStore,
+      provider: input.provider,
+      modelId: input.modelId,
+      profileIds: [pinned],
+    });
+  }
   const native = prepareNativeCommandAuth({ ...input, sessionAuthProfileId });
   if (native) {
     return native;
@@ -387,6 +403,14 @@ export function prepareAgentRuntimeAuth(
     providerHasDirectMaterial && !providerBindingSuppressesProfiles;
   const selectedConfiguredAuthMode =
     configuredAuthMode ?? (providerHasDirectMaterial ? "api-key" : undefined);
+  if (boundProfileId && isProfilePaused(boundProfileId)) {
+    throw createAuthProfileCooldownError({
+      store,
+      provider: params.provider,
+      modelId: params.modelId,
+      profileIds: [boundProfileId],
+    });
+  }
   const selectedProfileId =
     params.requiredAuthProfileId ??
     boundProfileId ??

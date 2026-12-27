@@ -21,6 +21,12 @@ export const machineStateOperations = {
     context: WorkerWriteOperationContext,
   ) => {
     const key = normalizeConfigMachineStateKey(input.key);
+    if (key === "authProfiles.pauses") {
+      return context.writeAdmitted(
+        ({ db }) => writeConfigMachineStateInDatabase(db, key, input.value),
+        { operationLabel: "config-machine-state.write" },
+      );
+    }
     return context.write(
       ({ db }) => {
         if (key !== "authProfiles.store") {

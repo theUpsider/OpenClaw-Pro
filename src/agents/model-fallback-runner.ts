@@ -6,7 +6,9 @@ import {
   assertAdmittedRunOperatorAuthority,
   assertOperatorModelAllowed,
 } from "./admitted-run-context.js";
+import { ensureProfilePausesLoaded, isProfilePaused } from "./auth-profile-pause.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
+import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
   FailoverError,
@@ -26,6 +28,7 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { resolveEnvApiKey } from "./model-auth-env.js";
 import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
@@ -77,6 +80,7 @@ import {
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
+import { normalizeProviderId } from "./model-ref-shared.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
@@ -105,6 +109,7 @@ function flushDeferredSessionSuspension(state: DeferredSessionSuspensionState): 
 export async function runWithModelFallback<T>(
   params: RunWithModelFallbackParams<T>,
 ): Promise<ModelFallbackRunResult<T>> {
+  await ensureProfilePausesLoaded();
   const deferredSuspension: DeferredSessionSuspensionState = {};
   try {
     const result = await runWithModelFallbackInternal(params, deferredSuspension);
@@ -252,15 +257,6 @@ async function runWithModelFallbackInternal<T>(
     });
     const nextCandidate = candidates[nextCandidateIndex];
     const hasRemainingCandidate = nextCandidate !== undefined;
-    const candidateHarnessAuth = await resolveModelFallbackCandidateHarnessAuthPrecheck({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      resolveAgentHarnessRuntimeOverride: params.resolveAgentHarnessRuntimeOverride,
-      prepareAgentHarnessRuntime: params.prepareAgentHarnessRuntime,
-      skipAuthProfileRuntime: params.skipAuthProfileRuntime,
-      ...candidate,
-    });
     const isPrimary = candidate.routeOrigin === "requested";
     const requestedModel =
       requestedCandidate !== undefined &&
@@ -288,6 +284,34 @@ async function runWithModelFallbackInternal<T>(
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
+    const skipPaused = async () => {
+      const error = `Skipping ${candidate.provider}/${candidate.model}: auth profile paused`;
+      pushSkippedAttempt("route_unavailable", { error });
+      await observeCandidateDecision("skip_candidate", { reason: "route_unavailable", error });
+    };
+    const configuredPin = params
+      .resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model)
+      ?.trim();
+    const pinnedProfile =
+      candidate.profile?.trim() ||
+      candidate.configuredFallbackProfileId?.trim() ||
+      (isPrimary || candidate.provider === normalizeProviderId(params.provider)
+        ? params.inheritedProfileId?.trim() || userLockedAuthProfileId
+        : undefined) ||
+      configuredPin;
+    if (pinnedProfile && isProfilePaused(pinnedProfile)) {
+      await skipPaused();
+      continue;
+    }
+    const candidateHarnessAuth = await resolveModelFallbackCandidateHarnessAuthPrecheck({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      resolveAgentHarnessRuntimeOverride: params.resolveAgentHarnessRuntimeOverride,
+      prepareAgentHarnessRuntime: params.prepareAgentHarnessRuntime,
+      skipAuthProfileRuntime: params.skipAuthProfileRuntime,
+      ...candidate,
+    });
     let candidateAuthProfileIds: string[] | undefined;
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
@@ -306,7 +330,7 @@ async function runWithModelFallbackInternal<T>(
         !eligiblePin &&
         shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
         !candidate.configuredFallbackProfileId &&
-        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
+        !configuredPin &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
       let profileIds = usesExplicitApiKey
         ? []
@@ -317,6 +341,19 @@ async function runWithModelFallbackInternal<T>(
           });
       if (eligiblePin) {
         profileIds = [...new Set([eligiblePin, ...profileIds])];
+      }
+      // Rotation omits paused accounts. Distinguish an exhausted provider from
+      // one with no stored accounts (which may still use environment auth).
+      if (!usesExplicitApiKey && !profileIds.length) {
+        const stored = listProfilesForProvider(authStore, candidate.provider);
+        if (
+          stored.length &&
+          stored.every(isProfilePaused) &&
+          !resolveEnvApiKey(candidate.provider, process.env, { config: params.cfg })
+        ) {
+          await skipPaused();
+          continue;
+        }
       }
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
