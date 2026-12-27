@@ -83,11 +83,6 @@
   min-height: 44px;
   max-width: 100%;
 }
-.atlas button,
-.atlas a,
-.atlas select {
-  cursor: pointer;
-}
 .atlas a {
   color: var(--atlas-accent);
   text-decoration: none;
@@ -96,7 +91,6 @@
 }
 .atlas button:disabled {
   opacity: 0.72;
-  cursor: not-allowed;
 }
 .atlas :is(button:enabled, a):hover,
 .atlas button[aria-pressed="true"] {
@@ -201,7 +195,7 @@
 .atlas-places span,
 .atlas-places strong {
   color: color-mix(in srgb, var(--place) 82%, var(--text-strong));
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono, monospace);
   font-size: 22px;
   line-height: 1.1;
 }
