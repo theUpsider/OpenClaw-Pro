@@ -75,7 +75,6 @@ export function createHovercard({
       };
     },
   );
-  // These fixtures implement only the gateway/context surfaces consumed by the provider.
   const gateway = {
     snapshot: {
       phase: "connected",
@@ -125,12 +124,14 @@ export function createHovercard({
     }),
   });
   provider.lookupSidebarRow = sidebar.findSidebarHovercardRowByKey;
-  sidebar.hidden = browser; // A registered real sidebar must not render in the browser fixture.
+  sidebar.hidden = browser;
   const row = Object.assign(document.createElement("div"), {
     className: triggerKind === "markdown" ? "chat-thread" : "sidebar-recent-session",
   });
   if (browser && triggerKind !== "markdown") {
-    row.style.cssText = "position:fixed;left:20px;top:80px;width:200px;height:32px";
+    // Keep a parked pointer from replacing the keyboard focus timer with a delayed hover.
+    row.style.cssText =
+      "position:fixed;left:20px;top:80px;width:200px;height:32px;pointer-events:none";
   }
   const trigger = Object.assign(document.createElement("a"), {
     className:

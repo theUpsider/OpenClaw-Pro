@@ -1,4 +1,3 @@
-// Provides shared helpers for plugin hook tests.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { HookFailurePolicy } from "./hook-failure-policy.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";

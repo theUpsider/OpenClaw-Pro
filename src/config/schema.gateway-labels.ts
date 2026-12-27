@@ -6,6 +6,7 @@ export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.bind": "Gateway Bind Mode",
   "gateway.customBindHost": "Gateway Custom Bind Host",
   "gateway.portals": "Gateway Portals",
+  "gateway.portals.tailscaleServeHostname": "Portal-only Tailscale Serve Hostname",
   "gateway.portals.ingress": "Private Portal Ingress",
   "gateway.portals.ingress.domain": "Portal Wildcard Domain",
   "gateway.portals.ingress.port": "Portal Ingress Loopback Port",

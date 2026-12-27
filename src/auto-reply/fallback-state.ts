@@ -1,12 +1,41 @@
-/** Formats model-fallback notice state for UI/status messages and persisted transition tracking. */
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
+import {
+  isProviderRefusalFallbackAttempt,
+  PROVIDER_REFUSAL_FAILOVER_LABEL,
+} from "../agents/model-fallback.types.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
+import { isSyntheticSourceReplyTurn } from "../agents/reply-completion.js";
+import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
 import type { FallbackNoticeState } from "../status/fallback-notice-state.js";
-import type { RuntimeFallbackAttempt } from "./reply/agent-runner-execution.types.js";
+import type {
+  ReplyAgentTurnContext,
+  RuntimeFallbackAttempt,
+} from "./reply/agent-runner-execution.types.js";
+
+export function resolveFallbackNoticeAudience({
+  followupRun,
+  sessionCtx,
+}: Pick<ReplyAgentTurnContext, "followupRun" | "sessionCtx">) {
+  const chatType = normalizeChatType(sessionCtx.ChatType);
+  const privateAudience =
+    chatType !== "group" &&
+    chatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member";
+  return {
+    visible:
+      followupRun.currentInboundEventKind !== "room_event" &&
+      !isSyntheticSourceReplyTurn({
+        inputProvenance: followupRun.run.inputProvenance,
+        scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
+      }) &&
+      privateAudience,
+    privateAudience,
+  };
+}
 
 const FALLBACK_REASON_PART_MAX = 80;
 const TRANSIENT_FALLBACK_REASONS = new Set([
@@ -33,7 +62,6 @@ function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): str
   if (!rawError || !attempt.reason || !TRANSIENT_FALLBACK_REASONS.has(attempt.reason)) {
     return undefined;
   }
-  // Only expose transient-looking raw details; permanent/auth errors can leak noisy provider text.
   if (!TRANSIENT_ERROR_DETAIL_HINT_RE.test(rawError)) {
     return undefined;
   }
@@ -48,6 +76,9 @@ function formatFallbackAttemptErrorPreview(attempt: RuntimeFallbackAttempt): str
 }
 
 function formatFallbackAttemptReason(attempt: RuntimeFallbackAttempt): string {
+  if (isProviderRefusalFallbackAttempt(attempt)) {
+    return PROVIDER_REFUSAL_FAILOVER_LABEL;
+  }
   const errorPreview = formatFallbackAttemptErrorPreview(attempt);
   if (errorPreview) {
     return errorPreview;
@@ -74,7 +105,6 @@ function buildFallbackReasonSummary(attempts: RuntimeFallbackAttempt[]): string 
   return `${truncateFallbackReasonPart(firstReason)}${moreAttempts}`;
 }
 
-/** Builds the visible notice shown when runtime falls back from the selected model. */
 export function buildFallbackNotice(params: {
   selectedProvider: string;
   selectedModel: string;
@@ -92,7 +122,6 @@ export function buildFallbackNotice(params: {
   return `↪️ Model Fallback: ${active} (selected ${selected}; ${reasonSummary})`;
 }
 
-/** Builds the visible notice shown after a successful embedded provider-policy retry. */
 export function buildProviderPolicyRetryNotice(params: {
   provider: string;
   model: string;
@@ -107,7 +136,6 @@ export function buildProviderPolicyRetryNotice(params: {
   return `↪️ Retried on ${label}`;
 }
 
-/** Builds the visible notice shown when runtime returns to the selected model. */
 export function buildFallbackClearedNotice(params: {
   selectedProvider: string;
   selectedModel: string;
@@ -118,7 +146,6 @@ export function buildFallbackClearedNotice(params: {
   return `↪️ Model Fallback cleared: ${selected}${previous && previous !== selected ? ` (was ${previous})` : ""}`;
 }
 
-/** Resolves fallback state transitions and the next persisted notice-state fields. */
 export function resolveFallbackTransition(
   params: Parameters<typeof buildFallbackNotice>[0] & { state?: FallbackNoticeState },
 ) {

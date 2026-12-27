@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
-import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -153,7 +153,6 @@ describe("chat transcript entry lifecycle", () => {
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
     const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
     view.set({ queue: [first] });
-    // Join the first row's commit before delivering the mocked native end offset.
     await flushDeferredRowPrune();
     const thread = required(view.container, ".chat-thread");
     thread.dispatchEvent(new Event("scroll"));
@@ -256,20 +255,16 @@ describe("chat transcript entry lifecycle", () => {
       runActive: false,
       runId: null,
     });
-    // Real terminal publication replaces the stream atomically, before its receipt.
     for (const [stage, message] of [
       ["live terminal", rememberLiveTerminalRun(terminal, runId)],
       ["canonical history", { ...terminal, __openclaw: { id: "answer", runId, seq: 4 } }],
     ] as const) {
       view.props.messages = [...history, message];
       view.update();
-      const matches = await waitForSolid(() => {
-        const visible = bubbles(view.container).filter(
-          (bubble) => bubble.dataset.messageText === completedText,
-        );
-        expect(visible, stage + ": distinct causal occurrences").toHaveLength(2);
-        return visible;
-      });
+      const matches = bubbles(view.container).filter(
+        (bubble) => bubble.dataset.messageText === completedText,
+      );
+      expect(matches, stage + ": distinct causal occurrences").toHaveLength(2);
       expect(matches[0], stage + ": unrelated reply is untouched").toBe(earlierReply);
       const current = expectDefined(matches[1], stage + ": current answer");
       expect.soft(current.closest(".chat-virtual-row"), stage + ": run frame").toBe(row);
@@ -356,7 +351,6 @@ describe("chat transcript entry lifecycle", () => {
     expect(entering(view.container)).toHaveLength(0);
     view.set({ sessionKey: "agent:main:other", queue: [pendingSend("restored-prompt")] });
     expect(entering(view.container)).toHaveLength(0);
-    // The retired pending-only animation must not bypass session initialization.
     expect(view.container.querySelector(".chat-bubble--user-turn-enter")).toBeNull();
   });
 });

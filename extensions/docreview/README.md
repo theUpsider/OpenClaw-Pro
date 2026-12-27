@@ -458,7 +458,7 @@ ingest form accepts only paths that resolve inside `fileRoots` — the same
 <dataDir>/index.json                                  document list (atomic replace)
 <dataDir>/documents/<documentId>/document.json         identity, hashes, sources
 <dataDir>/documents/<documentId>/originals/<sha256>…    immutable original bytes
-<dataDir>/documents/<documentId>/events.jsonl           append-only review log
+<dataDir>/documents/<documentId>/review-log.jsonl       append-only review log
 <dataDir>/documents/<documentId>/revisions/<id>/…       one directory per revision
 <dataDir>/documents/<documentId>/speech/<id>.json       speech sessions (retention-bound)
 <dataDir>/documents/<documentId>/preannotation.json     automatic pre-review state (one per document)

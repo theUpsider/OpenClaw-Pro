@@ -104,7 +104,6 @@ describe("Sessions board storage", () => {
     const card = await store.create({ title: "Existing", sessionKey: "agent:main:example" });
     for (const write of [
       () => store.create({ title: "Forbidden", boardId: "sessions" }),
-      // The destination must be checked before reusing this card from another board.
       () =>
         store.captureSession({
           title: "Captured",
@@ -132,7 +131,6 @@ describe("Sessions board storage", () => {
     expect(await pin()).toBe(true);
     expect(await pin()).toBe(false);
     expect(await pin({ columnId: "merged", expectedUpdatedAt: 1000 })).toBe(true);
-    // Same-millisecond writes still advance the revision and fence delayed moves.
     expect(await store.listSessionPlacements("sessions")).toEqual([
       placement({ columnId: "merged", updatedAt: 1001 }),
     ]);
@@ -164,7 +162,6 @@ describe("Sessions board storage", () => {
     expect(reads.filter((sql) => sql.includes("workboard_session_placements"))).toEqual([]);
   });
 
-  // Injects legacy session placement data through a native SQLite file handle.
   test("normalizes retired instructions and repairs placements while preserving operator pins", async () => {
     const { store, dbPath, board, pin } = await sessionBoard({
       createStores: createKernelStores,
@@ -254,7 +251,6 @@ describe("Sessions board storage", () => {
       expect(await store.listSessionPlacements("sessions")).toEqual([]);
     },
   );
-  // Rebuilds and reopens a prior-schema SQLite file.
   test("preserves prior-schema cards and admits a new Sessions board after reopening", async () => {
     const { store, stores, dbPath } = createWorkboardSqliteTestHarness({
       createStores: createKernelStores,
@@ -271,7 +267,6 @@ describe("Sessions board storage", () => {
     expect(seededBoard?.classifications).toEqual([{ name: "migration", color: "red" }]);
     await store.close();
 
-    // Model the prior schema's first admission, rather than altering admitted format facts.
     renameSync(dbPath, `${dbPath}.seed`);
     copyFileSync(`${dbPath}.seed`, dbPath);
     {

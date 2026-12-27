@@ -1,4 +1,3 @@
-// QA Lab Codex auth product proof exercises doctor, SQLite, Gateway, and app-server together.
 import fs from "node:fs/promises";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -110,7 +109,6 @@ async function waitForRequest(
   method: string,
   signal: AbortSignal,
 ) {
-  // The transport records requests before their handlers report or reply; late receipts are safe.
   if (!requestLog.read().some((entry) => entry.method === method)) {
     await withinTest(receipts.waitFor(source, method), signal);
   }
@@ -139,47 +137,26 @@ function chatgptAccessToken(accountId: string): string {
   ].join(".");
 }
 
-async function waitForAssistantHistory(testInstance: OpenClawTestInstance, expected: string) {
+async function waitForAssistantHistory(testInstance: OpenClawTestInstance, sessionKey: string) {
   const client = await connectGatewayStatusClient(testInstance);
   try {
-    return await vi.waitFor(
+    await vi.waitFor(
       async () => {
-        const result = await client.request<{
-          sessions?: Array<{ key?: unknown }>;
-        }>("sessions.list", { limit: 20 });
-        const sessionKeys = (result.sessions ?? []).flatMap((session) =>
-          typeof session.key === "string" ? [session.key] : [],
+        const history = await client.request<GatewayHistory>(
+          "chat.history",
+          { agentId: "main", sessionKey, limit: 50 },
+          { timeoutMs: 5_000 },
         );
-        const histories = await Promise.allSettled(
-          sessionKeys.map(async (sessionKey) => ({
-            history: await client.request<GatewayHistory>(
-              "chat.history",
-              { agentId: "main", sessionKey, limit: 50 },
-              { timeoutMs: 5_000 },
-            ),
-            sessionKey,
-          })),
-        );
-        for (const entry of histories) {
-          if (entry.status === "fulfilled") {
-            const { history, sessionKey } = entry.value;
-            const messages = Array.isArray(history.messages) ? history.messages : [];
-            if (
-              messages.some(
-                (message) =>
-                  isRecord(message) &&
-                  message.role === "assistant" &&
-                  JSON.stringify(message).includes(expected),
-              )
-            ) {
-              return { history, sessionKey };
-            }
-          }
-        }
-        const failed = histories.filter((entry) => entry.status === "rejected").length;
-        throw new Error(
-          `waiting for assistant history text ${expected}; ${failed}/${sessionKeys.length} history reads failed`,
-        );
+        const messages = Array.isArray(history.messages) ? history.messages : [];
+        expect(
+          messages.some(
+            (message) =>
+              isRecord(message) &&
+              message.role === "assistant" &&
+              JSON.stringify(message).includes(PRODUCT_OUTPUT),
+          ),
+          `waiting for assistant history text ${PRODUCT_OUTPUT} in ${sessionKey}`,
+        ).toBe(true);
       },
       { interval: 100, timeout: REQUEST_TIMEOUT_MS },
     );
@@ -273,7 +250,6 @@ describe("Codex auth product proof", () => {
         delivery: { mode: "none", target: "owner" },
         state: {},
       };
-      // Preserve the existing post-migration job, including its name and absent account binding.
       const testInstance = instance;
       await withEnvAsync(instance.env, async () => {
         await saveCronJobsStore(resolveCronJobsStorePathFromConfig(config, testInstance.env), {
@@ -285,7 +261,6 @@ describe("Codex auth product proof", () => {
           rootPath: testInstance.state.root,
         });
       });
-      // The first Doctor migrates the stable credential and adopts the automation's account.
       await runCodexAuthDoctorMigrationProof(instance, {
         accountId: ACCOUNT_ID,
         oauthAccess,
@@ -339,7 +314,7 @@ describe("Codex auth product proof", () => {
         const login = await waitForRequest(appServerLog, requestLog, "account/login/start", signal);
         expect(login.params).toMatchObject(EXPECTED_LOGIN);
         expectRequestOrder(appServerLog.read(), "account/login/start", "turn/start");
-        await waitForAssistantHistory(instance, PRODUCT_OUTPUT);
+        await waitForAssistantHistory(instance, "agent:main:main");
       } finally {
         client.stop();
       }
@@ -351,14 +326,19 @@ describe("Codex auth product proof", () => {
     { timeout: 180_000 },
     async ({ signal }) => {
       instance = await createAuthGateway();
-      const sessionKey = "agent:main:cron:qa-codex-auth-product-proof";
+
+      // Isolated hooks delete their run session on success, racing the history assertion.
+      const hookKey = "hook:qa-codex-auth-product-proof";
       const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       await instance.state.writeConfig({
         ...config,
-        // Keep the transcript without changing the isolated hook execution path.
-        hooks: { ...config.hooks, defaultSessionKey: sessionKey },
+        hooks: {
+          ...config.hooks,
+          defaultSessionKey: hookKey,
+          allowRequestSessionKey: true,
+          allowedSessionKeyPrefixes: [hookKey],
+        },
       });
-
       const requestLog = instance.state.path("codex-auth-app-server.jsonl");
       instance.env.OPENCLAW_QA_CODEX_AUTH_APP_SERVER_LOG = requestLog;
       const appServerLog = createJsonlRequestTailer<AppServerLogEntry>(requestLog);
@@ -374,6 +354,8 @@ describe("Codex auth product proof", () => {
         {
           message: `Reply with ${PRODUCT_OUTPUT}.`,
           name: "Codex auth product proof",
+          sessionMode: "persistent",
+          sessionKey: hookKey,
           deliver: false,
         },
         { Authorization: `Bearer ${instance.hookToken}` },
@@ -390,11 +372,10 @@ describe("Codex auth product proof", () => {
 
       await waitForRequest(appServerLog, requestLog, "turn/start", signal);
       expectRequestOrder(appServerLog.read(), "thread/start", "turn/start");
-      expect((await waitForAssistantHistory(instance, PRODUCT_OUTPUT)).sessionKey).toBe(sessionKey);
+      await waitForAssistantHistory(instance, `agent:main:${hookKey}`);
 
       const usageRequestLog = instance.state.path("codex-auth-usage-app-server.jsonl");
       const usageLog = createJsonlRequestTailer<AppServerLogEntry>(usageRequestLog);
-      // The running Gateway keeps its original log, including background catalog reads.
       const cliEnv = instance.env;
       cliEnv.OPENCLAW_QA_CODEX_AUTH_APP_SERVER_LOG = usageRequestLog;
       const status = await instance
@@ -488,7 +469,6 @@ describe("Codex auth product proof", () => {
             authProfileOverrideSource: "user",
           },
         });
-        // A metadata patch alone does not prove the selected profile reaches native execution.
         await runConfiguredTurn("qa-codex-profile-binding-pinned");
 
         const logoutResult = await client.request("models.authLogout", {
@@ -555,7 +535,6 @@ describe("Codex auth product proof", () => {
       const failureAppServerLog = createJsonlRequestTailer<AppServerLogEntry>(requestLog);
 
       expectBoundedMissingProfileRecovery(finalEvent?.payload, { diagnostic: instance.logs() });
-      // Lifecycle metadata belongs to sessions.changed; transcript delivery has independent timing.
       expectBoundedMissingProfileRecovery(
         (lifecycleEvent?.payload as { session?: { lastRunError?: unknown } } | undefined)?.session
           ?.lastRunError,
@@ -568,17 +547,13 @@ describe("Codex auth product proof", () => {
       expect(JSON.stringify(failedHistory)).not.toContain(MISSING_PROFILE_ID);
       expect(JSON.stringify(failedHistory)).not.toContain("Codex app-server auth profile");
 
-      const failureMethods = failureAppServerLog
-        .read()
-        .flatMap((entry) => (typeof entry.method === "string" ? [entry.method] : []));
-      const operationalMethods = failureMethods.filter(
-        (method) => method !== "initialize" && method !== "initialized",
-      );
-      // App-server may perform read-only capability discovery before OpenClaw rejects the
-      // removed profile, but it must not start or resume a conversation turn.
-      expect(
-        operationalMethods.filter((method) => method !== "model/list" && method !== "account/read"),
-      ).toEqual([]);
+      for (const { method, params } of failureAppServerLog.read()) {
+        if (method === "config/read") {
+          expect(params).toEqual({ includeLayers: false, cwd: "." });
+        } else if (typeof method === "string") {
+          expect(["initialize", "initialized", "model/list", "account/read"]).toContain(method);
+        }
+      }
     },
   );
 });

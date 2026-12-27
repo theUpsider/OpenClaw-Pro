@@ -20,7 +20,7 @@ Operational behavior matches [OpenAI Chat Completions](/gateway/openai-http-api)
 
 - Auth path matches `gateway.auth.mode`: shared-secret (`token`/`password`) uses `Authorization: Bearer <token-or-password>`; trusted-proxy uses identity-aware proxy headers (same-host loopback proxies need `gateway.auth.trustedProxy.allowLoopback = true`, with a same-host direct fallback via `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD` when no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` header is present); `none` on private ingress needs no auth header. See [Trusted proxy auth](/gateway/trusted-proxy-auth).
 - Treat the endpoint as full operator access to the gateway instance.
-- Shared-secret auth modes ignore a narrower bearer-declared `x-openclaw-scopes` and restore the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`. Each turn on this endpoint is admitted as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring.
+- Shared-secret auth modes ignore a narrower bearer-declared `x-openclaw-scopes` and restore the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.questions`, `operator.read`, `operator.talk.secrets`, `operator.write`. Each turn on this endpoint is admitted as the Gateway owner, with the same grant as a Control UI turn signed in with that token: owner-only tools, GitHub PR actions and skill authoring.
 - Trusted identity-bearing HTTP modes (trusted-proxy, or `gateway.auth.mode="none"`) honor `x-openclaw-scopes` when present, otherwise fall back to the operator default scope set. Owner semantics are lost only when the caller explicitly narrows scopes and omits `operator.admin`.
 - Select agents with `model: "openclaw"`, `"openclaw/default"`, `"openclaw/<agentId>"`, or the `x-openclaw-agent-id` header.
 - Use `x-openclaw-model` to override the selected agent's backend model (requires `operator.admin` on identity-bearing auth paths).
@@ -261,6 +261,7 @@ Set `stream: true` to receive Server-Sent Events:
 - `Content-Type: text/event-stream`
 - Each event line is `event: <type>` and `data: <json>`
 - Stream ends with `data: [DONE]`
+- While the agent is silent, the Gateway sends an SSE comment line (`: keepalive`) every 15 seconds so idle-timeout proxies and clients keep the connection open; clients should ignore comment lines
 
 Event types currently emitted: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`, `response.incomplete` (on output-budget truncation), `response.failed` (on error).
 

@@ -18,11 +18,6 @@ import { readUpstreamUserText } from "./upstream-prompt-provenance.js";
 const MAX_RESPONSE_ITEMS = 200;
 const MAX_PROJECTION_BYTES = 512 * 1024;
 const MAX_TEXT_BYTES = 64 * 1024;
-// Projected names replay as function_call history items, which Codex
-// thread/inject_items deserializes as free-form strings (ResponseItem::FunctionCall).
-// Codex records MCP and connector calls under dotted namespaced ids
-// ("codex_apps.slack.slack_send"), so "." must stay projectable or any turn
-// that used such a tool can never finalize.
 const TOOL_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/u;
 const TOOL_ERROR_STATUS_PREFIX = "[Tool result status: error]\n";
 
@@ -97,7 +92,6 @@ class HistoryProjection {
   private projectUserMessage(message: Extract<AgentMessage, { role: "user" }>): void {
     const upstreamUserText = readUpstreamUserText(message);
     if (typeof message.content === "string") {
-      // A caption-less media turn gets the marker the model boundary gives it in ordinary context.
       const text = upstreamUserText
         ? this.requireBoundedText(upstreamUserText, MAX_PROJECTION_BYTES)
         : !message.content.trim() && hasPersistedMedia(message)
@@ -187,7 +181,6 @@ class HistoryProjection {
         continue;
       }
       if (value.type === "thinking" || value.type === "reasoning") {
-        // Private/non-visible reasoning is deliberately outside the application transcript.
         continue;
       }
       throw new CodexHistoryRejection("unsupported_content");
@@ -205,6 +198,7 @@ class HistoryProjection {
       throw new CodexHistoryRejection("invalid_content");
     }
     const isError = isErrorValue === true;
+    const maxResultBytes = this.oversized === "reject" ? MAX_PROJECTION_BYTES : MAX_TEXT_BYTES;
     const parts: string[] = [];
     let bytes = 0;
     for (const value of message.content) {
@@ -214,8 +208,6 @@ class HistoryProjection {
       let text: string | undefined;
       if (value.type === "image") {
         const mimeType = normalizeOptionalString(value.mimeType) ?? "unknown type";
-        // The finalizer selects by text capability. Preserve image evidence as
-        // metadata without embedding an executable or oversized multimodal payload.
         text = `[Image tool result: ${mimeType}]`;
       } else {
         if (value.type !== "text" && value.type !== "toolResult") {
@@ -223,6 +215,7 @@ class HistoryProjection {
         }
         text = this.readBoundedText(
           value.type === "text" ? value.text : (value.content ?? value.text),
+          maxResultBytes,
         );
       }
       if (!text) {
@@ -230,7 +223,7 @@ class HistoryProjection {
       }
       if (!this.omitted) {
         bytes += Buffer.byteLength(text, "utf8") + (parts.length > 0 ? 1 : 0);
-        if (bytes > MAX_TEXT_BYTES) {
+        if (bytes > maxResultBytes) {
           this.exceedLimit("field_limit");
         }
       }
@@ -247,20 +240,12 @@ class HistoryProjection {
     const resultText =
       parts.join("\n") ||
       (isError ? "Tool failed without textual output." : "Tool completed without textual output.");
-    // Codex function-call output has no status field. Preserve failure truth in
-    // the text boundary so the final answer cannot reinterpret errors as success.
-    const output = this.requireBoundedText(
-      isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText,
-      isError
-        ? MAX_TEXT_BYTES + Buffer.byteLength(TOOL_ERROR_STATUS_PREFIX, "utf8")
-        : MAX_TEXT_BYTES,
-    );
+    const output = isError ? `${TOOL_ERROR_STATUS_PREFIX}${resultText}` : resultText;
     this.recordResult(id, name);
     this.appendItem({ type: "function_call_output", call_id: responsesCallId(id), output });
   }
 
   append(message: AgentMessage): void {
-    // Verify every raw row first; transcript bookkeeping never becomes model history.
     if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
       return;
     }
@@ -279,8 +264,6 @@ class HistoryProjection {
       if (message.role === "custom" && !isCodexDurableCustomMessage(message)) {
         return;
       }
-      // Evidence is verified before projection. Use the shared context conversion
-      // for durable history, then enforce the same content and budget checks.
       for (const converted of convertToLlm([message])) {
         this.append(converted);
       }
@@ -309,7 +292,6 @@ class HistoryProjection {
     if (this.oversized === "reject") {
       throw new CodexHistoryRejection(reason);
     }
-    // Keep parsing this message and group after releasing their replay payload.
     this.omitted = true;
     this.items.length = 0;
     this.bytes = 0;
@@ -338,7 +320,6 @@ class HistoryProjection {
   }
 }
 
-/** Current-turn evidence must be complete; it is never trimmed to fit a budget. */
 export function projectSettledCodexMessages(
   messages: Iterable<AgentMessage>,
   seenCallIds = new Set<string>(),
@@ -368,7 +349,6 @@ const OMITTED_HISTORY: JsonValue = {
   ],
 };
 
-/** Keep the nearest whole prior turns, reserving the budget for current evidence. */
 export class SettledTurnPriorContext {
   private groups: HistoryProjection[] = [];
   private active: HistoryProjection;
@@ -381,7 +361,6 @@ export class SettledTurnPriorContext {
   }
 
   append(message: AgentMessage): void {
-    // A user message while a tool is in flight steers the same atomic group.
     if (message.role === "user" && this.active.pending.size === 0) {
       this.finishGroup();
       this.active = new HistoryProjection(this.seenCallIds, "omit");
@@ -389,8 +368,6 @@ export class SettledTurnPriorContext {
     const wasOmitted = this.active.omitted;
     this.active.append(message);
     if (!wasOmitted && this.active.omitted) {
-      // An oversized prior turn is omitted as a whole, not replayed as a partial
-      // tool exchange. Older groups are no longer a contiguous context suffix.
       this.groups = [];
       this.count = 0;
       this.bytes = 0;
@@ -416,8 +393,6 @@ export class SettledTurnPriorContext {
     ) {
       const oldest = this.groups.shift();
       if (!oldest) {
-        // Current evidence already passed its own limits. Only the advisory
-        // notice cannot fit; the finalizer instructions also warn about omissions.
         return false;
       }
       this.count -= oldest.items.length;
@@ -429,8 +404,6 @@ export class SettledTurnPriorContext {
 
   prependTo(current: JsonValue[]): JsonValue[] {
     if (this.active.pending.size) {
-      // The verified current turn is a safe boundary; earlier user steering was not.
-      // An unfinished exchange leaves no contiguous, complete prior suffix to replay.
       this.groups = [];
       this.count = 0;
       this.bytes = 0;

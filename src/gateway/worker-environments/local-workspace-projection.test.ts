@@ -15,6 +15,7 @@ import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.t
 import { requireGit } from "../../agents/worktrees/git.js";
 import { deleteRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
+import { finishRetiredCheckoutForExpiryFixture } from "../../agents/worktrees/service.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -35,6 +36,7 @@ import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
 import { registerSandboxCheckpointTests } from "./local-workspace-checkpoint.test-support.js";
 import {
   prepareLegacyArchiveRetention,
+  proveCorruptRetiredBaselineRejected,
   proveAcceptedDirectoryRetention,
   proveArchivedInputRetention,
   proveLastFileDirectoryRetention,
@@ -58,10 +60,19 @@ import {
 } from "./local-workspace-incremental.test-support.js";
 import {
   checkpointLocalWorkspace,
+  resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
+  withSettledLocalWorkspace,
 } from "./local-workspace-projection.js";
 import { registerLocalWorkspaceReconciliationTests } from "./local-workspace-reconciliation.test-support.js";
-import { proveRejectedWorkspaceCheckpoint } from "./local-workspace-recovery.test-support.js";
+import {
+  proveHostWorkspaceOmission,
+  proveLocalWorkspaceNoteOwner,
+  proveOversizedWorkspaceOmission,
+  provePublicationWorkspaceOmission,
+  proveRecurrentWorkspaceOmission,
+  proveRejectedWorkspaceCheckpoint,
+} from "./local-workspace-recovery.test-support.js";
 import {
   proveConcurrentWorkspacePreparation,
   proveColdPreparationCapacityIsolation,
@@ -180,10 +191,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Timeout unwinding still needs the engine environment and registry to remove containers.
   await podmanFixture.cleanup();
-  // Retain the physical database and its reader worker; remove only this case's
-  // ownership. The store refuses deletion while a receipt or journal is pending.
   revoked = false;
   vi.restoreAllMocks();
   await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async (store) => {
@@ -200,6 +208,21 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
+});
+
+it("keeps projection-free settlement independent of runtime config", async () => {
+  await archiveFixture();
+  expect(await readProjection()).toBeUndefined();
+  clearRuntimeConfigSnapshot();
+  const source = await withSettledLocalWorkspace(
+    { worktree: owner.worktree, assertCurrent: owner.assertCurrent, retireRuntime: "archive" },
+    async (custody) => {
+      expect(custody?.worktreeId).toBe(owner.worktree.id);
+      return await readText(canonical, "source.txt");
+    },
+  );
+  expect(source).toBe("original\n");
+  expect(await readProjection()).toBeUndefined();
 });
 
 it("checkpoints sandbox file writes once", () => proveSandboxMutationCheckpoints(owner));
@@ -262,9 +285,86 @@ it.each(["read", "observation", "cancel"] as const)(
 it("joins waiting sandbox checkpoints across handles without losing later writes", ({ signal }) =>
   proveSharedSandboxCheckpoints(owner, signal));
 
-it.each([false, true])(
-  "recovers an oversized artifact before sandbox preparation (EXDEV: %s)",
-  async (crossDevice) => {
+it("skips oversized files and resumes an unstaged checkpoint", async () => {
+  await archiveFixture();
+  await proveOversizedWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("refuses publication and archive with oversized files", async () => {
+  await archiveFixture();
+  await provePublicationWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("reports a new omission after identical bytes shrink and regrow", async ({ signal }) => {
+  await archiveFixture();
+  await proveRecurrentWorkspaceOmission({ owner, canonical, stateRoot }, signal);
+});
+
+it("refuses oversized host imports and preserves accepted guest structure", async () => {
+  await archiveFixture();
+  await proveHostWorkspaceOmission({ owner, canonical, stateRoot });
+});
+
+it("keeps local omission notes redacted and bound to the selected writer", async () => {
+  await archiveFixture();
+  await proveLocalWorkspaceNoteOwner({ owner, canonical, stateRoot });
+});
+
+it("delivers a private workspace notice through the actor selected at preparation", async () => {
+  const { createMemorySessionActorOwner } =
+    await import("../../config/sessions/session-actor-memory.js");
+  const { runWithSessionActorStorage } =
+    await import("../../config/sessions/session-actor-storage-binding.js");
+  const { memoryStorage } =
+    await import("../../config/sessions/session-actor-memory-publication.test-support.js");
+  const { resolveIncognitoOpenClawAgentSqlitePath } =
+    await import("../../state/openclaw-agent-db.paths.js");
+  const { agentId, sessionId, worktree } = owner;
+  const sessionKey = `agent:main:dashboard:incognito-${sessionId}`;
+  owner.sessionKey = sessionKey;
+  worktree.ownerId = sessionKey;
+  await archiveFixture();
+  const location = { agentId, path: resolveIncognitoOpenClawAgentSqlitePath({ agentId }) };
+  const memory = createMemorySessionActorOwner(location);
+  const actor = await memory.acquire(
+    { database: memory.identity, sessionKey },
+    { assertCurrent() {}, assertReadable() {} },
+  );
+  try {
+    const storage = memoryStorage(actor.storage!);
+    await storage.commit("session.entry.create", {
+      entry: {
+        sessionId,
+        incognito: true,
+        updatedAt: Date.now(),
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: worktree.repoRoot,
+        },
+      },
+    });
+    using selected = await runWithSessionActorStorage(
+      { ...location, actor, authority: { assertCurrent() {}, authorize() {} } },
+      () => resolveLocalWorkspaceOwner({ cfg: {}, agentId, sessionKey, workspaceDir: canonical }),
+    );
+    await selected!.reportNote!("Skipped private.bin", "private");
+    const history = await storage.read("session.history.hydrate", {});
+    expect(history.kind === "full" && history.snapshot.events).toContainEqual(
+      expect.objectContaining({ type: "custom_message", content: "Skipped private.bin" }),
+    );
+  } finally {
+    await actor.release();
+    memory.close();
+  }
+});
+
+it.each([
+  { settled: false, crossDevice: false },
+  { settled: true, crossDevice: true },
+])(
+  "recovers an oversized artifact (settled: $settled, EXDEV: $crossDevice)",
+  async ({ settled, crossDevice }) => {
     await archiveFixture();
     if (crossDevice) {
       const openRoot = fsSafe.root;
@@ -282,7 +382,7 @@ it.each([false, true])(
     }
     const { proveOversizedWorkspaceRecovery } =
       await import("./local-workspace-recovery.test-support.js");
-    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot });
+    await proveOversizedWorkspaceRecovery({ owner, canonical, stateRoot, settled });
   },
 );
 
@@ -423,7 +523,6 @@ it("seeds independent source-only Git and reconciles edits without host metadata
   const manifests = await import("./workspace-manifest-worker.js");
   const capture = vi.spyOn(manifests, "captureInitialLocalWorkspaceManifest");
   const projection = await prepare();
-  // The unpublished guest needs one baseline traversal; it cannot have guest edits yet.
   expect(capture.mock.calls.filter(([input]) => input.root !== canonical)).toHaveLength(1);
   capture.mockRestore();
   await expectText(projection, "src/lib/source.ts", "nested seed");
@@ -489,7 +588,6 @@ it("keeps de-ignored host bytes outside guest and publication admission after ar
   const tree = removed.snapshotRef!;
   await service.restore({ id: owner.worktree.id });
   await closeOpenClawStateDatabaseAsync();
-  // Canonical archives retain host data, but restoring it is not guest admission.
   await expectText(canonical, ".env.local", "host-only-secret");
   await expectText(canonical, "source.txt", "retained guest edit\n");
   expect(await prepare()).toBe(projection);
@@ -510,7 +608,6 @@ it.skipIf(process.platform === "win32").each(["initial", "later index"])(
     if (when === "later index") {
       await prepare();
     }
-    // Git indexes preserve raw path bytes even when the host filesystem rejects them.
     const blob = await requireGit(canonical, ["hash-object", "-w", "--stdin"], {
       input: "ordinary source with an invalid filename",
     });
@@ -554,8 +651,6 @@ it("admits exact canonical source and host-staged new paths without trusting gue
   await writeText(projection, ".env.new", "guest collision");
   await git(projection, "add", ".env.new");
   await expect(synchronize()).rejects.toThrow("conflict");
-  // The conflict owner preserves both versions. Resolve this fixture by restoring
-  // the guest's captured base, not by enrolling the host's colliding bytes.
   await fs.rm(path.join(canonical, ".env.new"));
   await settleProjection();
   await prepare();
@@ -738,7 +833,6 @@ it.for([false, true])(
       }
       events.push(kind);
     };
-    // Keep the cleanup producer and projection gate real; model only container I/O.
     vi.spyOn(docker, "ensureSandboxContainer").mockImplementation(async (_params, build) =>
       build({
         containerName: entry.containerName,
@@ -831,8 +925,6 @@ it.for([false, true])(
         execution.abort(stop);
         projection[Symbol.dispose]();
       }
-      // This fixture proves ordering and authority, not elapsed interrupt time.
-      // Keep its deadline under the test clock instead of racing a busy host.
       vi.spyOn(AbortSignal, "timeout").mockReturnValue(signal);
       commands.push(cleanup.terminate(), cleanup.interrupt(1000));
       const outcomes = Promise.allSettled(commands);
@@ -851,7 +943,6 @@ it.for([false, true])(
         events.filter((event) => event !== "paused" && event !== "resumed").toSorted(),
       ).toEqual(stopped ? ["cleanup"] : ["cleanup", "cleanup", "exec", "shell"]);
       if (!stopped) {
-        // Preparing an exec must release admission before that background command exits.
         await projection.provision(async () => events.push("next admission"));
         expect(events.at(-1)).toBe("next admission");
       }
@@ -901,7 +992,50 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it.each(["legacy decoder", "failed restore retry", "retention", "legacy retention"] as const)(
+it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
+  const { service, registry, retentionMs } = await archiveFixture();
+  const projection = await prepare();
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
+  expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
+  expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
+  const gitWorker = await import("../../infra/git-worker.js");
+  using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const manifestReads = () =>
+    operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.local");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(manifestReads()).toHaveLength(0);
+
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+    removedAt: Date.now() - retentionMs - 1,
+  });
+  await writeText(projection, "source.txt", "unaccepted edit\n");
+  const scheduled = () => service.collectArtifacts({ admitOrphanRemoval: () => true });
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  const deferred = await scheduled();
+  expect(deferred.issues).toContainEqual(
+    expect.objectContaining({ id: owner.worktree.id, stage: "snapshots", outcome: "deferred" }),
+  );
+  expect(manifestReads()).toHaveLength(1);
+  const now = performance.now.bind(performance);
+  using clock = vi.spyOn(performance, "now");
+  clock.mockImplementation(() => now() + 31 * 60_000);
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
+  await writeText(projection, "source.txt", "original\n");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
+  expect(manifestReads()).toHaveLength(3);
+  expect(await readProjection()).toBeUndefined();
+});
+
+it.each([
+  "legacy decoder",
+  "failed restore retry",
+  "retention",
+  "legacy retention",
+  "corrupt baseline retention",
+  "revoked retention",
+] as const)(
   "preserves accepted ignored files, symlinks and empty directories through archive: %s",
   async (mode) => {
     const { restoreProvisionedFiles } = await import("../../agents/worktrees/provisioned-files.js");
@@ -938,12 +1072,58 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
     ))!;
     expect(legacyState).toEqual([{ path: ".env.allowed", mode: expect.any(Number), chunks: 1 }]);
     await closeOpenClawStateDatabaseAsync();
-    if (mode === "retention" || mode === "legacy retention") {
+    if (
+      mode === "retention" ||
+      mode === "legacy retention" ||
+      mode === "corrupt baseline retention" ||
+      mode === "revoked retention"
+    ) {
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });
       if (mode === "legacy retention") {
         await prepareLegacyArchiveRetention({ owner, receipt, originalInput });
+      }
+      if (mode === "corrupt baseline retention") {
+        await proveCorruptRetiredBaselineRejected(owner, receipt, originalInput);
+      }
+      if (mode === "revoked retention") {
+        const { expireLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
+        const checkout = await import("./local-workspace-checkout.js");
+        const gitWorker = await import("../../infra/git-worker.js");
+        const original = checkout.assertLocalWorkspaceDirectory;
+        const directories = vi
+          .spyOn(checkout, "assertLocalWorkspaceDirectory")
+          .mockImplementation(async (directory) => {
+            await original(directory);
+            if (directory === projection) {
+              revoked = true;
+            }
+          });
+        const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+        const retireSnapshot = vi.fn();
+        try {
+          await expect(
+            expireLocalWorkspaceProjection({
+              worktree: getRegistryWorktree(process.env, owner.worktree.id)!,
+              env: process.env,
+              assertCurrent: owner.assertCurrent,
+              retireSnapshot,
+            }),
+          ).rejects.toThrow("revoked");
+          expect(revoked).toBe(true);
+          expect(retireSnapshot).not.toHaveBeenCalled();
+          expect(
+            operations.mock.calls.filter(
+              ([command]) => command.type === "workspace.manifest.local",
+            ),
+          ).toHaveLength(0);
+          await expect(fs.stat(projection)).resolves.toBeDefined();
+        } finally {
+          revoked = false;
+          operations.mockRestore();
+          directories.mockRestore();
+        }
       }
       await writeText(projection, "guest-ignored/data", "unaccepted newer bytes");
       expect((await service.gc()).snapshotsPruned).toBe(0);
@@ -952,11 +1132,29 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       );
       await fs.writeFile(path.join(projection, "guest-ignored/data"), bytes);
       const sql = observeLocalWorkspaceStoreSql();
+      const gitWorker = await import("../../infra/git-worker.js");
+      const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+      const manifests = await import("./workspace-manifest.js");
+      const parse = vi.spyOn(manifests, "parseWorkerWorkspaceManifest");
+      const serialize = vi.spyOn(manifests, "serializeWorkerWorkspaceManifest");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(parse).toHaveBeenCalledTimes(0);
+        expect(serialize).toHaveBeenCalledTimes(0);
+        expect(
+          operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
+        ).toHaveLength(0);
+        expect(
+          operations.mock.calls.filter(
+            ([command]) => command.type === "workspace.manifest.document",
+          ),
+        ).toHaveLength(0);
       } finally {
+        parse.mockRestore();
+        serialize.mockRestore();
+        operations.mockRestore();
         sql.restore();
       }
       expect(await readProjection()).toBeUndefined();
@@ -968,8 +1166,6 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       return;
     }
     if (mode === "legacy decoder") {
-      // Execute the pre-feature restore sequence and unchanged old decoder, not
-      // just its schema preflight. The ledger contains only original regular files.
       const snapshot = await git(repo, "rev-parse", removed.snapshotRef!);
       const parent = await git(repo, "rev-parse", snapshot + "^");
       await git(

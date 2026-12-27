@@ -3,7 +3,7 @@ import {
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { clampThinkingLevel } from "../model-utils.js";
-import { isKnownOpenAIEndpoint } from "../transports/openai-completions-compat.js";
+import { resolveOpenAIRequestReasoningEfforts } from "../transports/openai-completions-compat.js";
 import {
   resolveOpenAINumericReasoningEffort,
   resolveOpenAINumericReasoningEfforts,
@@ -12,7 +12,6 @@ import {
 import type { Api, Model, ModelThinkingLevel, SimpleStreamOptions } from "../types.js";
 import {
   normalizeOpenAIReasoningEffort,
-  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
@@ -20,7 +19,6 @@ import {
 
 export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 
-/** Preserve explicit off until the selected route maps it to its native value. */
 export function resolveOpenAISimpleReasoningEffort<TApi extends Api>(
   model: Model<TApi>,
   reasoning: SimpleStreamOptions["reasoning"] | undefined,
@@ -56,13 +54,7 @@ export function resolveOpenAIRequestReasoning(
     mapped !== undefined ? mapped?.trim() : reasoning === undefined ? undefined : requested;
   const normalizedIntent = normalizeOpenAIReasoningEffort(intent ?? "off");
   const disabled = requested === "off" || requested === "none";
-  const supported = resolveOpenAIModelReasoningEfforts(
-    disabled &&
-      resolveOpenAIThinkingApi(model.api) !== "openai-chatgpt-responses" &&
-      !isKnownOpenAIEndpoint(model)
-      ? { compat: model.compat }
-      : model,
-  );
+  const supported = resolveOpenAIRequestReasoningEfforts(model, requested);
   const effort = usesNumericEfforts
     ? undefined
     : !model.reasoning || supported?.length === 0 || intent === undefined
@@ -83,7 +75,6 @@ export function resolveOpenAIRequestReasoning(
     : normalizedIntent === "off" || normalizedIntent === "none";
   const thinkingEnabled = intent === undefined ? undefined : model.reasoning && !disabledLevel;
   return {
-    // Sol and Luna accept none on ChatGPT; other subscription models need route metadata.
     effort:
       effort === "none" &&
       resolveOpenAIThinkingApi(model.api) === "openai-chatgpt-responses" &&

@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { WORKBOARD_CLAIM_MAX_UNATTENDED_MS, workboardClaimNeedsRenewal } from "./claim-liveness.js";
 import type { WorkboardMover, WorkboardMoveOptions } from "./move-wake.js";
 import {
   appendComment,
@@ -37,6 +38,7 @@ import {
   workboardBoardOwnerSlotLimit,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
+import { WorkboardClaimRefusedError } from "./store-core.js";
 import type {
   WorkboardBlockInput,
   WorkboardCardPatch,
@@ -71,14 +73,6 @@ import { appendVerification, buildVerification, verificationFits } from "./store
 
 export const WORKBOARD_DANGLING_SESSION_REASON =
   "Linked session is missing; termination unconfirmed.";
-
-class WorkboardClaimRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    // The name lets Gateway tool invocation return the actionable message.
-    this.name = "ToolInputError";
-  }
-}
 
 function assertClaimIdentity(claim: WorkboardClaim, input: WorkboardHeartbeatInput): void {
   const token = normalizeOptionalString(input.token);
@@ -156,7 +150,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             "card is blocked; use workboard_unblock before claiming.",
           );
         }
-        // Dependency promotion skips review and running cards, so judge the parents.
         if (!(await this.parentsDone(parentIds))) {
           throw new WorkboardClaimRefusedError("card dependencies are not done.");
         }
@@ -222,17 +215,19 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       }
       const now = Math.max(Date.now(), claim.lastHeartbeatAt + 1);
       assertClaimIdentity(claim, input);
+      const { ttlMs, ...heldClaim } = claim;
       const nextClaim = {
-        ...claim,
+        ...heldClaim,
         lastHeartbeatAt: now,
         expiresAt: claim.expiresAt
           ? addWorkboardDurationMs(
               now,
               Math.max(
                 1,
-                claim.expiresAt > claim.claimedAt
-                  ? claim.expiresAt - claim.lastHeartbeatAt
-                  : DEFAULT_CLAIM_TTL_MS,
+                ttlMs ??
+                  (claim.expiresAt > claim.claimedAt
+                    ? claim.expiresAt - claim.lastHeartbeatAt
+                    : DEFAULT_CLAIM_TTL_MS),
               ),
             )
           : undefined,
@@ -243,6 +238,28 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         claim: nextClaim,
         comments: appendComment(metadata.comments, note, now),
       };
+    });
+  }
+
+  /** Extends the exact observed claim after its worker proved alive; never counts as a heartbeat. */
+  protected async renewClaim(id: string, token: string, now: number): Promise<void> {
+    await this.enqueueMutation(async () => {
+      const card = await this.requireCard(id);
+      const claim = card.metadata?.claim;
+      if (claim?.token !== token || !workboardClaimNeedsRenewal(card, now)) {
+        return;
+      }
+      const ttlMs = claim.ttlMs ?? claim.expiresAt! - claim.lastHeartbeatAt;
+      const expiresAt = Math.min(
+        addWorkboardDurationMs(now, Math.max(1, ttlMs)),
+        claim.lastHeartbeatAt + WORKBOARD_CLAIM_MAX_UNATTENDED_MS,
+      );
+      await this.updateMetadataDirect(id, (existing) => {
+        const current = existing.metadata?.claim;
+        return current?.token === token
+          ? { ...existing.metadata, claim: { ...current, expiresAt, ttlMs } }
+          : { ...existing.metadata };
+      });
     });
   }
 
@@ -383,7 +400,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       {
         actor: scope ?? null,
         enforceStatusHolds: true,
-        preserveProofId: proofId ?? proof?.id,
         preserveNotificationId: notifications.at(-1)?.id,
         agentId: scope?.agentId,
         interaction: scope?.interaction,
@@ -392,10 +408,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     );
   }
 
-  /**
-   * Records a checker's verdict. Evidence only: status, claim, proof, and dependency
-   * scheduling are untouched, so it works the same before or after completion.
-   */
   async verify(
     id: string,
     input: WorkboardVerifyInput,
@@ -410,7 +422,6 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       assertCanMutateClaimedCard(existing, scope);
       const verification = buildVerification(existing, input, checkerId, Date.now());
       if (!verificationFits(existing, verification)) {
-        // A checker gets a visible refusal, as a tool input error, rather than a silent drop.
         throw new WorkboardClaimRefusedError(
           "card metadata has no room for this verification; shorten scope, note, or url.",
         );

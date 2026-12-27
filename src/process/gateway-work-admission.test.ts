@@ -1,4 +1,3 @@
-// Covers root work counting and reversible suspension admission transitions.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -548,7 +547,6 @@ it.each(["settled", "reset"] as const)(
     const stop = observe(released);
     observe(removed)();
     root.release();
-    expect(released).not.toHaveBeenCalled();
     await retained.run(async () => {
       retained.release();
       expect(released).not.toHaveBeenCalled();

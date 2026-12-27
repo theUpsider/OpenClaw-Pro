@@ -1,6 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 
-// Tool-specific reaction emojis are independent of graphical tool display metadata.
 const TOOL_REACTION_EMOJIS = new Map([
   ["bash", "🛠️"],
   ["computer", "🖱️"],
@@ -79,9 +78,7 @@ const TOOL_REACTION_EMOJIS = new Map([
 
 export type StatusReactionAdapter = {
   setReaction: (emoji: string) => Promise<void>;
-  /** Clear all status reactions for single-slot platforms such as WhatsApp. */
   clearReaction?: () => Promise<void>;
-  /** Remove a specific reaction emoji (optional — needed for Discord-style platforms). */
   removeReaction?: (emoji: string) => Promise<void>;
 };
 
@@ -94,7 +91,6 @@ export type StatusReactionController = {
   setThinking: () => Promise<void> | void;
   setTool: (toolName?: string) => Promise<void> | void;
   setCompacting: () => Promise<void> | void;
-  /** Cancel any pending debounced emoji (useful before forcing a state transition). */
   cancelPending: () => void;
   setDone: () => Promise<void>;
   setError: () => Promise<void>;
@@ -218,7 +214,6 @@ export function resolveToolEmoji(
   return TOOL_REACTION_EMOJIS.get(normalized) ?? emojis[category];
 }
 
-/** Defer reaction removal until cleanup to avoid flicker without atomic replacement. */
 export function createStatusReactionController(params: {
   enabled: boolean;
   adapter: StatusReactionAdapter;
@@ -233,7 +228,7 @@ export function createStatusReactionController(params: {
   emojis?: StatusReactionEmojis;
   timing?: StatusReactionTiming;
   onError?: (err: unknown) => void;
-}): StatusReactionController {
+}): StatusReactionController & { adoptInitial: () => void } {
   const { enabled, adapter, initialEmoji, onError } = params;
   const presentation = params.presentation ?? "activity";
   const showActivity = presentation === "activity";
@@ -367,7 +362,6 @@ export function createStatusReactionController(params: {
     }
     const emoji = showActivity ? requestedEmoji : baseEmoji;
 
-    // Skip duplicate sends while still refreshing stall timers for active phases.
     if (emoji === currentEmoji || emoji === pendingEmoji) {
       if (!options.skipStallReset) {
         resetStallTimers();
@@ -406,7 +400,6 @@ export function createStatusReactionController(params: {
     clearActivityTimers();
     const holdGeneration = terminalHoldGeneration;
 
-    // The serialized hold keeps an immediate restore queued, while explicit clear can cancel it.
     return enqueue(async () => {
       await applyEmoji(emoji);
       await removeActiveEmojis({ keepEmoji: emoji });
@@ -479,6 +472,12 @@ export function createStatusReactionController(params: {
   }
 
   return {
+    adoptInitial() {
+      if (enabled && !finished) {
+        activeEmojis.add(initialEmoji);
+        currentEmoji = initialEmoji;
+      }
+    },
     setQueued: () => scheduleEmoji(emojis.queued, { immediate: true }),
     setThinking: () => scheduleEmoji(emojis.thinking),
     setTool: (toolName) => scheduleEmoji(resolveToolEmoji(toolName, emojis, params.emojis)),

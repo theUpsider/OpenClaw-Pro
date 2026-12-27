@@ -7,6 +7,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { updateRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "../../agents/worktrees/service.js";
+import { finishRetiredCheckoutForExpiryFixture } from "../../agents/worktrees/service.test-support.js";
 import * as processExec from "../../process/exec.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -66,6 +67,7 @@ it("shares ref serialization and deferred retention between snapshots and result
   });
   const worktree = await service.create({ repoRoot: root, name: "snapshot", baseRef: "HEAD" });
   const removed = await service.remove({ id: worktree.id, reason: "test" });
+  await finishRetiredCheckoutForExpiryFixture(worktree);
   const snapshotRef = expectDefined(removed.snapshotRef, "removed worktree snapshot");
   const snapshotHead = await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`]);
   const linked = path.join(root, "linked");
@@ -128,16 +130,12 @@ it("shares ref serialization and deferred retention between snapshots and result
       retainedRefs: readRetainedRefs,
     });
     void Promise.allSettled([move, cleanup]);
-    // Both writers must capture their environment before the redirect below.
     await discovered.promise;
-    // An independent full ref operation must progress while this repository's
-    // writer is parked; a quick read alone can outrun the queued caller's discovery.
     await moveStagedWorkerWorkspaceResultToCleanup({ root: other, stagedResultRef });
     await expect(hasRef(stagedResultRef, linked)).resolves.toBe(true);
     expect(mutations).toBe(1);
     expect(await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`])).toBe(snapshotHead);
     expect(readRetainedRefs).not.toHaveBeenCalled();
-    // A queued result writer must not adopt a later repository redirect.
     vi.stubEnv("GIT_COMMON_DIR", path.join(other, ".git"));
   } finally {
     retainedRefs.add(retainedRef);

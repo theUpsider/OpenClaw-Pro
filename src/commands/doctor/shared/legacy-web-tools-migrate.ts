@@ -1,5 +1,4 @@
-// Legacy web tool config migrations into plugin-owned provider config.
-import { ensureRecord } from "../../../config/legacy.shared.js";
+import { ensureRecord, getRecord } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { isRecord, type JsonRecord } from "./legacy-config-record-shared.js";
@@ -161,6 +160,7 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
   // SAFETY: resolveWebSlot admitted a record root; cloning preserves its input shape.
   const next = structuredClone(raw) as T & JsonRecord;
   const payload = { ...source.firecrawl };
+  const disabled = payload.enabled === false;
   delete payload.enabled;
   ensureRecord(ensureRecord(next, "tools"), "web").fetch = retainedSource(
     source,
@@ -179,8 +179,19 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
       },
       changes,
     );
-  } else {
+  } else if (!disabled) {
     changes.push("Removed empty tools.web.fetch.firecrawl.");
+  }
+  if (disabled) {
+    const entries = getRecord(getRecord(next.plugins)?.entries);
+    const enabled = getRecord(entries?.firecrawl)?.enabled;
+    const setting =
+      typeof enabled === "boolean"
+        ? `plugins.entries.firecrawl.enabled=${enabled}.`
+        : "The fetch migration left plugins.entries.firecrawl.enabled unset.";
+    changes.push(
+      `Removed tools.web.fetch.firecrawl.enabled=false. ${setting} Review tools.web.fetch.provider because the old fetch opt-out no longer applies.`,
+    );
   }
   return { config: next, changes };
 }
@@ -276,7 +287,6 @@ export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: str
   return { config: next, changes };
 }
 
-/** List legacy tools.web.search provider config paths present in raw config. */
 export function listLegacyWebSearchConfigPaths(raw: unknown): string[] {
   const source = resolveWebSlot(raw, "search");
   if (!source) {

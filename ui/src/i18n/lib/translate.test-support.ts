@@ -32,7 +32,6 @@ export function createI18nManagerForTesting(
   return getTestApi().createI18nManager(load, loadLocaleConfigHints);
 }
 
-/** Restores locale, preference, and document attributes after a shared-worker test. */
 export function captureI18nStateForTesting(): () => Promise<void> {
   const previousLocale = i18n.getLocale();
   const root = typeof document === "undefined" ? undefined : document.documentElement;
@@ -44,8 +43,6 @@ export function captureI18nStateForTesting(): () => Promise<void> {
 
   return async () => {
     await i18n.setLocale(previousLocale);
-    // Separate test managers also update the document; the singleton may already
-    // have its original locale and skip document synchronization on restoration.
     for (const [name, value] of attributes) {
       if (value == null) {
         root?.removeAttribute(name);

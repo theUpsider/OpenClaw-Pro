@@ -3,11 +3,13 @@ import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
+import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import { CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -22,7 +24,6 @@ import {
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import type { GatewayClient } from "./types.js";
 
-/** Direct human management never substitutes for an agent turn's narrower capability. */
 export function isHumanCronMutation(method: string): boolean {
   return (
     method === "cron.update" ||
@@ -36,7 +37,7 @@ export function isDirectCronOwnerClient(client: GatewayClient | null | undefined
   return (
     !client?.internal?.agentRuntimeIdentity &&
     Boolean(client?.authenticatedUserProfile) &&
-    operatorScopeSatisfied("operator.cron", client?.connect?.scopes ?? [])
+    operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])
   );
 }
 
@@ -52,7 +53,6 @@ export function isHumanCronJobOwner(
   return Boolean(ownerId && profileId && ownerId === readResidentUserProfileId(profileId));
 }
 
-/** An offer lets its named recipient review the job, not edit or run it. */
 export function cronTransferRecipient(
   client: GatewayClient | null | undefined,
   job: CronJob,
@@ -74,11 +74,7 @@ export function canHumanManageCronJob(
   if (accepting && accepting === cronTransferRecipient(client, job)) {
     return true;
   }
-  if (
-    !client?.connect ||
-    client.internal?.agentRuntimeIdentity ||
-    client.connect.scopes?.includes("operator.admin")
-  ) {
+  if (canManageAnyCronJob(client)) {
     return true;
   }
   return isDirectCronOwnerClient(client) && isHumanCronJobOwner(client, job);
@@ -96,7 +92,6 @@ export function assertHumanCronJobAccess(
   }
 }
 
-/** Validate the selected profile at the identity owner, retaining its commit-time check. */
 export async function prepareCronOwnerChange(
   client: GatewayClient | null | undefined,
   job: CronJob,
@@ -122,46 +117,104 @@ export async function prepareCronOwnerChange(
   };
 }
 
-/** Owning a schedule does not grant host command execution or arbitrary session routing. */
-export function assertHumanCronExecutionAccess(
-  client: GatewayClient | null | undefined,
-  job: CronJob,
-  patch?: CronJobPatch,
-): void {
-  if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
-    return;
-  }
-  if (operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])) {
-    return;
-  }
-  const hostCommand =
+function canManageAnyCronJob(client: GatewayClient | null | undefined): boolean {
+  return (
+    !client?.connect ||
+    Boolean(client.internal?.agentRuntimeIdentity) ||
+    client.connect.scopes?.includes("operator.admin") === true
+  );
+}
+
+function isHostCommand(job: CronStoredJob, patch?: CronJobPatch) {
+  return (
     job.payload.kind === "command" ||
     job.schedule.kind === "on-exit" ||
-    job.schedule.kind === "stream" ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    patch?.schedule?.kind === "stream";
-  // Pause, delete, and transfer remain available without authorizing another host process.
+    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox)
+  );
+}
+
+function isPassiveControl([key, value]: [string, unknown]) {
+  return (
+    key === "name" ||
+    key === "ownerProfileId" ||
+    key === "displayName" ||
+    key === "description" ||
+    (key === "enabled" && value === false)
+  );
+}
+
+function nameEntersPrompt(job: CronStoredJob) {
+  return job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent";
+}
+
+export function humanCronUpdatePatch(
+  client: GatewayClient | null | undefined,
+  job: CronStoredJob,
+  submitted: CronJobPatch,
+): { patch: CronJobPatch; passiveHost: boolean } {
+  const passiveHost = !canManageAnyCronJob(client) && isHostCommand(job, submitted);
+  if (!passiveHost) {
+    return { patch: submitted, passiveHost };
+  }
+  const patch: CronJobPatch = Object.fromEntries(
+    Object.entries(submitted).filter(isPassiveControl),
+  );
+  if (nameEntersPrompt(job) && patch.name !== undefined) {
+    const label = patch.name.trim();
+    if (label !== job.name && patch.displayName === undefined) {
+      patch.displayName = label;
+    }
+    delete patch.name;
+  }
+  return { patch, passiveHost };
+}
+
+export function assertHumanCronExecutionAccess(
+  client: GatewayClient | null | undefined,
+  job: CronStoredJob,
+  patch?: CronJobPatch,
+  applied?: CronJobPatch,
+): void {
+  if (canManageAnyCronJob(client) || !isHostCommand(job, patch)) {
+    return;
+  }
   const currentFields = new Map(Object.entries(job));
+  const replacesToolAuthority =
+    patch?.payload &&
+    Object.hasOwn(patch.payload, "toolsAllow") &&
+    (job.toolsAllowExecTarget ||
+      job.toolsAllowExecTargetRequirement ||
+      job.toolsAllowProvenance ||
+      job.runtimeAuthority);
   const passivePatch =
     patch &&
+    !replacesToolAuthority &&
+    (!nameEntersPrompt(job) ||
+      (applied?.name === undefined &&
+        (patch.name === undefined ||
+          patch.name.trim() === job.name ||
+          applied?.displayName === patch.name.trim()))) &&
+    (!applied || Object.entries(applied).every(isPassiveControl)) &&
+    patch.enabled !== true &&
+    !cronUpdateRequiresStreamExecAuthority(patch, job) &&
     Object.entries(patch).every(
       ([key, value]) =>
         isDeepStrictEqual(value, currentFields.get(key)) ||
-        key === "name" ||
-        key === "ownerProfileId" ||
-        key === "displayName" ||
-        key === "description" ||
-        (key === "enabled" && patch.enabled === false),
+        (key === "deleteAfterRun" &&
+          job.schedule.kind === "on-exit" &&
+          job.deleteAfterRun === undefined &&
+          value === false) ||
+        isPassiveControl([key, value]),
     );
-  if (hostCommand && !passivePatch) {
-    throw new TypeError(
-      "Running or changing host-command automations requires operator.write. You can still pause, transfer, or delete your automation.",
-    );
+  if (!passivePatch) {
+    throw new CronPermissionRefusal("automation-host-command-admin-only", {
+      action: patch ? "update this automation" : "run this automation",
+    });
   }
 }
 
-/** Retargeting uses the same agent ceiling and session access as an interactive run. */
 export async function assertHumanCronTargetAccess(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -187,8 +240,6 @@ export async function assertHumanCronTargetAccess(
       ? resolveAgentMainSessionKey({ cfg, agentId })
       : (resolveCronSessionTargetSessionKey(next.sessionTarget) ?? next.sessionKey);
   const profiles = await prepareSessionSharingProfiles(client);
-  // A handoff starts new execution. Receiving a job is not access to a former owner's
-  // linked conversation or workspace, even when its session target itself is isolated.
   const keys = new Set([
     sessionKey,
     ...(newExecution ? [next.sourceConversation?.sessionKey, next.owner?.sessionKey] : []),

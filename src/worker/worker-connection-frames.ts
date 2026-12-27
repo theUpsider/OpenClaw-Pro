@@ -30,7 +30,6 @@ import {
   type WorkerInferenceTerminalFrame,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
   validateWorkerInferenceEventFrame,
-  validateWorkerInferenceStartRequestFrame,
   validateWorkerInferenceTerminalFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
@@ -52,6 +51,17 @@ import {
   WORKER_TURN_ADMISSION_METHOD,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import {
+  type WorkerTurnSteerFrame,
+  type WorkerTurnSteerReceiptParams,
+  type WorkerTurnSteerWithdrawFrame,
+  WORKER_TURN_STEER_EVENT,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
+  WORKER_TURN_STEER_WITHDRAW_EVENT,
+  validateWorkerTurnSteerFrame,
+  validateWorkerTurnSteerReceiptResponse,
+  validateWorkerTurnSteerWithdrawFrame,
+} from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
+import {
   validateWorkerTurnAdmissionResponseFrame,
   validateWorkerToolAdmissionResponseFrame,
   validateWorkerExecApprovalResponseFrame,
@@ -64,7 +74,6 @@ import {
   validateWorkerInferenceStartResponseFrame,
   validateWorkerInferenceCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/worker-response-validators.js";
-import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
@@ -72,6 +81,10 @@ import {
   type PendingRequestEntry,
 } from "../shared/pending-request-registry.js";
 import { WorkerConnectionInterruptedError } from "./worker-connection-contract.js";
+import {
+  checkWorkerInferenceStartRequestFrame,
+  checkWorkerTranscriptCommitFrame,
+} from "./worker-frame-validation.js";
 
 const log = createSubsystemLogger("worker/connection");
 
@@ -86,7 +99,6 @@ const WORKER_REQUEST_SPECS = {
   },
   "tool-admission-cancel": {
     method: WORKER_TOOL_ADMISSION_CANCEL_METHOD,
-    // Both cancellation methods acknowledge the same { cancelled } payload.
     validateResponse: validateWorkerGatewayToolCancelResponseFrame,
   },
   "turn-admission": {
@@ -152,8 +164,6 @@ type WorkerResponseFrames = {
 type WorkerResponseFrame = WorkerResponseFrames[WorkerRequestKind];
 type PendingRequestValue = {
   kind: WorkerRequestKind;
-  // Durable replay can emit its terminal as the next socket frame. Reset the
-  // consumer cursor synchronously after validation, before Promise continuation.
   beforeResolve?: (frame: WorkerResponseFrame) => void;
 };
 type PendingRequest = PendingRequestEntry<WorkerResponseFrame, PendingRequestValue>;
@@ -176,8 +186,11 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
   }
 }
 
+export type WorkerTurnSteeringFrame = WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame;
+
 export class WorkerConnectionFrameDispatcher {
   private readonly observations = new Set<string>();
+  private readonly steerReceipts = new Set<string>();
   private readonly expiredToolAdmissions = new Set<string>();
   private warnedObservationLoss = false;
   private readonly pending = createPendingRequestRegistry<
@@ -188,6 +201,9 @@ export class WorkerConnectionFrameDispatcher {
   private readonly gatewayToolUpdateListeners = new Set<
     (frame: WorkerGatewayToolUpdateFrame) => void
   >();
+  private readonly turnSteerListeners = new Set<(frame: WorkerTurnSteeringFrame) => void>();
+  // Steering can arrive before the turn opens its prompt; it reads these in order.
+  private readonly turnSteerInputs: WorkerTurnSteeringFrame[] = [];
   onInferenceFrame = (_frame: WorkerInferenceEventFrame | WorkerInferenceTerminalFrame) => {};
 
   constructor(private readonly options: WorkerConnectionFrameDispatcherOptions) {}
@@ -196,12 +212,26 @@ export class WorkerConnectionFrameDispatcher {
     return registerListener(this.gatewayToolUpdateListeners, listener);
   }
 
+  onTurnSteer(listener: (frame: WorkerTurnSteeringFrame) => void): () => void {
+    const release = registerListener(this.turnSteerListeners, listener);
+    for (const frame of this.turnSteerInputs.splice(0)) {
+      notifyListeners(this.turnSteerListeners, frame);
+    }
+    return release;
+  }
+
   dispatchReadyFrame(frame: unknown, socket: WorkerFrameSocket): void {
     if (isRecord(frame)) {
       if (frame.type === "res" && typeof frame.id === "string") {
         if (this.observations.delete(frame.id)) {
           if (!validateWorkerModelObservationResponse(frame) || !frame.ok) {
             this.warnObservationLoss();
+          }
+          return;
+        }
+        if (this.steerReceipts.delete(frame.id)) {
+          if (!validateWorkerTurnSteerReceiptResponse(frame)) {
+            closeInvalidWorkerFrame(socket);
           }
           return;
         }
@@ -223,6 +253,23 @@ export class WorkerConnectionFrameDispatcher {
               isWorkerGatewayToolFrameWithinBudget(frame, frame.payload.result)
             ) {
               notifyListeners(this.gatewayToolUpdateListeners, frame);
+              return;
+            }
+            break;
+          case WORKER_TURN_STEER_EVENT:
+          case WORKER_TURN_STEER_WITHDRAW_EVENT:
+            if (
+              validateWorkerTurnSteerFrame(frame) ||
+              validateWorkerTurnSteerWithdrawFrame(frame)
+            ) {
+              if (frame.payload.runEpoch !== this.options.connectParams().admission.ownerEpoch) {
+                return;
+              }
+              if (this.turnSteerListeners.size === 0) {
+                this.turnSteerInputs.push(frame);
+              } else {
+                notifyListeners(this.turnSteerListeners, frame);
+              }
               return;
             }
             break;
@@ -257,8 +304,6 @@ export class WorkerConnectionFrameDispatcher {
     }
   }
 
-  // Use the turn socket's FIFO ordering, but never wait for a reply or interrupt
-  // the socket on a missing reply. Keep at most eight IDs until ACK or disconnect.
   sendModelObservation(observation: WorkerModelObservation): void {
     const socket = this.options.isReady() ? this.options.socket() : undefined;
     if (
@@ -288,12 +333,35 @@ export class WorkerConnectionFrameDispatcher {
     }
   }
 
+  // Same FIFO, fire-and-forget delivery as model observations: a lost receipt leaves the
+  // input to its committed row or the run's terminal on the Gateway.
+  sendTurnSteerReceipt(receipt: WorkerTurnSteerReceiptParams): void {
+    const socket = this.options.isReady() ? this.options.socket() : undefined;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const id = randomUUID();
+    const frame = { type: "req", id, method: WORKER_TURN_STEER_RECEIPT_METHOD, params: receipt };
+    this.steerReceipts.add(id);
+    try {
+      socket.send(JSON.stringify(frame), (error) => {
+        if (error) {
+          this.steerReceipts.delete(id);
+        }
+      });
+    } catch {
+      // The socket is closing; the Gateway settles this input without the receipt.
+      this.steerReceipts.delete(id);
+    }
+  }
+
   rejectPending(error: Error): void {
     if (this.observations.size > 0) {
       this.observations.clear();
       this.warnObservationLoss();
     }
     this.expiredToolAdmissions.clear();
+    this.steerReceipts.clear();
     this.pending.rejectAll(error);
   }
 
@@ -313,20 +381,33 @@ export class WorkerConnectionFrameDispatcher {
     const id = randomUUID();
     const spec = WORKER_REQUEST_SPECS[kind];
     const frame = { type: "req", id, method: spec.method, params };
-    if (
-      kind === "transcript" &&
-      !isWorkerTranscriptFrameWithinBudget({
+    if (kind === "transcript") {
+      const validation = checkWorkerTranscriptCommitFrame({
         type: "req",
         id,
         method: "worker.transcript.commit",
         // SAFETY: The generic request kind selects its matching WorkerRequestParams member.
         params: params as WorkerTranscriptCommitParams,
-      })
-    ) {
-      return Promise.reject(new Error("worker transcript exceeds the protocol payload limit"));
+      });
+      if (validation.kind === "schema") {
+        return Promise.reject(
+          new Error(`worker transcript protocol schema validation failed: ${validation.message}`),
+        );
+      }
+      if (validation.kind === "size") {
+        return Promise.reject(new Error("worker transcript exceeds the protocol payload limit"));
+      }
     }
-    if (kind === "inference-start" && !validateWorkerInferenceStartRequestFrame(frame)) {
-      return Promise.reject(new Error("worker inference exceeds the protocol payload limit"));
+    if (kind === "inference-start") {
+      const validation = checkWorkerInferenceStartRequestFrame(frame);
+      if (validation.kind === "schema") {
+        return Promise.reject(
+          new Error(`worker inference protocol schema validation failed: ${validation.message}`),
+        );
+      }
+      if (validation.kind === "size") {
+        return Promise.reject(new Error("worker inference exceeds the protocol payload limit"));
+      }
     }
     const ready = this.options.isReady();
     const readySocket = ready ? this.options.socket() : undefined;
@@ -358,14 +439,9 @@ export class WorkerConnectionFrameDispatcher {
       return Promise.reject(new WorkerConnectionInterruptedError(`worker ${kind} request aborted`));
     }
     let cancelSettlementTimer: ReturnType<typeof setTimeout> | undefined;
-    // Keep the original request pending until its terminal response. A late allow
-    // must still correlate, even though the cancelled caller has stopped waiting.
     const cancel = () => {
       if (this.options.socket() === readySocket && readySocket.readyState === WebSocket.OPEN) {
-        void this.request("tool-admission-cancel", { requestId: id }).catch(() => {
-          // Socket loss settles the original request. Never replay cancellation.
-        });
-        // Bound slot retention if the Gateway fails to send a terminal reply to a cancelled call.
+        void this.request("tool-admission-cancel", { requestId: id }).catch(() => {});
         cancelSettlementTimer = setTimeout(() => {
           this.options.interruptReadySocket(readySocket);
         }, this.options.requestTimeoutMs);
@@ -388,8 +464,6 @@ export class WorkerConnectionFrameDispatcher {
       timeoutMs: timeoutMs ?? this.options.requestTimeoutMs,
       timeoutError: () => new WorkerConnectionInterruptedError(`worker ${kind} response timed out`),
       onTimeout: () => {
-        // A policy can outlast the default RPC timeout and still own its Gateway
-        // slot. Consume one late reply. Keep explicit transport deadlines fatal.
         if (
           kind === "tool-admission" &&
           timeoutMs === undefined &&

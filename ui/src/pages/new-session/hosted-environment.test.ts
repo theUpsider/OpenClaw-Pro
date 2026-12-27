@@ -10,7 +10,6 @@ import {
   draftHostedEnvironments,
   draftHostedEnvironmentsLoading,
   draftHostEnvironmentRuntime,
-  resolveHostedEnvironments,
 } from "./hosted-environments.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
@@ -57,7 +56,8 @@ function modelControl(context: Parameters<typeof renderControl>[1]) {
 }
 it("keeps an unavailable hosted workspace distinct from an available one", () => {
   const unavailableRuntime = { ...runtime, id: "unavailable" };
-  const choices = resolveHostedEnvironments(
+  const choices = draftHostedEnvironments(
+    { catalog: [model], hasSnapshot: true, status: "ready" },
     [
       model,
       {
@@ -66,7 +66,6 @@ it("keeps an unavailable hosted workspace distinct from an available one", () =>
       },
     ],
     modelRef,
-    true,
   );
   expect(choices.map((choice) => choice.id)).toEqual([runtime.id, unavailableRuntime.id]);
   expect(choices.find((choice) => choice.id === runtime.id)?.disabledReason).toBeUndefined();
@@ -288,7 +287,8 @@ it("describes Auto using the eligible host runtime while a hosted workspace is s
   document.body.append(element);
   onTestFinished(() => element.remove());
   element.querySelector<HTMLButtonElement>("#new-session-where-trigger")!.click();
-  await vi.waitFor(() =>
+  await vi.dynamicImportSettled();
+  await waitForSolid(() =>
     expect(element.textContent).toContain("Chooses the first eligible connected device"),
   );
   expect(element.textContent).not.toContain("Chooses the least-busy connected device");

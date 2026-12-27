@@ -1,10 +1,17 @@
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { claimTailscaleServePort, getTailnetHostnameAfterServe } from "../infra/tailscale.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
+import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
-vi.mock("../infra/tailscale.js", () => ({ claimTailscaleServePort: vi.fn() }));
+vi.mock("../infra/tailscale.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/tailscale.js")>()),
+  claimTailscaleServePort: vi.fn(),
+  getTailnetHostnameAfterServe: vi.fn(),
+}));
 
 const runtimes: Array<Awaited<ReturnType<typeof createGatewayRuntimeStateForTest>>> = [];
 afterEach(async () => {
@@ -39,6 +46,112 @@ async function status(port: number, host: string, path: string) {
 }
 
 describe("Gateway portal ingress startup", () => {
+  it.each([true, false])(
+    "keeps pinned Serve separate from Gateway ingress (canary: %s)",
+    async (updateCanary) => {
+      const tailscaleServeHostname = "machine.example.ts.net";
+      const prepareManagedTailscaleIngress = vi.fn();
+      const runtime = await createGatewayRuntimeStateForTest(undefined, {
+        updateCanary,
+        cfg: { gateway: { bind: "lan", portals: { tailscaleServeHostname } } },
+        tailscaleMode: "off",
+        prepareManagedTailscaleIngress,
+      });
+      runtimes.push(runtime);
+      await runtime.startListening();
+      const stop = vi.fn(async () => {});
+      vi.mocked(getTailnetHostnameAfterServe).mockReset().mockResolvedValue(tailscaleServeHostname);
+      vi.mocked(claimTailscaleServePort)
+        .mockReset()
+        .mockResolvedValue({
+          stop,
+          exited: createDeferred<string>().promise,
+          isActive: () => true,
+        });
+      const opening = runtime.portalService.open({ targetPort: 3000 });
+      if (updateCanary) {
+        await expect(opening).rejects.toThrow("unavailable");
+        expect(getTailnetHostnameAfterServe).not.toHaveBeenCalled();
+        expect(claimTailscaleServePort).not.toHaveBeenCalled();
+      } else {
+        const portal = await opening;
+        expect(portal.publicUrl).toBe(`https://${tailscaleServeHostname}:${portal.listenPort}/`);
+        expect(runtime.portalService.list()).toEqual([portal]);
+        expect(portal.url).toBe(`${portal.publicUrl}?${portal.tokenQuery}`);
+        await runtime.portalService.closeAll();
+        expect(stop).toHaveBeenCalledOnce();
+      }
+      expect(runtime.httpServer.listening).toBe(true);
+      expect(runtime.getTailscaleIngressEndpoint()).toBeUndefined();
+      expect(prepareManagedTailscaleIngress).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects the first open after shutdown without starting the portal service", async () => {
+    const create = vi.spyOn(portals, "createGatewayPortalService");
+    try {
+      const runtime = await createGatewayRuntimeStateForTest();
+      runtimes.push(runtime);
+      await runtime.portalService.closeAll();
+      const onClose = vi.fn();
+      await expect(runtime.portalService.open({ targetPort: 3000, onClose })).rejects.toThrow(
+        "portals unavailable",
+      );
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it("allocates unconfigured portals only on first open and never after shutdown", async () => {
+    const create = vi.spyOn(portals, "createGatewayPortalService");
+    try {
+      const runtime = await createGatewayRuntimeStateForTest();
+      runtimes.push(runtime);
+      await runtime.startListening();
+      runtime.startPermanentPortals(vi.fn());
+      const service = runtime.portalService;
+      expect(service.list()).toEqual([]);
+      expect(service.listClosedPermanent()).toEqual([]);
+      expect(service.listWorkerPortals("worker", 1)).toEqual([]);
+      const assertCurrent = vi.fn();
+      await service.close("unknown", assertCurrent);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      const closing = createDeferred();
+      const release = createDeferred();
+      const order: string[] = [];
+      const opened = await service.open({
+        targetPort: 3000,
+        onClose: async () => {
+          closing.resolve();
+          await release.promise;
+          order.push("original");
+        },
+      });
+      expect(service.list()).toMatchObject([{ id: opened.id }]);
+      expect(create).toHaveBeenCalledOnce();
+      const shutdown = service.closeAll();
+      await closing.promise;
+      const lateOpen = expect(
+        service.open({
+          targetPort: 3000,
+          onClose: () => {
+            order.push("late");
+          },
+        }),
+      ).rejects.toThrow("portals unavailable");
+      release.resolve();
+      await Promise.all([shutdown, lateOpen]);
+      expect(order).toEqual(["original", "late"]);
+      expect(service.list()).toEqual([]);
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it.each([false, true])(
     "isolates portal ingress and leaves it unclaimed for canaries (canary: %s)",
     async (updateCanary) => {

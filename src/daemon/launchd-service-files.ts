@@ -29,6 +29,7 @@ import {
   readLaunchAgentProgramArgumentsFromFile,
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
+import { resolveMacosAppServiceEnv } from "./macos-app-cli.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
@@ -52,8 +53,6 @@ import {
 } from "./service-update-authority.js";
 
 const LAUNCH_AGENT_DIR_MODE = 0o755;
-// launchd rejects user LaunchAgent plists without group/other read access on
-// current macOS. Secrets stay in the separate 0600 environment file.
 const LAUNCH_AGENT_PLIST_MODE = 0o644;
 const LAUNCH_AGENT_PRIVATE_DIR_MODE = 0o700;
 const LAUNCH_AGENT_ENV_FILE_MODE = 0o600;
@@ -67,12 +66,6 @@ export function resolveLaunchAgentPlistPathForLabel(
   return path.posix.join(home, "Library", "LaunchAgents", `${label}.plist`);
 }
 
-/**
- * Removes a plist whose service is already booted out, keeping a copy in Trash when allowed.
- * macOS privacy protection can deny ~/.Trash to an app-launched helper while the user's
- * LaunchAgents directory stays writable; stopping halfway would leave the Gateway unloaded
- * with its definition still in place.
- */
 export async function removeBootedOutLaunchAgentPlist(
   plistPath: string,
   trashPath: string,
@@ -102,7 +95,6 @@ export function resolveLaunchAgentEnvWrapperPath(env: GatewayServiceEnv, label: 
   return path.join(resolveLaunchAgentEnvDir(env), `${label}-env-wrapper.sh`);
 }
 
-/** Doctor owns quote-shape recovery; runtime reads must preserve literal quotes. */
 export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv) {
   const filePath = resolveLaunchAgentEnvFilePath(env, resolveLaunchAgentLabel(env));
   const original = await fs.readFile(filePath, "utf8").catch((error: unknown) => {
@@ -112,8 +104,6 @@ export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv
     return null;
   }
   const keys: string[] = [];
-  // Consume whole shell values, including multiline data and escaped apostrophes,
-  // so an export-looking line inside another value is never treated as an entry.
   const contents = original.replace(
     /^export ([A-Za-z_][A-Za-z0-9_]*)='((?:[^']|'\\'')*)'(?=\n|$)/gm,
     (entry, key: string, value: string) => {
@@ -130,7 +120,6 @@ export async function inspectLaunchAgentEnvironmentQuotes(env: GatewayServiceEnv
   return {
     filePath,
     keys,
-    // Caller holds this service's operation lock across inspection and consent.
     repair: async (assertCurrent: () => void) => {
       const verify = async () => {
         if ((await fs.readFile(filePath, "utf8")) !== original) {
@@ -160,7 +149,6 @@ function collectLaunchAgentEnvironmentEntries(
   const entries: Array<[string, string]> = [];
   for (const [rawKey, value] of Object.entries(environment ?? {})) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
-    // Empty NODE_OPTIONS intentionally clears launchd's inherited Node flags.
     if (!key || value === undefined || (!value.trim() && key !== "NODE_OPTIONS")) {
       continue;
     }
@@ -215,8 +203,6 @@ async function prepareLaunchAgentPlist(
   };
   let installedExtraCa: string | undefined;
   try {
-    // Read the actual installed service before replacing its private env file.
-    // The invoking updater shell does not own the service's CA configuration.
     const installed = await readLaunchAgentProgramArgumentsFromFile(params.plistPath, {
       ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
       requireEffective: true,
@@ -239,7 +225,6 @@ async function prepareLaunchAgentPlist(
   const entries = collectLaunchAgentEnvironmentEntries(environment);
   let { program, programArguments } = params;
   if (entries.length > 0) {
-    // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
     const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
     const wrapperPath = resolveLaunchAgentEnvWrapperPath(params.env, params.label);
@@ -272,7 +257,6 @@ async function prepareLaunchAgentPlist(
         envFilePath,
         ...(program ? [program, ...programArguments.slice(1)] : programArguments),
       ];
-      // Only a newly inserted wrapper takes over the native Program selection.
       program = undefined;
     }
   }
@@ -286,7 +270,6 @@ async function prepareLaunchAgentPlist(
     programArguments,
     workingDirectory: params.workingDirectory,
     stdoutPath: params.stdoutPath,
-    // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
   if (!params.preservePolicy?.length) {
@@ -336,7 +319,6 @@ export async function readExistingLaunchAgentPlist(
 type LaunchAgentFileState = NonNullable<Awaited<ReturnType<typeof readServiceFileState>>>;
 type LaunchAgentFilePublication = Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
 
-/** Captured file identities bound rollback to this install's actual publications. */
 export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
   const label = resolveLaunchAgentLabel(env);
   const paths = [
@@ -382,7 +364,6 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
   };
   const beforeWrite = async () => {
     assertGatewayServiceUpdateCurrent();
-    // A rename may finish before publication confirmation or directory fsync fails.
     for (const [file, pending] of prepared) {
       const current = await readServiceFileState(file);
       if (matchesServiceFilePublication(current, pending)) {
@@ -446,7 +427,6 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
       }
       const order = (file: string) =>
         file === paths[0] ? 1 : originals.get(file)!.snapshot ? 0 : 2;
-      // Restore original inputs, then their reference, before retiring newly created inputs.
       for (const file of [...published.keys()].toSorted((a, b) => order(a) - order(b))) {
         const original = originals.get(file)!;
         if (original.snapshot !== null && original.state) {
@@ -502,9 +482,7 @@ async function ensureSecureDirectory(
       assertGatewayServiceUpdateCurrent();
       await fs.chmod(targetPath, tightenedMode);
     }
-  } catch {
-    // Best effort: keep install working even if chmod/stat is unavailable.
-  }
+  } catch {}
 }
 
 export async function writeLaunchAgentPlist(
@@ -647,12 +625,23 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   };
   const publish = async (programArguments: string[], sqliteLibrary?: string) => {
     const sources = command.environmentValueSources;
-    const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
-    if (sqliteLibrary && hasEnvironmentFileSource(librarySource)) {
-      const fileEntries = Object.entries({
-        ...command.environment,
-        OPENCLAW_SQLITE_LIBRARY: sqliteLibrary,
-      }).filter(([key]) => hasEnvironmentFileSource(sources?.[key]));
+    const updates = await resolveMacosAppServiceEnv(env, { ...command, programArguments }, runtime);
+    if (sqliteLibrary) {
+      updates.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary;
+    }
+    const inlineEnvironment: Record<string, string> = {};
+    const source = (key: string) =>
+      sources?.[key] ?? (prefix.length && key !== "OPENCLAW_SQLITE_LIBRARY" ? "file" : "inline");
+    const inFile = (key: string) => hasEnvironmentFileSource(source(key));
+    for (const [key, value] of Object.entries(updates)) {
+      if (hasInlineEnvironmentSource(source(key))) {
+        inlineEnvironment[key] = value;
+      }
+    }
+    if (Object.keys(updates).some(inFile)) {
+      const fileEntries = Object.entries({ ...command.environment, ...updates }).filter(([key]) =>
+        inFile(key),
+      );
       await publishServiceFile({
         filePath: resolveLaunchAgentEnvFilePath(env, label),
         contents: buildLaunchAgentEnvironmentFile(fileEntries),
@@ -664,7 +653,7 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
     const contents = await retargetLaunchAgentPlist(
       saved.contents,
       [...prefix, ...programArguments],
-      hasInlineEnvironmentSource(librarySource) ? sqliteLibrary : undefined,
+      inlineEnvironment,
     );
     await publishLaunchAgentPlist({
       label,
@@ -1003,7 +992,6 @@ async function repairMissingLaunchAgentPaths(
     const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
     const { resolveGatewayInstallEntrypoint } = await import("./gateway-entrypoint.js");
     const root = await resolveOpenClawPackageRoot({ argv1: process.argv[1] });
-    // Only rebind to the invoking global npm install, never a temporary CLI or the cwd.
     const next = root?.endsWith(`/${npmPackage}`) && (await resolveGatewayInstallEntrypoint(root));
     if (!next) {
       return undefined;
@@ -1011,7 +999,6 @@ async function repairMissingLaunchAgentPaths(
     argv[missingEntry] = next;
   }
   argv[0] = replacement;
-  // The pin includes the saved arguments. Rebind it once the repaired plist is published.
   return pin ? () => commitDaemonRuntimePin(scope, { expected, pin }, command) : undefined;
 }
 
@@ -1052,12 +1039,17 @@ export async function rewriteLaunchAgentPlistForRestart({
     const serviceDescription = resolveGatewayServiceDescription({
       env,
     });
-    // Restart rewrites must retire install provenance from legacy plists instead
-    // of copying it into the next canonical definition.
-    const canonicalEnvironment = {
+    const canonicalEnvironment: GatewayServiceEnv = {
       ...existing.environment,
       OPENCLAW_SERVICE_VERSION: undefined,
     };
+    if (
+      !existing.program &&
+      !existing.environment?.OPENCLAW_WRAPPER &&
+      isGatewayServiceEnv(existing.environment ?? {})
+    ) {
+      Object.assign(canonicalEnvironment, await resolveMacosAppServiceEnv(env, existing));
+    }
     const plist = await prepareLaunchAgentPlist({
       env,
       label,

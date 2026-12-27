@@ -150,7 +150,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -179,7 +178,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata | undefined,
     options: {
-      preserveProofId?: string;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -385,18 +383,16 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         return existing;
       }
     }
-    const cardsById = new Map(cards.map((card) => [card.id, card]));
-    const parentCards = parents.map((parentId) => {
-      const parent = cardsById.get(parentId);
-      if (!parent) {
-        throw new Error(`card not found: ${parentId}`);
-      }
+    const resolvedParentIds = new Set<string>();
+    for (const parentId of parents) {
+      const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      return parent;
-    });
+      resolvedParentIds.add(parent.id);
+    }
+    const [onlyParentId] = resolvedParentIds;
     const childAutomation =
-      parents.length === 1
-        ? { ...automation, createdByCardId: automation?.createdByCardId ?? parents[0] }
+      resolvedParentIds.size === 1
+        ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
@@ -499,8 +495,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     }
     const classificationChange = await classified.commit();
     options.onClassifications?.(classificationChange);
-    for (const parent of parentCards) {
-      card = await this.linkCardsDirect(parent.id, card.id, now, {
+    for (const parentId of resolvedParentIds) {
+      card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
       });
@@ -538,8 +534,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         .update("openclaw.workboard.session-capture.v1\0")
         .update(sessionKey)
         .digest();
-      // RFC 9562 version 8 keeps the documented UUID-shaped card id while the
-      // existing primary key becomes the cross-process session identity.
       digest.writeUInt8((digest.readUInt8(6) & 0x0f) | 0x80, 6);
       digest.writeUInt8((digest.readUInt8(8) & 0x3f) | 0x80, 8);
       const hex = digest.toString("hex", 0, 16);
@@ -667,7 +661,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         // acceptance; a reviewer's acceptance leaves the result unseen for the operator.
         acceptedByOperator: options.actor === null,
         nextNotificationSequence: () => this.nextNotificationSequence(now),
-        preserveProofId: options.preserveProofId,
         // The settle appends a notification and runs its own trim; without the flag that
         // trim is unguarded and would shed a comment for the review in the same write.
         reviewWritten: metadataWriteOptions.reviewWritten,
@@ -805,8 +798,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         expectedUpdatedAt,
         options.ownerSlot,
       );
-      if (result === "owner_busy") {
-        throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
+      if (typeof result === "object") {
+        const { count, limit } = result.ownerBusy;
+        throw new WorkboardClaimRefusedError(
+          `Owner ${options.ownerSlot.ownerId} already has active Workboard work. Active: ${count}, limit: ${limit}. Claim this card after a slot frees.`,
+        );
       }
       updated = result === "updated";
     } else {
@@ -1159,6 +1155,14 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return card;
     }
     return await this.updateCard(card, { status: target });
+  }
+}
+
+export class WorkboardClaimRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    // The name lets Gateway tool invocation return the actionable message.
+    this.name = "ToolInputError";
   }
 }
 

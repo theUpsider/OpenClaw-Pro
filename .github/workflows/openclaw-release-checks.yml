@@ -149,11 +149,12 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_CI_OPENAI_MODEL: ${{ vars.OPENCLAW_CI_OPENAI_MODEL || 'openai/gpt-5.6-luna' }}
 
 jobs:
   resolve_target:
+    cache-mode: none
     runs-on: &linux_runner_ubuntu >-
       ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
@@ -162,6 +163,7 @@ jobs:
       contents: read
     outputs:
       ref: ${{ steps.inputs.outputs.ref }}
+      stable1220_hosted: ${{ steps.stable1220_routing.outputs.hosted }}
       revision: ${{ steps.ref.outputs.sha }}
       provider: ${{ steps.inputs.outputs.provider }}
       mode: ${{ steps.inputs.outputs.mode }}
@@ -204,7 +206,7 @@ jobs:
     steps:
       - name: Report release runner routing
         if: vars.OPENCLAW_CI_RUNNER_BACKEND == 'github'
-        run: echo "::notice title=Release runner routing::OPENCLAW_CI_RUNNER_BACKEND=github moves hosted-proven release lanes to ubuntu-24.04; QA Lab runtime-pair stays on its dedicated runtime backend and queues during an outage."
+        run: echo "::notice title=Release runner routing::OPENCLAW_CI_RUNNER_BACKEND=github moves hosted-proven release lanes to ubuntu-24.04; QA Lab runtime-pair stays on its dedicated runtime backend except for 2026.12.20 stable FRV."
       - name: Require trusted workflow ref for release checks
         env:
           RELEASE_REF: ${{ inputs.ref }}
@@ -285,7 +287,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source workflow/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -734,6 +736,18 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      - name: Select hosted lanes for 2026.12.20 stable qualification
+        id: stable1220_routing
+        if: >-
+          github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
+          (inputs.target_context_ref == 'release/2026.12.20' || inputs.target_context_ref == 'refs/heads/release/2026.12.20') && inputs.release_profile == 'stable' &&
+          startsWith(inputs.dispatch_id, 'full-release-validation-') &&
+          inputs.ref == inputs.expected_sha && steps.ref.outputs.sha == inputs.expected_sha
+        run: |
+          if jq -e '.version == "2026.12.20"' source/package.json >/dev/null; then
+            echo 'hosted=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Plan frozen source admission
         id: frozen_selection
         env:
@@ -916,6 +930,7 @@ jobs:
       prepublish_plugin_registry_json: ${{ steps.registry_identity.outputs.json }}
       source_sha: ${{ steps.package.outputs.source_sha || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSourceSha }}
       upgrade_baseline: ${{ steps.upgrade_baseline.outputs.value }}
+      package_acceptance_lanes: ${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}
       upgrade_survivor_baselines: ${{ steps.upgrade_survivor_profile.outputs.baselines }}
       upgrade_survivor_scenarios: ${{ steps.upgrade_survivor_profile.outputs.scenarios }}
       windows_node_artifact_name: ${{ steps.windows_node_candidate_upload.outputs.artifact-id && format('windows-node-candidate-{0}-{1}', github.run_id, github.run_attempt) || '' }}
@@ -1231,6 +1246,8 @@ jobs:
         id: upgrade_survivor_profile
         if: needs.resolve_target.outputs.package_acceptance_scheduled == 'true'
         env:
+          RELEASE_PHASE: ${{ needs.resolve_target.outputs.phase }}
+          PACKAGE_ACCEPTANCE_LANES: ${{ needs.resolve_target.outputs.package_acceptance_lanes }}
           CANDIDATE_REF: ${{ needs.resolve_target.outputs.ref }}
           CANDIDATE_PUBLISHED: ${{ needs.resolve_target.outputs.candidate_published }}
           CANDIDATE_SOURCE_SHA: ${{ steps.package.outputs.source_sha || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSourceSha }}
@@ -1247,6 +1264,7 @@ jobs:
           import { appendFileSync, readFileSync } from "node:fs";
           import { compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           import { isPackageRecoveryScenario, parseUpgradeSurvivorScenarios } from "./scripts/lib/upgrade-survivor-policy.mjs";
+          import { RELEASE_PACKAGE_ACCEPTANCE_LANES } from "./scripts/plan-release-workflow-matrix.mjs";
 
           const candidate = parseReleaseVersion(process.env.CANDIDATE_VERSION);
           const workflow = parseReleaseVersion(JSON.parse(readFileSync("package.json", "utf8")).version);
@@ -1263,6 +1281,7 @@ jobs:
           let supportsOperatorScenario = false;
           let supportsSiblingScenario = false;
           let supportsPackageRecovery = false;
+          let supportsReleaseUpdate = false;
           if (currentLine) {
             const sha = process.env.CANDIDATE_SOURCE_SHA;
             assert(/^[a-f0-9]{40}$/u.test(sha || ""), "Candidate source SHA is required.");
@@ -1275,6 +1294,8 @@ jobs:
             supportsOperatorScenario = names.includes("legacy-operator-state.mjs");
             supportsSiblingScenario = names.includes("custom-plugin-siblings.mjs");
             supportsPackageRecovery = names.includes("package-activation-recovery.mjs");
+            supportsReleaseUpdate = ["release-fixture.mjs", "release-update.mjs", "schema-downgrade-source.mjs"]
+              .every((file) => names.includes(file));
           }
           const frozenBaselines = process.env.QUALIFICATION_BASELINES_JSON ?
             JSON.parse(process.env.QUALIFICATION_BASELINES_JSON).upgradeSurvivorBaselines.join(" ") : "";
@@ -1292,8 +1313,15 @@ jobs:
             .filter((scenario) => scenario !== "legacy-operator-state" || legacyOperator)
             .filter((scenario) => scenario !== "custom-plugin-siblings" || supportsSiblingScenario)
             .join(" ");
+          const lanes = process.env.PACKAGE_ACCEPTANCE_LANES;
+          const sourceUpdate = supportsReleaseUpdate && process.env.RELEASE_PHASE === "candidate" &&
+            lanes === RELEASE_PACKAGE_ACCEPTANCE_LANES &&
+            ref === process.env.CANDIDATE_SOURCE_SHA && ref === process.env.GITHUB_SHA &&
+            (!context || context === `release/${candidate.baseVersion}`) &&
+            candidate.version === workflow.version;
           appendFileSync(process.env.GITHUB_OUTPUT,
-            `baselines=${baselines}\nscenarios=${scenarios}\n`);
+            `baselines=${baselines}\nscenarios=${scenarios}\n` +
+            `package_acceptance_lanes=${sourceUpdate ? `${lanes} release-update-survivor` : lanes}\n`);
           NODE
 
       - name: Prepare prerelease plugin registry identity
@@ -1708,7 +1736,7 @@ jobs:
       allow_unreleased_changelog: ${{ needs.resolve_target.outputs.allow_unreleased_changelog == 'true' }}
       ref: ${{ needs.resolve_target.outputs.revision }}
       include_repo_e2e: true
-      gateway_repo_e2e_use_github_hosted_runners: false
+      gateway_repo_e2e_use_github_hosted_runners: ${{ needs.resolve_target.outputs.stable1220_hosted == 'true' }}
       include_release_path_suites: false
       include_openwebui: false
       include_live_suites: true
@@ -1853,6 +1881,7 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/package-acceptance.yml
     with:
+      stable1220_hosted: ${{ needs.resolve_target.outputs.stable1220_hosted == 'true' }}
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
       workflow_ref: ${{ github.sha }}
@@ -1870,7 +1899,7 @@ jobs:
       package_version: ${{ needs.prepare_release_package.outputs.package_version }}
       prepublish_plugin_registry_json: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.prepublish_plugin_registry_json || '' }}
       suite_profile: custom
-      docker_lanes: ${{ needs.resolve_target.outputs.package_acceptance_lanes }}
+      docker_lanes: ${{ needs.prepare_release_package.outputs.package_acceptance_lanes }}
       published_upgrade_survivor_baseline: ${{ inputs.qualification_baselines_json != '' && fromJSON(inputs.qualification_baselines_json).upgradeBaseline || (needs.resolve_target.outputs.package_acceptance_package_spec == '' && format('openclaw@{0}', needs.prepare_release_package.outputs.upgrade_baseline) || 'openclaw@latest') }}
       published_upgrade_survivor_baselines: ${{ needs.prepare_release_package.outputs.upgrade_survivor_baselines }}
       published_upgrade_survivor_scenarios: ${{ needs.prepare_release_package.outputs.upgrade_survivor_scenarios }}
@@ -2250,8 +2279,8 @@ jobs:
     needs: [resolve_target]
     if: needs.resolve_target.outputs.qa_parity_scheduled == 'true'
     # Pinned: hosted ubuntu-24.04 failed the core lane in both runs after a backend flip
-    # (36639549086, 36639978260). An outage queues this lane instead of failing it.
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # (36639549086, 36639978260). Only stable 2026.12.20 FRV opts in with the sandbox setup below.
+    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(needs.resolve_target.outputs.stable1220_hosted == 'true' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || needs.resolve_target.outputs.stable1220_hosted == 'true' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -2271,6 +2300,18 @@ jobs:
       OPENCLAW_BUILD_PRIVATE_QA: "1"
       OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
     steps:
+      - name: Prepare the Codex Bubblewrap sandbox
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends bubblewrap apparmor-profiles apparmor-utils
+          profile=/etc/apparmor.d/bwrap-userns-restrict
+          sudo -n install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$profile"
+          sudo -n apparmor_parser -r "$profile"
+          bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true
+
       - name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

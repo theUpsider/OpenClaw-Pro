@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { NODE_MESSAGE_PROVIDER_TOOLS } from "../agents/agent-tools.message-provider-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -16,6 +17,7 @@ import {
 } from "../infra/system-events.js";
 import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import {
   captureNodeEventConfig,
   compactNodeEventText,
@@ -33,8 +35,6 @@ import type {
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const MAX_NOTIFICATION_EVENT_TEXT_CHARS = 120;
-// Newest pending posted update per session, route and notification. An older update that
-// settles as cancelled before it started lost its place to that newer one.
 const latestPostedUpdates = new Map<string, string | undefined>();
 
 /**
@@ -143,6 +143,7 @@ export async function handleNodeNotificationEvent(
     opts?.assertSessionEventCurrent?.();
   };
   const expectedTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
+    producerPolicy: { toolsAllow: exactToolGrant([...NODE_MESSAGE_PROVIDER_TOOLS]) },
     assertCaptureCurrent: assertAcceptanceCurrent,
     assertCurrent: source?.assertCurrent,
   });
@@ -151,17 +152,12 @@ export async function handleNodeNotificationEvent(
   }
   assertAcceptanceCurrent();
   const posted = change === "posted";
-  // Android notification keys are unique per device only, so the node is part of the identity:
-  // one phone's update never replaces another phone's pending event. The queue lowercases context
-  // keys, and Android keys are case-sensitive, so both parts are hex-encoded.
   const hex = (value: string) => Buffer.from(value, "utf8").toString("hex");
   const eventOptions = withSystemEventOwner(
     {
       sessionKey,
-      // Removals keep their own context, so a posted update never replaces a pending removal.
       contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
       deliveryContext: expectedTarget.deliveryContext,
-      // A posted update replaces the still-pending update of the same notification and phone.
       replace: posted,
       dedupeText,
     },
@@ -193,14 +189,11 @@ export async function handleNodeNotificationEvent(
         occurrences: [occurrence],
         createIfMissing: true,
         assertAcceptanceCurrent,
-        // Most notifications need no answer; the producer permits silence, provenance does not.
         replyExpectation: "optional",
       });
       source?.pending.push(receipt.settled);
       const accepted = await receipt.accepted;
       if (!accepted.ok) {
-        // Replacement cancels the pending claim without an error cause; the newer update carries
-        // on. Any refusal with a cause still fails this event.
         if (!accepted.cause && replaced()) {
           return undefined;
         }

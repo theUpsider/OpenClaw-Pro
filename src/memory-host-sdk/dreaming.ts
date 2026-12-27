@@ -14,6 +14,7 @@ import {
   listAgentIds,
   resolveAgentWorkspaceDir,
   resolveDefaultAgentId,
+  resolveAgentConfig,
 } from "../agents/agent-scope.js";
 import { resolveWorkspaceStateIdentity } from "../agents/workspace-state-identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,8 +33,6 @@ export const LEGACY_MEMORY_REM_DREAMING_CRON_NAME = "Memory REM Dreaming";
 export const LEGACY_MEMORY_REM_DREAMING_CRON_TAG = "[managed-by=memory-core.dreaming.rem]";
 export const LEGACY_MEMORY_REM_DREAMING_EVENT_TEXT = "__openclaw_memory_core_rem_sleep__";
 const DEFAULT_MEMORY_DEEP_DREAMING_LIMIT = 10;
-// Deterministic calibration scores 3-day/3-query durable facts at 0.750-0.756,
-// versus repeated filler at 0.489-0.549 and high-relevance one-offs at 0.529-0.606.
 export const DEFAULT_MEMORY_DEEP_DREAMING_MIN_SCORE = 0.75;
 export const DEFAULT_MEMORY_DEEP_DREAMING_MIN_RECALL_COUNT = 3;
 export const DEFAULT_MEMORY_DEEP_DREAMING_MIN_UNIQUE_QUERIES = 3;
@@ -135,6 +134,7 @@ type MemoryDreamingWorkspaceOptions = {
   primaryWorkspaceDir?: string | null;
   primaryAgentId?: string | null;
   env?: NodeJS.ProcessEnv;
+  dreamingAgentsOnly?: boolean;
 };
 
 const DEFAULT_MEMORY_LIGHT_DREAMING_SOURCES: MemoryLightDreamingSource[] = [
@@ -234,8 +234,6 @@ export function resolveMemoryDreamingPluginConfig(
   if (pluginConfig?.dreaming !== undefined || pluginId === DEFAULT_MEMORY_DREAMING_PLUGIN_ID) {
     return pluginConfig ?? undefined;
   }
-  // A slot owner without dreaming settings leaves the documented Memory Core settings in charge,
-  // so its explicit opt-out still stops the sidecar.
   const engineConfig = asNullableRecord(
     asNullableRecord(entries?.[DEFAULT_MEMORY_DREAMING_PLUGIN_ID])?.config,
   );
@@ -383,7 +381,6 @@ export function formatMemoryDreamingDay(epochMs: number, timezone?: string): str
     return formatLocalIsoDay(epochMs);
   }
   try {
-    // Cache only explicit timezones so host-local fallback follows timezone changes.
     if (memoryDreamingDayFormatter?.timezone !== timezone) {
       memoryDreamingDayFormatter = {
         timezone,
@@ -401,9 +398,7 @@ export function formatMemoryDreamingDay(epochMs: number, timezone?: string): str
     const month = values.get("month");
     const day = values.get("day");
     return `${year}-${month}-${day}`;
-  } catch {
-    // Fall back to host-local day for invalid or unsupported timezones.
-  }
+  } catch {}
   return formatLocalIsoDay(epochMs);
 }
 
@@ -422,9 +417,10 @@ export function resolveMemoryDreamingWorkspaces(
   cfg: OpenClawConfig,
   options: MemoryDreamingWorkspaceOptions = {},
 ): MemoryDreamingWorkspace[] {
-  // An explicitly empty roster owns no agent workspaces; listAgentIds already
-  // supplies the implicit owner for raw pre-roster configs.
   const agentIds = listAgentIds(cfg);
+  const isSwitchedOff = (agentId: string): boolean =>
+    options.dreamingAgentsOnly === true &&
+    resolveAgentConfig(cfg, agentId)?.memory?.dreaming?.enabled === false;
   const byWorkspace = new Map<string, MemoryDreamingWorkspace>();
   const addWorkspace = (workspaceDirRaw: string | undefined, agentIdRaw: string): void => {
     const workspaceDir = workspaceDirRaw?.trim();
@@ -448,9 +444,17 @@ export function resolveMemoryDreamingWorkspaces(
   }
   const primaryWorkspaceDir = options.primaryWorkspaceDir?.trim();
   if (primaryWorkspaceDir) {
-    addWorkspace(primaryWorkspaceDir, options.primaryAgentId ?? resolveDefaultAgentId(cfg));
+    const owners = byWorkspace.get(
+      resolveWorkspaceStateIdentity(primaryWorkspaceDir).workspacePath,
+    )?.agentIds;
+    if (!owners?.every(isSwitchedOff)) {
+      addWorkspace(primaryWorkspaceDir, options.primaryAgentId ?? resolveDefaultAgentId(cfg));
+    }
   }
-  return [...byWorkspace.values()];
+  return [...byWorkspace.values()].flatMap(({ workspaceDir, agentIds: ownerIds }) => {
+    const remaining = ownerIds.filter((agentId) => !isSwitchedOff(agentId));
+    return remaining.length > 0 ? [{ workspaceDir, agentIds: remaining }] : [];
+  });
 }
 
 export function resolveMemoryDreamingWorkspace(

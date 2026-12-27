@@ -400,7 +400,8 @@ Labels after the 12th distinct one are ignored without being checked, so an over
 position does not cause an error.
 When creating cards (for example with `workboard_create`), `parents` (card ids, up to 120 characters
 each) and `skills` (up to 80 characters each) accept at most 20 distinct entries; more
-are rejected.
+are rejected. You can use the full ID or a unique prefix for each parent. If a prefix
+matches more than one card, use a longer prefix or the full ID.
 
 Cards also carry compact metadata:
 
@@ -563,6 +564,11 @@ resulting run id and session key back onto the card. Each linked
 execution also records an attempt summary (engine, mode, model, run id,
 timestamps, status, rolling failure count) so repeated failures stay visible.
 
+If a worker starts but Workboard cannot immediately save its run and session
+link, the start action still opens the session that accepted the work. The
+card keeps its last recorded identity until Workboard reconciles it with
+worker activity. A pending link does not mean you need to start another worker.
+
 The Control UI reads lifecycle from the card's linked session. Card status changes are persisted by the Gateway-side Workboard
 plugin using the linked run and session lifecycle (see
 [Session lifecycle sync](#session-lifecycle-sync)).
@@ -591,6 +597,15 @@ Without that entry the agent sees only `workboard_sessions_board_*` and cannot
 manage cards. Workers that Workboard starts from a card (**Start** or dispatch)
 do not need it: each worker run is granted `workboard_heartbeat`,
 `workboard_complete`, and `workboard_block` for its card.
+
+A claim lasts 30 minutes from the last heartbeat. A worker that is waiting cannot
+send one, so Workboard extends a claim that is past half its lease while the
+worker session runs, has a live sub-agent, or has a pending wake (a sub-agent,
+background command, or awaited message that will resume it). Without that proof
+the claim expires on the usual deadline. Extensions stop six hours after the last
+heartbeat. While the previous worker session of a card is still alive, dispatch
+skips the card (`session_alive`) instead of starting a second worker. Turns that
+continue a worker's task keep the Workboard tools granted to its first run.
 
 | Tool                                                                                                                                             | Purpose                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -844,8 +859,8 @@ target worker must use a writable, non-shared Docker sandbox for that exact
 workspace, without elevated execution, persisted host/node exec overrides, or
 unclassified plugin and MCP tools. Workboard enumerates its registered tools
 instead of trusting a `workboard_*` prefix, and dispatch refuses a hot Docker
-container whose live mount/config hash is stale. Dispatch reports the
-incompatible target policy instead of starting a less-confined worker.
+container whose live mount/config hash is stale. Dispatch reports incompatible
+target policy before claiming the card; see [Worker selection](/plugins/workboard#worker-selection).
 Full-host dispatch may target other local checkouts and keeps normal managed-
 worktree setup.
 
@@ -995,10 +1010,35 @@ back to the same worker lane instead of creating unrelated sessions:
 - Unassigned cards: `subagent:workboard-<boardId>-<cardId>` (Gateway resolves
   the configured default agent)
 
-If a worker cannot be started after a card is claimed, Workboard blocks the
-card, clears the claim, records the run-start failure, and appends a worker
-log line - visible in the Control UI, CLI JSON, agent tools, and card
-diagnostics.
+If workspace checks or target policy refuse a ready card before claim, the
+card stays `ready` and unclaimed. The refusal does not use a retry or add a
+worker-log entry. Check that pass's `startFailures` in
+`openclaw workboard dispatch --json` for each reason; the Control UI summary
+shows the failure count and the first reason. The card can be tried again on a
+later pass if ordering and capacity allow it.
+
+An unarchived card with an assigned agent can show `stranded_ready` after more
+than an hour unchanged in `ready`. This generic waiting diagnostic does not
+give the refusal reason.
+
+For a workspace error, select a workspace that meets the checks above, or
+re-save an older card's workspace if the error says its authority is unknown.
+For a target policy error, check the agent's effective policy with
+[sandbox explain](/cli/sandbox), then choose or configure a compatible sandboxed
+target. If the error points to stale Docker settings, recreate the affected
+sandbox. To pause scheduled dispatch for the card, archive the card and restore
+it after the fix.
+
+An archived worker session is a separate pre-claim refusal: dispatch also
+attempts to write recovery guidance to the card's worker log, without using a
+retry. Restore the worker session to continue it.
+
+If a worker fails to start after Workboard claims the card, check `startFailures`
+in that dispatch's JSON output for the reason. If Workboard records the block,
+it clears the claim and saves the reason in the card comments. To read the error
+for a blocked attempt later, reopen the card, select **Details**, and find the
+attempt under **Technical details**. This failure does not add a separate
+worker-log entry.
 
 ### Entry points
 

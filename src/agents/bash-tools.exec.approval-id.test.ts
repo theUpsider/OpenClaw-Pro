@@ -90,7 +90,6 @@ vi.mock("../process/supervisor/index.js", async () => {
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );
-        // Let the real POSIX shell handle executable quoting; Windows keeps the routing fixture.
         if (inlineOutput && process.platform !== "win32") {
           return nativeSupervisor.spawn(input);
         }
@@ -249,7 +248,6 @@ const tempDirs = createTempDirTracker();
 let tempDir = "";
 
 beforeAll(async () => {
-  // Detached assertions exercise delivery, not cold loading of the recovery graph.
   await import("./bash-tools.exec-approval-followup.js");
 });
 
@@ -364,6 +362,15 @@ it.each([
   },
 );
 
+it("does not offer notes when node approval must finish outside the initiating turn", async () => {
+  const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
+  const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
+  const result = await tool.execute("node-voice", { command: "ls" });
+  expect(result.details.status).toBe("approval-unavailable");
+  expect(gatewayParams(requestApproval)[0]).not.toHaveProperty("acceptsNote");
+  await followup;
+});
+
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   const allowlist: ExecApprovalsAgent["allowlist"] = [
     { pattern: process.execPath, source: "allow-always" },
@@ -371,7 +378,6 @@ it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   saveExecApprovals(policy(alwaysFullDefaults, allowlist));
   mockGateway({
     [requestApproval]: () => ({ status: "accepted", id: "approval-id" }),
-    // Detached work must stay pending instead of racing the next policy fixture.
     [waitDecision]: () => new Promise<never>(() => {}),
   });
   const tool = approvalTool({ security: "full", ...agentFollowup, allowBackground: false });

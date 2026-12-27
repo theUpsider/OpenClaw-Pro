@@ -8,15 +8,18 @@ import {
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { root, type Root } from "@openclaw/fs-safe/root";
 import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { hasErrnoCode } from "../../infra/errno.js";
-import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { retryAsync } from "../../infra/retry.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
 
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
+// NFS renames a deleted file that is still open to this name and removes it on last close.
+const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
 export type SkillsSyncFilesystemOperation =
@@ -39,7 +42,6 @@ export type SkillsSyncFilesystemOperation =
   | { operation: "manifest"; target: SkillsSyncTarget; manifest: unknown };
 export type SkillsSyncFilesystemPrepared = { target: SkillsSyncTarget; manifest: unknown };
 
-/** Filesystem units keep fs-safe admission and effects on the existing skills worker. */
 export async function runSkillsSyncFilesystem(
   request: SkillsSyncFilesystemOperation,
   assertCurrent: () => void,
@@ -70,7 +72,6 @@ export async function runSkillsSyncFilesystem(
     return { target: { directory: request.directory, identity }, manifest };
   }
   const target = await root(request.target.directory, { assertBeforeMutation: assertCurrent });
-  // A later unit must keep the original target, even if another owner replaced its spelling.
   assertDirectoryIdentitySync(request.target.directory + path.sep + ".", request.target.identity);
   switch (request.operation) {
     case "remove-manifest":
@@ -137,27 +138,51 @@ async function ensureSyncedSkillsDirectory(
   await fsp.mkdir(targetSkillsDir, { recursive: true });
 }
 
+function isBusyRemovalError(error: unknown): boolean {
+  const code = removalErrnoCode(error);
+  return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
 async function removeSyncedSkillPath(
   target: Root,
   relativePath: string,
   assertCurrent?: () => void,
 ) {
-  const stat = await fsp.lstat(path.join(target.rootDir, relativePath));
+  const stat = await fsp.lstat(path.join(target.rootDir, relativePath)).catch(ignoreMissingPath);
   assertCurrent?.();
+  if (!stat) {
+    return;
+  }
   if (stat.isDirectory()) {
     await ensureWritableSkillDirectories(target, relativePath, assertCurrent);
   }
-  await removePathWithinRoot({
-    rootDir: target.rootDir,
-    relativePath,
-    recursive: true,
-    symlinks: "unlink",
-    assertBeforeMutation: assertCurrent,
-  });
+  const isPlaceholder = stat.isFile() && NFS_PLACEHOLDER.test(path.basename(relativePath));
+  try {
+    await retryAsync(
+      () =>
+        removePathWithinRoot({
+          rootDir: target.rootDir,
+          relativePath,
+          recursive: true,
+          symlinks: "unlink",
+          assertBeforeMutation: assertCurrent,
+        }),
+      {
+        attempts: isPlaceholder ? 1 : 5,
+        minDelayMs: 50,
+        maxDelayMs: 200,
+        shouldRetry: isBusyRemovalError,
+      },
+    );
+  } catch (error) {
+    // Its content is already deleted, and the NFS client removes the name itself.
+    if (!isPlaceholder || !isBusyRemovalError(error)) {
+      throw error;
+    }
+  }
   assertCurrent?.();
 }
 
-// Recursive fs.cp does not expose custody checkpoints between its internal awaits and writes.
 async function copySkillTree(
   source: string,
   destination: string,
@@ -186,14 +211,12 @@ async function copySkillTree(
     stat.size === destinationStat.size &&
     stat.mode === destinationStat.mode
   ) {
-    // A same-size edit can share filesystem timestamps with the previous copy.
     const hashes = [
       sha256File(source, { maxBytes: stat.size }),
       sha256File(destination, { maxBytes: destinationStat.size }),
     ] as const;
     const [sourceContent, destinationContent] = await Promise.all(hashes).catch(
       async (error: unknown) => {
-        // A failed sibling must not release native custody before both descriptors close.
         await Promise.allSettled(hashes);
         throw error;
       },
@@ -244,7 +267,6 @@ async function copySkillTree(
       targetStat?.isDirectory() ? "dir" : "file",
     );
   } else {
-    // The pinned root revalidates custody after its awaits, at each mutation.
     await target.copyIn(`.${path.sep}${relativePath}`, source, {
       preserveSourceMode: true,
       sourceHardlinks: "allow",

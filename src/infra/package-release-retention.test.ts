@@ -98,7 +98,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         id === "raced"
           ? path.join(releasePrefix(id), "lib", "node_modules", "openclaw")
           : path.join(releasePrefix(id), "openclaw");
-      for (const id of ["old", "selected", "young", "locked"]) {
+      for (const id of ["old", "selected", "young", "locked", ".staging-killed"]) {
         git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
       }
       fs.symlinkSync(path.relative(prefix, root("selected")), path.join(prefix, "openclaw"));
@@ -199,7 +199,6 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         "--absolute-git-dir",
       ).trim();
       git("worktree", "remove", "--", stagingRoot("pruned"));
-      // Retire after the other adds so this recovery case still names absent administration.
       git("worktree", "remove", "--", root("retired"));
       const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
       for (const id of [
@@ -211,6 +210,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         "forged",
         "unrepaired",
         "pruned",
+        ".staging-killed",
         ...(race === "publication" || race === "missing" ? [] : ["raced"]),
       ]) {
         fs.utimesSync(releasePrefix(id), past, past);
@@ -242,7 +242,6 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
           args[0] === path.join(root("raced"), ".git") &&
           ++inspections === 2
         ) {
-          // Replace after the first alias was inspected, before inspecting the second alias.
           replaceCheckout();
         }
         return lstat(...args);
@@ -289,6 +288,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
         .filter((field) => field.startsWith("worktree "))
         .map((field) => field.slice("worktree ".length));
       expect(registrations).not.toContain(root("old"));
+      expect(registrations).not.toContain(root(".staging-killed"));
       expect(registrations.filter((rootPath) => rootPath === root("interrupted"))).toHaveLength(1);
       expect(fs.existsSync(interruptedAdmin)).toBe(false);
       expect(fs.existsSync(replacementAdmin)).toBe(true);
@@ -332,7 +332,9 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       expect(fs.existsSync(root("forged"))).toBe(true);
       expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
       expect(outcome.removed.toSorted()).toEqual(
-        ["alias", "broken-alias", "old", "unrepaired", "pruned"].map(releasePrefix).toSorted(),
+        ["alias", "broken-alias", "old", "unrepaired", "pruned", ".staging-killed"]
+          .map(releasePrefix)
+          .toSorted(),
       );
       expect(outcome.warnings).toHaveLength(race === "publication" || race === "missing" ? 6 : 7);
       expect(outcome.warnings).toEqual(
@@ -358,7 +360,6 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fixture.addRelease("previous", "2026.11.3");
     const selected = fixture.addRelease("selected", "2026.12.1");
     fixture.linkTo("previous");
-    // Selected for weeks: its directory is old until the switch stamps its deselection.
     const installed = new Date(Date.now() - 30 * PACKAGE_RELEASE_MIN_AGE_MS);
     fs.utimesSync(path.join(fixture.prefix, "releases", "previous"), installed, installed);
     await switchTo(fixture, selected);
@@ -371,13 +372,11 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       },
     } as unknown as UpdateRunRecord;
     fs.mkdirSync(path.join(fixture.prefix, "releases", ".collecting-x-00"));
-    // Releases deselected by earlier updates, two days ago.
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
     for (const id of ["old", "named"]) {
       fs.utimesSync(path.join(fixture.prefix, "releases", id), past, past);
     }
 
-    // An hour later the just-deselected release is kept, and so is the one an open run names.
     const soon = await collectPackageReleases({
       slot: fixture.slot,
       prefix: fixture.prefix,
@@ -396,6 +395,29 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     });
     expect(later.removed).toEqual([path.join(fixture.prefix, "releases", "previous")]);
     expect(releasesOf(fixture.prefix)).toEqual(["named", "selected"]);
+  });
+
+  it("removes what a killed update staged once it is a day old", async () => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    fixture.addRelease("selected", "2026.12.1");
+    fixture.linkTo("selected");
+    const releases = path.join(fixture.prefix, "releases");
+    const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
+    for (const id of [".staging-old", ".staging-young", ".collecting-.staging-x-00", ".trial"]) {
+      fs.mkdirSync(path.join(releases, id, "npm-prefix"), { recursive: true });
+    }
+    for (const id of [".staging-old", ".trial"]) {
+      fs.utimesSync(path.join(releases, id), past, past);
+    }
+
+    const outcome = await collectPackageReleases({
+      slot: fixture.slot,
+      prefix: fixture.prefix,
+      readOpenRuns: noOpenRuns,
+    });
+
+    expect(outcome).toEqual({ removed: [path.join(releases, ".staging-old")], warnings: [] });
+    expect(fs.readdirSync(releases).toSorted()).toEqual([".staging-young", ".trial", "selected"]);
   });
 
   it("keeps a release a live process leases, and collects it after the lease is released", async () => {
@@ -485,7 +507,6 @@ describe.skipIf(process.platform === "win32")("which installations get release d
     const installCli = createPackageReleasePrefixFixture(
       path.join(dir, "cli", "tools", "node-v24.22.1"),
     );
-    // The fixture puts its prefix under <dir>/prefix; make that prefix the install-cli shape.
     const tools = path.join(dir, "home", "tools");
     fs.mkdirSync(tools, { recursive: true });
     fs.renameSync(installCli.prefix, path.join(tools, "node-v24.22.1"));
@@ -502,7 +523,6 @@ describe.skipIf(process.platform === "win32")("which installations get release d
     expect(isOpenClawOwnedPackagePrefix(path.join(state, "npm"), state)).toBe(true);
     expect(resolvePackageReleaseTarget(durable, { OPENCLAW_STATE_DIR: state })?.slot).toBe(durable);
 
-    // An npm prefix the user manages, nvm's layout, and a missing package keep the swap.
     for (const prefix of [
       path.join(dir, "usr-local"),
       path.join(dir, ".nvm", "versions", "node", "v24.22.1"),
@@ -516,7 +536,6 @@ describe.skipIf(process.platform === "win32")("which installations get release d
         OPENCLAW_STATE_DIR: state,
       }),
     ).toBeNull();
-    // Without the `tools/node` link the same directory name is not install-cli's.
     fs.rmSync(path.join(tools, "node"));
     expect(resolvePackageReleaseTarget(cliPackage, { OPENCLAW_STATE_DIR: state })).toBeNull();
   });

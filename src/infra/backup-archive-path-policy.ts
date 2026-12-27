@@ -1,10 +1,6 @@
 import path from "node:path";
 import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 
-/**
- * Collapse drive and UNC spellings of `\\?\`, `\\.\`, `//?/`, and `//./` to the
- * archive name those paths already use. Volume GUIDs and POSIX absolutes stay unchanged.
- */
 export function normalizeWindowsNamespaceAlias(sourcePath: string): string {
   const slashed = sourcePath.replaceAll("\\", "/");
   const device = slashed.match(/^\/\/[?.]\/(.*)$/i);
@@ -20,7 +16,6 @@ export function normalizeWindowsNamespaceAlias(sourcePath: string): string {
   return sourcePath.includes("\\") ? portable.replaceAll("/", "\\") : portable;
 }
 
-/** Encode an absolute or relative source path into a traversal-safe archive payload path. */
 function encodeAbsolutePathForBackupArchive(sourcePath: string): string {
   const normalized = normalizeWindowsNamespaceAlias(sourcePath).replaceAll("\\", "/");
   const windowsMatch = normalized.match(/^([A-Za-z]):\/(.*)$/);
@@ -39,7 +34,6 @@ export function buildBackupArchivePath(archiveRoot: string, sourcePath: string):
   return path.posix.join(archiveRoot, "payload", encodeAbsolutePathForBackupArchive(sourcePath));
 }
 
-// Creation and verification must agree on which archive paths can be restored.
 function assertPortableRelativePathSyntax(
   value: string,
   label: string,
@@ -79,12 +73,125 @@ export function isArchivePathWithin(child: string, parent: string): boolean {
   return relative === "" || (!relative.startsWith("../") && relative !== "..");
 }
 
+export type BackupArchivePathCollisionGroup = { paths: string[] };
+
 export function resolvePortableArchivePathKey(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 
+export type PortableArchivePathCollisionAnalysis = {
+  all: BackupArchivePathCollisionGroup[];
+  recorded: BackupArchivePathCollisionGroup[];
+};
+
+export function analyzePortableArchivePathCollisions(
+  normalizedEntryPaths: Iterable<string>,
+): PortableArchivePathCollisionAnalysis {
+  const groups = new Map<string, Set<string>>();
+  const seen = new Set<string>();
+  const register = (value: string) => {
+    seen.add(value);
+    const key = resolvePortableArchivePathKey(value);
+    let paths = groups.get(key);
+    if (!paths) {
+      paths = new Set();
+      groups.set(key, paths);
+    }
+    paths.add(value);
+  };
+  for (const normalized of normalizedEntryPaths) {
+    let pathname = normalized;
+    while (pathname.length > 0 && !seen.has(pathname)) {
+      register(pathname);
+      const separator = pathname.lastIndexOf("/");
+      if (separator === -1) {
+        break;
+      }
+      pathname = pathname.slice(0, separator);
+    }
+  }
+  const all: BackupArchivePathCollisionGroup[] = [];
+  const recorded: BackupArchivePathCollisionGroup[] = [];
+  for (const paths of groups.values()) {
+    if (paths.size < 2) {
+      continue;
+    }
+    const sortedPaths = [...paths].toSorted();
+    all.push({ paths: sortedPaths });
+    const parentCounts = new Map<string, number>();
+    for (const pathname of sortedPaths) {
+      const separator = pathname.lastIndexOf("/");
+      const parent = separator === -1 ? "" : pathname.slice(0, separator);
+      parentCounts.set(parent, (parentCounts.get(parent) ?? 0) + 1);
+    }
+    if ([...parentCounts.values()].some((count) => count >= 2)) {
+      recorded.push({ paths: sortedPaths });
+    }
+  }
+  const byKey = (left: { paths: string[] }, right: { paths: string[] }) => {
+    const leftKey = resolvePortableArchivePathKey(left.paths[0] ?? "");
+    const rightKey = resolvePortableArchivePathKey(right.paths[0] ?? "");
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  };
+  return { all: all.toSorted(byKey), recorded: recorded.toSorted(byKey) };
+}
+
+export function collectPortableArchivePathCollisionGroups(
+  normalizedEntryPaths: Iterable<string>,
+): BackupArchivePathCollisionGroup[] {
+  return analyzePortableArchivePathCollisions(normalizedEntryPaths).recorded;
+}
+
+export function buildPortableArchivePathCollisionLookup(
+  groups: readonly BackupArchivePathCollisionGroup[] | undefined,
+): ReadonlyMap<string, number> {
+  const lookup = new Map<string, number>();
+  for (const [index, group] of (groups ?? []).entries()) {
+    for (const entryPath of group.paths) {
+      lookup.set(entryPath, index);
+    }
+  }
+  return lookup;
+}
+
+export function arePortableArchivePathsDeclaredCollisions(
+  lookup: ReadonlyMap<string, number>,
+  first: string,
+  second: string,
+): boolean {
+  if (first === second) {
+    return false;
+  }
+  const group = lookup.get(first);
+  return group !== undefined && group === lookup.get(second);
+}
+
+export function arePortableArchivePathsExplainedCollisions(
+  lookup: ReadonlyMap<string, number>,
+  first: string,
+  second: string,
+): boolean {
+  if (first === second) {
+    return false;
+  }
+  const firstParts = first.split("/");
+  const secondParts = second.split("/");
+  if (firstParts.length !== secondParts.length) {
+    return false;
+  }
+  for (let index = 0; index < firstParts.length; index += 1) {
+    const firstPrefix = firstParts.slice(0, index + 1).join("/");
+    const secondPrefix = secondParts.slice(0, index + 1).join("/");
+    if (firstPrefix === secondPrefix) {
+      continue;
+    }
+    return arePortableArchivePathsDeclaredCollisions(lookup, firstPrefix, secondPrefix);
+  }
+  return false;
+}
+
 export function findPortableArchiveEntryPathCollision(
-  entries: Array<{ normalized: string }>,
+  entries: readonly { normalized: string }[],
 ): { first: string; second: string } | undefined {
   const seen = new Map<string, string>();
   for (const entry of entries) {
@@ -94,6 +201,34 @@ export function findPortableArchiveEntryPathCollision(
       return { first, second: entry.normalized };
     }
     seen.set(key, entry.normalized);
+  }
+  return undefined;
+}
+
+export function findArchiveEntryBeneathSymbolicLink(params: {
+  entries: Iterable<string>;
+  symbolicLinks: Iterable<string>;
+}): { entryPath: string; parentPath: string; symbolicLinkPath: string } | undefined {
+  const entryPaths = new Set(params.entries);
+  const exactLinks = new Set(params.symbolicLinks);
+  const portableLinks = new Map<string, string>();
+  for (const linkPath of exactLinks) {
+    portableLinks.set(resolvePortableArchivePathKey(linkPath), linkPath);
+  }
+  for (const entryPath of entryPaths) {
+    for (
+      let parent = path.posix.dirname(entryPath);
+      parent !== ".";
+      parent = path.posix.dirname(parent)
+    ) {
+      if (exactLinks.has(parent)) {
+        return { entryPath, parentPath: parent, symbolicLinkPath: parent };
+      }
+      const portableLink = portableLinks.get(resolvePortableArchivePathKey(parent));
+      if (portableLink && !entryPaths.has(parent)) {
+        return { entryPath, parentPath: parent, symbolicLinkPath: portableLink };
+      }
+    }
   }
   return undefined;
 }
@@ -121,7 +256,6 @@ export function recordArchiveSymbolicLink(params: {
       `Archive symbolic link is outside the declared backup assets: ${params.entryPath} -> ${params.linkpath}`,
     );
   }
-  // Archives predating link reports only stored portable links to declared assets.
   if (!params.hasExternalLinkReport) {
     assertPortableRelativePathSyntax(params.linkpath, "Archive symbolic link target");
     const target = path.posix.join(path.posix.dirname(entryPath), params.linkpath);
@@ -131,7 +265,6 @@ export function recordArchiveSymbolicLink(params: {
   } else if (!params.state) {
     throw new Error("Backup manifest is missing the symbolic-link state boundary.");
   }
-  // Classify the recorded first hop without opening its target or collapsing a chain.
   const sourcePaths = params.platform === "win32" ? path.win32 : path.posix;
   const absolute = sourcePaths.isAbsolute(params.linkpath);
   const targetPaths = absolute ? sourcePaths : path.posix;

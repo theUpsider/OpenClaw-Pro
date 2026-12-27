@@ -34,7 +34,7 @@ import {
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
 import { createBashSandboxConfig } from "./bash-tools.shared.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
@@ -74,7 +74,6 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   operation: "process",
 });
 
-/** Route only selected workspace Skills; their paths never name Gateway files. */
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
   skills: SkillReadResources["skills"] | undefined,
@@ -186,7 +185,6 @@ type CoreCodingToolsOptions = {
   includeBaseCodingTools: boolean;
   shellTools: "disabled" | "patch-only" | "full";
   workspaceOnly: boolean;
-  /** Keep participant access within this root, except exact-session attachment reads. */
   strictWorkspaceRoot?: boolean;
   readOnly: boolean;
   sandbox?: SandboxContext;
@@ -204,7 +202,7 @@ type CoreCodingToolsOptions = {
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
-  execDefaults: ExecToolDefaults;
+  execDefaults: RunnerExecToolDefaults;
   processDefaults: ProcessToolDefaults;
   recordToolPrepStage?: (name: string) => void;
 };
@@ -263,8 +261,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         }))
       : [];
 
-  // Older external SDK bridges predate pathMappings. Only absence selects
-  // their reconstructed admission; a supplied empty table is authoritative.
   const sandboxFileMounts =
     sandbox &&
     ((options.includeBaseCodingTools && options.workspaceOnly) ||
@@ -279,8 +275,6 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           relativePathInsideSandboxRoot(sandbox.containerWorkdir, mount.containerRoot) !== null,
       )
     : [];
-  // Declared mount read exceptions do not grant writes or enumeration outside
-  // the container workspace. Both sets reuse the same effective selection.
   const sandboxReadMounts = options.strictWorkspaceRoot
     ? sandboxFileMounts.filter(
         (mount) =>
@@ -371,9 +365,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         operations: listingOperations,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
       });
-      // Skill-content read exceptions do not grant directory enumeration outside the workspace.
       const guardedLs = guardWorkspaceTool(ls);
-      // Resolve the default directory before the guard as well as execution.
       base.push(
         bindAgentToolReplaySafety(
           sandboxRoot

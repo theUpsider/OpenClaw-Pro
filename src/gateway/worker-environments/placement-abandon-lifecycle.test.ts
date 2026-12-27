@@ -160,7 +160,6 @@ it.each([
       );
     let service = createService();
     const restartDisconnectedService = async () => {
-      // Shutdown defers the unreachable node's stop; durable ownership keeps the cleanup.
       await service.stop();
       state.service = undefined;
       await support.reopenWorkerEnvironmentStore();
@@ -289,7 +288,6 @@ it.each([
           ownerEpoch: replacement.ownerEpoch,
         });
         if (cleanup === "replacement-restarted") {
-          // Reopen both owners together, then admit a fresh replacement turn below.
           await restartDisconnectedService();
           listNodes.mockResolvedValue(connectedNodes);
         }

@@ -6,6 +6,7 @@ import {
 } from "../../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
+import { registerTurnObject } from "../../../infra/turn-object-census.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -41,6 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
+import { selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -109,8 +111,6 @@ export async function runEmbeddedAttempt(
           retainToolUsageCleanup,
         ),
       );
-    // Recording settles after tool resources, under the same retained work tree,
-    // without making its storage latency part of the foreground result.
     const result = isToolUsageRecordingEnabled(attempt)
       ? await runWithAsyncWorkResources((onAcquired) => run((release) => onAcquired({ release })))
       : await run();
@@ -129,6 +129,12 @@ async function runEmbeddedAttemptOwned(
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
+  if (input.sessionForkRequest) {
+    const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
+    if (fork !== input.sessionForkRequest) {
+      params = { ...input, sessionForkRequest: fork };
+    }
+  }
   const runAbortController = new AbortController();
   const setup = await measureEmbeddedAgentPreparation(
     "attempt.setup",
@@ -163,7 +169,7 @@ async function runEmbeddedAttemptOwned(
   let releasePreparedTools: ((reason: string) => Promise<void>) | undefined;
   let toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor | undefined;
   let unsubscribeYieldTurnEnd: (() => void) | undefined;
-  const sessionResources = createEmbeddedAttemptSessionResources();
+  const sessionResources = createEmbeddedAttemptSessionResources(runAbortController.signal);
   const cleanupStep = (step: string, cleanup: () => Promise<void>) => {
     markReplyRunStep(params.replyOperation, step);
     return runOwnedAgentCleanup({
@@ -191,8 +197,6 @@ async function runEmbeddedAttemptOwned(
     }
   };
   const externalAbortController = createEmbeddedAttemptExternalAbortController({
-    // Resource draining can end the tool generation without cancelling the
-    // logical transcript authority used by later terminal-error persistence.
     abortSignal: resourceAbortSignal,
     cleanupAfterEarlyAbort: cleanupEmbeddedPrepResourcesAfterEarlyExit,
     runAbortController,
@@ -299,7 +303,6 @@ async function runEmbeddedAttemptOwned(
           yieldAcknowledgment = acknowledgment;
           yieldMessageWaitRegistered = messageWaitRegistered;
           yieldResumesInPlace = options?.resumesInPlace === true;
-          // An armed command still resumes the chat if a later yield of this turn arms none.
           yieldExecWakeArmed ||= options?.execWakeArmed === true;
           if (options?.terminal) {
             runAbortController.abort(options.terminal);
@@ -313,6 +316,7 @@ async function runEmbeddedAttemptOwned(
         skillsSnapshot: skillsSnapshotForRun,
         codeModeSkills,
         installedSkills,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
@@ -325,8 +329,6 @@ async function runEmbeddedAttemptOwned(
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
-    // A direct-only (or Code Mode) pin must list every surviving flush tool. Check
-    // the built tools: a write-only policy need not have a pinned read declaration.
     if (
       flush &&
       (toolSearchControlsEnabledForRun ||
@@ -367,11 +369,10 @@ async function runEmbeddedAttemptOwned(
         }),
       ),
     );
+    registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
     const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
-    // Catalog preparation registers global run state before tool projection and
-    // diagnostics, so arm cleanup before either can fail and leak the catalog.
     toolSearchCatalogApplied = toolSearchCatalogRef !== undefined;
     const preparedToolCatalog = await prepare("attempt.tool-catalog", () =>
       prepStages.measure("tool-catalog", () =>
@@ -385,7 +386,6 @@ async function runEmbeddedAttemptOwned(
         }),
       ),
     );
-    // Close the inclusive checkpoint; the owner spans exclude preparation admission.
     prepStages.mark("tool-preparation");
     corePluginToolStages.mark("bootstrap-bundle-catalog");
     logEmbeddedRunStageSummary(
@@ -402,17 +402,18 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
-      supportsTurnInstructionReferences: boolean | undefined,
+      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
-          supportsTurnInstructionReferences,
+          readTurnInstructionReferenceSupport,
           activeContextEngine,
           attempt: params,
           setup,
           bootstrap: preparedBootstrap,
           capabilityToolNames: toolSearchRunPlan.capabilityToolNames,
+          visibleAllowedToolNames: toolSearchRunPlan.visibleAllowedToolNames,
           effectiveTools,
           isRawModelRun,
           modelToolsEnabled: toolsEnabled,
@@ -421,7 +422,9 @@ async function runEmbeddedAttemptOwned(
           webSearchUnconfigured: () => preparedToolBase.webSearchUnconfigured,
           toolSearchCatalogRef,
           toolSearchDirectoryEnabled:
-            toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
+            toolSearchControlsEnabledForRun &&
+            toolSearch.catalogRegistered &&
+            toolSearchRunPlan.catalogCallable,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
           toolSearchConfig,
           toolSearchRuntimeConfig,
@@ -485,9 +488,6 @@ async function runEmbeddedAttemptOwned(
                       result.details.status === "waiting",
                   ))
               ) {
-                // A handoff never claims spawned children's terminal delivery. Existing
-                // completion obligations, async calls and tool refreshes keep the turn; the handoff
-                // still starts only after this logical reply's ownerSettlement.
                 yieldDetected = false;
                 conditionalYield = false;
                 yieldMessage = null;
@@ -496,8 +496,6 @@ async function runEmbeddedAttemptOwned(
                 yieldExecWakeArmed = false;
                 return;
               }
-              // Keep sibling execution and authority live until their results settle.
-              // An in-place resume continues this operation with the run's next turn.
               if (!yieldResumesInPlace) {
                 params.replyOperation?.yield();
               }
@@ -521,6 +519,7 @@ async function runEmbeddedAttemptOwned(
         tools: preparedBundleTools.tools,
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
+        onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
         onApplied: (surface) => {
           const allowedNames = new Set([
             ...surface.callableToolNames,
@@ -558,7 +557,6 @@ async function runEmbeddedAttemptOwned(
         lifecycle: {
           applyPermissionMode: (mode, revokeApprovals) =>
             withRuntimeToolSchemaQuarantine(async (recordQuarantine) => {
-              // Record within the current operator's synchronous authorization scope.
               params.permissionChange?.recordApplied(mode);
               await preparedToolBase.refreshPermissionMode(mode, revokeApprovals);
               preparedBundleTools.refreshTools(recordQuarantine);
@@ -588,8 +586,6 @@ async function runEmbeddedAttemptOwned(
           },
         },
       });
-      // Run-completed diagnostics carry the model's raw final-answer text for
-      // content capture; the finally-phase cleanup reads it from the shared state.
       executionState.diagnosticFinalResponse = resolveDiagnosticModelContentCapturePolicy(
         getRuntimeConfigSnapshot(),
       ).outputMessages
@@ -598,8 +594,6 @@ async function runEmbeddedAttemptOwned(
               executionResult.currentAttemptCompletedAssistant,
           )
         : undefined;
-      // Read catalog counters before the finally-phase cleanup clears the
-      // run-scoped catalog session; afterwards the counts are gone.
       const catalogSession = toolSearchCatalogRef?.current;
       const providerRetry =
         preparedSessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
@@ -623,10 +617,7 @@ async function runEmbeddedAttemptOwned(
     } finally {
       unsubscribeYieldTurnEnd?.();
       unsubscribeYieldTurnEnd = undefined;
-      // Retained tool callbacks must not keep the history after cleanup settles.
       const releasedResources = sessionResources.takeForCleanup();
-      // Transfer resources to the session cleanup owner before awaiting it. A
-      // bounded timeout must not let outer early-exit cleanup dispose them twice.
       const sessionBundleRuntimes = { ...bundleRuntimes };
       bundleRuntimes.bundleMcpRuntime = undefined;
       bundleRuntimes.bundleLspRuntime = undefined;
@@ -647,13 +638,11 @@ async function runEmbeddedAttemptOwned(
     }
   } catch (cause) {
     let error = cause;
-    // An abort-aware preparation can reject before the next cancellation checkpoint.
     try {
       externalAbortController.throwIfFired();
     } catch (abortError) {
       error = abortError;
     }
-    // Preparation can fail before execution records a terminal outcome.
     if (executionState.terminal.kind === "ok") {
       executionState.terminal = { kind: "failed", source: "precheck", error };
     }
@@ -672,7 +661,6 @@ async function runEmbeddedAttemptOwned(
     }
     throw error;
   } finally {
-    // The logical run owns retry history; settled attempt callbacks need none of it.
     params.continuation = undefined;
     input.continuation = undefined;
     const resolveCleanupReason = () => {
@@ -705,9 +693,6 @@ async function runEmbeddedAttemptOwned(
       }
     };
     if (resolveCleanupReason() === "completion") {
-      // Accepted tool work can still own a caller-authorized commit after the
-      // native reply. Keep its generation and genuine abort listener live until
-      // that work settles, without joining the independently owned payload.
       retainToolCleanup(releaseTools);
     } else {
       await releaseTools();

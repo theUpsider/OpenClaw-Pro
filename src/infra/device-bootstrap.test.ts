@@ -40,7 +40,9 @@ import { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } from "./devi
 import {
   loadDeviceBootstrapTokenRecords,
   persistDeviceBootstrapTokenRecords,
+  persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { executeDevicePairingMutation } from "./device-pairing-worker.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
 
 const tempDirs = createTrackedTempDirs();
@@ -145,6 +147,62 @@ describe("device bootstrap tokens", () => {
   let baseDir: string;
   beforeEach(async () => {
     baseDir = await createTempDir();
+  });
+
+  it.each([
+    ["unchanged", true],
+    ["activity", true],
+    ["rotated", false],
+    ["removed", false],
+    ["expired", false],
+  ] as const)("generic recovery: %s", async (change, allowed) => {
+    const issued = await issueDeviceBootstrapToken({ baseDir });
+    const { deviceId, publicKey } = boundIdentity(baseDir, issued.token);
+    const device = {
+      deviceId,
+      publicKey,
+      roles: ["node"],
+      createdAtMs: 1,
+      approvedAtMs: 1,
+      tokens: { node: { token: "synthetic-node", role: "node", scopes: [], createdAtMs: 1 } },
+    };
+    const savePairing = (present: boolean) =>
+      persistDevicePairingStoreState(
+        { pendingById: {}, pairedByDeviceId: present ? { [deviceId]: device } : {} },
+        baseDir,
+        "paired",
+      );
+    savePairing(true);
+    await expectVerification(baseDir, issued.token, true);
+    const consumed = await consumeBootstrapToken(baseDir, issued.token);
+    if (!consumed?.recoveryGeneration) {
+      throw new Error("Expected a bound recovery generation");
+    }
+    const stored = () => loadDeviceBootstrapTokenRecords(baseDir)[issued.token];
+    expect(stored()).toBeUndefined();
+
+    if (change === "rotated") {
+      device.tokens.node.token = "replacement-node";
+      savePairing(true);
+    } else if (change === "removed") {
+      savePairing(false);
+    } else if (change === "activity") {
+      Object.assign(device, { lastSeenAtMs: Date.now() });
+      savePairing(true);
+    }
+    const restored = await executeDevicePairingMutation(
+      {
+        type: "bootstrap.restore",
+        input: {
+          record: consumed.record,
+          recoveryGeneration: consumed.recoveryGeneration,
+          nowMs: change === "expired" ? issued.expiresAtMs + 1 : Date.now(),
+        },
+      },
+      { baseDir },
+    );
+    expect(restored).toBe(allowed);
+    expect(stored()?.token).toBe(allowed ? issued.token : undefined);
   });
 
   it("issues bootstrap tokens and persists them with a ten-minute expiry", async () => {
@@ -288,8 +346,6 @@ describe("device bootstrap tokens", () => {
     expect(loadDeviceBootstrapTokenRecords(baseDir)[setup.token]?.setupId).toBe(setup.setupId);
   });
 
-  // `openclaw qr --voice-node` issues through the same setup boundary. Correlation
-  // must never gate issuance on a profile allowlist or that command stops working.
   it.each([
     ["voice node", VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE],
     ["full access", FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE],
@@ -431,9 +487,6 @@ describe("device bootstrap tokens", () => {
     },
   );
 
-  // Databases written before this table shipped stay at the same schema
-  // version, so the feature owner has to create it on first use rather than
-  // the state schema refusing to open.
   it("creates the completion table on first use in an existing state database", async () => {
     const issued = await issueSetupToken(baseDir);
     await verifyBootstrapToken(baseDir, issued.token);
@@ -448,8 +501,6 @@ describe("device bootstrap tokens", () => {
     });
   });
 
-  // Retention outlives the credential's own 10-minute TTL, so a client that
-  // waits for the full setup window can still reconcile after it lapses.
   it.each([
     ["inside retention", 19 * 60 * 1000, true],
     ["past retention", 20 * 60 * 1000, false],
@@ -712,7 +763,6 @@ describe("device bootstrap tokens", () => {
       scopes: ["node.exec", "operator.admin", "operator.read"],
     });
 
-    // The file transport appends asynchronously; drain it before reading.
     await flushLogger();
     const content = await fs.readFile(logPath, "utf8");
     expect(content).toContain("bootstrap_token_scopes_stripped");

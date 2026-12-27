@@ -3,13 +3,13 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { ignoreMissingPath } from "./errno.js";
+import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import {
   PACKAGE_RELEASES_DIR,
   packageReleasePrefixOfRoot,
   resolvePackageReleaseSlotForRootSync,
 } from "./package-release-slot-path.js";
 
-/** Lease files name `<pid>-<process start>` under `releases/.leases/<release id>/`. */
 export function packageReleaseLeaseDir(releasesDir: string, id: string): string {
   return path.join(releasesDir, ".leases", id);
 }
@@ -31,7 +31,6 @@ export function readPackageReleaseLeases(
   for (const name of names) {
     const match = /^(\d+)-(\d+|unknown)-[0-9a-f]+$/u.exec(name);
     const pid = match ? Number(match[1]) : Number.NaN;
-    // An unreadable lease name or start time keeps the release.
     const startedAt = match?.[2] === "unknown" ? null : Number(match?.[2]);
     if (!match || !isPidDefinitelyDead(pid)) {
       const current = match ? getFileLockProcessStartTime(pid) : null;
@@ -47,19 +46,13 @@ export function readPackageReleaseLeases(
 
 const NO_LEASE = () => {};
 
-/**
- * A process that keeps loading files from its release holds it. The returned
- * function releases the lease; a lease left by a dead process is ignored.
- */
 function acquirePackageReleaseLease(runningRoot: string): () => void {
   const releasePrefix = packageReleasePrefixOfRoot(fsSync.realpathSync.native(runningRoot));
-  // Only a release that a package link has selected; other `releases/` trees have their own owners.
   if (!releasePrefix || !resolvePackageReleaseSlotForRootSync(runningRoot)) {
     return NO_LEASE;
   }
   const releasesDir = path.dirname(releasePrefix);
   const dir = packageReleaseLeaseDir(releasesDir, path.basename(releasePrefix));
-  // One process can register more than once; each registration owns its own file.
   const lease = path.join(
     dir,
     `${process.pid}-${getFileLockProcessStartTime(process.pid) ?? "unknown"}-${randomBytes(4).toString("hex")}`,
@@ -67,6 +60,15 @@ function acquirePackageReleaseLease(runningRoot: string): () => void {
   fsSync.mkdirSync(dir, { recursive: true });
   fsSync.writeFileSync(lease, "");
   return () => fsSync.rmSync(lease, { force: true });
+}
+
+export function holdPackageReleaseLeaseForModule(moduleUrl: string): void {
+  try {
+    const root = resolveOpenClawPackageRootSync({ moduleUrl });
+    if (root) {
+      holdPackageReleaseLease(root);
+    }
+  } catch {}
 }
 
 // Every process that loads code from a release holds its lease until exit; a dead holder's lease is stale.

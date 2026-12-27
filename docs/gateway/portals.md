@@ -86,25 +86,27 @@ the Gateway's address does not create an ingress route.
 
 ## Remote access
 
-Prefer managed private [Tailscale Serve](/gateway/tailscale) when the operator and
-Gateway share a tailnet. Otherwise, configure the private wildcard ingress below.
-A tunnel or reverse proxy that exposes only the Gateway endpoint does not expose
-application portals.
-
 ### Managed private Tailscale Serve
 
-With managed Gateway Tailscale ingress active, each portal gets its own private
-Serve HTTPS port on the managed hostname. The portal owns a foreground route
-claim until it closes. Closing it, losing its claim, stopping its worker, or
-restarting the Gateway withdraws the route. Existing routes owned by other
-applications are not adopted or cleared for portals.
+Managed [Gateway Tailscale ingress](/gateway/tailscale) automatically gives each
+portal a private HTTPS port on the managed hostname.
 
-Portal routes use **Serve, never Funnel**, even when the Gateway uses Funnel.
-The operator's browser must be on the tailnet. Gateway access on port `443` does
-not prove access to the portal's separate HTTPS port: restrictive tailnet grants
-or ACLs must permit the port in the returned URL. OpenClaw does not edit those
-policies. Portal bearer authentication remains required; Gateway identity-header
-authentication does not grant portal access.
+For **portal-only Serve**, keep your Gateway bind (including `lan`) and external
+port `443` route. Leave `gateway.tailscale.mode` off, omit `gateway.portals.ingress`,
+and restart with this setting:
+
+| Key                                      | Type   | Default | Purpose                                                     |
+| ---------------------------------------- | ------ | ------- | ----------------------------------------------------------- |
+| `gateway.portals.tailscaleServeHostname` | string | unset   | Pin the local MagicDNS name, e.g. `machine.example.ts.net`. |
+
+Use `Self.DNSName` from `tailscale status --json` without its trailing dot.
+A mismatch or failed Serve claim blocks publication without LAN fallback.
+Open the returned `https://machine.example.ts.net:<port>/` through **Portals**.
+
+Both modes use loopback backends and **Serve, never Funnel**. Closing a portal,
+losing its claim, stopping its worker, or restarting the Gateway withdraws only
+that portal's route. Tailnet grants must allow its port. Gateway identity headers
+do not replace portal bearer authentication.
 
 ### Private wildcard reverse proxy
 
@@ -165,9 +167,8 @@ portal closures and Gateway restarts.
 
 ### Direct and local listeners
 
-Without configured wildcard ingress or managed Tailscale ingress, the returned
-URL describes the actual direct listener and its HTTP or TLS scheme. Direct
-listeners use the Gateway's bind interfaces. Wildcard listeners advertise the
+Without wildcard ingress or either Serve mode, portals use the Gateway's
+bind interfaces and advertise their actual HTTP or TLS scheme. Wildcard listeners advertise the
 Gateway's discovered private LAN IPv4 address when available, so browsers on that
 LAN can use the returned URL without configuring ingress. The published address
 stays fixed for the portal's lifetime; reopen the portal after a network change.
@@ -335,7 +336,7 @@ Streaming HTTP responses, including server-sent events, forward response headers
 
 ## Availability and configuration
 
-The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above, and `gateway.portals.permanent` declares [permanent portals](#permanent-portals); neither grants tool access.
+The `portal` tool follows [tool policy](/gateway/config-tools). Neither ingress settings nor [permanent portals](#permanent-portals) grant tool access.
 
 Sessionless `portal.open` requests use the Gateway-wide tool policy. Agent tool
 requests also retain their conversation's effective tool policy.
@@ -399,7 +400,7 @@ for the same lease, node, and owner. A successful inspection that omits the host
 classification, reports a shared host, or no longer recognizes the active lease
 withdraws the restricted capability and its previews.
 
-In direct mode, portal listeners bind the same interfaces as the Gateway. A Gateway bound to a LAN or tailnet address publishes its direct portal listener ports on that network too. Managed Serve uses a private loopback backend; configured wildcard ingress uses the dedicated loopback listener. Reaching one still requires the portal token, but deny the tool when the Gateway host must not offer operator-reachable application ports at all.
+In direct mode, portal listeners bind the same interfaces as the Gateway. A Gateway bound to a LAN or tailnet address publishes its direct portal listener ports on that network too. Serve uses a private loopback backend; configured wildcard ingress uses the dedicated loopback listener. Reaching one still requires the portal token, but deny the tool when the Gateway host must not offer operator-reachable application ports at all.
 
 ## Security model
 
@@ -429,7 +430,7 @@ Portals proxy only the selected development server on the Gateway host or a node
 
 - Older node bundles without portal-stream support cannot open worker portals. Update the node bundle, or move the session back to the Gateway with `sessions.move`.
 - SSH-backed `remote-exec` placements, including Codex sessions, do not run the OpenClaw worker tool loop, so the `portal` tool does not apply there. Move the session back to the Gateway with `sessions.move` when a Gateway-hosted portal is needed.
-- A Gateway-only proxy, SSH tunnel, or externally managed Serve route does not automatically create portal ingress. Configure private wildcard ingress or OpenClaw-managed Serve. The UI reports a remote loopback URL as requiring ingress; it does not invent a reachable URL.
+- A Gateway-only proxy, SSH tunnel, or externally managed Serve route does not automatically create portal ingress. Configure wildcard ingress or portal-only Serve. The UI reports a remote loopback URL as requiring ingress; it does not invent a reachable URL.
 - Browser reachability checks verify transport only. A response can be an authentication page or a waiting page, not a rendered application. A Content Security Policy-blocked check says nothing about iframe reachability.
 - Portal ingress does not inherit Gateway trusted-proxy identities, Cloudflare Access policies, or tailnet ACL grants. Configure and verify those boundaries separately.
 - The prefix isolates cookies forwarded to each target; it does not create separate browser cookie jars. In direct/Serve mode, browser-side code can see non-`HttpOnly` cookies for sibling portals on the same hostname through `document.cookie`. Wildcard ingress separates hostnames, but portals under a common DNS suffix are not necessarily separate sites, and the cookie-name prefix still applies. Use `HttpOnly` for sensitive application cookies. Applications that manage cookies in browser code must account for the prefix; unprefixed cookies written directly by browser code are not forwarded to the target.

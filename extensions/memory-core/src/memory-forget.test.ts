@@ -96,6 +96,140 @@ describe("memory forget line ending properties", () => {
       });
     },
   );
+
+  it.each([
+    "- Keep bullet",
+    "* Keep star",
+    "+ Keep plus",
+    "1. Keep numbered",
+    "23) Keep ordered",
+    "<!-- openclaw-memory-promotion:keep -->\r\n- Keep promoted note",
+    "<!-- openclaw-memory-lineage:keep -->\r\n<!-- openclaw-memory-promotion:keep -->\r\n- Keep lineage",
+  ])("keeps an adjacent entry after a plain session: %s", (entry) => {
+    const content = [
+      "Session ID: target",
+      "Forget prose",
+      "  - Forget nested detail",
+      entry,
+      "",
+    ].join("\r\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: `${entry}\r\n`, removedEntries: 1, removedLines: 0 });
+  });
+
+  it("processes a selected promotion separately after a plain session", () => {
+    const content = [
+      "Session ID: target",
+      "<!-- openclaw-memory-lineage:old -->",
+      "<!-- openclaw-memory-promotion:old -->",
+      "- Forget promoted note",
+      "  More detail",
+      "Keep prose",
+    ].join("\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(["old"]),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: "Keep prose", removedEntries: 2, removedLines: 0 });
+  });
+
+  it("stops scrubbing plain Session ID blocks at blank lines and thematic breaks", () => {
+    const content = [
+      "# Long-Term Memory",
+      "",
+      "Session: 2026-12-17 10:00:00 UTC; Session Key: agent:main:main; Session ID: target; Source: cli",
+      "Temporary note from forgotten session.",
+      "",
+      "Important unrelated fact that must be preserved.",
+      "- Critical project detail",
+      "",
+      "Session ID: target",
+      "Another forgotten note.",
+      "---",
+      "Unrelated note after thematic break.",
+      "",
+      "Session ID: target",
+      "Spaced separator note.",
+      "* * *",
+      "Keep after spaced asterisks.",
+      "",
+      "Session ID: target",
+      "Indented separator note.",
+      "  ***",
+      "Keep after indented asterisks.",
+      "",
+    ].join("\n");
+
+    const result = scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(["target"]),
+      corpusSnippets: new Set(),
+      agentId: "main",
+    });
+
+    expect(result.removedEntries).toBe(4);
+    expect(result.content).toContain("Important unrelated fact that must be preserved.");
+    expect(result.content).toContain("- Critical project detail");
+    expect(result.content).toContain("---\nUnrelated note after thematic break.");
+    expect(result.content).toContain("* * *\nKeep after spaced asterisks.");
+    expect(result.content).toContain("  ***\nKeep after indented asterisks.");
+    expect(result.content).not.toContain("Session ID: target");
+    expect(result.content).not.toContain("Temporary note from forgotten session.");
+    expect(result.content).not.toContain("Another forgotten note.");
+    expect(result.content).not.toContain("Spaced separator note.");
+    expect(result.content).not.toContain("Indented separator note.");
+  });
+
+  it("preserves heading-scoped and bullet-scoped Session ID removal", () => {
+    const content = [
+      "# Long-Term Memory",
+      "",
+      "## Session ID: target",
+      "Heading note to forget.",
+      "",
+      "Still inside heading to forget.",
+      "",
+      "## Keep Heading",
+      "Unrelated heading content.",
+      "- Session ID: target",
+      "  Indented continuation to forget.",
+      "- Keep unrelated bullet.",
+      "",
+    ].join("\n");
+
+    const result = scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(["target"]),
+      corpusSnippets: new Set(),
+      agentId: "main",
+    });
+
+    expect(result).toEqual({
+      content: [
+        "# Long-Term Memory",
+        "",
+        "## Keep Heading",
+        "Unrelated heading content.",
+        "- Keep unrelated bullet.",
+        "",
+      ].join("\n"),
+      removedEntries: 2,
+      removedLines: 0,
+    });
+  });
 });
 
 describe("memory forget", () => {
@@ -145,7 +279,6 @@ describe("memory forget", () => {
       source: "memory",
       text: "Keep this memory.\0🚀",
     });
-    // Six slots: all/iterate calibration, rows, UTF-8 bytes, tasks, completed replies.
     const counters = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
     const runtime = await import("./memory/manager-cpu-worker-runtime.js");
     const plan = runtime.runMemoryForgetIndexPlan;
@@ -168,7 +301,6 @@ describe("memory forget", () => {
       );
     });
     try {
-      // Warm the worker, then measure only preview and apply.
       for (let pass = 0; pass < 2; pass++) {
         await forget("target", true);
       }
@@ -264,8 +396,6 @@ describe("memory forget", () => {
     await fs.writeFile(memoryPath, originalContent);
     await h.archive("archived");
 
-    // Exercise both the old direct write and the replacement temp write so this
-    // regression fails against the original boundary for the observed data loss.
     const writeFile = fs.writeFile.bind(fs);
     const directWriteFault = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
       if (args[0] === memoryPath) {
@@ -294,7 +424,6 @@ describe("memory forget", () => {
     }
     expect(await readText(memoryPath)).toBe(originalContent);
 
-    // A retry with the fault cleared still completes the purge.
     const report = await forget("archived");
     expect(report.entryKeys).toEqual(["archived-entry"]);
     expect(await readText(memoryPath)).not.toContain("Archived secret");
@@ -385,7 +514,6 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
-    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
     await expect(
       readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
     ).resolves.toMatchObject({ originClass: "untrusted" });

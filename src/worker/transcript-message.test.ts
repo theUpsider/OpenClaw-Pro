@@ -1,20 +1,30 @@
+import assert from "node:assert/strict";
+import { isRecord } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import {
   validateWorkerTranscriptCommitParams,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
+  WorkerInferenceContextSchema,
   WorkerTranscriptMessageSchema,
 } from "../../packages/gateway-protocol/src/index.js";
+import { validateWorkerInferenceStartRequestFrame } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import {
   WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
   WORKER_CONTEXT_MAX_RESIDUAL_BYTES,
 } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { addSession, markExited } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { createProcessTool } from "../agents/bash-tools.process.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import type { AssistantMessage, Context } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import {
@@ -84,6 +94,24 @@ function assistantWithReplay(
 }
 
 describe("worker transcript provider replay", () => {
+  it("keeps the signature format on tool calls sent back to the worker", () => {
+    const { providerReplay: _, ...message } = assistantWithReplay();
+    const call = {
+      type: "toolCall" as const,
+      id: "call_1",
+      name: "lookup",
+      arguments: {},
+      thoughtSignature: "opaque-signature",
+      thoughtSignatureFormat: "google" as const,
+    };
+    const projected = toWorkerInferenceContext({
+      messages: [{ ...message, api: "openai-completions", stopReason: "toolUse", content: [call] }],
+    });
+    assert(projected.kind === "complete");
+    expect(projected.context.messages[0]?.content).toEqual([call]);
+    expect(Value.Check(WorkerInferenceContextSchema, projected.context)).toBe(true);
+  });
+
   it("holds completed model output until pipelined input is acknowledged", async () => {
     const acknowledged = createDeferredCore();
     const started = createDeferredCore();
@@ -389,4 +417,226 @@ describe("worker transcript provider replay", () => {
     expect(JSON.stringify(result.message.details)).not.toMatch(/"[0-9]+":(?:[0-9]+|\{)/u);
     expect(Value.Check(WorkerTranscriptMessageSchema, result.message)).toBe(true);
   });
+});
+
+const INFERENCE_FRAME_ID = "00000000-0000-4000-8000-000000000000";
+
+it("process list/poll after kill in a cloud worker", async () => {
+  const session = createProcessSessionFixture({
+    id: "killed-process",
+    command: "sleep 60",
+    backgrounded: true,
+  });
+  session.cancellationRequested = true;
+  addSession(session);
+  markExited(session, null, "SIGTERM", "failed", "manual-cancel");
+  try {
+    const tool = createProcessTool();
+    const list = await tool.execute("list-after-kill", { action: "list" });
+    const poll = await tool.execute("poll-after-kill", {
+      action: "poll",
+      sessionId: session.id,
+    });
+    expect(list.details).toMatchObject({
+      sessions: [{ sessionId: session.id, exitCode: undefined }],
+    });
+    expect(poll.details).toMatchObject({ sessionId: session.id, exitCode: undefined });
+
+    const toolResultMessages = [list, poll].map((result) => ({
+      role: "toolResult" as const,
+      toolCallId: "process-call",
+      toolName: "process",
+      content: result.content,
+      details: result.details,
+      isError: false,
+      timestamp: 1,
+    }));
+
+    const inference = toWorkerInferenceContext({ messages: toolResultMessages });
+    if (inference.kind !== "complete") {
+      throw new Error("expected complete inference context");
+    }
+    const inferenceFrame = {
+      type: "req" as const,
+      id: INFERENCE_FRAME_ID,
+      method: "worker.inference.start" as const,
+      params: {
+        runEpoch: 1,
+        sessionId: "session-1",
+        runId: "run-1",
+        turnId: "turn-1",
+        modelRef: { provider: "openai", model: "gpt-5.6-luna" },
+        context: inference.context,
+        options: {},
+      },
+    };
+    expect(validateWorkerInferenceStartRequestFrame(inferenceFrame)).toBe(true);
+
+    const transcriptMessages = toolResultMessages.map((message) => {
+      const projected = toWorkerTranscriptMessage(message, "transcript");
+      if (!projected || projected.kind !== "complete" || projected.message.role !== "toolResult") {
+        throw new Error("expected projected tool result");
+      }
+      return projected.message;
+    });
+    const transcriptFrame = {
+      type: "req" as const,
+      id: INFERENCE_FRAME_ID,
+      method: "worker.transcript.commit" as const,
+      params: {
+        runEpoch: 1,
+        seq: 1,
+        baseLeafId: null,
+        messages: transcriptMessages,
+      },
+    };
+    expect(isWorkerTranscriptFrameWithinBudget(transcriptFrame)).toBe(true);
+    expect(validateWorkerTranscriptCommitParams(transcriptFrame.params)).toBe(true);
+    const listedDetails = transcriptMessages[0]?.details;
+    const polledDetails = transcriptMessages[1]?.details;
+    if (!isRecord(listedDetails) || !Array.isArray(listedDetails.sessions)) {
+      throw new Error("expected listed process details");
+    }
+    const listedSession = listedDetails.sessions[0];
+    if (!isRecord(listedSession) || !isRecord(polledDetails)) {
+      throw new Error("expected process session details");
+    }
+    expect(Object.hasOwn(listedSession, "exitCode")).toBe(false);
+    expect(Object.hasOwn(polledDetails, "exitCode")).toBe(false);
+
+    const commit = vi.fn<WorkerTranscriptClient["commit"]>(async () => {});
+    const runtime = createWorkerTranscriptRuntime({ commit });
+    expect(() => {
+      for (const message of toolResultMessages) {
+        runtime.onMessagePersisted(message);
+      }
+    }).not.toThrow();
+    await runtime.withSessionWriteSettlement(() => undefined);
+    expect(commit).toHaveBeenCalledOnce();
+  } finally {
+    resetProcessRegistryForTests();
+    resetDiagnosticSessionStateForTest();
+  }
+});
+
+it("reports transcript message schema failures with field paths and validator messages", () => {
+  const runtime = createWorkerTranscriptRuntime({ commit: vi.fn(async () => {}) });
+  expect(() => runtime.onMessagePersisted({ role: "user", content: "hi", timestamp: -1 })).toThrow(
+    /Worker transcript message protocol schema validation failed: at \/params\/messages\/0\/timestamp: /,
+  );
+});
+
+it("normalizes nested tool details, runtime context, and diagnostics without crashing on cycles or BigInt", () => {
+  const cyclic: Record<string, unknown> = { exitCode: undefined };
+  cyclic.self = cyclic;
+  const toolResult = toWorkerTranscriptMessage(
+    {
+      role: "toolResult",
+      toolCallId: "process-call",
+      toolName: "process",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        exitCode: undefined,
+        nested: { exitCode: undefined, big: 7n },
+        list: [undefined, 7n],
+        cyclic,
+      },
+      isError: false,
+      timestamp: 1,
+    },
+    "transcript",
+  );
+  if (!toolResult || toolResult.kind !== "complete") {
+    throw new Error("expected projected tool result");
+  }
+  expect(toolResult.message).toMatchObject({
+    role: "toolResult",
+    details: {
+      nested: { big: "7" },
+      list: [null, "7"],
+      cyclic: { self: "[Circular]" },
+    },
+  });
+  expect(JSON.stringify(toolResult.message)).not.toContain("undefined");
+
+  const runtimeContext = toWorkerTranscriptMessage(
+    {
+      role: "custom",
+      customType: "openclaw.runtime-context",
+      content: "context",
+      display: false,
+      details: { source: undefined, runtimeContextCarrier: true },
+      timestamp: 1,
+    },
+    "transcript",
+  );
+  if (
+    !runtimeContext ||
+    runtimeContext.kind !== "complete" ||
+    runtimeContext.message.role !== "custom"
+  ) {
+    throw new Error("expected projected runtime context");
+  }
+  expect(runtimeContext.message.details).toEqual({ runtimeContextCarrier: true });
+
+  const diagnostic = toWorkerTranscriptMessage(
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-5.6-luna",
+      usage: createUsageFixture(1, 1, 2),
+      stopReason: "stop",
+      diagnostics: [
+        {
+          type: "provider_transport_failure",
+          timestamp: 1,
+          details: { exitCode: undefined, nested: { big: 7n }, cyclic },
+        },
+      ],
+      timestamp: 1,
+    },
+    "transcript",
+  );
+  if (!diagnostic || diagnostic.kind !== "complete" || diagnostic.message.role !== "assistant") {
+    throw new Error("expected projected assistant diagnostic");
+  }
+  expect(diagnostic.message.diagnostics?.[0]?.details).toMatchObject({
+    nested: { big: "7" },
+    cyclic: { self: "[Circular]" },
+  });
+  expect(diagnostic.message.diagnostics?.[0]?.details).not.toHaveProperty("exitCode");
+});
+
+it("keeps binary details redacted and never invokes an own toJSON after redaction", () => {
+  const secret = "sk-SENTINEL-binary-secret";
+  const toJSON = vi.fn(() => ({ leaked: secret }));
+  const projected = toWorkerTranscriptMessage(
+    {
+      role: "toolResult",
+      toolCallId: "process-call",
+      toolName: "process",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        buffer: Buffer.from(secret),
+        bytes: new Uint8Array(Buffer.from(secret)),
+        custom: { kept: 1, toJSON },
+      },
+      isError: false,
+      timestamp: 1,
+    },
+    "transcript",
+  );
+  if (projected?.kind !== "complete" || projected.message.role !== "toolResult") {
+    throw new Error("expected a complete tool result");
+  }
+  expect(projected.message.details).toMatchObject({
+    buffer: { redacted: "<redacted>", bytes: secret.length },
+    bytes: { redacted: "<redacted>", bytes: secret.length },
+  });
+  const serialized = JSON.stringify(projected.message.details);
+  expect(serialized).not.toContain("SENTINEL");
+  expect(serialized).not.toContain(JSON.stringify([...Buffer.from("sk-")]).slice(1, -1));
+  expect(toJSON).not.toHaveBeenCalled();
 });

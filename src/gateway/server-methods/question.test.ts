@@ -245,7 +245,7 @@ it.each([
       expect(broadcast).toHaveBeenCalledWith(
         "question.requested",
         expect.objectContaining({ id, sessionKey: requestParams.sessionKey }),
-        { ...sessionScope, ...requestPublicationOptions },
+        { ...sessionScope, ...requestPublicationOptions, ordinaryQuestionNotice: true },
       );
 
       const guestOptions = { cfg, client: guestClient.client };
@@ -352,11 +352,10 @@ it("rejects duplicate ids and admits a bounded rich single-option question at th
     id: "rich-question",
     questions: [expect.objectContaining({ url: "https://example.test/connect" })],
   });
-  expect(broadcast).toHaveBeenCalledWith(
-    "question.requested",
-    richQuestion,
-    requestPublicationOptions,
-  );
+  expect(broadcast).toHaveBeenCalledWith("question.requested", richQuestion, {
+    ...requestPublicationOptions,
+    ordinaryQuestionNotice: true,
+  });
   const [event, payload, options] = broadcast.mock.lastCall ?? [];
   const notice = event ? resolveEventNotificationIntent(event, payload, options) : null;
   expect(notice?.questionPending?.()).toBe(true);
@@ -511,8 +510,6 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
           operationalRunInstance: requesterAuthority.operationalRunInstance,
         });
         registration.bindAgentRunDelegatedAuthority(requesterAuthority);
-        // Projection cleanup is not an abort; exercise the owner that revokes
-        // the exact claim before notifying the run's abort listeners.
         try {
           expect(
             abortChatRunById(
@@ -652,8 +649,6 @@ it("saves a started credential answer whose access policy fails only its live as
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     setRuntimeConfigSnapshot({});
     const id = await requestSecretQuestion();
-    // Admitted at request start; the policy now fails its assertion without aborting its signal.
-    // That loss applies on the connection's next request, not to this started answer.
     const client = {
       connect: { client: { displayName: "Trusted Operator" }, scopes: ["operator.questions"] },
     } as GatewayClient;
@@ -689,7 +684,6 @@ it("rejects invalid hosts before accessing an unavailable store and accepts a co
       writeSecretStoreEntry({
         ...input,
         scope: { kind: "team" },
-        // A directory cannot be opened as a SQLite database.
         database: { path: ctx.root },
       }),
     );

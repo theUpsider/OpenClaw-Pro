@@ -35,6 +35,7 @@ openclaw backup create
 openclaw backup create --output ~/Backups
 openclaw backup create --dry-run --json
 openclaw backup create --verify
+openclaw backup create --allow-case-collisions --verify
 openclaw backup create --no-include-workspace
 openclaw backup create --only-config
 openclaw backup create --to offsite --keep-daily 7 --keep-weekly 4 --keep-monthly 12
@@ -151,6 +152,7 @@ exports and restore them into fresh namespaces for disaster recovery.
 - The archive embeds a schema-version-1 `manifest.json` with the resolved source paths and archive layout. Additive ownership metadata records configured agent ids and roots, including agent roots already covered by another asset; existing archive layout and older archives remain supported. New archives also record the current-layout SQLite snapshots captured at creation; standalone verification rejects missing or mismatched inventory entries. Legacy archives without this inventory remain readable, but verification reports `sqliteInventoryVerified: false` because complete database coverage cannot be established. An empty inventory means no current-layout databases were captured (for example, a config-only export), not a full database recovery point.
 - Without `--to`, default output is a timestamped `.tar.gz` archive in the current working directory. Local timestamped filenames use your machine's local timezone and include the UTC offset. If the current working directory is inside a backed-up source tree, OpenClaw falls back to your home directory for the default archive location. With `--to`, the default archive is temporary; pass `--output` as well to retain a local copy.
 - Existing archive files are never overwritten. Output paths inside the source state/workspace trees are rejected to avoid self-inclusion.
+- Archives reject paths that collide after NFC normalization and lowercase folding. On case-sensitive filesystems, `--allow-case-collisions` records every collision group in which at least two variants share the same exact parent, including implicit asset ancestors; groups whose paths all diverge at an ancestor are omitted. `verify`, including `create --verify` and `create --to`, requires exactly that set. The manifest remains limited to 1 MiB (1048576 bytes); creation fails and reports the group count when collision groups exceed it. `restore` probes every recorded group and refuses colliding archives before extraction when the target cannot keep the paths distinct.
 - `openclaw backup verify <archive>` checks that the archive contains exactly one root manifest, rejects traversal-style archive paths and unsafe symbolic links, confirms every manifest-declared payload exists, and validates the root SQLite snapshot and agent snapshots listed in the manifest or captured durable registry. It rejects sidecars for those snapshots and checks their integrity and database roles, including each agent's identity. For each producer-declared PostgreSQL store, including plugins and retained Matrix roots, it verifies the capture manifest hash, export artifacts, and both captured anchors. Restore then rehydrates each store through its provider. Other files, including ordinary plugin files, remain opaque. `openclaw backup create --verify` runs that validation immediately after writing the archive.
 - Full archives include the active config and its required `$include` files, including dependencies outside the state directory. They preserve authored bytes, comments, and environment placeholders; resolved secrets are not written into the config copy. These additional files may contain sensitive data, so protect the archive accordingly.
 - A symlinked active config is supported: full archives preserve the link and separately capture its resolved file and required `$include` files. Changes to the link or captured files during capture fail creation.
@@ -457,7 +459,7 @@ The repository contains one directory per committed snapshot. Each snapshot dire
 
 Snapshot creation verifies the live database before reading it, uses SQLite's online backup API to capture committed WAL state without holding one long read transaction, closes the live database, compacts into a sibling file in the private staging directory with `VACUUM INTO`, verifies the generated database again, and publishes the completed directory without overwriting existing paths. Global snapshots remove every delivery queue row before compaction, including pending work, failed ownership fences, and completion receipts or records used to prevent duplicate sends, so neither payload detail nor ownership tombstones are published or retained in free pages. Restoring this sanitized, portable snapshot is therefore not an exactly-once delivery continuation boundary. This is an intentional privacy and no-replay portability tradeoff.
 
-Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
+Copy only completed snapshots. Live database files omit [trajectory logs](/tools/trajectory), which SQLite snapshots and Git backups include.
 
 When a database contains cold transcripts, snapshot creation embeds each
 referenced compressed archive in its private database copy after checking
@@ -486,7 +488,7 @@ When the Windows filesystem helper verifies that an ancestor is a local volume r
 
 Snapshot creation applies the same owner, ACL, ancestor, and path-identity checks to the repository before staging or publishing database bytes. Newly created directory edges and final publication metadata are synchronized through the shared `fs-safe` durability boundary before success is reported on supported filesystems.
 
-Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar and never performs an in-place replacement of a live OpenClaw database. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
+Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar, or `<target>.trajectories/` directory. It never replaces a live OpenClaw database in place. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
 
 Snapshot repositories are local directories. Scheduling, upload, retention, incremental WAL bundles, failover, and restore-on-boot behavior are intentionally outside this command.
 
@@ -551,6 +553,19 @@ retrying. These checks also protect committed or staged files whose working copy
 is missing. Unrelated entries do not block backups merely by being present.
 Finish or abort any ongoing Git merge, rebase, cherry-pick, or revert before
 creating a backup; backup commits must not conclude an operator's Git operation.
+
+Keep backup artifacts out of Git LFS. Verification and restore read Git blobs
+directly and cannot use LFS pointers. For paths that match an LFS rule, creation
+checks that Git stages the original bytes. A pointer, another change to the
+data, or a missing or failed required driver stops creation before files are
+replaced. An optional clean command can fail without blocking a backup if Git
+preserves the original bytes. Unrelated rules can stay in place.
+
+Edit or override the matching rule in the working tree, or use a separate
+backup repository. If you delete a committed `.gitattributes` file, commit its
+deletion before retrying. Staging the deletion alone leaves the rule visible
+in the private index OpenClaw builds from `HEAD`. Create and verify a new backup
+after changing the rule.
 
 Verification and restore, including of older refs, read only the manifest,
 schema, and declared table files. Extra files are ignored and never become
@@ -1008,11 +1023,13 @@ target resolves unambiguously to an archived regular file. Missing or ambiguous
 targets are rejected instead of selecting different recovery data.
 
 Installer-managed and rebuildable runtime roots under the state directory are
-also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
+also skipped: `.pnpm-store/`, `dev/`, `git/`, `npm/`, legacy `npm-runtime/` and
 `plugin-runtime-deps/`, `tmp/`, and `tools/`. These contain managed checkouts,
 package trees, compiler caches, temporary files, and downloaded runtimes rather
 than authoritative user state;
 reinstall or update the corresponding runtime or plugin after restore.
+`pnpm install` refills the state directory’s `.pnpm-store/`; offline installs
+need cached packages.
 Effectively activated, loadable plugins can declare additional durable or
 regenerable state- or agent-relative roots through
 [`backupResources`](/plugins/manifest/surfaces#backupresources-reference). Disabled or
@@ -1036,7 +1053,24 @@ Before editing, copy the file that failed to parse to a private location outside
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
+Run `openclaw backup create --verify` before relying on a large archive. Archive
+creation has no fixed total size limit, but verification and restore allow up to
+**64 GiB** for the combined uncompressed SQLite images of the global and agent
+databases. For example, a 34 GiB global image and a 34 GiB agent image exceed
+the limit even if the archive compresses to 10 GiB. `--no-include-workspace`
+keeps these databases in the archive.
+
+Portable PostgreSQL exports of those databases count toward both this limit
+and the 64 GiB total for PostgreSQL artifacts. For `--local-companion`
+checkpoints, the verifier checks the anchors separately against a 64 GiB limit.
+
+If verification reports insufficient temporary space, choose a temporary
+directory with room for the extracted snapshots plus a **256 MiB** reserve.
+On Linux and macOS, set `TMPDIR` to a private directory outside the backup
+sources. More free space cannot resolve a verification limit error.
+
+An archive write that produces no data for five minutes fails and removes its
+partial temporary file. Plan for these additional constraints.
 
 - Available space for the temporary archive write plus the final archive
 - Time to walk large workspace trees and compress them into a `.tar.gz`

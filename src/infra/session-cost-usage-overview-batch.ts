@@ -7,29 +7,19 @@ import type {
   SessionModelUsage,
 } from "./session-cost-usage.types.js";
 
-/**
- * Overview rows packed for the worker reply: numeric chunks, interned strings and
- * sparse missing-cost maps. Cloning a few large values is far cheaper than cloning
- * thousands of small objects; the Gateway expands the rows it reports.
- */
 export type UsageOverviewBatch = {
   strings: string[];
   values: Float64Array[];
-  /** Chunk number times VALUES_PER_CHUNK plus the offset in that chunk, or -1. */
   offsets: Int32Array;
-  /** [row, target, counts]: target "" is the row, "d<i>" a day and "m<i>" a model entry. */
   missing: Array<[number, string, Record<string, number>]>;
 };
 
-// TOTAL_FIELDS.length in session-cost-usage-quarters.ts; kept local so the Gateway reader
-// does not load the quarter codec.
 const TOTALS_WIDTH = 12;
 const LATENCY_WIDTH = 8;
 const DAY_COUNT_OFFSET = TOTALS_WIDTH + 10 + LATENCY_WIDTH;
 const VALUES_PER_CHUNK = 1 << 20;
 const MAX_CHUNKS = 12;
 
-/** Packed row layout shared by the worker fold (writer) and `readUsageOverviewBatch`. */
 export const ROW = {
   TOTALS: 0,
   COMPUTED_AT: TOTALS_WIDTH,
@@ -42,19 +32,14 @@ export const ROW = {
   MODEL_COUNT: DAY_COUNT_OFFSET + 1,
   TOOL_COUNT: DAY_COUNT_OFFSET + 2,
   DAY_MODEL_COUNT: DAY_COUNT_OFFSET + 3,
-  /** 0 without quarter data, 1 imprecise, 2 when a quarter had tokens. */
   HOURS: DAY_COUNT_OFFSET + 4,
   HEADER: DAY_COUNT_OFFSET + 5,
-  /** Date string id, then totals, messages (6), latency count/sum/min/max/p95, timed ms/tokens/cost. */
   DAY_WIDTH: 1 + TOTALS_WIDTH + 6 + LATENCY_WIDTH,
   DAY_MESSAGES: 1 + TOTALS_WIDTH,
   DAY_LATENCY: 1 + TOTALS_WIDTH + 6,
-  /** Provider and model string ids (-1 when missing), count, totals. */
-  MODEL_WIDTH: 3 + TOTALS_WIDTH,
-  /** Tool name id, count. */
+  MODEL_WIDTH: 4 + TOTALS_WIDTH,
   TOOL_WIDTH: 2,
-  /** Date, provider and model ids, tokens, cost, count. */
-  DAY_MODEL_WIDTH: 6,
+  DAY_MODEL_WIDTH: 7,
   HOUR_VALUES: 79,
 } as const;
 const {
@@ -88,7 +73,6 @@ export type UsageOverviewRowCounts = {
   hours: boolean;
 };
 
-/** Collects rows in order; `finish` hands the packed batch to the worker reply. */
 export function createUsageOverviewBatchBuilder() {
   const strings: string[] = [];
   const stringIds = new Map<string, number>();
@@ -116,10 +100,6 @@ export function createUsageOverviewBatchBuilder() {
       chargeUsagePayload(metadataBudget, 8);
       offsets.push(-1);
     },
-    /**
-     * Reserve one zeroed row and write its section counts. The returned `values`
-     * stay valid until the next reservation.
-     */
     reserveRow(counts: UsageOverviewRowCounts): {
       values: Float64Array;
       base: number;
@@ -161,7 +141,6 @@ export function createUsageOverviewBatchBuilder() {
       values[base + DAY_MODEL_COUNT] = counts.dayModels;
       return { values, base, row: offsets.length - 1 };
     },
-    /** Missing-cost counts: target "" is the row, "d<i>" a day and "m<i>" a model entry. */
     addMissing(row: number, target: string, counts: Record<string, number>) {
       chargeUsagePayload(metadataBudget, 64);
       for (const key in counts) {
@@ -170,8 +149,6 @@ export function createUsageOverviewBatchBuilder() {
       missing.push([row, target, counts]);
     },
     finish(): UsageOverviewBatch {
-      // Finished rows never change: shared buffers cross the worker reply, the
-      // Gateway snapshot and the overview report without copies.
       return {
         strings,
         values: length === 0 ? chunks : [...chunks, values.subarray(0, length)],
@@ -202,7 +179,6 @@ function readTotals(values: Float64Array, offset: number): CostUsageTotals {
 
 const optional = (value: number) => (Number.isNaN(value) ? undefined : value);
 
-/** Table metrics are already present in each packed row's fixed header. */
 export function readUsageOverviewSortValue(
   batch: UsageOverviewBatch,
   row: number,
@@ -231,10 +207,6 @@ export function readUsageOverviewSortValue(
   }
 }
 
-/**
- * Expand packed rows into overview summaries. `refreshing` marks stale rows whose
- * refresh the loader already scheduled. Selected indices return in caller order.
- */
 export function readUsageOverviewBatch(
   batch: UsageOverviewBatch,
   refreshing = false,
@@ -281,7 +253,6 @@ export function readUsageOverviewBatch(
       minMs: values[offset + 2]!,
       maxMs: values[offset + 3]!,
     });
-    // Largest stored quarter p95; SQLite readers replace it when the transcript has timed turns.
     const latency = (offset: number) => ({ ...dayLatency(offset), p95Ms: values[offset + 4]! });
     const dayCount = values[base + DAY_COUNT]!;
     const modelCount = values[base + MODEL_COUNT]!;
@@ -321,11 +292,13 @@ export function readUsageOverviewBatch(
     for (let model = 0; model < modelCount; model += 1) {
       const provider = name(values[cursor]!);
       const modelName = name(values[cursor + 1]!);
+      const authProfile = name(values[cursor + 2]!);
       modelUsage.push({
         ...(provider === undefined ? {} : { provider }),
         ...(modelName === undefined ? {} : { model: modelName }),
-        count: values[cursor + 2]!,
-        totals: withMissing(readTotals(values, cursor + 3), row, "m", model),
+        ...(authProfile === undefined ? {} : { authProfile }),
+        count: values[cursor + 3]!,
+        totals: withMissing(readTotals(values, cursor + 4), row, "m", model),
       });
       cursor += MODEL_WIDTH;
     }
@@ -341,13 +314,15 @@ export function readUsageOverviewBatch(
     for (let entry = 0; entry < dayModelCount; entry += 1) {
       const provider = name(values[cursor + 1]!);
       const modelName = name(values[cursor + 2]!);
+      const authProfile = name(values[cursor + 3]!);
       dailyModelUsage.push({
         date: strings[values[cursor]!]!,
         ...(provider === undefined ? {} : { provider }),
         ...(modelName === undefined ? {} : { model: modelName }),
-        tokens: values[cursor + 3]!,
-        cost: values[cursor + 4]!,
-        count: values[cursor + 5]!,
+        ...(authProfile === undefined ? {} : { authProfile }),
+        tokens: values[cursor + 4]!,
+        cost: values[cursor + 5]!,
+        count: values[cursor + 6]!,
       });
       cursor += DAY_MODEL_WIDTH;
     }

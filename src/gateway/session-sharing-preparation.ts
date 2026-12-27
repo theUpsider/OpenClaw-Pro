@@ -99,7 +99,6 @@ export async function prepareSessionMutationFacts(
   let initialDiscovery = true;
 
   using phases = observeDiagnosticsTimelinePhases("sessionFacts.inventory");
-  // Artifact-preserving reads qualify paths off the Gateway thread.
   const inspection = isArtifactPreservingStateRead();
   const initialStoreKeys = [params.sessionKey.trim(), canonicalKey];
   const readScope: SessionFactsReadScope = params.sessionAccessOnly ? "session-access" : "sharing";
@@ -118,7 +117,7 @@ export async function prepareSessionMutationFacts(
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
   let expectedPlaceholder: SessionEntryPlaceholder | undefined;
-  let adoptCreatedEntry: ((entry: SessionSharingEntry) => void) | undefined;
+  let adoptCreatedEntry: ((entry: SessionSharingEntry, change: object) => void) | undefined;
   let assertSource: () => void;
   const selectedPaths = new Set<string>();
   const release = () => {
@@ -153,9 +152,7 @@ export async function prepareSessionMutationFacts(
   const changed = (change: SessionRowChange) => {
     if ("all" in change) {
       if (isSessionStoreTopologyChange(change)) {
-        // Another agent's admission cannot revoke this retained logical/physical store pair.
         if (initialDiscovery && isOpenClawAgentDatabaseRegistryChange(change)) {
-          // The original registry cursor classifies this transition after physical qualification.
           return;
         }
         if (
@@ -170,7 +167,6 @@ export async function prepareSessionMutationFacts(
         ) {
           return;
         }
-        // Bind the physical owner before deciding which startup publications affect this read.
         if (!facts) {
           (pendingTopologyChanges ??= []).push(change);
           return;
@@ -187,7 +183,6 @@ export async function prepareSessionMutationFacts(
         return;
       }
       if (
-        // Runtime and automation still invalidate this retained authority.
         !sessionChangeScopeAffectsStoredRows(change) &&
         change.scope !== "runtime" &&
         change.scope !== "automation"
@@ -209,8 +204,6 @@ export async function prepareSessionMutationFacts(
         !invalidated &&
         facts?.target != null
       ) {
-        // Committed writers install entry and membership before this catalog notification.
-        // The next assertion still checks the retained physical source and current facts.
         return;
       }
       invalidate();
@@ -224,12 +217,9 @@ export async function prepareSessionMutationFacts(
     ) {
       return;
     }
-    // Placement and presentation observers do not change stored sharing facts.
-    // Entry/member writers name their physical store; identity changes have a separate owner.
     if (!change.storePath) {
       return;
     }
-    // A bound reader follows its physical source, not same-key rows in other stores.
     if (facts?.target && !selectedPaths.has(path.resolve(change.storePath))) {
       return;
     }
@@ -261,13 +251,15 @@ export async function prepareSessionMutationFacts(
       }
       const created = readSessionEntryCreatedEntry(change, creation);
       if (created && adoptCreatedEntry) {
-        adoptCreatedEntry(created);
         creation = undefined;
+        try {
+          adoptCreatedEntry(created, change);
+        } catch {
+          invalidate();
+        }
         return;
       }
     }
-    // A retained acquisition receives this exact source's postimage before this notification.
-    // It still rejects replacements, unknown publications, and stale worker identities.
     if (
       !facts &&
       acquisition.paths.has(path.resolve(change.storePath)) &&
@@ -411,8 +403,6 @@ export async function prepareSessionMutationFacts(
     const missingCandidates = candidateIdentities.filter(
       ({ identity }) => identity.birthtime === undefined,
     );
-    // Existing sources can publish while writer admission or inventory discovery waits.
-    // Capture their postimages now; later row reads initialize this same acquisition.
     for (const { candidate, identity } of candidateIdentities) {
       if (identity.birthtime !== undefined) {
         acquisition.retainCandidate(candidate);
@@ -427,7 +417,6 @@ export async function prepareSessionMutationFacts(
       }
     }
     if (preparations.length > 0) {
-      // Discovery already joins native preparation; capture its registry witness afterward.
       beforeDiscovery = true;
       waitingForStorage = true;
       phases.mark("sessionFacts.storageReadiness");
@@ -479,7 +468,6 @@ export async function prepareSessionMutationFacts(
         }
       }
     }
-    // Classify retained registry transitions against the physically qualified generation.
     capturedSources.splice(
       0,
       capturedSources.length,
@@ -492,7 +480,6 @@ export async function prepareSessionMutationFacts(
     assertActive();
     registry.assertCurrent();
     initialDiscovery = false;
-    // Writer admission may create an absent store; retain its admitted source afterward.
     for (const { candidate, identity } of missingCandidates) {
       acquisition.retainCandidate(candidate);
       acquisition.capture(candidate.path, initialStoreKeys, identity);
@@ -565,10 +552,13 @@ export async function prepareSessionMutationFacts(
     const sharing = selectedSharing?.facts;
     const readSource = selectedSharing?.source;
     selectedPaths.add(path.resolve(selected.storePath));
+    selectedPaths.add(
+      path.resolve(
+        readSource?.path ??
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(selected.storePath).path,
+      ),
+    );
     if (sharing) {
-      selectedPaths.add(path.resolve(sharing.source.path));
-      // New and existing rows retain the captured aliases of the same physical store.
-      // Creation writers publish through the logical alias used during preparation.
       const sourceCandidates = discoveryCandidates.filter((candidate) =>
         matchesAgentDatabaseReadCandidatePath(
           { ...candidate, path: candidate.physicalPath },
@@ -578,9 +568,7 @@ export async function prepareSessionMutationFacts(
       if (sourceCandidates.length === 0) {
         throw new SessionMutationFactsUnavailableError();
       }
-      for (const candidate of sourceCandidates) {
-        selectedPaths.add(path.resolve(candidate.path));
-      }
+      sourceCandidates.forEach((candidate) => selectedPaths.add(path.resolve(candidate.path)));
     }
     if (!match) {
       if (!params.allowMissing) {
@@ -589,7 +577,6 @@ export async function prepareSessionMutationFacts(
       const selectedDatabase = resolveUnsuffixedSqliteTargetFromSessionStorePath(
         selected.storePath,
       );
-      // A missing row in one bound agent database has a known owner, unlike an unbound absence.
       singleOwnerAbsence =
         sharing?.source.agentId === agentId &&
         selectedDatabase.agentId === agentId &&
@@ -606,11 +593,13 @@ export async function prepareSessionMutationFacts(
         sourceAgentId: sharing?.source.agentId,
         readSource,
       };
-      const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
-      describeUnavailable = retained && (() => retained.describeUnavailable(readScope));
+      let retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      describeUnavailable = retained && retained.describeUnavailable.bind(retained, readScope);
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
-      adoptCreatedEntry = (entry) => {
-        retained?.adoptCreatedEntry(entry);
+      adoptCreatedEntry = (entry, change) => {
+        retained ??= acquisition.adoptCreatedEntry(change, canonicalKey, entry);
+        describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
+        retained.adoptCreatedEntry(entry);
         facts = {
           ...facts!,
           target: {
@@ -677,7 +666,6 @@ export async function prepareSessionMutationFacts(
         if (!current?.entry) {
           throw new SessionMutationFactsUnavailableError();
         }
-        // The retained owner checks its live revision before lending these published facts.
         if (facts!.target?.entry !== current.entry || facts!.membership !== current.membership) {
           facts = {
             ...facts!,
@@ -741,17 +729,11 @@ export async function prepareSessionMutationFacts(
       throw failure!.error;
     };
     const bindCreation = (operation: SessionEntryCreationOperation) => {
-      // Existing rows already follow write receipts; only absence needs a creation transition.
       if (facts?.target === null) {
         creation = operation;
       }
     };
-    const prepareRead = () => {
-      if (!active) {
-        return undefined;
-      }
-      return acquisition.prepareRead();
-    };
+    const prepareRead = () => (active ? acquisition.prepareRead() : undefined);
     const pending = prepareRead();
     if (pending) {
       phases.mark("sessionFacts.publication");

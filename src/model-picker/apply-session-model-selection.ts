@@ -28,6 +28,7 @@ import { resolveContextTokens } from "../auto-reply/reply/model-selection-contex
 import { refreshQueuedFollowupSession } from "../auto-reply/reply/queue.js";
 import { hasPendingFollowupQueueWork } from "../auto-reply/reply/queue/state.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
+import type { MsgContext } from "../auto-reply/templating.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -39,6 +40,10 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
+import {
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import {
   resolveWorkerPlacementCapabilities,
@@ -53,6 +58,7 @@ import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../sessions/model-overrides.js";
+import { resolveFollowupSessionTarget } from "../sessions/session-controller.mailbox.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 
 export type SessionModelSelectionRequest = {
@@ -74,9 +80,7 @@ export type ApplySessionModelSelectionParams = {
   sessionStore: Record<string, SessionEntry>;
   allowCreate?: boolean;
   defaultProvider: string;
-  /** Undefined when the agent has no configured model. */
   defaultModel: string | undefined;
-  /** Undefined when the session has no model yet. */
   currentProvider?: string;
   currentModel?: string;
   modelPolicy?: Omit<ModelVisibilityPolicy, "catalog">;
@@ -86,14 +90,13 @@ export type ApplySessionModelSelectionParams = {
   stickyModelSelectionTarget?: AgentModelPrimaryWriteTarget;
   validateAuthProfileSelection?: () => string | undefined;
   request: SessionModelSelectionRequest;
-  /** Raw directive text used only by the existing session patch hook. */
   patchModel?: string;
   markLiveSwitchPending: true;
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
+  ctx?: MsgContext;
   operatorAuthority?: AdmittedRunOperatorAuthority;
-  /** Set only by the released SDK adapter for its opaque synchronous validator. */
   nativeCommitValidation?: true;
 };
 
@@ -136,7 +139,6 @@ function rejectNotAllowed(provider: string, model: string): ApplySessionModelSel
   };
 }
 
-/** Applies one validated picker selection to the authoritative live session. */
 export async function applySessionModelSelectionInternal(
   params: InternalApplySessionModelSelectionParams,
 ): Promise<ApplySessionModelSelectionResult> {
@@ -176,7 +178,7 @@ export async function applySessionModelSelectionInternal(
         : undefined,
       agentId: params.agentId,
     });
-  const selectedRef = resetToDefault
+  const configuredRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
@@ -185,6 +187,14 @@ export async function applySessionModelSelectionInternal(
         allows: policy.allows,
       })
     : params.request;
+  const selectedRef = resetToDefault
+    ? (resolveSessionChannelModelRef({
+        ...params,
+        entry: startingEntry,
+        agentPolicy: policy,
+        operatorPolicy: operatorAuthority?.modelPolicy,
+      }) ?? configuredRef)
+    : configuredRef;
   const validateOperatorSelection = () => {
     try {
       assertOperatorModelAllowed(operatorAuthority, selectedRef);
@@ -194,7 +204,7 @@ export async function applySessionModelSelectionInternal(
     }
   };
   const operatorError = validateOperatorSelection();
-  if (operatorError || !selectedRef) {
+  if (operatorError || !selectedRef || !configuredRef) {
     return {
       status: "rejected",
       reason: "not-allowed",
@@ -215,10 +225,18 @@ export async function applySessionModelSelectionInternal(
       (params.defaultModel !== undefined &&
         normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
   };
+  request.isDefault = shouldClearSessionModelPin(request, startingEntry, params);
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);
   }
 
+  const target = params.sessionKey.trim()
+    ? resolveFollowupSessionTarget(
+        params.sessionKey,
+        { config: params.cfg, agentId: params.agentId },
+        params.storePath,
+      )
+    : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -232,7 +250,8 @@ export async function applySessionModelSelectionInternal(
       : undefined,
     model: request.model,
     catalog: params.thinkingCatalog ?? params.modelCatalog,
-    thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey]),
+    thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey], target),
+    prepareNativeCatalog: (operation) => operation(),
     rawRuntime:
       request.runtime.kind === "set"
         ? request.runtime.runtime
@@ -260,6 +279,7 @@ export async function applySessionModelSelectionInternal(
   const thinkingCatalog = prepared.catalog;
   const selectedCatalogEntry = findSelectedCatalogEntry({ catalog: thinkingCatalog, ...request });
   const nextEntry = { ...startingEntry };
+  delete nextEntry.modelFallback;
   const modelChange = applyModelOverrideWithAuthProfileCompatibility({
     cfg: params.cfg,
     agentDir,
@@ -292,7 +312,6 @@ export async function applySessionModelSelectionInternal(
     sessionKey: params.sessionKey,
     entry: nextEntry,
   });
-  // An explicit selection retains the existing persistence and conflict semantics even when idempotent.
   nextEntry.updatedAt = Date.now();
   let persistedEntry: SessionEntry;
   let placementError: string | undefined;
@@ -326,7 +345,7 @@ export async function applySessionModelSelectionInternal(
       allowCreate: params.allowCreate,
       reassertLiveModelSwitchPending: selectionChanged && nextEntry.liveModelSwitchPending === true,
       requireModelSelectionUnlocked: true,
-      touchedFields: SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS,
+      touchedFields: [...SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS, "modelFallback"],
       commitGuard: composeSessionSourceAssertion([
         createOperatorModelSelectionAssertion(operatorAuthority, selectedRef),
       ]),
@@ -372,8 +391,6 @@ export async function applySessionModelSelectionInternal(
         message: commitError,
       };
     }
-    // Both metadata and placement preparation can yield. Fence the in-memory
-    // write here, where persisted sessions enforce their lock and identity.
     const currentEntry = params.sessionStore[params.sessionKey] ?? params.sessionEntry;
     if (isModelSelectionLocked(currentEntry)) {
       return { status: "rejected", reason: "locked", message: MODEL_SELECTION_LOCKED_MESSAGE };
@@ -412,9 +429,7 @@ export async function applySessionModelSelectionInternal(
     (!request.isDefault || params.stickyModelSelectionTarget)
       ? persistStickyModelSelectionBestEffort({
           agentId: params.agentId,
-          model: effectiveModelRef,
-          // The shipped SDK opt-in resolves its effective layer inside the config mutation.
-          // Ordinary chat callers supply an authorized target or leave persistence disabled.
+          model: `${configuredRef.provider}/${configuredRef.model}`,
           target: params.stickyModelSelectionTarget ?? "effective",
         })
       : undefined;
@@ -431,20 +446,22 @@ export async function applySessionModelSelectionInternal(
       sessionKey: params.sessionKey,
       patch: { key: params.sessionKey, model: params.patchModel ?? effectiveModelRef },
     });
-    refreshQueuedFollowupSession({
-      key: params.sessionKey,
-      nextProvider: provider,
-      nextModel: model,
-      nextRouteResolution: "resolved",
-      nextModelOverrideSource: request.isDefault ? undefined : "user",
-      nextAuthProfileId: persistedEntry.authProfileOverride,
-      nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(persistedEntry),
-      nextThinking: {
-        level: persistedEntry.thinkingLevel,
-        catalog: [...thinkingCatalog],
-        agentRuntime,
-      },
-    });
+    if (target) {
+      refreshQueuedFollowupSession({
+        target,
+        nextProvider: provider,
+        nextModel: model,
+        nextRouteResolution: "resolved",
+        nextModelOverrideSource: request.isDefault ? undefined : "user",
+        nextAuthProfileId: persistedEntry.authProfileOverride,
+        nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(persistedEntry),
+        nextThinking: {
+          level: persistedEntry.thinkingLevel,
+          catalog: [...thinkingCatalog],
+          agentRuntime,
+        },
+      });
+    }
   }
 
   const currentModelRef =

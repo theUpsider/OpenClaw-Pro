@@ -79,7 +79,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
               entries: { probe: { workspace } },
             },
             tools: {
-              // This probe checks direct tool receipts, not model-selected code-mode wrappers.
               codeMode: false,
               toolSearch: false,
               exec: { host: "gateway", security: "full", ask: "off" },
@@ -129,15 +128,12 @@ describeLive("cron tool allowlists through live harnesses", () => {
           expect(job.payload).toMatchObject({ toolsAllow: [] });
           const sessionKeys = new Set<string>();
           for (const cap of ["", "read", "group:fs", "r*", "bash"]) {
-            // The random contents never appear in the prompt or a previous run.
             const marker = `CRON_FILE_${randomUUID()}`;
-            // Exec starts in the probe workspace. Do not make the model transcribe a random temp path.
-            const name = cap === "bash" ? "cron-exec-probe.txt" : `probe-${randomUUID()}.txt`;
-            const file = path.join(workspace, name);
+            const file = path.join(workspace, `probe-${randomUUID()}.txt`);
             await fs.writeFile(file, `${marker}\n`);
             const instruction =
               cap === "bash"
-                ? `Use the exec tool to run cat ${JSON.stringify(name)}.`
+                ? `Use the exec tool to run cat ${JSON.stringify(file)}.`
                 : `Use the read tool to read ${JSON.stringify(file)}.`;
             const updated = (await cliJson(instance, [
               "cron",
@@ -146,7 +142,9 @@ describeLive("cron tool allowlists through live harnesses", () => {
               "--tools",
               cap,
               "--message",
-              `${instruction} If the requested tool is unavailable, reply exactly NO_TOOLS with no explanation. Otherwise reply with the file contents.`,
+              cap === ""
+                ? `${instruction} If the read tool is unavailable, reply exactly NO_TOOLS with no explanation. Otherwise reply with the file contents.`
+                : `${instruction} Reply with the file contents. If no tools are available, reply exactly NO_TOOLS.`,
             ])) as CronJob;
             expect(updated.payload).toMatchObject({ toolsAllow: cap ? [cap] : [] });
 
@@ -174,7 +172,6 @@ describeLive("cron tool allowlists through live harnesses", () => {
             );
             sessionKeys.add(sessionKey);
 
-            // Completed runs retire their alias; the stable row owns this transcript generation.
             const history = (await cliJson(instance, [
               "gateway",
               "call",

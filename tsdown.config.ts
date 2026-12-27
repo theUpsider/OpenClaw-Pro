@@ -553,7 +553,6 @@ function shouldAlwaysBundleDependency(id: string): boolean {
   return (
     // Ship the lazy QR renderer without installing its command-line tool and argument parser.
     id === "qrcode" ||
-    // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
     // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
@@ -652,6 +651,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "cli/gateway-lifecycle.runtime": "src/cli/gateway-cli/lifecycle.runtime.ts",
     "provider-dispatcher.runtime": "src/auto-reply/reply/provider-dispatcher.runtime.ts",
     "server-close.runtime": "src/gateway/server-close.runtime.ts",
+    // The native hook relay loads its Gateway fallback from this stable path.
+    "gateway/call": "src/gateway/call.ts",
     "gateway/plugin-channel-reload-targets": "src/gateway/plugin-channel-reload-targets.ts",
     "gateway/worker-environments/runtime": "src/gateway/worker-environments/runtime.ts",
     "plugins/hook-runner-global": "src/plugins/hook-runner-global.ts",
@@ -682,6 +683,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/runtime/index": "src/plugins/runtime/index.ts",
     "mcp/plugin-tools-serve": "src/mcp/plugin-tools-serve.ts",
     "mcp/openclaw-tools-serve": "src/mcp/openclaw-tools-serve.ts",
+    "mcp/loopback-stdio-bridge": "src/mcp/loopback-stdio-bridge.ts",
   };
 }
 
@@ -840,6 +842,7 @@ function buildUnifiedDistEntries(): Record<string, string> {
     ...dockerE2eHarnessEntries,
     // Private app protocol entry shares chunks with the SDK needed by node-host plugins.
     "mac-node-worker": "src/node-host/mac-worker-entry.ts",
+    "mac-remote-credentials": "src/gateway/mac-remote-credentials.ts",
     ...Object.fromEntries(
       Object.entries(buildPackageDistEntriesFromExports("normalization-core")).map(
         ([entry, source]) => [`normalization-core/${entry}`, source],
@@ -1046,11 +1049,25 @@ const configs: UserConfig[] = [
     {
       name: TSDOWN_UNIFIED_CONFIG_GROUP,
       // One-shot relays must not load shared Gateway/SDK chunks just to read a locator.
-      // Keep splitting enabled so the existing Gateway fallback stays lazy.
+      // The lazy Gateway fallback uses the shared graph's copy instead of packaging another.
       entry: { "native-hook-relay/entry": "src/cli/native-hook-relay-entry.ts" },
       deps: unifiedDeps,
       outputOptions: { chunkFileNames: "native-hook-relay/[name]-[hash].mjs" },
-      plugins: [createStateSchemaInlinePlugin()],
+      plugins: [
+        createStateSchemaInlinePlugin(),
+        {
+          name: "openclaw:relay-shared-gateway-call",
+          resolveId: {
+            order: "pre",
+            handler(id, importer) {
+              return id === "../gateway/call.js" &&
+                importer?.replaceAll("\\", "/").endsWith("/src/cli/native-hook-relay-cli.ts")
+                ? { id, external: true }
+                : null;
+            },
+          },
+        },
+      ],
     },
     false,
   ),

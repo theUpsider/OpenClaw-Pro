@@ -92,7 +92,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -413,6 +412,30 @@ describe("handleInlineActions", () => {
     expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
 
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
+
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";
     const ctx = commandCtx(body, {
@@ -675,8 +698,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -744,7 +765,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)

@@ -22,6 +22,7 @@ import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   loadSessionEntry,
   patchSessionEntryCore,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -69,6 +70,36 @@ describe("worker turn launcher local placement", () => {
     localProvider = createLauncher();
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
+
+  it.each(["active", "reclaimed"] as const)(
+    "refuses a sandbox-required turn on a recorded %s paired device without a required profile",
+    async (state) => {
+      const entry = loadSessionEntry(fx.sessionTarget);
+      assert.ok(entry);
+      await replaceSessionEntry(fx.sessionTarget, { ...entry, sandbox: "required" });
+      expect(loadSessionEntry(fx.sessionTarget)?.sandbox).toBe("required");
+      if (state === "active") {
+        await fx.seedActivePlacement();
+      } else {
+        await fx.seedReclaimedPlacement();
+      }
+      const original = fx.placements.get(fx.SESSION_ID);
+      const environments = fx.unusedEnvironments();
+      vi.mocked(environments.get).mockReturnValue({
+        ...fx.attachedEnvironment(),
+        providerId: "device",
+      });
+      const redispatchPlacement = vi.fn();
+      const provider = createLauncher({ environments, redispatchPlacement });
+      const runLocal = vi.fn(localResult);
+      const input = fx.turn("required-device");
+      await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+        "This session requires a sandbox",
+      );
+      expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+      expectUncalled(runLocal, redispatchPlacement, environments.inspectTurnLease);
+    },
+  );
 
   it.each(["worker-turn", "remote-exec"] as const)(
     "refuses participating %s before a worker claim, credentials, or local fallback",
@@ -436,7 +467,6 @@ describe("worker turn launcher local placement", () => {
       }
       expect(runLocal).not.toHaveBeenCalled();
 
-      // Publication can retain the old repository row after an explicit move.
       await patchSessionEntryCore(
         fx.sessionTarget,
         (entry) => ({ ...entry, repositoryWorkspaceId: undefined }),
@@ -667,7 +697,6 @@ describe("worker turn launcher local placement", () => {
         }),
     );
 
-    // The raw turn selects OpenClaw; admission must use the prepared owner's policy.
     await expect(executeTurn(provider, runId, runLocal)).rejects.toThrow(
       `Cloud worker turns require the OpenClaw runtime, not ${runtimeId}`,
     );

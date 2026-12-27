@@ -26,7 +26,6 @@ function sessionIdentity(row: UsageSessionEntry) {
   return JSON.stringify([row.agentId, row.key, row.sessionId, row.includedSessionIds?.toSorted()]);
 }
 
-// Cohort and row accumulation can differ by roundoff. Counts and all other discrete facts are exact.
 function sameReportValue(a: unknown, b: unknown, relativeError: number): boolean {
   if (a === b) {
     return true;
@@ -43,7 +42,6 @@ function sameReportValue(a: unknown, b: unknown, relativeError: number): boolean
     );
   }
   if (isRecord(a) && isRecord(b)) {
-    // Optional fields may be omitted on the wire.
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const key of keys) {
       if (!sameReportValue(a[key], b[key], relativeError)) {
@@ -62,7 +60,6 @@ function groupByIdentity<T>(rows: readonly T[] | undefined, identity: (row: T) =
   return Object.groupBy(rows, identity);
 }
 
-// The overview takes the largest quarter p95. Detail ranks the combined samples.
 function comparableLatency<T extends { p95Ms?: number }>(latency: T | undefined) {
   if (!latency) {
     return undefined;
@@ -72,7 +69,6 @@ function comparableLatency<T extends { p95Ms?: number }>(latency: T | undefined)
 }
 
 function comparableAggregates(aggregates: SessionsUsageResult["aggregates"]) {
-  // These groups are ranked by measurements. Roundoff can change their display order.
   return {
     ...aggregates,
     latency: comparableLatency(aggregates.latency),
@@ -82,21 +78,20 @@ function comparableAggregates(aggregates: SessionsUsageResult["aggregates"]) {
       tools: groupByIdentity(aggregates.tools.tools, (row) => row.name),
     },
     byModel: groupByIdentity(aggregates.byModel, (row) =>
-      usageModelIdentity(row.provider, row.model),
+      usageModelIdentity(row.provider, row.model, row.authProfile),
     ),
     byProvider: groupByIdentity(aggregates.byProvider, (row) => row.provider ?? "unknown"),
     byAgent: groupByIdentity(aggregates.byAgent, (row) => row.agentId),
     byChannel: groupByIdentity(aggregates.byChannel, (row) => row.channel),
     byCreator: groupByIdentity(aggregates.byCreator, (row) => row.key),
     modelDaily: groupByIdentity(aggregates.modelDaily, (row) =>
-      usageDailyModelIdentity(row.date, row.provider, row.model),
+      usageDailyModelIdentity(row.date, row.provider, row.model, row.authProfile),
     ),
   };
 }
 
 function measuredUsage(row: UsageSessionEntry, days: ReadonlySet<string>) {
   const { usage } = compactUsageOverviewSession(row, days);
-  // Recomputing cache metadata for a new prompt report does not change the measured usage.
   return usage
     ? {
         ...usage,
@@ -183,6 +178,10 @@ export function createUsageExportRequest(
         (displayed && !matchesDisplayedSnapshot(displayed, data, selectedQuery))
       ) {
         throw new Error(t("usage.export.changed"));
+      }
+      if (format === "sessions-csv" && selectedQuery.selectedDays?.length) {
+        const days = new Set(selectedQuery.selectedDays);
+        data.sessions = data.sessions.map((session) => compactUsageOverviewSession(session, days));
       }
       return { connection, data, format };
     },

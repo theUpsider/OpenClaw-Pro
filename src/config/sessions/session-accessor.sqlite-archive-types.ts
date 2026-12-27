@@ -36,8 +36,18 @@ type SessionColdOversized = {
   lowerBoundBytes: number;
 };
 export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
+export type SessionColdCleanupMarkVerdict = {
+  sessionId: string;
+  archiveSha256: string;
+  archivedAt: number;
+  maxSeq: number;
+  observedEpoch: number | null;
+};
 export type SessionColdBatchInput = {
+  detachBeforeMs?: number;
+  detachCursor?: import("./session-cold-storage-selection.js").SessionDetachmentCursor;
   cleanupCursor?: SessionColdCleanupCursor;
+  cleanupIdleFingerprint?: string;
   databaseOptions: OpenClawAgentDatabaseOptions & { path: string };
   admissionIdentities: string[];
   liveSessionKeys: string[];
@@ -47,9 +57,14 @@ export type SessionColdBatchInput = {
   maxBytes: number;
 };
 export type SessionColdBatchPrepared = {
+  detachCandidates?: import("./session-cold-storage-selection.js").SessionDetachmentCandidate[];
   cleanupCursor?: SessionColdCleanupCursor;
+  cleanupFingerprint?: string;
+  cleanupSkipped?: boolean;
   freePages: number;
   cleanupSessionIds: string[];
+  cleanupMarkVerdicts: SessionColdCleanupMarkVerdict[];
+  installCleanupMarks: boolean;
   needsReconcile: boolean;
   protectionKeys: string[];
   prepared: SessionColdPrepared[];
@@ -192,7 +207,18 @@ export type SqliteArchiveOperation =
 
 export type SqliteArchiveOneShotWorkerData = (
   | Extract<SqliteArchiveOperation, { operation: "materialize" | "publish" }>
-  | { operation: "cold-embed-snapshot"; snapshotPath: string; sourceStorePath: string }
+  | {
+      operation: "legacy-worker-prompts";
+      sourceStorePath: string;
+      snapshot: DatabasePathIdentity | undefined;
+      sessionIds: string[];
+    }
+  | {
+      operation: "cold-embed-snapshot";
+      snapshotPath: string;
+      sourceStorePath: string;
+      trajectoryDirectory?: string;
+    }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {

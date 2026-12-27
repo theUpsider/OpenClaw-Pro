@@ -2,7 +2,6 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 
-/** Decision providers require an explicit model; an empty value disables the role. */
 export const DecisionModelSchema = z
   .string()
   .trim()
@@ -13,7 +12,7 @@ export const DecisionModelSchema = z
   );
 
 /** Reasoning level accepted by one model-chain entry (mirrors agents.<id>.thinkingDefault). */
-export const AgentModelThinkingSchema = z.enum(ALL_THINKING_LEVELS);
+const AgentModelThinkingSchema = z.enum(ALL_THINKING_LEVELS);
 
 /**
  * One ordered model-chain entry: a bare provider/model ref, or the object form
@@ -21,7 +20,7 @@ export const AgentModelThinkingSchema = z.enum(ALL_THINKING_LEVELS);
  * auth-profile suffix; the optional `thinking` adds a per-entry reasoning level
  * without changing the ref or the entry's position in the chain.
  */
-export const AgentModelEntrySchema = z.union([
+const AgentModelEntrySchema = z.union([
   z.string(),
   z.strictObject({
     /** Provider/model ref, optionally with a trailing `@provider:profile` suffix. */
@@ -48,9 +47,7 @@ export const AgentToolModelSchema = z.union([
   z.string(),
   z.strictObject({
     primary: z.string().optional(),
-    /** Per-tool model fallbacks (provider/model). */
     fallbacks: z.array(z.string()).optional(),
-    /** Optional provider request timeout in milliseconds for capabilities that support it. */
     timeoutMs: z.number().int().positive().optional(),
   }),
 ]);

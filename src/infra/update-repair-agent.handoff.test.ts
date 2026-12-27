@@ -29,7 +29,6 @@ const fixture = vi.hoisted(() => ({
   stream: vi.fn<StreamFn>(),
   handoff: undefined as ReturnType<typeof createManagedHandoffTestBinding> | undefined,
 }));
-// Only inference is synthetic; tool execution, auth and database lifecycle are real.
 vi.mock("../agents/provider-stream.js", () => ({
   registerProviderStreamForModel: () => fixture.stream,
 }));
@@ -58,8 +57,6 @@ it("settles the real repair turn without closing a parent lease before Doctor ad
     );
     fixture.handoff.assertPath(resolveManagedUpdateLeaseDatabasePath());
     vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
-    // Match plugins.enabled=false during discovery, before the fixture config is loaded.
-    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     const agentDir = state.agentDir("owner");
     const auth = await createRepairAuthRuntime();
     const save = (profiles: AuthProfileStore["profiles"], dir = agentDir) =>
@@ -109,13 +106,9 @@ it("settles the real repair turn without closing a parent lease before Doctor ad
         }),
       ),
     );
-    // Keep cold loading outside the deterministic model-turn budget.
     await Promise.all([
       import("../agents/embedded-agent.js"),
       import("../agents/embedded-agent-runner/run-entry.js"),
-      // The public runner defers both the attempt and tool catalog until the turn.
-      import("../agents/embedded-agent-runner/run/attempt.js"),
-      import("../agents/openclaw-tools.js"),
     ]);
     const parent = createMaintenanceScope();
     try {
@@ -134,7 +127,6 @@ it("settles the real repair turn without closing a parent lease before Doctor ad
         status: "completed",
         envelope: { status: "ok", final: "Repair completed." },
       });
-      // These checks must precede fixture teardown: cleanup must not hide a leaked lease.
       expect((await leases()).map((lease) => lease.agent_id)).toEqual(["independent"]);
       const saved = load();
       expect(saved.usageStats?.["fixture:repair"]?.lastUsed).toBeGreaterThan(0);

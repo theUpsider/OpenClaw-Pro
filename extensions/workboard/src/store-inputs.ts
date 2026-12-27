@@ -34,7 +34,6 @@ type WorkboardCardInput = {
   idempotencyKey?: unknown;
   skills?: unknown;
   workspace?: unknown;
-  /** Trusted mutation provenance; not accepted from public tool schemas. */
   workspaceAccess?: unknown;
   maxRuntimeSeconds?: unknown;
   maxRetries?: unknown;
@@ -62,7 +61,6 @@ type WorkboardCardInput = {
 };
 
 export type WorkboardCardPatch = WorkboardCardInput;
-/** Internal builders carry launch state separately from untrusted metadata. */
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
 };
@@ -74,7 +72,6 @@ export type WorkboardUpdateCardOptions = {
    */
   actor?: WorkboardMutationScope | null;
   automationLaunch?: WorkboardLaunchState;
-  /** Replaces automation.verifications; built only by workboard_verify. */
   automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
@@ -90,7 +87,6 @@ export type WorkboardUpdateCardOptions = {
   expectedUpdatedAt?: number;
   mover?: WorkboardMover;
   ownerSlot?: WorkboardOwnerSlot;
-  preserveProofId?: string;
   preserveNotificationId?: string;
   /**
    * Whether *this write* introduces review data, i.e. whether the review budget guard
@@ -105,7 +101,7 @@ export type WorkboardUpdateCardOptions = {
    * budget guard applies. Resolved by `updateCard` from the patch via
    * `reviewRequestsWrittenInPatch`, never supplied by a caller: the metadata trims that
    * run after `normalizeMetadata` have to carry it too, or a later unguarded trim would
-   * still drop a comment or a proof to make room for the list.
+   * still drop a comment or an artifact to make room for the list.
    */
   reviewRequestsWritten?: boolean;
   onClassifications?: (change: WorkboardClassificationChange) => void;
@@ -174,7 +170,6 @@ export type WorkboardClaimInput = WorkboardMutationScope & {
 };
 export type WorkboardClaimOptions = {
   assertOwnerCurrent?: () => void;
-  /** Trusted dispatcher guard; never accepted from public tool or gateway input. */
   expectedAuthority?: {
     boardId: string;
     status: WorkboardCard["status"];
@@ -184,7 +179,6 @@ export type WorkboardClaimOptions = {
     workspace?: WorkboardWorkspace;
     workspaceAccess?: WorkboardWorkspaceAccess;
   };
-  /** Trusted legacy-card adoption; applied only while expectedAuthority still matches. */
   adoptWorkspaceAccess?: WorkboardWorkspaceAccess;
   mover?: WorkboardMover;
 };
@@ -233,7 +227,8 @@ export type WorkboardDispatchSkip = {
   cardId: string;
   title: string;
   ownerId: string;
-  reason: "owner_busy";
+  /** session_alive: the card's previous worker session still runs or waits. */
+  reason: "owner_busy" | "session_alive";
 };
 export type WorkboardListOptions = {
   boardId?: unknown;
@@ -296,7 +291,6 @@ export type WorkboardNotificationEventsInput = WorkboardNotificationListOptions 
 export type WorkboardMutationScope = {
   ownerId?: unknown;
   token?: unknown;
-  /** Host run id of the calling agent turn; refuses writes from a superseded attempt. */
   runId?: unknown;
   /** Server-resolved calling agent, recorded on the event; claim checks ignore it. */
   agentId?: string;

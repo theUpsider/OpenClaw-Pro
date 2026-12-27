@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
-import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { revealChatModelOption, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createStandardCloudProfile } from "../test-helpers/session-placement.ts";
 import { tooltipTitleText } from "./control-ui-e2e-suite.test-support.ts";
 import { createPageOpener } from "./new-session-page.scenario.test-support.ts";
@@ -126,11 +126,20 @@ suite.define(() => {
     await pollEnabled(start).toBe(true);
 
     await model.click();
-    await selectChatModelOption(page, "openai/gpt-5.6-luna");
-    await pollText(model.locator(".chat-controls__inline-select-label")).toBe("5.6 Luna");
+    const incompatible = await revealChatModelOption(page, "openai/gpt-5.6-luna");
+    expect(await incompatible.getAttribute("aria-disabled")).toBe("true");
+    await page.keyboard.press("Escape");
+
+    await gateway.setMethodResponse("models.list", {
+      models: [
+        runtimeModel("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "codex"),
+        runtimeModel("gpt-5.6-luna", "GPT-5.6 Luna", "openai", "openclaw"),
+      ],
+    });
+    await gateway.emitGatewayEvent("chat.metadata.changed", {});
+    await pollDisabled(start).toBe(true);
     await pollAttribute(where, "data-cloud-profile").toBe("aws");
     await pollAttribute(where, "data-machine-class").toBe("fast");
-    await pollDisabled(start).toBe(true);
     expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(0);
 
@@ -146,7 +155,8 @@ suite.define(() => {
     await page.keyboard.press("Escape");
 
     await model.click();
-    await selectChatModelOption(page, "anthropic/claude-sonnet-4-6");
+    await selectChatModelOption(page, "openai/gpt-5.6-luna");
+    await pollText(model.locator(".chat-controls__inline-select-label")).toBe("5.6 Luna");
     await pollAttribute(where, "data-cloud-profile").toBe("aws");
     await pollAttribute(where, "data-machine-class").toBe("fast");
     await pollEnabled(start).toBe(true);

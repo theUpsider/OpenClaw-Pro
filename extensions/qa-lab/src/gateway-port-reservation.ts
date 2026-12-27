@@ -1,7 +1,20 @@
 import type { Server } from "node:net";
 
-export async function reserveQaGatewayPort(server: Server) {
-  // Reject probes so release cannot wait on accepted sockets.
+type QaGatewayPortReservation = { port: number; release(): Promise<void> };
+
+type QaGatewayPortReserver = (server: Server) => Promise<QaGatewayPortReservation>;
+
+let testReserver: QaGatewayPortReserver | undefined;
+
+/** Test hook: let a test route the gateway's port reservation to its own claimed listener. */
+export function setQaGatewayPortReserverForTest(reserver: QaGatewayPortReserver | undefined): void {
+  testReserver = reserver;
+}
+
+export async function reserveQaGatewayPort(server: Server): Promise<QaGatewayPortReservation> {
+  if (testReserver) {
+    return testReserver(server);
+  }
   server.on("connection", (socket) => socket.destroy());
   const port = await new Promise<number>((resolve, reject) => {
     const handleError = (error: Error) => {

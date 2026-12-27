@@ -1,9 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { requestSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { retryBusyWorkerBegin } from "../infra/sqlite-worker-admission-retry.js";
 import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
   type SqliteWorkerCommand,
@@ -104,7 +106,6 @@ function listBoundedPluginStateEntries(
   });
 }
 
-/** Keep expired raw rows so a later clock correction has the same view as SQL. */
 function loadPluginStateNamespaceRows(
   store: PluginStateDatabase,
   params: { pluginId: string; namespace: string; maxBytes: number },
@@ -116,7 +117,6 @@ function loadPluginStateNamespaceRows(
     .limit(PLUGIN_STATE_NAMESPACE_MAX_ROWS + 1);
   const payload = query.select(["entry_key", "value_json", "created_at", "expires_at"]);
   if (isPostgresSqlConnection(store.db)) {
-    // The PG adapter buffers results; size metadata bounds the payload before materialization.
     return runSqliteReadSnapshotSync(store.db, () => {
       const sizes = executeSqliteQuerySync(
         store.db,
@@ -125,7 +125,6 @@ function loadPluginStateNamespaceRows(
           eb.fn<number>("octet_length", ["value_json"]).as("value_bytes"),
         ]),
       ).rows;
-      // UTF-8 byte lengths conservatively bound the retained UTF-16 strings.
       const bytes = sizes.reduce(
         (sum, row) => sum + 128 + 2 * (row.key_bytes + row.value_bytes),
         0,
@@ -185,7 +184,6 @@ export function readPluginStateCommand(
         };
     }
   } catch (error) {
-    // Lease bootstrap precedes creation of the plugin-state table; other missing tables are damage.
     if (
       isMissingPluginStateTableError(error) &&
       !hasOpenClawStateTablesBeyondStartupCheckpoint(store.db)
@@ -230,9 +228,8 @@ function operationHandlerKey(
   return JSON.stringify([input.module.modulePath, input.module.boundaryRoot, input.exportName]);
 }
 
-/** Load plugin code before entering any native read or write transaction. */
 export async function preparePluginStateOperation(input: PluginStateOperationInput): Promise<void> {
-  if ("deleteKeys" in input) {
+  if (!("module" in input)) {
     return;
   }
   const key = operationHandlerKey(input);
@@ -270,8 +267,6 @@ export function executePluginStateCommand(
 ): PluginStateWriteOperations[keyof PluginStateWriteOperations]["output"] {
   const description = pluginStateWorkerOperations[command.type];
   const submitted = preparePluginStateReceiptInput(command);
-  // Initial grants may wait for the host, so request them before taking the writer.
-  // Commit grants still recheck session authority inside the transaction.
   const admit = (stage: "transaction" | "commit") =>
     requestSessionEntriesCurrentAdmission(command.input?.sessionEntryCurrentSources, {
       stage,
@@ -306,15 +301,31 @@ export function executePluginStateCommand(
     try {
       const operationInput = command.input;
       const handler: PluginStateOperationHandler<PluginStateOperationDefinitions> | undefined =
-        "deleteKeys" in operationInput
-          ? (_command, tx) => {
+        "module" in operationInput
+          ? operationHandlers.get(operationHandlerKey(operationInput))
+          : ({ type, input }, tx) => {
+              if (type === "patchEntries") {
+                if (!isRecord(input) || !Array.isArray(input.keys) || !isRecord(input.fields)) {
+                  throw new Error("Invalid plugin state patch");
+                }
+                for (const key of input.keys) {
+                  if (typeof key !== "string") {
+                    throw new Error("Invalid plugin state key");
+                  }
+                  const row = tx.lookup(0, key);
+                  if (!isRecord(row)) {
+                    throw new Error("Plugin state entry to patch is missing or is not an object");
+                  }
+                  tx.set(0, key, { ...row, ...input.fields });
+                }
+                return;
+              }
               for (const key of operationInput.deleteKeys) {
                 for (const index of operationInput.writeStores) {
                   tx.delete(index, key);
                 }
               }
-            }
-          : operationHandlers.get(operationHandlerKey(operationInput));
+            };
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }
@@ -374,8 +385,6 @@ export function executePluginStateCommand(
   }
   if (command.type === "pluginState.clearRuntimeHealth") {
     try {
-      // An absent health mirror must not open or upgrade a native-only state database.
-      // A positive observation still rereads current rows inside the write transaction.
       const present = withPluginStateDatabaseReadOnly(
         "entries",
         (store) => hasRuntimeHealthEntriesToClear(store, command.input),
@@ -405,9 +414,7 @@ export function executePluginStateCommand(
     );
   }
   try {
-    if (command.type === "pluginState.observe" && isPostgresSqlConnection(database.db)) {
-      // Observe has no postimage. Keep its authority checks and identity, while letting
-      // PostgreSQL read the committed row without taking the shared advisory writer lock.
+    if (command.type === "pluginState.observe") {
       admit("transaction");
       return ok(
         runSqliteReadSnapshotSync(database.db, () => {
@@ -421,7 +428,6 @@ export function executePluginStateCommand(
       );
     }
     if (command.type === "pluginState.replaceEntry") {
-      // Replacing an approval first revokes its predecessor, even if registration fails.
       admit("transaction");
       runOpenClawStateWriteTransaction(
         (store) => {
@@ -433,55 +439,56 @@ export function executePluginStateCommand(
         { ...options, database },
       );
     }
-    admit("transaction");
-    return ok(
-      runOpenClawStateWriteTransaction(
-        (store) => {
-          const result = withPluginStateWorkerReceipt(store.db, submitted, () => {
-            switch (command.type) {
-              case "pluginState.appendJournal":
-                return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
-              case "pluginState.observe":
-                return observePluginStateEntry(
-                  store,
-                  command.input,
-                  captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
-                );
-              case "pluginState.compareUpdate":
-              case "pluginState.compareDelete":
-                return compareAndApplyPluginStateEntry(
-                  store,
-                  command.input,
-                  captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
-                );
-              case "pluginState.moveEntries":
-                return movePluginStateEntries(store, command.input);
-              case "pluginState.register":
-              case "pluginState.replaceEntry":
-                return registerPluginStateEntry(store, command.input);
-              case "pluginState.replace":
-                return replacePluginStateNamespace(store, command.input);
-              case "pluginState.registerIfAbsent":
-                return registerPluginStateEntryIfAbsent(store, command.input);
-              case "pluginState.deleteIfEqual":
-                return deletePluginStateEntryIfEqual(store, command.input);
-              case "pluginState.consume":
-                return consumePluginStateEntry(store, command.input);
-              case "pluginState.delete":
-                return deletePluginStateEntry(store.db, command.input) > 0;
-              case "pluginState.clear":
-                return clearPluginStateNamespace(store.db, command.input);
-              case "pluginState.clearRuntimeHealth":
-                return clearRuntimeHealthEntries(store, command.input);
-              default:
-                throw new Error("Plugin-state read command entered its write path");
-            }
-          });
-          admit("commit");
-          return result;
-        },
+    const write = (store: OpenClawStateDatabase) => {
+      const result = withPluginStateWorkerReceipt(store.db, submitted, () => {
+        switch (command.type) {
+          case "pluginState.appendJournal":
+            return registerPluginStateSequencedJournalEntryInDatabase(store, command.input);
+          case "pluginState.compareUpdate":
+          case "pluginState.compareDelete":
+            return compareAndApplyPluginStateEntry(
+              store,
+              command.input,
+              captureOpenClawStateDatabaseReadAdmission(store.path).identity.key,
+            );
+          case "pluginState.moveEntries":
+            return movePluginStateEntries(store, command.input);
+          case "pluginState.register":
+          case "pluginState.replaceEntry":
+            return registerPluginStateEntry(store, command.input);
+          case "pluginState.replace":
+            return replacePluginStateNamespace(store, command.input);
+          case "pluginState.registerIfAbsent":
+            return registerPluginStateEntryIfAbsent(store, command.input);
+          case "pluginState.deleteIfEqual":
+            return deletePluginStateEntryIfEqual(store, command.input);
+          case "pluginState.consume":
+            return consumePluginStateEntry(store, command.input);
+          case "pluginState.delete":
+            return deletePluginStateEntry(store.db, command.input) > 0;
+          case "pluginState.clear":
+            return clearPluginStateNamespace(store.db, command.input);
+          case "pluginState.clearRuntimeHealth":
+            return clearRuntimeHealthEntries(store, command.input);
+          default:
+            throw new Error("Plugin-state read command entered its write path");
+        }
+      });
+      admit("commit");
+      return result;
+    };
+    const run = (operation: typeof write, busyTimeoutMs?: number) => {
+      admit("transaction");
+      return runOpenClawStateWriteTransaction(
+        operation,
         { ...options, database },
-      ),
+        { busyTimeoutMs },
+      );
+    };
+    return ok(
+      command.type === "pluginState.delete" || command.type === "pluginState.register"
+        ? retryBusyWorkerBegin(database, write, run)
+        : run(write),
     );
   } catch (error) {
     return failure(error);

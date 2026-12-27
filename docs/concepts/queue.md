@@ -51,6 +51,13 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
 
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting entry that can start gets the next turn.
+
+A `/followup` message keeps its place in the queue and does not move ahead of waiting
+background results, so a normal message you send later can run before it.
+
 Messages from channels using durable ingress admission, including Discord and Telegram, keep separate followup turns: `collect` behaves like `followup` there. Each message owns an exclusive admission lifecycle so one source cannot commit before another rejects a combined turn. Compatible Gateway `chat.send` inputs use non-exclusive lifecycles and can still collect.
 
 Slack’s [inbound debounce](/concepts/messages#inbound-debouncing) still combines compatible messages before they enter the reply queue when enabled. An explicit queue mode overrides the Slack DM default.
@@ -193,7 +200,12 @@ Rejected outcomes are reported separately, including when `drop:new` refuses a
 where the ingress ledger records the outcome; surfaces without that ledger retain
 their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
-apply. Gateway-backed chat and the local embedded TUI support this
+apply. When a message queues behind a turn that the reply watchdog stopped and
+that no remaining forced cleanup can retire, the sender is told that the earlier turn is stuck, that the
+message has not run, and what to do: as a notice on channels, and on the queued row (the pending
+input's `stuck` flag) in clients with queue status. Gateway clients never get it as a chat reply, so the
+Gateway TUI shows no stuck notice yet.
+Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
 steering the active run.
 
@@ -265,6 +277,8 @@ not a local-mode command.
 
 ## Input durability
 
+After a restart, messages from people and automation follow-ups do not wait for older command results. Those results arrive one at a time.
+
 Ordinary user input sent through `chat.send` to an existing session is stored in the per-agent database
 before the Gateway acknowledges it. This includes the Control UI, TUI, CLI, native apps, and RPC clients.
 Other connected clients can display the accepted input while it waits, without waiting for a new agent turn.
@@ -334,6 +348,7 @@ oldest pending message keeps its place ahead of later messages in the same lane.
 - Applies to auto-reply agent runs across all inbound channels that use the gateway reply pipeline (WhatsApp web, Telegram, Slack, Discord, Signal, iMessage, webchat, etc.).
 - Default lane (`main`) is process-wide for inbound turns; set `agents.defaults.maxConcurrent` to allow multiple sessions in parallel.
 - Heartbeat embedded runs use the bounded `cron-nested` lane for global admission so slow background work does not block inbound replies, while the configured heartbeat session controller still serializes work for that session.
+- Background `exec` notices and system events share `main` at normal priority after the session mailbox. Restart resumptions use `restart-recovery`. Tool handoffs, including project moves, keep the original turn’s lane.
 - Additional lanes may exist (e.g. `cron`, `cron-nested`, `nested`) so background jobs can run in parallel without blocking inbound replies. Isolated cron agent turns hold a `cron` slot while their inner agent execution uses `cron-nested`. Shared non-cron `nested` flows keep their own lane behavior. These detached runs remain owned by their native runtime.
 - Ordinary sub-agent execution uses `subagent:<immediate session>`. `agents.defaults.subagents.maxConcurrent` defaults to `8` for each session; independent sessions and nested orchestrators do not share those slots. The separate `maxChildrenPerAgent` admission limit still applies. [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - [Swarm](/tools/swarm) collector children use `subagent:swarm:<schedulerGroupKey>`, capped by the group's resolved `tools.swarm.maxConcurrent` (default `32`). They do not occupy their parent's ordinary sub-agent lane. An ordinary child spawned by a collector uses that collector's own sub-agent lane. Swarm's `maxChildrenPerGroup` and `maxTotalPerGroup` remain separate admission limits. Lane diagnostics identify the swarm lane and its group key.
@@ -363,6 +378,8 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
   - Incoming messages waiting for admission are `waiting`, not `processing`. Diagnostics ask the controller to reconcile stale bookkeeping when no run owns it: runnable mailbox work is woken, while queued input or retained cleanup stays visibly `waiting`. Reconciliation preserves queue counts and never releases writer custody. The controller watchdog owns active-run recovery. A timeout requests cleanup but never proves that a writer has stopped.
   - Repeated model requests without semantic progress share one stagnation clock, starting with the first retry. A long initial response that hits its output limit therefore leaves a full recovery window for the corrective request. Successfully completed embedded tools reset the clock under their current run owner, even if the enclosing response later hits its output limit. Failed, blocked, or retired-owner tools do not reset it. Fresh transport bytes or later retries cannot renew it indefinitely. Recovery rechecks that evidence before aborting, honors owned tool and provider retry deadlines, and lets the existing run owner settle before the queue drains.
   - Repeated warning lines back off while the session remains unchanged. Watchdog progress, recovery deduplication, and cleanup remain owned by the exact operation, independent of the diagnostic heartbeat.
+  - When a message has waited unselected in the session mailbox longer than the warning threshold, the `stuck session` and `long-running session` lines add `mailboxWait` (its wait age), `mailboxBlocker` (why the mailbox selector last selected nothing, for example `active`, `stale-claim` or `withdrawal-hold`; `other-input` when it refused another session's input ahead of this one), and for an active turn `activeOperationPhase` and `activeOperationAge`. Every field describes only inputs and turns of the warned session id. These fields only report; they do not select the message or start recovery.
+  - A `reply watchdog: ... action=blocked` line adds facts about the turn and the watchdog's latest attempt to end it: `operationPhase`, `executionStarted`, `producerFences` (writer fences registered now), `cleanup` (`pending` while that attempt still runs, `returned`, or `threw`) and `cleanupFailures`. The line can follow the first stop as well as a later forced cleanup (`action=expire_cleanup`), so the fields do not show that forced cleanup ran. For example, `executionStarted=false producerFences=0 cleanup=returned` means the turn never started, no writer fence was registered, and the latest attempt returned without an error.
   - When recovery aborts an interactive turn before it replied and its request is already saved in the transcript, OpenClaw attempts one continuation instead of immediately asking the user to retry. When the next queued follow-up is from the same sender and route (for example a `chat.send` with `queueMode: "followup"`), it takes over the outstanding request; otherwise a recovery turn starts on the stalled turn's route. The recovery reply is delivered the same way as any queued follow-up from that source; a Web UI (`chat.send`) recovery arrives as its own run in the chat. Group-thread participant turns get the notice instead, because queued participant replies have no delivery owner. Both use the existing transcript and any newer message to finish and verify the outstanding request, reconciling pending actions without repeating completed work, or report a blocker. Other senders' queued messages and channel messages that arrived during the stalled turn run afterwards as their own turns. The "stopped making progress" notice is the last resort if that continuation also stalls or cannot be scheduled, including when the original request was not yet saved. Heartbeat and cron turns are unaffected.
 
 ## Related

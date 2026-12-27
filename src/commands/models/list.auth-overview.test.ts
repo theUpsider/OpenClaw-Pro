@@ -8,7 +8,7 @@ import {
   setConfigResolutionFacts,
 } from "../../config/resolution-facts.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
-import { withEnv } from "../../test-utils/env.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   formatProviderAuthProfileCounts,
   resolveProviderAuthOverview,
@@ -73,7 +73,7 @@ it("reports an explicit provider env SecretRef ahead of stored profiles", async 
   });
   const envRefs = new Map([["models.providers.custom.apiKey", "CUSTOM_PROVIDER_KEY"]]);
   setConfigResolutionFacts(cfg, createConfigResolutionFacts([], new Map(), undefined, envRefs));
-  const result = await withEnv({ CUSTOM_PROVIDER_KEY: "current-provider-key" }, () =>
+  const result = await withEnvAsync({ CUSTOM_PROVIDER_KEY: "current-provider-key" }, () =>
     resolveOverview(
       "custom",
       {
@@ -138,7 +138,7 @@ it.each([
   ["oauth:openai", { kind: "models.json", detail: marker }, marker],
   ["OPENAI_API_KEY", { kind: "missing", detail: "missing" }, masked],
 ] as const)("displays %s without exposing credentials", async (apiKey, effective, value) => {
-  const result = await withEnv({ OPENAI_API_KEY: undefined }, () =>
+  const result = await withEnvAsync({ OPENAI_API_KEY: undefined }, () =>
     resolveOverview(
       "openai",
       {},
@@ -157,6 +157,5 @@ it("renders the exact profile count line and survives console secret redaction",
   const { redactSensitiveText } = await import("../../logging/redact.js");
   const line = formatProviderAuthProfileCounts({ count: 2, oauth: 1, token: 1, apiKey: 0 });
   expect(line).toBe("2 (1 oauth, 1 token, 0 api-key)");
-  // key=value counts used to be mistaken for credentials by the console redactor.
   expect(redactSensitiveText(`profiles=${line}`)).toBe(`profiles=${line}`);
 });

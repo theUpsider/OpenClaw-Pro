@@ -84,7 +84,6 @@ export function registerNativeDeviceDispatchTests({
         ensureNodeWorkerBundle,
       });
       const previousRegistry = getActivePluginRegistry();
-      // Core device placement must not require a fabricated plugin owner/manifest.
       setActivePluginRegistry(createEmptyPluginRegistry(), "named-native-device", "default");
       try {
         useDeviceSession();
@@ -104,8 +103,6 @@ export function registerNativeDeviceDispatchTests({
         getDispatchTestMocks().resolveTarget.mockImplementation(
           resolveGatewaySessionStoreTargetInWorker,
         );
-        // Exercise RPC admission and the real profile/provider lifecycle; workspace sync
-        // and placement activation remain the existing dispatch fixture boundary.
         const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(
           async (request, _onTransition, authorize) => {
             authorize?.();
@@ -229,6 +226,8 @@ export function registerNativeDeviceDispatchTests({
   });
 
   it("synthesizes the core device-provider target for a connected session-capable node", async () => {
+    // Admit the shared state database before dispatch reads it from the worker.
+    openOpenClawStateDatabase();
     useDeviceSession();
     const dispatch = vi.fn().mockResolvedValue(activeDevicePlacement("device-1"));
     const respond = await invokeSessionDispatch(

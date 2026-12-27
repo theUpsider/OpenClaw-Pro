@@ -45,6 +45,7 @@ import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-db-s
 import { readExistingAgentSchemaMeta } from "../../state/openclaw-agent-db-schema-read.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { publishTrajectoryLog, trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
@@ -194,8 +195,6 @@ describe.skipIf(!connection)("agent database port", () => {
         });
         fs.mkdirSync(state.workspaceDir, { recursive: true });
         fs.writeFileSync(path.join(state.workspaceDir, "MEMORY.md"), "Synthetic port memory.\n");
-        // Keep custody, the memory write, worker transport and statistics real;
-        // the embedding/plugin service is a fixed external fixture.
         const memory = vi
           .spyOn(memoryRuntime, "getActiveMemorySearchManagerCore")
           .mockImplementationOnce(async () => {
@@ -287,6 +286,29 @@ describe.skipIf(!connection)("agent database port", () => {
             { navigation_type: null, navigation_display: 0 },
           ]);
         }
+        const logPath = trajectoryLogPath(agentPath, "lazy-session");
+        const payload = JSON.stringify({
+          type: "session.ended",
+          sessionId: "lazy-session",
+          runId: "ported",
+        });
+        await publishTrajectoryLog(
+          logPath,
+          {
+            sessionId: "lazy-session",
+            records: [
+              {
+                seq: 0,
+                runId: "ported",
+                at: 1,
+                observed: 1,
+                bytes: Buffer.byteLength(payload) + 1,
+                payload,
+              },
+            ],
+          },
+          () => {},
+        );
         try {
           const result = await doctorDatabasePort({ family: "agent", to: "postgres" });
           expect(result).toMatchObject({
@@ -309,6 +331,10 @@ describe.skipIf(!connection)("agent database port", () => {
           if (intended.engine !== "postgres") {
             throw new Error("Expected a PostgreSQL destination");
           }
+          expect(
+            await rows(`SELECT event_json FROM "${intended.namespace}".trajectory_runtime_events`),
+          ).toEqual([{ event_json: payload }]);
+          expect(fs.existsSync(logPath)).toBe(false);
           expect(
             await rows(
               `SELECT c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -862,7 +888,6 @@ describe.skipIf(!connection)("agent database port", () => {
         stopped: true,
       };
       if (registryEngine === "sqlite") {
-        // R14 refuses a PostgreSQL-configured update backed by a physical SQLite registry.
         await expect(createUpdateDatabaseBackup(capture)).rejects.toThrow(
           /Existing SQLite state data cannot switch engines/,
         );
@@ -942,7 +967,6 @@ describe.skipIf(!connection)("agent database port", () => {
       expect(
         await rows(`SELECT count(*) AS count FROM "${restored.namespace}".memory_index_chunks`),
       ).toEqual([{ count: "1" }]);
-      // Search accelerators are rebuilt by the owner; canonical chunk vectors survive the port.
       expect(
         await rows(
           `SELECT to_regclass('"${restored.namespace}".memory_index_chunks_vec') AS projection`,

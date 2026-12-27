@@ -11,14 +11,11 @@ function isTestRuntimeEnv(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-/** Maximum delay Node timers can represent without overflow warnings. */
 export const MAX_SAFE_TIMEOUT_DELAY_MS = 2_147_483_647;
-/** Default server-side window for gateway preauth handshakes. */
 export const DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS = 30_000;
 /** Connection lifetime after hello before reconnect backoff restarts at its initial delay. */
 export const STABLE_CONNECTION_BACKOFF_RESET_MS = 60_000;
 
-/** Starts the browser-safe deadline that covers Gateway connect preparation and hello. */
 export function startGatewayConnectTimeout(
   onTimeout: () => void,
   timeoutMs = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
@@ -28,7 +25,6 @@ export function startGatewayConnectTimeout(
   return timer;
 }
 
-/** Clears either pending Gateway handshake phase without retaining its timer. */
 export function clearGatewayConnectTimeout(timer: ReturnType<typeof setTimeout> | null): null {
   if (timer !== null) {
     clearTimeout(timer);
@@ -36,14 +32,10 @@ export function clearGatewayConnectTimeout(timer: ReturnType<typeof setTimeout> 
   return null;
 }
 
-/** Default deadline for a single non-streaming Gateway request. */
 export const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000;
-/** Minimum client watchdog delay for connect challenge setup. */
 export const MIN_CONNECT_CHALLENGE_TIMEOUT_MS = 250;
-/** Default maximum client watchdog delay, aligned with the preauth server timeout. */
 export const MAX_CONNECT_CHALLENGE_TIMEOUT_MS = DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS;
 
-/** Clamps arbitrary timer delays to Node's safe range and an optional floor. */
 export function resolveSafeTimeoutDelayMs(delayMs: number, opts?: { minMs?: number }): number {
   const rawMinMs = opts?.minMs ?? 1;
   const minMs = Math.min(
@@ -54,7 +46,6 @@ export function resolveSafeTimeoutDelayMs(delayMs: number, opts?: { minMs?: numb
   return Math.min(MAX_SAFE_TIMEOUT_DELAY_MS, Math.max(minMs, candidateMs));
 }
 
-/** Adds grace time while preserving safe timer bounds if inputs overflow or are invalid. */
 export function addSafeTimeoutDelayGraceMs(
   delayMs: number,
   graceMs: number,
@@ -70,7 +61,6 @@ export function addSafeTimeoutDelayGraceMs(
   );
 }
 
-/** Resolves optional timeout values through a fallback and safe timer clamp. */
 export function resolveFiniteTimeoutDelayMs(
   delayMs: number | null | undefined,
   fallbackMs: number,
@@ -81,7 +71,6 @@ export function resolveFiniteTimeoutDelayMs(
   return resolveSafeTimeoutDelayMs(candidateMs, opts);
 }
 
-/** Clamps connect challenge watchdog timeouts to the gateway-supported range. */
 export function clampConnectChallengeTimeoutMs(
   timeoutMs: number,
   maxTimeoutMs = MAX_CONNECT_CHALLENGE_TIMEOUT_MS,
@@ -92,7 +81,6 @@ export function clampConnectChallengeTimeoutMs(
   );
 }
 
-/** Reads the connect challenge watchdog override from the process environment. */
 export function getConnectChallengeTimeoutMsFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): number | undefined {
@@ -106,7 +94,6 @@ export function getConnectChallengeTimeoutMsFromEnv(
   return undefined;
 }
 
-/** Resolves the client watchdog timeout using explicit, env, then preauth defaults. */
 export function resolveConnectChallengeTimeoutMs(
   timeoutMs?: number | null,
   params?: {
@@ -118,8 +105,6 @@ export function resolveConnectChallengeTimeoutMs(
     env: params?.env,
     configuredTimeoutMs: params?.configuredTimeoutMs,
   });
-  // The client watchdog must never fire before the server-side preauth timeout.
-  // Tests may raise the env override above that server default, so widen the cap.
   const maxTimeoutMs = Math.max(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS, configuredPreauthTimeoutMs);
   if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs)) {
     return clampConnectChallengeTimeoutMs(timeoutMs, maxTimeoutMs);
@@ -131,7 +116,6 @@ export function resolveConnectChallengeTimeoutMs(
   return clampConnectChallengeTimeoutMs(configuredPreauthTimeoutMs, maxTimeoutMs);
 }
 
-/** Resolves the server preauth timeout from env, explicit config, or default. */
 export function resolvePreauthHandshakeTimeoutMs(params?: {
   env?: NodeJS.ProcessEnv;
   configuredTimeoutMs?: number | null;

@@ -142,10 +142,6 @@ type ModelPromptProjectionParams = {
   text: string;
   assertCurrent: () => void;
   assertWritable: () => void;
-  /**
-   * An `external` harness (its runtime builds the prompt) already dispatched the turn without
-   * a projection: its transcript text stays frozen. A `captures` dispatch never reaches here.
-   */
   externalDispatch: boolean;
   onCommitted: (
     admission: UserTurnTranscriptAdmissionReceipt,
@@ -174,6 +170,7 @@ export function preparePersistedModelPromptProjection(
       params.onCommitted(admission, rewritten.message);
       if (!rewritten.unchanged) {
         await publishTranscriptUpdate(admission, {
+          modelPromptProjectionOnly: true,
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,

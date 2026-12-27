@@ -3,7 +3,7 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { nativeRuntime } from "../../test-helpers/chat-model.ts";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { controlQueries } from "./model-control-view-queries.test-support.ts";
 import {
   hostedRuntime,
@@ -77,11 +77,7 @@ async function expectBlocked(f: ReturnType<typeof fixture>) {
   await f.flow.submit();
   expect(f.context.sessions.createResult).not.toHaveBeenCalled();
 }
-afterEach(() => {
-  vi.restoreAllMocks();
-  sessionStorage.clear();
-  localStorage.clear();
-});
+afterEach(resetSubmissionMocks);
 
 it.each(["idle", "rejected"] as const)(
   "retains required worker startup outcome: %s",

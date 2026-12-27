@@ -49,7 +49,6 @@ export type DiscordMessagingActionOptions = {
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
-  /** Originating invocation cancellation for REST work that has not been issued yet. */
   callerSignal?: AbortSignal;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   readContext?: {
@@ -156,8 +155,6 @@ async function resolveDiscordReadAncestry(params: {
   const ancestors: DiscordReadAncestor[] = [];
   const visited = new Set([params.channelId]);
   let parentId = params.parentId;
-  // Discord hierarchy is bounded at thread -> channel -> category. Preserve
-  // that bound so malformed metadata cannot expand authorization-time I/O.
   for (let depth = 0; parentId && depth < 2; depth++) {
     if (visited.has(parentId)) {
       return { ancestors, complete: false };
@@ -319,7 +316,6 @@ export function createDiscordMessagingActionContext(params: {
       cfg: params.cfg,
       accountId,
       extra: {
-        // Every messaging action keeps the caller's cancellation for its REST calls.
         ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
         ...extra,
       },
@@ -431,8 +427,6 @@ export function createDiscordMessagingActionContext(params: {
           channelSlug: target.channelSlug,
         }));
     if (!target.metadataKnown) {
-      // Without provider metadata, the target might be a guild channel, DM, or
-      // group DM. Every plausible scope must allow it before provider content reads.
       return (
         groupPolicy !== "disabled" &&
         directDmEnabled &&
@@ -670,7 +664,6 @@ export function createDiscordMessagingActionContext(params: {
             }
           }
         }
-        // Resolving a user through the send path can create a DM before read policy runs.
         return resolveDiscordChannelId(target);
       }
       try {

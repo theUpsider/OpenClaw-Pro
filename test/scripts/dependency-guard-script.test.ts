@@ -323,7 +323,172 @@ describe("dependency guard script", () => {
     expect(result.stdout).toContain("release-version alignment");
   });
 
-  it("keeps other dependency changes and authors outside the release exemption", () => {
+  it("allows Maintain authors to update and remove existing dependencies with lockfiles", () => {
+    const cases = [
+      ...["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].map(
+        (field) => ({ field, before: "^1.2.3", after: "~2.0.0-beta.1" }),
+      ),
+      {
+        field: "dependencies",
+        before: "npm:@example/package@^1.2.3",
+        after: "npm:@example/package@2.0.0",
+      },
+      { field: "dependencies", before: "git+https://example.com/package.git", after: undefined },
+    ];
+    for (const { field, before, after } of cases) {
+      const files = [{ filename: "package.json" }, { filename: "pnpm-lock.yaml" }];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${manifestPath}?ref=${staleSha}`]: contentFile(
+          JSON.stringify({ [field]: { example: before } }),
+        ),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify(after === undefined ? {} : { [field]: { example: after } }),
+        ),
+        [`GET ${graphPath}`]: [{ change_type: "added", name: "new-transitive-package" }],
+      });
+      expectGuard(result, ["pending", "success"], 0, { field, before, after });
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("allows Maintain authors to remove patches against the PR merge base", () => {
+    const removed = "patches/example.patch";
+    const retained = "patches/retained.patch";
+    for (const companion of [
+      "none",
+      "deleted patch",
+      "lockfile",
+      "dependency update",
+      "last patch",
+    ]) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        ...(["deleted patch", "dependency update", "last patch"].includes(companion)
+          ? [{ filename: removed, status: "removed" }]
+          : []),
+        ...(["lockfile", "dependency update"].includes(companion)
+          ? [{ filename: "pnpm-lock.yaml", status: "modified" }]
+          : []),
+        ...(companion === "dependency update" ? [{ filename: "package.json" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          `minimumReleaseAge: 10080\npatchedDependencies:\n  example@1.0.0: ${removed}\n${companion === "last patch" ? "" : `  retained@1.0.0: ${retained}\n`}`,
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          companion === "last patch"
+            ? "minimumReleaseAge: 10080\n"
+            : `patchedDependencies:\n  retained@1.0.0: ${retained}\nminimumReleaseAge: 10080\n`,
+        ),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: manifestContent("2"),
+      });
+      expectGuard(result, ["pending", "success"], 0, companion);
+      expect(result.stdout).toContain("patch removals");
+      expect(result.stdout).toContain("example@1.0.0");
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("keeps approval requirements for patch additions, edits, and mixed policy changes", () => {
+    const removed = "patches/example.patch";
+    const retained = "patches/retained.patch";
+    const base = {
+      minimumReleaseAge: 10080,
+      patchedDependencies: { "example@1.0.0": removed, "retained@1.0.0": retained },
+    };
+    const head = { ...base, patchedDependencies: { "retained@1.0.0": retained } };
+    const workspaceFile = { filename: "pnpm-workspace.yaml", status: "modified" };
+    const cases = [
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "age policy", head: { ...head, minimumReleaseAge: 0 } },
+      { name: "age exception", head: { ...head, minimumReleaseAgeExclude: ["example"] } },
+      {
+        name: "new registration",
+        head: { ...head, patchedDependencies: { ...head.patchedDependencies, "added@1": removed } },
+      },
+      {
+        name: "retained registration edited",
+        head: { ...head, patchedDependencies: { "retained@1.0.0": "patches/changed.patch" } },
+      },
+      { name: "no registration removed", head: base },
+      { name: "patch edited", extra: { filename: removed, status: "modified" } },
+      { name: "patch added", extra: { filename: "patches/added.patch", status: "added" } },
+      { name: "retained patch edited", extra: { filename: retained, status: "modified" } },
+      { name: "unrelated patch deleted", extra: { filename: retained, status: "removed" } },
+      {
+        name: "patch renamed",
+        extra: { filename: "archived.patch", previous_filename: removed, status: "renamed" },
+      },
+      {
+        name: "shared patch deleted",
+        base: {
+          ...base,
+          patchedDependencies: { ...base.patchedDependencies, "example@2": removed },
+        },
+        head: {
+          ...head,
+          patchedDependencies: { ...head.patchedDependencies, "example@2": removed },
+        },
+        extra: { filename: removed, status: "removed" },
+      },
+      { name: "invalid YAML", source: "patchedDependencies: [" },
+      { name: "invalid patch mapping", head: { ...head, patchedDependencies: [] } },
+      {
+        name: "duplicate YAML key",
+        source: `minimumReleaseAge: 10080\npatchedDependencies: {}\npatchedDependencies:\n  retained@1.0.0: ${retained}\n`,
+      },
+      {
+        name: "aliased YAML",
+        base: { ...base, overrides: { a: "1", b: "1" } },
+        source: `minimumReleaseAge: 10080\noverrides:\n  a: &version '1'\n  b: *version\npatchedDependencies:\n  retained@1.0.0: ${retained}\n`,
+      },
+      { name: "deleted workspace", workspaceStatus: "removed" },
+      { name: "renamed workspace", workspacePrevious: "old-pnpm-workspace.yaml" },
+      { name: "new dependency", dependencyAdded: true },
+    ];
+    for (const test of cases) {
+      const files = [
+        {
+          ...workspaceFile,
+          status: test.workspaceStatus ?? workspaceFile.status,
+          previous_filename: test.workspacePrevious,
+        },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.extra ? [test.extra] : []),
+        ...(test.dependencyAdded ? [{ filename: "package.json", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${staleSha}`]: contentFile(
+          JSON.stringify(test.base ?? base),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          test.source ?? JSON.stringify(test.head ?? head),
+        ),
+        [`GET ${manifestPath}?ref=${staleSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ devDependencies: { example: "2", added: "1" } }),
+        ),
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("requires admin or SecOps approval outside routine dependency updates", () => {
     const base = {
       version: "2026.11.4",
       peerDependencies: { openclaw: ">=2026.11.4", example: "1" },
@@ -345,10 +510,12 @@ describe("dependency guard script", () => {
       { name: "other package", filename: "packages/other/package.json" },
       { name: "nested extension", filename: "extensions/example/nested/package.json" },
       { name: "dependency added", head: { ...aligned, dependencies: { added: "1" } } },
-      { name: "dependency removed", head: { version: aligned.version } },
       {
-        name: "other dependency updated",
-        head: { ...aligned, peerDependencies: { ...base.peerDependencies, example: "2" } },
+        name: "mixed update and addition",
+        head: {
+          ...aligned,
+          peerDependencies: { ...base.peerDependencies, example: "2", added: "1" },
+        },
       },
       {
         name: "openclaw source changed",
@@ -359,17 +526,37 @@ describe("dependency guard script", () => {
       },
       { name: "openclaw floor added", base: { version: base.version } },
       {
-        name: "invalid old floor",
-        base: { ...base, peerDependencies: { ...base.peerDependencies, openclaw: "*" } },
+        name: "dependency moved to another section",
+        head: {
+          ...aligned,
+          peerDependencies: { openclaw: ">=2026.11.4" },
+          devDependencies: { example: "2" },
+        },
       },
       { name: "non-release version", head: { ...aligned, version: "1.2.3" } },
       { name: "invalid old version", base: { ...base, version: "1.2.3" } },
       {
-        name: "root peer floor",
-        filename: "package.json",
+        name: "dependency policy changed",
+        head: { ...aligned, pnpm: { minimumReleaseAgeExclude: ["example"] } },
+      },
+      ...[
+        "latest",
+        "git+https://example.com/package.git",
+        "file:../package",
+        "npm:registry@2.0.0",
+      ].map((example) => ({
+        name: `dependency source changed to ${example}`,
+        head: { ...aligned, peerDependencies: { ...base.peerDependencies, example } },
+      })),
+      {
+        name: "alias target changed",
+        base: {
+          ...base,
+          peerDependencies: { ...base.peerDependencies, example: "npm:@example/original@1.0.0" },
+        },
         head: {
           ...aligned,
-          peerDependencies: { ...base.peerDependencies, openclaw: ">=2026.11.5" },
+          peerDependencies: { ...base.peerDependencies, example: "npm:@example/replacement@2.0.0" },
         },
       },
       { name: "added manifest", base: null },

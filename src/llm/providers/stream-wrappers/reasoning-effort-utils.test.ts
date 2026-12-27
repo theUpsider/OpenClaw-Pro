@@ -1,4 +1,3 @@
-// Reasoning effort utility tests cover provider reasoning effort normalization.
 import { describe, expect, it } from "vitest";
 import { ALL_THINKING_LEVELS } from "../../../auto-reply/thinking.shared.js";
 import { mapThinkingLevelToReasoningEffort } from "./reasoning-effort-utils.js";

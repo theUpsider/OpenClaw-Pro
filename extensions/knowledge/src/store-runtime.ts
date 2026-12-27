@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Worker } from "node:worker_threads";
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import { createDeferred, runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -17,11 +16,16 @@ type LaneEntry = {
   settled: Promise<unknown>;
 };
 type LaneOptions = { signal?: AbortSignal; background?: boolean };
-type ReadWaiter = { check: () => void; reject: (reason: unknown) => void };
+type ReadOptions = { signal?: AbortSignal; finishInFlight?: boolean };
+type ReadWaiter = {
+  check: () => void;
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+};
 type QueuedRead = {
   waiters: Set<ReadWaiter>;
   controller: AbortController;
-  result: Promise<unknown>;
+  started: boolean;
 };
 
 export class StoreRuntime {
@@ -31,11 +35,9 @@ export class StoreRuntime {
   private readonly background = new Set<LaneEntry>();
   private active?: LaneEntry;
   private retiredAt?: Promise<void>;
-  private idleTimer?: NodeJS.Timeout;
-  private idleClose?: Promise<void>;
   constructor(
     readonly config: StoreConfig,
-    private readonly changed?: () => void,
+    changed?: () => void,
     takePrepared?: () => Worker | undefined,
   ) {
     this.client = new StorageClient(config, changed, takePrepared);
@@ -63,7 +65,6 @@ export class StoreRuntime {
       throw retired();
     }
     signal?.throwIfAborted();
-    clearTimeout(this.idleTimer);
     const queue = background ? this.background : this.interactive;
     const context = AsyncLocalStorage.snapshot();
     const { promise, resolve, reject } = createDeferred<T>();
@@ -73,7 +74,6 @@ export class StoreRuntime {
         signal?.removeEventListener("abort", abort);
         try {
           const result = await context(async () => {
-            await this.idleClose;
             if (this.retiredAt) {
               throw retired();
             }
@@ -101,14 +101,14 @@ export class StoreRuntime {
   read<T>(
     key: string,
     check: () => void,
-    operation: (checkWaiters: () => void, seal: () => void) => Promise<T>,
-    signal?: AbortSignal,
+    operation: (checkWaiters: () => void, seal?: () => void) => Promise<T>,
+    options?: ReadOptions,
   ): Promise<T>;
   async read(
     key: string,
     check: () => void,
-    operation: (checkWaiters: () => void, seal: () => void) => Promise<unknown>,
-    signal?: AbortSignal,
+    operation: (checkWaiters: () => void, seal?: () => void) => Promise<unknown>,
+    { signal, finishInFlight }: ReadOptions = {},
   ): Promise<unknown> {
     signal?.throwIfAborted();
     check();
@@ -116,6 +116,7 @@ export class StoreRuntime {
     if (!read || read.controller.signal.aborted) {
       const waiters = new Set<ReadWaiter>();
       const controller = new AbortController();
+      const pending = { waiters, controller, started: false };
       const unlist = () => {
         if (this.reads.get(key)?.controller === controller) {
           this.reads.delete(key);
@@ -132,51 +133,65 @@ export class StoreRuntime {
         }
         controller.signal.throwIfAborted();
       };
-      const result = this.schedule(checkWaiters, () => operation(checkWaiters, unlist), {
-        signal: controller.signal,
-      }).finally(unlist);
-      read = { waiters, controller, result };
+      const settle = (complete: (waiter: ReadWaiter) => void) => {
+        unlist();
+        for (const waiter of waiters) {
+          try {
+            waiter.check();
+            complete(waiter);
+          } catch (error) {
+            waiter.reject(error);
+          }
+        }
+      };
+      const start = () =>
+        this.schedule(
+          checkWaiters,
+          () => {
+            pending.started = true;
+            return operation(checkWaiters, finishInFlight ? undefined : unlist);
+          },
+          { signal: controller.signal },
+        ).then(
+          (value) => settle((waiter) => waiter.resolve(value)),
+          (error: unknown) => settle((waiter) => waiter.reject(error)),
+        );
+      if (finishInFlight) {
+        void runInDetachedAsyncContext(start);
+      } else {
+        void start();
+      }
+      read = pending;
       this.reads.set(key, read);
     }
-    const { waiters, controller, result } = read;
+    const pending = read;
+    const { waiters, controller } = pending;
     const current = AsyncLocalStorage.snapshot();
     const { promise, resolve, reject } = createDeferred<unknown>();
-    const leave = () => {
+    const leave = (finish = false) => {
       signal?.removeEventListener("abort", abort);
       waiters.delete(waiter);
-      if (!waiters.size) {
+      if (!waiters.size && !finish) {
         controller.abort(new Error("Knowledge read has no active callers."));
       }
     };
     const waiter = {
       check: () => current(check),
+      resolve: (value: unknown) => {
+        leave();
+        resolve(value);
+      },
       reject: (error: unknown) => {
         leave();
         reject(error);
       },
     };
-    const abort = () => waiter.reject(signal?.reason);
+    const abort = () => {
+      leave(finishInFlight && pending.started);
+      reject(signal?.reason);
+    };
     waiters.add(waiter);
     signal?.addEventListener("abort", abort, { once: true });
-    void result.then(
-      (value) => {
-        try {
-          waiter.check();
-          leave();
-          resolve(value);
-        } catch (error) {
-          waiter.reject(error);
-        }
-      },
-      (error: unknown) => {
-        try {
-          waiter.check();
-          waiter.reject(error);
-        } catch (revoked) {
-          waiter.reject(revoked);
-        }
-      },
-    );
     return promise;
   }
 
@@ -187,21 +202,6 @@ export class StoreRuntime {
     const queue = this.interactive.size ? this.interactive : this.background;
     const entry = queue.values().next().value;
     if (!entry) {
-      clearTimeout(this.idleTimer);
-      if (!this.retiredAt && getResourceProfile() === "lean" && !this.changed) {
-        this.idleTimer = setTimeout(() => {
-          const close = this.client.close();
-          this.idleClose = close;
-          void close.then(
-            () => {
-              if (this.idleClose === close) {
-                this.idleClose = undefined;
-              }
-            },
-            () => {},
-          );
-        }, 60_000).unref();
-      }
       return;
     }
     queue.delete(entry);
@@ -218,11 +218,9 @@ export class StoreRuntime {
       ...Array.from(this.interactive, (entry) => entry.settled),
       ...Array.from(this.background, (entry) => entry.settled),
     ]);
-    await this.idleClose;
   }
 
   retire(): Promise<void> {
-    clearTimeout(this.idleTimer);
     this.retiredAt ??= this.drain().then(() => this.client.close());
     return this.retiredAt;
   }

@@ -7,19 +7,21 @@ import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime.js";
 import { createUpdateRun } from "../../infra/update-run-ledger.js";
 import { getUpdateRun } from "../../infra/update-run-reader.js";
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
+import { loadNodeHostConfig, NODE_HOST_CONFIG_KEY } from "../../node-host/config.js";
 import { defaultRuntime } from "../../runtime.js";
+import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
 import {
   checkUpdateInstallationSlot,
   admitNodeOnlyTrialRetirement,
+  isNodeOnlyUpdateInstallation,
   readGitPinInstallation,
   readNodeOnlyPendingTrial,
   retireNodeOnlyPendingTrial,
@@ -39,13 +41,12 @@ import type * as ConfigModule from "./update-command-config.js";
 import type * as EngineModule from "./update-command-database-engine.js";
 import type * as ImmutableModule from "./update-command-immutable.js";
 import type * as InitializationModule from "./update-command-initialization.js";
-import type * as ActivationModule from "./update-command-package-activation.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
 import { recordUpdatePackageCompletion } from "./update-command-terminal.js";
 import { updateCommand } from "./update-command.js";
 
-const facts = vi.hoisted(() => ({
+const defaultFacts = vi.hoisted(() => ({
   root: "",
   serviceRoot: "",
   serviceStateDir: "",
@@ -58,6 +59,7 @@ const facts = vi.hoisted(() => ({
   kind: "package" as "git" | "package",
   storedChannel: "stable",
 }));
+const facts = vi.hoisted(() => ({ ...defaultFacts }));
 const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
@@ -65,7 +67,6 @@ const legacy = vi.hoisted(() =>
   vi.fn(async (_opts: unknown, _prepared: { nodeOnlyTrial?: Trial }) => {}),
 );
 
-// Routing owns these decisions; external preparation and activation do no work in this fixture.
 vi.mock("../../update/cli.js", async (original) => ({
   ...(await original<typeof ReleaseCliModule>()),
   runReleaseUpdateCli: release,
@@ -104,10 +105,6 @@ vi.mock("../../infra/gateway-lock-process.js", async (original) => ({
     facts.opaque
       ? ["openclaw-gateway"]
       : [process.execPath, path.join(facts.liveRoot, "dist/index.js"), "gateway"],
-}));
-vi.mock("../../infra/update-retained-runtime.js", async (original) => ({
-  ...(await original<typeof RetainedRuntimeModule>()),
-  withRetainedUpdateRuntime: async (_url: string, run: () => Promise<unknown>) => run(),
 }));
 vi.mock("./update-command-immutable.js", async (original) => ({
   ...(await original<typeof ImmutableModule>()),
@@ -149,10 +146,6 @@ vi.mock("./update-command-database-engine.js", async (original) => ({
     run: (readable: boolean, malformed: boolean) => Promise<unknown>,
   ) => run(true, false),
 }));
-vi.mock("./update-command-package-activation.js", async (original) => ({
-  ...(await original<typeof ActivationModule>()),
-  assertUpdatePackageActivationAdmission: () => {},
-}));
 vi.mock("./update-command-initialization.js", async (original) => ({
   ...(await original<typeof InitializationModule>()),
   updateStateNeedsInitialization: async () => false,
@@ -173,14 +166,7 @@ async function packageAt(root: string) {
 }
 beforeEach(async () => {
   home = await createTempHomeEnv("update-release-owner-");
-  facts.root = path.join(home.home, "package");
-  facts.serviceRoot = facts.serviceStateDir = facts.liveRoot = "";
-  facts.opaque = false;
-  facts.pid = 123;
-  facts.gateway = true;
-  facts.node = facts.unreadable = false;
-  facts.kind = "package";
-  facts.storedChannel = "stable";
+  Object.assign(facts, defaultFacts, { root: path.join(home.home, "package") });
   await packageAt(facts.root);
   release.mockClear();
   legacy.mockClear();
@@ -190,6 +176,17 @@ afterEach(async () => {
   await home.restore();
 });
 const options = () => ({ run: { runId: "routing-test", env: process.env } });
+function saveForegroundNodeTarget() {
+  writeConfigMachineState(
+    NODE_HOST_CONFIG_KEY,
+    {
+      version: 1,
+      nodeId: "foreground-node",
+      gateway: { host: "gateway.example", port: 18789 },
+    },
+    { env: process.env },
+  );
+}
 async function converted(relativeSlot = "openclaw") {
   const prefix = resolvePrefix();
   const selected = path.join(prefix, "releases", "selected", relativeSlot);
@@ -199,17 +196,13 @@ async function converted(relativeSlot = "openclaw") {
   await fs.symlink(selected, slot, "junction");
 }
 
-it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
-  "refuses a converted installation's mutating route %j (%s, %s)",
-  async (opts, kind, slot) => {
-    facts.kind = kind;
-    await converted(slot);
-    expect(await readTrial()).toBeNull();
-    await expect(updateCommand({ ...options(), ...opts })).rejects.toThrow("resident launcher");
-    expect(legacy).not.toHaveBeenCalled();
-    expect(release).not.toHaveBeenCalled();
-  },
-);
+it("refuses --tag main on a converted package installation", async () => {
+  await converted();
+  expect(await readTrial()).toBeNull();
+  await expect(updateCommand({ ...options(), tag: "main" })).rejects.toThrow("resident launcher");
+  expect(legacy).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+});
 
 it.each(["stable", "beta"] as const)(
   "switches Git to the %s package release without the in-place installer",
@@ -277,6 +270,56 @@ it.each(["package", "git"] as const)(
   },
 );
 
+it("routes a stopped foreground node package installation through its package installer", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  await updateCommand(options());
+  expect(legacy).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
+  await expect(fs.stat(resolvePrefix())).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+  { label: "no config file", raw: undefined, nodeOwned: true },
+  { label: "no gateway.mode", raw: "{}", nodeOwned: true },
+  { label: "gateway.mode=remote", raw: '{"gateway":{"mode":"remote"}}', nodeOwned: true },
+  { label: "gateway.mode=local", raw: '{"gateway":{"mode":"local"}}', nodeOwned: false },
+  { label: "an invalid config", raw: '{"gateway":', nodeOwned: false },
+])("identifies a saved foreground node with $label", async ({ raw, nodeOwned }) => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  const configPath = path.join(home.home, ".openclaw", "openclaw.json");
+  if (raw === undefined) {
+    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    await fs.writeFile(configPath, raw);
+  }
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(nodeOwned);
+});
+
+it("keeps the release updater when the saved node target cannot be read", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  await fs.writeFile(path.join(home.home, ".openclaw", "node.json"), "{}");
+  await expect(loadNodeHostConfig()).rejects.toThrow("retired node-host state remains");
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(false);
+});
+
+it("keeps a saved foreground node target behind Gateway service and lock checks", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(true);
+  facts.liveRoot = facts.root;
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(false);
+  facts.liveRoot = "";
+  facts.gateway = true;
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(false);
+});
+
 async function unstartedTrial(patch: Partial<Trial> = {}) {
   const run = createUpdateRun({ trigger: "cli", before: { version: "1.0.0" } });
   const trial: Trial = {
@@ -298,6 +341,37 @@ it("routes a node-only package with an unstarted Gateway trial to its installer 
   facts.gateway = false;
   facts.node = true;
   const trial = await unstartedTrial();
+  await updateCommand({ ...options(), dryRun: true });
+  await updateCommand(options());
+  expect(legacy).toHaveBeenCalledTimes(2);
+  expect(release).not.toHaveBeenCalled();
+  expect(await readTrial()).toEqual(trial);
+  expect(getUpdateRun(trial.runId)).toMatchObject({ status: "running" });
+});
+
+it("keeps a stopped local Gateway on the release updater despite a saved foreground node target", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  await fs.writeFile(
+    path.join(home.home, ".openclaw", "openclaw.json"),
+    JSON.stringify({ gateway: { mode: "local" } }),
+  );
+  const trial = await unstartedTrial();
+  await expect(readNodeOnlyPendingTrial(facts.root)).resolves.toBeUndefined();
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(false);
+  await updateCommand(options());
+  expect(release).toHaveBeenCalledOnce();
+  expect(legacy).not.toHaveBeenCalled();
+  expect(await readTrial()).toEqual(trial);
+});
+
+it("routes a foreground node package with an unstarted Gateway trial to its installer unchanged", async () => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  const trial = await unstartedTrial();
+  await expect(readNodeOnlyPendingTrial(facts.root)).resolves.toEqual(trial);
   await updateCommand({ ...options(), dryRun: true });
   await updateCommand(options());
   expect(legacy).toHaveBeenCalledTimes(2);
@@ -689,7 +763,6 @@ it.each(["shared", "other device", "unknown inode"] as const)(
     await fs.mkdir(stateDir);
     await fs.mkdir(facts.serviceStateDir);
 
-    // Keep distinct real paths; only their directory metadata models a shared mount.
     const stat = fs.stat;
     vi.spyOn(fs, "stat").mockImplementation(async (pathname, statOptions) => {
       const result = await stat(pathname, statOptions);

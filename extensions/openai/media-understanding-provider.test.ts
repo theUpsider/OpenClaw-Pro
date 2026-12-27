@@ -2,7 +2,6 @@ import { inspect } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AudioTranscriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
-// Keep static: evaluates the partial auth mock and its compiled workers at collection.
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import {
@@ -136,6 +135,45 @@ describe("provider-owned audio transcription", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  const instruction =
+    "Transcribe the recording verbatim. Return only the transcript, or an empty string if there is no speech.";
+  it.each([
+    ["gpt-6.3-astra", undefined, undefined, instruction],
+    ["openai/gpt-6.3-astra", " auto ", "   ", instruction],
+    [
+      "openai/openai/gpt-6.3-astra",
+      " de ",
+      " München ",
+      `${instruction}\nLanguage: de\nSpelling and context: München`,
+    ],
+  ] as const)("sends the exact Astra prompt for %s", async (model, language, prompt, text) => {
+    useAuth("fixture-key", "api-key");
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      status: "completed",
+      output: [
+        { type: "message", status: "completed", content: [{ type: "output_text", text: "" }] },
+      ],
+    });
+    const result = await transcribeWithContext({ model, language, prompt, fetchFn });
+    expect(result).toEqual({ ok: true, value: { model: "gpt-6.3-astra", text: "" } });
+    const { url, init } = getRequest();
+    expect(url).toBe("https://api.openai.com/v1/responses");
+    const request = new Request(expectDefined(url, "Astra Responses URL"), init);
+    expect(await request.json()).toEqual({
+      model: "gpt-6.3-astra",
+      store: false,
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", audio_url: "data:audio/wav;base64,YXVkaW8=" },
+            { type: "input_text", text },
+          ],
+        },
+      ],
+    });
+  });
+
   it("does not send Astra recordings with subscription auth or unsupported formats", async () => {
     const model = "gpt-6.3-astra";
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ text: "unexpected" }));
@@ -267,7 +305,6 @@ describe("provider-owned audio transcription", () => {
       expect(url).toBe("https://api.openai.com/v1/audio/transcriptions");
       expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${token}`);
       expect(new Headers(init?.headers).has("ChatGPT-Account-ID")).toBe(false);
-      // gpt-transcribe takes a `languages` list; older models keep the single `language` hint.
       const languageField = model ? "language" : "languages[]";
       expectForm(init, {
         [languageField]: "de",
@@ -318,7 +355,6 @@ describe("provider-owned audio transcription", () => {
           config: cfg,
           registrationMode: "discovery",
         });
-        // Native discovery supplies auth and factories; the real scoped registry owns auth lookup.
         plugin.register({
           ...captured.api,
           registerProvider: api.registerProvider,

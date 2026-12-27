@@ -296,6 +296,39 @@ describe("google-interactions provider", () => {
     );
   });
 
+  it.each([
+    { stream: true, tools: "auto", enabled: true },
+    { stream: false, tools: "auto", enabled: false },
+    { stream: true, tools: "absent", enabled: false },
+    { stream: true, tools: "none", enabled: false },
+  ] as const)(
+    "sets argument streaming to $enabled when requested=$stream with tools=$tools",
+    async ({ stream, tools, enabled }) => {
+      mockSse(completedSse());
+      const context: Context = {
+        ...basicContext,
+        tools:
+          tools === "absent"
+            ? []
+            : [{ name: "write", description: "Write a file", parameters: { type: "object" } }],
+      };
+      const options = {
+        apiKey: "test-token",
+        perUserQuota: true,
+        streamFunctionCallArguments: stream,
+        ...(tools === "none" ? { toolChoice: "none" } : {}),
+      };
+      await streamSimpleGoogleInteractions(makeInteractionsModel(), context, options).result();
+      const body = requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body);
+      const flag = "generation_config.stream_function_call_arguments";
+      if (enabled) {
+        expect(body).toHaveProperty(flag, true);
+      } else {
+        expect(body).not.toHaveProperty(flag);
+      }
+    },
+  );
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
@@ -314,7 +347,6 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    // The Google wrapper passes perUserQuota through the simple options bag.
     const options = {
       apiKey: "plan-token",
       perUserQuota: true,
@@ -839,7 +871,6 @@ describe("google-interactions provider", () => {
     let cancelCalled = false;
     const encoder = new TextEncoder();
 
-    // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
     const stream = makeStallingStream(
       [
         encoder.encode(
@@ -1286,7 +1317,6 @@ describe("google-interactions provider", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
   it.each(["requires_continuation", "in_progress", "a_future_status"])(
     "never reports a turn that ended with status %s as complete",
     async (status) => {
@@ -1298,6 +1328,50 @@ describe("google-interactions provider", () => {
 
       expect(result.stopReason).toBe("error");
       expect(result.errorMessage).toContain(`status: ${status}`);
+    },
+  );
+
+  it.each([
+    [40, undefined, 40, "available"],
+    [40, 0, 0, "available"],
+    [40, 25, 25, "available"],
+    [0, undefined, 0, "available"],
+    [undefined, undefined, 0, "unavailable"],
+    [undefined, -1, 0, "unavailable"],
+    [undefined, 1.5, 0, "unavailable"],
+  ] as const)(
+    "keeps cumulative cache usage %s when completion reports %s",
+    async (first, final, read, state) => {
+      const step = (usage: Record<string, number>) =>
+        `data: ${JSON.stringify({ event_type: "step.stop", usage })}\n\n`;
+      mockSse(
+        step({
+          total_input_tokens: 100,
+          total_output_tokens: 3,
+          total_tokens: 103,
+          ...(first !== undefined && { total_cached_tokens: first }),
+        }) +
+          step({ total_output_tokens: 10 }) +
+          completedSse({
+            usage: {
+              total_output_tokens: 20,
+              ...(final !== undefined && { total_cached_tokens: final }),
+            },
+          }) +
+          "data: [DONE]\n\n",
+      );
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 100 - read,
+        output: 20,
+        cacheRead: read,
+        totalTokens: 120,
+        cacheTelemetry: { state },
+        usageReport: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      });
     },
   );
 
@@ -1401,6 +1475,16 @@ describe("google-interactions provider", () => {
     {
       modelId: "gemini-3-flash-preview",
       reasoning: "adaptive" as never,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
+      modelId: "gemini-4-carbon",
+      reasoning: "adaptive" as never,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
+      modelId: "gemini-2.5-flash",
+      reasoning: "adaptive" as never,
       expected: { thinking_summaries: "auto" },
     },
   ])(
@@ -1427,6 +1511,65 @@ describe("google-interactions provider", () => {
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
     },
   );
+
+  it.each([
+    ["off", "minimal"],
+    ["minimal", "minimal"],
+    ["low", "low"],
+    ["medium", "medium"],
+    ["high", "high"],
+    ["xhigh", "xhigh"],
+  ] as const)(
+    "sends %s as native %s for a Gemini row that maps thinking levels whatever its id",
+    async (reasoning, expected) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        {
+          ...makeInteractionsModel(),
+          id: "gemini-helium",
+          reasoning: true,
+          thinkingLevelMap: {
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+          },
+        },
+        basicContext,
+        { apiKey: "test-api-key", reasoning },
+      ).result();
+
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toHaveProperty(
+        "generation_config.thinking_level",
+        expected,
+      );
+    },
+  );
+
+  it("keeps disabled thinking off for a Gemma 4 row with a level map", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+    await streamSimpleGoogleInteractions(
+      {
+        ...makeInteractionsModel(),
+        id: "gemma-4-26b-a4b-it",
+        reasoning: true,
+        thinkingLevelMap: { low: "minimal", high: "high" },
+      },
+      basicContext,
+      { apiKey: "test-api-key", reasoning: "off" },
+    ).result();
+
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).not.toHaveProperty(
+      "generation_config.thinking_level",
+    );
+  });
 
   it.each([
     { reasoning: "xhigh", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },

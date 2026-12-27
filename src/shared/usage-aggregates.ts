@@ -30,33 +30,41 @@ type CreatorAccumulator = Omit<CreatorUsage, "daily" | "sessionActivity"> & {
   sessionActivity: Map<string, CreatorUsage["sessionActivity"][number]>;
 };
 
-// Reports repeat a few provider/model pairs across thousands of rows; build each key once.
 const modelIdentities = new Map<string, Map<string, string>>();
 
-/** Builds a collision-free identity while preserving legacy missing-as-unknown grouping. */
-export function usageModelIdentity(provider?: string, model?: string): string {
+export function usageModelIdentity(
+  provider?: string,
+  model?: string,
+  authProfile?: string,
+): string {
   const providerKey = provider ?? "unknown";
   const modelKey = model ?? "unknown";
+  const profileKey = authProfile?.trim();
+  const cacheKey = profileKey ? `${modelKey}\u0000${profileKey}` : modelKey;
   let models = modelIdentities.get(providerKey);
   if (!models) {
     models = new Map();
     modelIdentities.set(providerKey, models);
   }
-  let identity = models.get(modelKey);
+  let identity = models.get(cacheKey);
   if (identity === undefined) {
-    identity = JSON.stringify([providerKey, modelKey]);
-    models.set(modelKey, identity);
+    identity = profileKey
+      ? JSON.stringify([providerKey, modelKey, profileKey])
+      : JSON.stringify([providerKey, modelKey]);
+    models.set(cacheKey, identity);
   }
   return identity;
 }
 
-/** Extends the model identity with its calendar bucket without delimiter ambiguity. */
-export function usageDailyModelIdentity(date: string, provider?: string, model?: string): string {
-  // Same bytes as JSON.stringify([date, provider, model]).
-  return `[${JSON.stringify(date)},${usageModelIdentity(provider, model).slice(1)}`;
+export function usageDailyModelIdentity(
+  date: string,
+  provider?: string,
+  model?: string,
+  authProfile?: string,
+): string {
+  return `[${JSON.stringify(date)},${usageModelIdentity(provider, model, authProfile).slice(1)}`;
 }
 
-/** Sorted union of a row's activity dates; usually the lists already agree. */
 function sessionActivityDates(usage: NonNullable<SessionUsageEntry["usage"]>): string[] {
   const activity = usage.activityDates ?? [];
   const extra = [
@@ -86,8 +94,6 @@ function createLatencyAccumulator(): LatencyAccumulator {
   };
 }
 
-// Session summaries carry no raw samples: weight averages by count and retain the largest
-// p95. Daily entries carry no p95.
 function mergeLatency(
   target: LatencyAccumulator,
   source: SessionLatencyStats | SessionDailyLatency,
@@ -108,7 +114,6 @@ function summarizeLatency(value: LatencyAccumulator): Omit<SessionLatencyStats, 
   return {
     count: value.count,
     avgMs: value.count ? value.sum / value.count : 0,
-    // Empty daily buckets must not expose the sentinel used for min comparisons.
     minMs: value.min === Number.POSITIVE_INFINITY ? 0 : value.min,
     maxMs: value.max,
     timedMs: value.timedMs || undefined,
@@ -122,10 +127,12 @@ function mergeModelUsage(
   key: string,
   entry: SessionModelUsage,
   model: SessionModelUsage["model"],
+  authProfile: SessionModelUsage["authProfile"],
 ): void {
   const existing = map.get(key) ?? {
     provider: entry.provider,
     model,
+    ...(authProfile ? { authProfile } : {}),
     count: 0,
     totals: createEmptyCostUsageTotals(),
   };
@@ -154,7 +161,6 @@ function compareModelUsage(left: SessionModelUsage, right: SessionModelUsage): n
   );
 }
 
-/** Shared accounting for gateway-wide results and filtered Control UI session rows. */
 export function createUsageAggregateAccumulator() {
   const totals = createEmptyCostUsageTotals();
   const messages = { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 };
@@ -185,11 +191,12 @@ export function createUsageAggregateAccumulator() {
     usage: Pick<NonNullable<SessionUsageEntry["usage"]>, "dailyModelUsage"> | null,
   ) {
     for (const day of usage?.dailyModelUsage ?? []) {
-      const key = usageDailyModelIdentity(day.date, day.provider, day.model);
+      const key = usageDailyModelIdentity(day.date, day.provider, day.model, day.authProfile);
       const existing: SessionDailyModelUsage = dailyModels.get(key) ?? {
         date: day.date,
         provider: day.provider,
         model: day.model,
+        ...(day.authProfile ? { authProfile: day.authProfile } : {}),
         tokens: 0,
         cost: 0,
         count: 0,
@@ -228,7 +235,6 @@ export function createUsageAggregateAccumulator() {
     addAttribution(row);
   }
 
-  /** Usage sums only: totals, messages, tools, models, days, and latency. */
   function addUsage(usage: NonNullable<SessionUsageEntry["usage"]>) {
     addCostUsageTotals(totals, usage);
     if (usage.messageCounts) {
@@ -243,8 +249,14 @@ export function createUsageAggregateAccumulator() {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of usage.modelUsage ?? []) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
-      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+      mergeModelUsage(
+        models,
+        usageModelIdentity(entry.provider, entry.model, entry.authProfile),
+        entry,
+        entry.model,
+        entry.authProfile,
+      );
+      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined, undefined);
     }
     if (usage.latency && usage.latency.count > 0) {
       mergeLatency(latency, usage.latency);
@@ -269,7 +281,6 @@ export function createUsageAggregateAccumulator() {
     addModelDays(usage);
   }
 
-  /** One session's count, duration, and agent, channel, and creator attribution. */
   function addAttribution({
     usage,
     agentId,
@@ -281,7 +292,6 @@ export function createUsageAggregateAccumulator() {
       return;
     }
     longestSessionDurationMs = Math.max(longestSessionDurationMs, usage.durationMs ?? 0);
-    // Discovery can include recently modified transcripts with no activity in the requested range.
     const countedSession =
       usage.firstActivity !== undefined || (usage.messageCounts?.total ?? 0) > 0;
     if (countedSession) {
@@ -312,7 +322,6 @@ export function createUsageAggregateAccumulator() {
     }
   }
 
-  /** Merge disjoint populations without revisiting their session rows. */
   function merge(source: { totals: CostUsageTotals; aggregates: SessionsUsageAggregates }) {
     const { aggregates } = source;
     addCostUsageTotals(totals, source.totals);
@@ -335,10 +344,16 @@ export function createUsageAggregateAccumulator() {
       tools.set(tool.name, (tools.get(tool.name) ?? 0) + tool.count);
     }
     for (const entry of aggregates.byModel) {
-      mergeModelUsage(models, usageModelIdentity(entry.provider, entry.model), entry, entry.model);
+      mergeModelUsage(
+        models,
+        usageModelIdentity(entry.provider, entry.model, entry.authProfile),
+        entry,
+        entry.model,
+        entry.authProfile,
+      );
     }
     for (const entry of aggregates.byProvider) {
-      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined);
+      mergeModelUsage(providers, entry.provider ?? "unknown", entry, undefined, undefined);
     }
     for (const entry of aggregates.byAgent) {
       mergeGroupedTotals(agents, entry.agentId, entry.totals);

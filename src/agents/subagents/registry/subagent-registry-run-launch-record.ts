@@ -1,4 +1,5 @@
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { RuntimePluginToolGrant } from "../../../plugins/runtime/tool-grant.js";
 import { normalizeSubagentRunState } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -28,6 +29,7 @@ export function createFailedQueuedRun(
 export type RegisterSubagentRunParams = {
   runId: string;
   startedByPluginId?: string;
+  pluginToolGrant?: RuntimePluginToolGrant;
   requesterTurnRunId?: string;
   nativePluginOwner?: SubagentRunRecord["nativePluginOwner"];
   requiresCompletionAuthority?: SubagentRunRecord["requiresCompletionAuthority"];
@@ -98,6 +100,7 @@ export function createSubagentRegistrationRecord(
       ? { subagentProfile: { ...registerParams.subagentProfile } }
       : {}),
     childSessionKey: registerParams.childSessionKey.trim(),
+    ...(registerParams.pluginToolGrant ? { pluginToolGrant: registerParams.pluginToolGrant } : {}),
     childAgentId: prepared.childAgentId,
     childSessionIdentity: registerParams.sessionEntry
       ? {

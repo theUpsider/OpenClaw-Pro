@@ -316,7 +316,6 @@ describe("Workboard context and session-scoped reads", () => {
     await expect(store.get(parents[7]!.id)).resolves.toMatchObject({ status: "review" });
   });
 
-  // Injects legacy rows and counts reads through native SQLite handles.
   test("scopes session capture while preserving existing IDs, match preference, and execution fallback", async () => {
     const { store, stores, dbPath } = setup();
     const cases: Array<{
@@ -419,7 +418,6 @@ describe("Workboard context and session-scoped reads", () => {
 });
 
 describe("Workboard board-scoped SQLite hydration", () => {
-  // Injects legacy JSON through a native SQLite file handle.
   test("prunes empty legacy automation fields without losing persisted details", async () => {
     const { store, stores, dbPath } = setup();
     const card = await store.create({ title: "Legacy automation" });
@@ -445,7 +443,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     });
   });
 
-  // Measures fetched rows through the native SQLite statement prototype.
   test("reads only the requested board while preserving complete cards and order", async () => {
     const { store } = setup();
     const later = await store.create({ title: "Later", boardId: "ops", labels: ["one", "two"] });
@@ -457,7 +454,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     const expected = [await store.get(earlier.id), await store.get(later.id)];
     const { value, rowCount, queries } = await captureRead(() => store.list({ boardId: " OPS " }));
     expect(value).toEqual(expected);
-    // Two card rows, their three events, two labels and one comment.
     expect(rowCount).toBeGreaterThan(0);
     expect(rowCount).toBeLessThanOrEqual(8);
     expect(queries).toBeGreaterThan(0);
@@ -469,7 +465,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
     await expect(store.list()).resolves.toHaveLength(4);
   });
 
-  // Moves the card through a native SQLite file handle during statement interception.
   test("hydrates captured card IDs even if another connection moves the card after selection", async () => {
     const { store, dbPath } = setup();
     const created = await store.create({ title: "Moving card", boardId: "ops", labels: ["keep"] });
@@ -507,7 +502,6 @@ describe("Workboard board-scoped SQLite hydration", () => {
 });
 
 describe("Workboard card-scoped notification reads", () => {
-  // Measures fetched rows through the native SQLite statement prototype.
   test("bounds fetched rows and preserves card scope, missing cards, and cursor advancement", async () => {
     const { store } = setup();
     const selected = await store.create({
@@ -662,7 +656,6 @@ describe("Workboard list latency guards", () => {
 });
 
 describe("Workboard dependency status reads", () => {
-  // Measures fetched rows through the native SQLite statement prototype.
   test("prepares a card with fifty parents without hydrating each parent's tree", async () => {
     const { store, stores } = setup();
     const parents = [];

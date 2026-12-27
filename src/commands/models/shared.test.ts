@@ -1,4 +1,3 @@
-// Model command shared tests cover shared config and provider helper behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { ExpectedCliError } from "../../cli/expected-cli-error.js";
@@ -85,7 +84,7 @@ describe("models/shared", () => {
     );
   });
 
-  it("rejects unrepresentable --agent values instead of falling back to main", () => {
+  it("rejects unrepresentable or rewritten --agent values", () => {
     const cfg: OpenClawConfig = {
       agents: {
         entries: { main: {}, work: {} },
@@ -93,9 +92,9 @@ describe("models/shared", () => {
     };
 
     expect(resolveModelsTargetAgent(cfg, "MAIN", { kind: "mutation" }).agentId).toBe("main");
-    expect(resolveModelsTargetAgent(cfg, "WORK", { kind: "read" }).agentId).toBe("work");
+    expect(resolveModelsTargetAgent(cfg, " WORK ", { kind: "read" }).agentId).toBe("work");
 
-    for (const invalidAgent of ["客服", "---", "🚀"] as const) {
+    for (const invalidAgent of ["客服", "---", "🚀", "work 中文"] as const) {
       expect(() => resolveModelsTargetAgent(cfg, invalidAgent, { kind: "mutation" })).toThrow(
         ExpectedCliError,
       );

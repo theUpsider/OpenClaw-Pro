@@ -235,6 +235,8 @@ describe("worker turn launcher failure recovery", () => {
     async (source) => {
       await fx.seedActivePlacement();
       const loss = new WorkerNodeLostError();
+      const warning = vi.spyOn(rootLogger, "logWarn").mockImplementation(() => {});
+      onTestFinished(() => warning.mockRestore());
       const environment = fx.attachedEnvironment();
       assert(environment.bootstrapReceipt);
       environment.bootstrapReceipt.protocolFeatures.push(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
@@ -271,6 +273,10 @@ describe("worker turn launcher failure recovery", () => {
       });
       const attempt = executeTurn(provider, "node-loss", vi.fn());
       await expect(attempt).rejects.toBeInstanceOf(WorkerNodeLostError);
+      const lossPath = source === "runtime" ? "worker-readmission-deadline" : "unspecified";
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(`Cloud worker node lost: path=${lossPath} `),
+      );
       expect(recovered).toHaveBeenCalledOnce();
       expectPlacement({ state: "failed", turnClaim: null });
     },
@@ -331,7 +337,6 @@ describe("worker turn launcher failure recovery", () => {
       );
     try {
       await awaitGateBeforeSettlement(launch.started, attempt, "Worker did not dispatch");
-      // A running launch has no journal-terminal cleanup authority.
       await expect(recover()).resolves.toBeUndefined();
       launch.finish.resolve();
       await awaitGateBeforeSettlement(teardown.started, attempt, "Worker did not tear down");
@@ -536,7 +541,6 @@ describe("worker turn launcher failure recovery", () => {
       launchTurn,
       reconcileWorkspace: async (request) => {
         assert(request.source.kind === "local");
-        // The transport now owns recovery of an existing journal during input refresh.
         await prepareLocalWorkspaceReconciliation({
           request: { ...request.source, localPath: request.source.path, ...request },
           hashMemo: new Map(),
@@ -552,7 +556,6 @@ describe("worker turn launcher failure recovery", () => {
         return await operation();
       },
     };
-    // Failed input refresh hands its pending result to the recovery owner without launching.
     const reconcileActivePlacement = vi.fn(async () => {});
     const provider = createLauncher({
       environments,
@@ -564,7 +567,6 @@ describe("worker turn launcher failure recovery", () => {
     expectUncalled(launchTurn, environments.acknowledgeCredentialDelivery);
     workspaceQueue.finish.resolve();
     await expect(attempt).rejects.toThrow("workspace recovery could not complete");
-    // The pending input result retains its exact turn fence until recovery settles it.
     expectPlacement({ state: "active", turnClaim: { runId: "run-blocked-journal" } });
     expect(await fx.placements.listWorkspaceReconciliationOwners()).toEqual([owner]);
     expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
@@ -621,7 +623,6 @@ describe("worker turn launcher failure recovery", () => {
             launcher.executeTurn(runIdentity(runId), { ...turn, ...options }, localResult),
         });
       };
-      // Keep the retry inside the probe interval even during cold worker startup.
       using clock = vi.spyOn(Date, "now");
       clock.mockReturnValue(Date.now());
       await expect(run("probe-offline")).rejects.toThrow();
@@ -724,7 +725,6 @@ describe("worker turn launcher failure recovery", () => {
           }
           return { ...success("", stderr), code: 1 };
         }),
-        // Input refresh succeeds; a failed process must not settle its workspace again.
         quiesceWorkspace: vi
           .fn<WorkerTunnelHandle["quiesceWorkspace"]>(async () => {
             throw new Error("unexpected post-failure workspace quiescence");
@@ -1038,8 +1038,6 @@ describe("worker turn launcher failure recovery", () => {
             }
             return {
               ...tunnel,
-              // Keep this proof focused on launch admission; workspace merge behavior has its
-              // own production-boundary coverage and does not need a worker RPC here.
               reconcileWorkspace: fx.reconcileUnchangedLocalWorkspace,
               quiesceWorkspace: async () => ({
                 assertActive: async () => {},
@@ -1047,7 +1045,6 @@ describe("worker turn launcher failure recovery", () => {
               }),
               launchTurn: async (request) => {
                 if (!nodeDisconnected) {
-                  // Lose the paired, live Gateway WebSocket immediately before launch dispatch.
                   loopbackNode!.disconnect();
                   expect(
                     await loopbackNode!.nodeWorkerSupervisorTransport.getCurrentNode(nodeId),
@@ -1151,9 +1148,7 @@ describe("worker turn launcher failure recovery", () => {
             const requestsBefore = rateLimitRequests + successRequests;
             try {
               await runLocal();
-            } catch {
-              // The loopback 429 reached the provider; preserve the post-dispatch throttle.
-            }
+            } catch {}
             await writeProbeProofCooldown({ root: fx.root, agentId: postAgentId, profileId });
             expect(rateLimitRequests + successRequests).toBeGreaterThan(requestsBefore);
             throw new SessionTranscriptWriterClaimReboundError();

@@ -23,7 +23,7 @@ import { skillLibraryRevisionDir } from "./paths.js";
 
 export function materializeSkillLibrarySelection(
   selections: readonly SkillLibrarySelection[],
-  revisions: Array<{ description: string } | undefined>,
+  revisions: Array<{ description: string; slug?: string } | undefined>,
   env: NodeJS.ProcessEnv | undefined,
 ): SkillEntry[] {
   return selections.map((selection, index) => {
@@ -77,13 +77,13 @@ export function materializeSkillLibrarySelection(
       }),
       frontmatter,
       invocation,
-      // Untrusted frontmatter can constrain executable eligibility, but cannot claim global credentials/config.
       metadata: {
         skillKey: name,
         os: metadata?.os,
         requires: metadata?.requires,
       },
       disableCommandDispatch: true,
+      ...(revision.slug ? { librarySlug: revision.slug } : {}),
       syncSourceDir: baseDir,
       syncDirName: `library-${selection.skillId}-${selection.revision}`,
     } satisfies SkillEntry;

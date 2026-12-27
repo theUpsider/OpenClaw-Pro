@@ -1,10 +1,10 @@
 import {
   normalizeAgentModelMapForConfig,
+  normalizeAgentModelFallbackForConfig,
   normalizeAgentModelRefForConfig,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Applies a primary model to agent defaults while preserving model fallback metadata. */
 export function applyPrimaryModel(
   cfg: OpenClawConfig,
   model: string,
@@ -28,11 +28,7 @@ export function applyPrimaryModel(
     : undefined;
   const existingFallbacks =
     typeof existingModel === "object" && Array.isArray(existingModel?.fallbacks)
-      ? existingModel.fallbacks.map((entry) =>
-          typeof entry === "string"
-            ? normalizeAgentModelRefForConfig(entry)
-            : { ...entry, model: normalizeAgentModelRefForConfig(entry.model) },
-        )
+      ? existingModel.fallbacks.map(normalizeAgentModelFallbackForConfig)
       : undefined;
   return {
     ...cfg,

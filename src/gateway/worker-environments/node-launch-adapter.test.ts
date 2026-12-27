@@ -96,7 +96,9 @@ it.each(["interrupted", "failed", "cancelled"] as const)(
     expect(result).toMatchObject({
       code: 1,
       stderr: "same diagnostic",
-      ...(state === "interrupted" ? { nodeLoss: { code: "node-lost" } } : {}),
+      ...(state === "interrupted"
+        ? { nodeLoss: { code: "node-lost", path: "node-receipt-interrupted" } }
+        : {}),
     });
     if (state !== "interrupted") {
       expect(result).not.toHaveProperty("nodeLoss");
@@ -419,7 +421,6 @@ describe("node worker launch adapter", () => {
       now: () => nowMs,
       sleep: async () => {},
     });
-    // The first backoff fits 1,500ms of credential headroom; the second cannot.
     const result = await launch(
       credentialLifetimeMs === undefined
         ? {}
@@ -663,13 +664,30 @@ describe("node worker launch adapter", () => {
     });
   });
 
+  it("names the transport path when the node disconnects and cancellation fails", async () => {
+    let authorized = true;
+    replyAfterDispatch(
+      () => {
+        authorized = false;
+        return wireError("DISCONNECTED", "node disconnected");
+      },
+      () => wireError("INVALID_REQUEST", "owner is gone"),
+    );
+    configure({ sleep: async () => {} });
+
+    await expect(launch({ isDispatchAuthorized: () => authorized })).rejects.toMatchObject({
+      code: "node-lost",
+      path: "node-transport-disconnected",
+      detail: expect.stringContaining("DISCONNECTED"),
+    });
+  });
+
   it("reports unknown cancellation outcome after a hard cancellation deadline", async () => {
     vi.useFakeTimers();
     replyAfterDispatch(
       () => wire(receipt(input, "running")),
       () => new Promise<never>(() => {}),
     );
-    // Clock/timer lag must not fund a second cancellation RPC after the hard deadline.
     let cancelling = false;
     let cancelClockReads = 0;
     configure({

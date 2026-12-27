@@ -30,8 +30,14 @@ const SOURCE = `SELECT s.applied_seq,
 
 async function withUsageSession(
   run: (session: {
-    turn: (tokens: number, cost: number, status?: "partial" | "unavailable") => Promise<void>;
+    turn: (
+      tokens: number,
+      cost: number,
+      status?: "partial" | "unavailable",
+      authProfileId?: string,
+    ) => Promise<void>;
     refresh: () => Promise<{ totalTokens: number; totalCost: number; latencyCount: number }>;
+    loadSummary: () => Promise<Awaited<ReturnType<typeof loadSessionCostSummary>>>;
     source: () => { applied_seq: number; max_seq: number; totals: Record<string, number> };
     db: ReturnType<typeof openOpenClawAgentDatabase>["db"];
     scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
@@ -48,11 +54,19 @@ async function withUsageSession(
     };
     let now = Date.now() - 3_600_000;
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
-    const turn = async (tokens: number, cost: number, status?: "partial" | "unavailable") => {
+    const turn = async (
+      tokens: number,
+      cost: number,
+      status?: "partial" | "unavailable",
+      authProfileId?: string,
+    ) => {
       now += 60_000;
       const reply = usageMessage(tokens, now + 1_500, cost, 2);
       if (status) {
         reply.usage.cost.status = status;
+      }
+      if (authProfileId) {
+        Object.assign(reply, { __openclaw: { authProfileId } });
       }
       await persistSessionTranscriptTurn(scope, {
         cwd: state.workspaceDir,
@@ -63,14 +77,17 @@ async function withUsageSession(
         ],
       });
     };
-    const refresh = async () => {
+    const loadSummary = async () => {
       const [file] = await discoverAllSessions({ agentId });
-      const summary = await loadSessionCostSummary({
+      return loadSessionCostSummary({
         agentId,
         sessionId,
         sessionFile: file!.sessionFile,
         config: {},
       });
+    };
+    const refresh = async () => {
+      const summary = await loadSummary();
       return {
         totalTokens: summary!.totalTokens,
         totalCost: summary!.totalCost,
@@ -86,9 +103,46 @@ async function withUsageSession(
       };
       return { ...row, totals: JSON.parse(row.totals) as Record<string, number> };
     };
-    await run({ turn, refresh, source, db, scope });
+    await run({ turn, refresh, loadSummary, source, db, scope });
   });
 }
+
+it("keeps model usage separated by auth profile", async () => {
+  await withUsageSession(async ({ turn, loadSummary, db }) => {
+    await turn(100, 0.01, undefined, "anthropic:personal");
+    expect((await loadSummary())?.modelUsage).toEqual([
+      expect.objectContaining({ authProfile: "anthropic:personal", count: 1 }),
+    ]);
+    await turn(200, 0.02, undefined, "anthropic:work");
+    const summary = await loadSummary();
+    expect(summary?.modelUsage).toEqual([
+      expect.objectContaining({
+        provider: "fixture",
+        model: "usage-model",
+        authProfile: "anthropic:work",
+        count: 1,
+        totals: expect.objectContaining({ totalTokens: 200 }),
+      }),
+      expect.objectContaining({
+        provider: "fixture",
+        model: "usage-model",
+        authProfile: "anthropic:personal",
+        count: 1,
+        totals: expect.objectContaining({ totalTokens: 100 }),
+      }),
+    ]);
+    const rows = db
+      .prepare(
+        `SELECT auth_profile, calls, total_tokens FROM session_usage_models
+         ORDER BY auth_profile`,
+      )
+      .all();
+    expect(rows).toEqual([
+      { auth_profile: "anthropic:personal", calls: 1, total_tokens: 100 },
+      { auth_profile: "anthropic:work", calls: 1, total_tokens: 200 },
+    ]);
+  });
+});
 
 it("counts each turn once in its append transaction and keeps those rows through refresh", async () => {
   await withUsageSession(async ({ turn, refresh, source }) => {
@@ -99,7 +153,6 @@ it("counts each turn once in its append transaction and keeps those rows through
 
     await turn(200, 0.02);
     await turn(300, 0.03);
-    // Committed with the turns, before any refresh.
     const written = source();
     expect(written.applied_seq).toBe(written.max_seq);
     expect(written.totals).toMatchObject({
@@ -111,7 +164,6 @@ it("counts each turn once in its append transaction and keeps those rows through
       latencySum: 4_500,
     });
 
-    // The refresh rescans for its own report, keeps the appended rows, and both agree.
     const scanned = await refresh();
     expect(scanned).toEqual({
       totalTokens: 600,
@@ -141,7 +193,6 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
     expect(failed.applied_seq).toBe(before.applied_seq);
     expect(failed.totals).toEqual(before.totals);
 
-    // The broken chain applies nothing more, so no turn counts twice before the refresh.
     await turn(300, 0.03);
     expect(source().totals).toEqual(before.totals);
 
@@ -150,7 +201,6 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
     expect(repaired.applied_seq).toBe(repaired.max_seq);
     expect(repaired.totals).toMatchObject({ tokens: 600, cost: 0.06, messages: 6, latency: 3 });
 
-    // Appends after the repair apply again.
     await turn(400, 0.04);
     expect(source().totals).toMatchObject({ tokens: 1_000, cost: 0.1, messages: 8, latency: 4 });
   });
@@ -164,10 +214,8 @@ it("stops applying after a removed tail, and the next refresh recounts the sourc
     const events = readTranscriptEventRows({ db }, scope.sessionId).map(({ eventJson }): unknown =>
       JSON.parse(eventJson),
     );
-    // Remove the last turn (question and reply); the cursor generation rotates.
     expect(replaceTranscriptSuffixEventsSync(scope, events, events.slice(0, -2))).toBe(true);
     await turn(300, 0.03);
-    // The rotated chain applies nothing, so neither the removed nor the new turn counts yet.
     expect(source().totals).toMatchObject({ tokens: 300, cost: 0.03 });
 
     await refresh();
@@ -214,7 +262,6 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     const rows = readTranscriptEventRows({ db }, scope.sessionId);
     const question = rows.find((row) => JSON.parse(row.eventJson).message?.role === "user")!;
 
-    // A corrected question keeps every counted usage field: the rows stay on the chain.
     await rewrite(question.seq, (event) => {
       event.message.content = "corrected question";
     });
@@ -229,7 +276,6 @@ it("keeps a source current across an in-place rewrite that leaves counted usage 
     await refresh();
     expect(source()).toEqual(carried);
 
-    // A rewrite of a counted reply's usage leaves the source for the recount.
     const reply = readTranscriptEventRows({ db }, scope.sessionId).findLast(
       (row) => JSON.parse(row.eventJson).message?.role === "assistant",
     )!;
@@ -248,7 +294,6 @@ it("counts partial and unavailable turn costs as missing, exactly as a recount d
   await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
     await turn(100, 0.01);
     await refresh();
-    // A turn whose folded internal agent work was only partly priced, then an unpriced one.
     await turn(200, 0.02, "partial");
     await turn(300, 0, "unavailable");
     const written = source();

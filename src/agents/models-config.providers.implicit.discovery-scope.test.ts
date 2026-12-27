@@ -122,8 +122,6 @@ beforeEach(async () => {
         .map((key) => [key, undefined]),
     ),
   });
-  // Missing explicit home fields must never reach the operator's OS home.
-  // The sentinel keeps a failing isolation regression inside this disposable fixture.
   ambientHome = vi.spyOn(os, "homedir").mockReturnValue(state.path("ambient-home-sentinel"));
   mocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([createProvider("openai")]);
   const result = {
@@ -140,6 +138,16 @@ afterEach(async () => {
   } finally {
     await state.cleanup().finally(() => ambientHome.mockRestore());
   }
+});
+
+it("keeps a key awaiting setup out of automatic model discovery", async () => {
+  const key = { type: "api_key" as const, provider: "openai", key: "pending-key" };
+  const setup = { replacement: false, modelRef: "openai/model", configJson: "{}" };
+  await discover({
+    authStore: { version: 1, profiles: { pending: { ...key, setup } } },
+  });
+  const context: CatalogContext = mocks.runProviderCatalog.mock.calls[0]![0];
+  expect(context.resolveProviderApiKey("openai").discoveryApiKey).toBeUndefined();
 });
 
 it("keeps catalog auth scoped when an ambient credential is present", async () => {
@@ -535,7 +543,6 @@ it.each([
       const modelIds = await fetchLiveProviderModelIds({
         providerId: "openai",
         endpoint: "https://catalog.example.test/v1/models",
-        // Plugins may supply a transport default; operator config takes precedence.
         timeoutMs: timeoutSeconds === 15 ? 5_000 : undefined,
         fetchGuard,
       });

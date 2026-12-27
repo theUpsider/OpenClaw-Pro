@@ -11,6 +11,7 @@ import { cardHasRunAttempt } from "./store-card-helpers.js";
 import { MAX_CARD_METADATA_BYTES } from "./store-constants.js";
 import type { WorkboardUpdateCardOptions } from "./store-inputs.js";
 import {
+  metadataByteSize,
   normalizeBoundedString,
   normalizeMetadata,
   trimMetadataToBudget,
@@ -20,19 +21,11 @@ const MAX_VERIFICATIONS = 4;
 const MAX_VERIFICATION_TEXT = 300;
 const MAX_VERIFICATION_URL = 500;
 
-/**
- * Splits a card's stored verifications from the rest of its metadata, so nothing
- * before withStoredVerifications counts them. Older cards
- * keep checker verdicts beside worker claims and lifecycle
- * observations under automation.evidence: the verdicts carry over and the rest is
- * dropped here, before any trimming sees them.
- */
 function splitVerifications(card: WorkboardCard): {
   metadata: WorkboardMetadata | undefined;
   verifications: WorkboardVerification[];
 } {
   const automation = card.metadata?.automation;
-  // automation.evidence is no longer part of the contract type.
   const evidence: unknown = automation ? Reflect.get(automation, "evidence") : undefined;
   if (!automation || (!automation.verifications && evidence === undefined)) {
     return { metadata: card.metadata, verifications: [] };
@@ -55,7 +48,6 @@ function verdictsFromEvidence(evidence: unknown): WorkboardVerification[] {
       if (!isRecord(entry) || entry.kind !== "verification") {
         return [];
       }
-      // Main's buildVerification wrote today's fields plus kind and claimId; keep today's.
       const { id, recordedAt, checkerId, checkedOwnWork, scope } = entry;
       const outcome = WORKBOARD_VERIFICATION_OUTCOMES.find((value) => value === entry.outcome);
       if (
@@ -95,18 +87,32 @@ export function appendVerification(
 }
 
 function fitsCardBudget(metadata: WorkboardMetadata): boolean {
-  return Buffer.byteLength(JSON.stringify(metadata), "utf8") <= MAX_CARD_METADATA_BYTES;
+  return metadataByteSize(metadata) <= MAX_CARD_METADATA_BYTES;
 }
 
 function attachVerifications(metadata: WorkboardMetadata, verifications: WorkboardVerification[]) {
   return { ...metadata, automation: { ...metadata.automation, verifications } };
 }
 
-/**
- * Normalizes a metadata patch against the card's metadata without its stored
- * verifications (or main's evidence list), so ordinary normalization, settlement, and
- * trimming never count them or evict card records to keep them.
- */
+function fitVerifications(
+  metadata: WorkboardMetadata,
+  verifications: WorkboardVerification[],
+): WorkboardMetadata | undefined {
+  const next = attachVerifications(metadata, verifications);
+  // Only transient logs may give way to a verdict. Keep the newest suffix.
+  while (!fitsCardBudget(next)) {
+    if (!next.workerLogs?.length) {
+      return undefined;
+    }
+    if (next.workerLogs.length === 1) {
+      delete next.workerLogs;
+    } else {
+      next.workerLogs = next.workerLogs.slice(1);
+    }
+  }
+  return next;
+}
+
 export function normalizeWithoutVerifications(
   patch: unknown,
   existing: WorkboardCard,
@@ -115,20 +121,10 @@ export function normalizeWithoutVerifications(
   return normalizeMetadata(patch, splitVerifications(existing).metadata, {
     automationLaunch: options.automationLaunch,
     allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
-    preserveProofId: options.preserveProofId,
     preserveNotificationId: options.preserveNotificationId,
   });
 }
 
-/**
- * Verifications are store-owned. Normalizing a metadata patch never carries them, so
- * every card write restores the stored list, or the one workboard_verify built, here.
- * Raw metadata therefore cannot add, edit, or drop them.
- *
- * Runs on the finished card metadata: it trims the card's own records to budget first,
- * then fits verifications into the room left, dropping the oldest. They never make the
- * trimmer evict attempts, proof, or anything else.
- */
 export function withStoredVerifications(
   metadata: WorkboardMetadata,
   existing: WorkboardCard,
@@ -139,24 +135,22 @@ export function withStoredVerifications(
     ...(options.automationVerifications ?? splitVerifications(existing).verifications),
   ];
   for (; verifications.length > 0; verifications.shift()) {
-    const next = attachVerifications(trimmed, verifications);
-    if (fitsCardBudget(next)) {
+    const next = fitVerifications(trimmed, verifications);
+    if (next) {
       return next;
     }
   }
   return trimmed;
 }
 
-/** Whether one more verification fits beside the card's other records. */
 export function verificationFits(card: WorkboardCard, record: WorkboardVerification): boolean {
-  return fitsCardBudget(attachVerifications(splitVerifications(card).metadata ?? {}, [record]));
+  return fitVerifications(splitVerifications(card).metadata ?? {}, [record]) !== undefined;
 }
 
 function cardHasId(entries: readonly { id: string }[] | undefined, id: string | undefined) {
   return !id || Boolean(entries?.some((entry) => entry.id === id));
 }
 
-/** A checker's verdict. The checker identity comes from the caller, never the request. */
 export function buildVerification(
   card: WorkboardCard,
   input: Record<string, unknown>,

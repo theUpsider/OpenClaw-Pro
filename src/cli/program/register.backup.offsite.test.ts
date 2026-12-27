@@ -350,7 +350,6 @@ describe("offsite backup CLI", () => {
         hostname: os.hostname(),
         claimedAt: expect.any(Number),
       });
-      // Recovery must work without this installation owning the namespace.
       await scoped.delete("owner.json");
       await writeClaim(foreignClaim);
       await location.close();
@@ -421,17 +420,54 @@ describe("offsite backup CLI", () => {
     });
   });
 
+  it("creates, verifies, and restores a case-colliding offsite archive with --allow-case-collisions", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    await withOpenClawTestState({ layout: "state-only" }, async (state) => {
+      const scratchRoot = state.path("scratch");
+      const { create, from } = await prepareStorage(state, scratchRoot);
+      await fs.writeFile(state.statePath("Colliding.txt"), "upper offsite\n");
+      await fs.writeFile(state.statePath("colliding.txt"), "lower offsite\n");
+
+      const created = await create(
+        "case-collisions",
+        "--allow-case-collisions",
+        "--no-include-workspace",
+      );
+      expect(created).toMatchObject({
+        verified: true,
+        location: { name: "archive", namespace: "case-collisions" },
+      });
+      await expect(from("verify", "case-collisions", "latest")).resolves.toMatchObject({
+        ok: true,
+      });
+
+      const target = state.path("restored-offsite");
+      await from("restore", "case-collisions", "latest", "--target", target);
+      const stateAsset = created.assets.find((asset) => asset.kind === "state");
+      if (!stateAsset) {
+        throw new Error("Offsite backup did not capture the state asset.");
+      }
+      await expectFile(
+        path.join(target, stateAsset.archivePath, "Colliding.txt"),
+        "upper offsite\n",
+      );
+      await expectFile(
+        path.join(target, stateAsset.archivePath, "colliding.txt"),
+        "lower offsite\n",
+      );
+    });
+  });
+
   it("creates nested-TMPDIR backups, reclaims abandoned scratch, preserves active scratch and reports strays", async () => {
     await withOpenClawTestState({ layout: "state-only" }, async (state) => {
       const nestedTmp = state.statePath("tmp");
       vi.spyOn(os, "hostname").mockReturnValue("nested-tmp-host");
       const { destination, create } = await prepareStorage(state, nestedTmp);
       await fs.writeFile(state.statePath("operator-note.txt"), "preserved state\n");
-      // Nested TMPDIR uses the state parent, outside Doctor's scanned roots.
       const fallbackRoot = path.dirname(state.stateDir);
 
-      // A hard-killed earlier upload leaves its plaintext scratch archive behind
-      // with no live lifetime token; a concurrent run still holds its token.
       const abandoned = await createBackupScratchDirectory(fallbackRoot);
       const active = await createBackupScratchDirectory(fallbackRoot);
       const stray = path.join(fallbackRoot, "openclaw-backup-strayf");

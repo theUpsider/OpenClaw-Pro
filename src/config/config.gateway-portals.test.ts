@@ -3,6 +3,40 @@ import { GatewayConfigSchema } from "./zod-schema.gateway.js";
 
 const ingress = { domain: "previews.example.net", port: 18890 };
 
+describe("portal-only Tailscale Serve", () => {
+  const portals = { tailscaleServeHostname: "machine.example.ts.net" };
+
+  it("accepts a pinned MagicDNS hostname on a LAN Gateway", () => {
+    expect(GatewayConfigSchema.parse({ bind: "lan", portals })?.portals).toEqual(portals);
+  });
+
+  it.each([
+    "",
+    "machine",
+    "machine.example.net",
+    "*.example.ts.net",
+    "https://machine.example.ts.net",
+    "machine.example.ts.net:443",
+    "machine.example.ts.net/",
+    "127.0.0.1",
+    "[::1]",
+    "machine..ts.net",
+    "machine.example.ts.net.",
+  ])("rejects invalid pin %s", (tailscaleServeHostname) => {
+    expect(GatewayConfigSchema.safeParse({ portals: { tailscaleServeHostname } }).success).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    { portals: { ...portals, ingress } },
+    { portals, tailscale: { mode: "serve" } },
+    { portals, tailscale: { mode: "funnel" } },
+  ])("rejects competing ingress: %j", (gateway) => {
+    expect(GatewayConfigSchema.safeParse(gateway).success).toBe(false);
+  });
+});
+
 describe("private portal ingress config", () => {
   it.each(["https://previews.example.net", "*.example.net", "127.0.0.1"])(
     "rejects unsafe domain %s",

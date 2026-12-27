@@ -10,7 +10,6 @@ type UtilityModelSetting =
   | { kind: "disabled" }
   | { kind: "auto"; fallbacks: string[] };
 
-/** An agent's defined empty value disables utility routing instead of inheriting defaults. */
 export function readUtilityModelSetting(
   cfg: OpenClawConfig,
   agentId?: string,

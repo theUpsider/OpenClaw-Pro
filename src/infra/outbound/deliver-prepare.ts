@@ -5,7 +5,6 @@ import {
   setReplyPayloadMetadata,
   stripImplicitReplyToId,
 } from "../../auto-reply/reply-payload.js";
-// Finalizes outbound modifying policy before durable queue custody is created.
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -84,7 +83,6 @@ function preserveTransformedPayloadMetadata(
 ): ReplyPayload {
   const transformedMetadata = getReplyPayloadMetadata(payload);
   copyReplyPayloadMetadata(source, payload);
-  // The transform may have explicitly updated or cleared an owner-held fact.
   return transformedMetadata ? setReplyPayloadMetadata(payload, transformedMetadata) : payload;
 }
 
@@ -98,7 +96,6 @@ function projectMarkdownImages(payload: ReplyPayload): ReplyPayload {
   if (!images.mediaUrls?.length) {
     return payload;
   }
-  // Preserve attachment associations without reapplying reply-lane policy to hook output.
   const [mediaPlan] = createStructuredOutboundPayloadPlan([
     {
       mediaUrl: payload.mediaUrl ?? images.mediaUrls[0],
@@ -126,10 +123,6 @@ type OutboundPayloadPreparationOptions = {
   hookRunner?: HookRunner;
 };
 
-/**
- * Runs each modifier exactly once and returns the sole payload representation
- * eligible for durable persistence or provider delivery.
- */
 export async function prepareOutboundPayloadBatch(
   params: DeliverOutboundPayloadsParams,
   options?: OutboundPayloadPreparationOptions,
@@ -244,13 +237,9 @@ export async function prepareStructuredOutboundPayloadBatch(
         postHookPayload = projectMarkdownImages(postHookPayload);
       }
     }
-    // A payload-level ID is an explicit override on replay. Keep the matching automatic
-    // target in the batch reply so its mode still governs physical chunks.
     if (reply && postHookPayload.replyToId === reply.replyToId) {
       postHookPayload = stripImplicitReplyToId(postHookPayload);
     }
-    // Adapter normalization may project visible text into transport fields. Re-run it
-    // after policy so durable custody cannot retain a stale pre-rewrite projection.
     const preparedPayload = normalizeTransformedPayloadForDelivery(
       postHookPayload,
       handler,

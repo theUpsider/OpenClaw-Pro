@@ -1,5 +1,3 @@
-// Vitest Gateway methods isolated config gives deep module mocks a fresh graph
-// while retaining the shared Gateway methods runner and setup.
 import type { ViteUserConfig } from "vitest/config";
 import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
 import { gatewayMethodsIsolatedTestFiles } from "./vitest.gateway-server-paths.mjs";
@@ -16,7 +14,6 @@ export function createGatewayMethodsIsolatedVitestConfig(
     isolate: true,
     name: "gateway-methods-isolated",
     passWithNoTests: true,
-    // Native Date timezone changes require a process rather than a worker's copied environment.
     pool: "forks",
     useNonIsolatedRunner: true,
   });
@@ -29,7 +26,6 @@ export function createGatewayMethodsIsolatedVitestConfig(
   }
   return {
     ...config,
-    // This Gateway composition owns native Node modules and renders the actual Solid UI.
     plugins: [
       ...(config.plugins ?? []),
       controlUiLocaleModulesPlugin(),

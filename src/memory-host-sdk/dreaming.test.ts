@@ -16,7 +16,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const resolveConfig = (dreaming: Record<string, unknown>, cfg?: OpenClawConfig) =>
   resolveMemoryDreamingConfig({ pluginConfig: { dreaming }, cfg });
-// Field, accepted decimal value, malformed input, fallback.
 const deepFields = [
   ["limit", 5, "0x10", 10],
   ["minScore", 0.9, undefined, 0.75],
@@ -208,4 +207,29 @@ it("falls back to Memory Core dreaming settings when the slot owner has none", (
   ).toBe(false);
   const owned = { dreaming: { enabled: true } };
   expect(resolveMemoryDreamingPluginConfig(withOwnerConfig(owned))).toEqual(owned);
+});
+
+it("omits switched-off agents only when the dreaming sweep asks for it", () => {
+  const off = { memory: { dreaming: { enabled: false } } };
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: { workspace: "/shared" },
+        helper: { workspace: "/shared", ...off },
+        mail: { workspace: "/mail", ...off },
+      },
+    },
+  };
+  expect(
+    resolveMemoryDreamingWorkspaces(cfg, {
+      dreamingAgentsOnly: true,
+      primaryWorkspaceDir: "/mail",
+      primaryAgentId: "main",
+    }),
+  ).toEqual([workspace("/shared", "main")]);
+  expect(resolveMemoryDreamingWorkspaces(cfg)).toEqual([
+    workspace("/shared", "main", "helper"),
+    workspace("/mail", "mail"),
+  ]);
 });

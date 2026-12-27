@@ -421,6 +421,13 @@ Session store reads do not prune or cap entries during Gateway startup, so
 startup and isolated cron sessions do not pay for a full store cleanup.
 `openclaw sessions cleanup --enforce` applies the cap immediately.
 
+The ACPX plugin is the exception. In `enforce` mode, when its runtime starts
+after a Gateway start (on the first ACP use), it deletes in the background the
+record files of closed ACPX sessions that were closed or last used before
+`pruneAfter`, and logs how many it removed. Open sessions
+and ACPX event-stream files stay. `warn` mode skips this cleanup. See
+[ACP agents setup](/tools/acp-agents-setup#closed-session-records).
+
 Ordinary entry writes and reply initialization arm background maintenance at the next age boundary,
 with a periodic recheck every 30 minutes while the store remains open. This lets
 eligible sessions age out without further traffic. Reply preparation does not wait
@@ -533,8 +540,10 @@ Concurrent shrinkage can prune one additional oldest derived archive before the
 next measurement ends the sweep; canonical retention and deletion eligibility
 checks are unchanged.
 
-An incomplete SQLite WAL checkpoint is a separate deferral. Cleanup preserves
-archives and history instead of deleting more data behind the blocked checkpoint.
+If a reader blocks a SQLite WAL checkpoint, cleanup pauses before deleting more
+archives or history. It retries after 5, 10, 20 and 40 milliseconds, with one
+second of retry delays shared across the sweep. If the checkpoint stays blocked
+or the sweep cannot afford the next delay, cleanup defers.
 The result records `deferredReason: "checkpoint-incomplete"`, WAL bytes before and
 after, and the checkpoint outcome. Manual cleanup and subsequent throttled
 automatic checks retry the checkpoint: an earlier blocked observation cannot

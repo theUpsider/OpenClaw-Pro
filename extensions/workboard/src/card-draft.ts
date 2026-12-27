@@ -8,7 +8,7 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";
 
-export const MAX_CARD_DRAFT_VOICE_TEXT_LENGTH = 2000;
+const MAX_CARD_DRAFT_VOICE_TEXT_LENGTH = 2000;
 const MAX_TITLE_LENGTH = 180;
 const MAX_NOTES_LENGTH = 4000;
 // Echoed model values in hints stay short; the hint names the value, it does not quote an essay.
@@ -143,7 +143,7 @@ function shorten(value: string, max: number, field: string, hints: string[]): st
  * labels only from the palette (in palette spelling), status/priority only from the
  * fixed lists, agent only from the server's roster. Dropped values become hints.
  */
-export function normalizeCardDraftAnswer(
+function normalizeCardDraftAnswer(
   text: string,
   context: {
     palette: readonly WorkboardClassification[];

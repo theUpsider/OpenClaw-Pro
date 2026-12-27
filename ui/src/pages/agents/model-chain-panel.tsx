@@ -148,13 +148,14 @@ export function ModelChainRows(props: ModelChainRowsProps) {
     props.onModelChainChange(props.agentId, { primary, fallbacks });
   const onPrimaryChainPatch = (patch: Partial<ModelChainEntry>) =>
     applyChain({ ...authoredPrimary(), ...patch }, ownFallbacks());
-  const onFallbackCommit = (index: number, patch: Partial<ModelChainEntry>) =>
-    applyChain(
-      authoredPrimary(),
-      chainFallbacks().map((entry, position) =>
-        position === index ? { ...entry, ...patch } : entry,
-      ),
-    );
+  const onFallbackCommit = (index: number, patch: Partial<ModelChainEntry>) => {
+    const next = [...chainFallbacks()];
+    const entry = next[index];
+    if (entry) {
+      next[index] = { ...entry, ...patch };
+    }
+    applyChain(authoredPrimary(), next);
+  };
   const onFallbackMove = (index: number, delta: -1 | 1) => {
     // Moving the top fallback up promotes it across the primary boundary.
     if (delta === -1 && index === 0) {
@@ -189,6 +190,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
   return (
     <>
       <SettingsRow
+        info
         title={props.primaryLabel}
         control={
           <div class="model-chain model-chain--primary">
@@ -230,6 +232,7 @@ export function ModelChainRows(props: ModelChainRowsProps) {
         }
       />
       <SettingsRow
+        info
         title={t("agents.overview.fallbacks")}
         control={
           <ModelChainFallbacks

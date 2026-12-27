@@ -24,7 +24,7 @@ import { prefetchChatModelAccounts } from "../chat/components/chat-model-account
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
-import type { DraftCloudProfile } from "./discovery.ts";
+import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
 import {
   DraftPersonalAccount,
   DraftSharedProfileOwner,
@@ -424,7 +424,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -570,7 +569,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -603,16 +601,30 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     });
   }
 
+  private placementMode(placement: "device" | DraftCloudProfile) {
+    const selected = this.resolveAgentRuntime()?.cloudPlacementExecutionMode;
+    if (placement === "device" || !placement.executionModes) {
+      return selected ?? "worker-turn";
+    }
+    if (selected && draftCloudProfileSupportsExecutionMode(placement, selected)) {
+      return selected;
+    }
+    return placement.executionModes.includes("worker-turn")
+      ? "worker-turn"
+      : (placement.executionModes[0] ?? selected ?? "worker-turn");
+  }
+
   private placementEntry(
     entry: ModelCatalogEntry,
     placement: "device" | DraftCloudProfile,
-    mode = this.resolveAgentRuntime()?.cloudPlacementExecutionMode ?? "worker-turn",
+    mode = this.placementMode(placement),
   ) {
     const incompatible = (runtime: ModelCatalogEntry["agentRuntime"]) =>
       !runtime ||
       runtime.workspaceEnvironment ||
-      (mode === "worker-turn" && runtime.id !== "openclaw") ||
-      runtime.cloudPlacementExecutionMode !== mode ||
+      (placement !== "device" &&
+        ((mode === "worker-turn" && runtime.id !== "openclaw") ||
+          runtime.cloudPlacementExecutionMode !== mode)) ||
       (this.agentRuntime && this.agentRuntime !== runtime.id) ||
       (placement === "device"
         ? resolveDraftDevicePlacementUnsupportedReason(runtime)
@@ -729,8 +741,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       defaults: sourceResult?.defaults,
     });
     const placement = this.placement();
-    const mode =
-      placement && (this.resolveAgentRuntime()?.cloudPlacementExecutionMode ?? "worker-turn");
+    const mode = placement ? this.placementMode(placement) : "worker-turn";
     const client = snapshot?.client;
     const scope = this.metadataScope;
     // The picker prefetch loads personal accounts without holding up the model list.
@@ -770,7 +781,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      // Drafts display the normalized program they will submit; there is no saved row to repair.
       requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,

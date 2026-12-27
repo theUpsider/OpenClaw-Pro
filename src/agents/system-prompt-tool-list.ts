@@ -5,12 +5,13 @@ import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 type SystemPromptToolListParams = {
   visibleTools: ReadonlyMap<string, string>;
   availableTools: ReadonlySet<string>;
+  /** Deferred-schema directory text; a tool it already names gets no mirror line. */
+  toolSchemaDirectoryPrompt?: string;
   codeModeActive?: boolean;
   promptSurface: AgentPromptSurfaceKind;
   acpSpawnRuntimeEnabled: boolean;
 };
 
-/** Server-level guidance an MCP server published in its initialize result. */
 export type McpServerInstruction = {
   server: string;
   instructions: string;
@@ -25,8 +26,9 @@ export type McpServerInstruction = {
  * these bytes, while a genuine capability change still does. The list sits ahead
  * of the conversation history, so any change here invalidates the whole cached
  * body; the tail `tools:[...]` array stays the authority for what is callable
- * this turn, and uncurated capability names stay owned by the deferred-schema
- * directory instead of gaining a bare duplicate line.
+ * this turn. Uncurated capability names, and any name the deferred-schema
+ * directory already lists, stay owned by that directory instead of gaining a
+ * duplicate line.
  *
  * Scope: this stabilizes admission changes only. When a tool stops being
  * constructed for a turn, the capability basis loses it too and the list moves
@@ -50,7 +52,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
     process: "Control background exec",
     web_search: "Web search",
     web_fetch: "Fetch/extract URL",
-    // Channel docking: add login tools here when a channel needs interactive linking.
     browser: "Control browser",
     screen: "Drive operator web UI",
     theme: "List, select, and create appearance themes",
@@ -86,7 +87,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   };
 
   const toolOrder = Object.keys(coreToolSummaries);
-  // These summaries retain alphabetical extra-tool placement after the ordered core list.
   const summaries: Record<string, string> = {
     ...coreToolSummaries,
     wait: "Resume a suspended Code Mode exec",
@@ -98,11 +98,14 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   };
 
   // Session-stable surface: names visible now, plus callable capabilities that
-  // carry curated guidance. Bare capability names are deliberately excluded so
-  // the deferred-schema directory remains their only listing.
+  // carry curated guidance. Bare capability names and names the deferred-schema
+  // directory lists are excluded so that directory remains their only listing.
+  const listedDeferred = new Set(
+    /^Deferred tools: (.+)$/mu.exec(params.toolSchemaDirectoryPrompt ?? "")?.[1]?.split(", "),
+  );
   const mirroredTools = new Set<string>(visibleTools.keys());
   for (const tool of availableTools) {
-    if (summaries[tool] !== undefined) {
+    if (summaries[tool] !== undefined && !listedDeferred.has(tool)) {
       mirroredTools.add(tool);
     }
   }
@@ -115,7 +118,6 @@ export function buildSystemPromptToolLines(params: SystemPromptToolListParams): 
   });
 }
 
-/** Tool availability and setup guidance share the admitted prompt surface. */
 export function buildSystemPromptToolingSection(params: {
   includeToolGuidance: boolean;
   toolLines: string[];
@@ -137,7 +139,7 @@ export function buildSystemPromptToolingSection(params: {
     ...(includeToolGuidance
       ? [
           "## Tooling",
-          "Tools policy-filtered. Names case-sensitive; call exact.",
+          "Tools allowed by policy. Call each by its exact name.",
           toolLines.length > 0
             ? toolLines.join("\n")
             : buildOpenClawToolFallbackText({
@@ -146,12 +148,12 @@ export function buildSystemPromptToolingSection(params: {
           ...(toolSchemaDirectoryPrompt
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
-          "The AGENTS.md Tools section guides usage; it never grants availability.",
+          "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
           ...(mcpServerInstructions.length > 0
             ? [
                 "",
                 "## MCP Server Instructions",
-                "Server-wide guidance published by the MCP servers behind the tools above; it applies to that server's tools.",
+                "Each MCP server published this guidance for its own tools.",
                 ...mcpServerInstructions.flatMap((entry) => [
                   `### ${entry.server}`,
                   entry.instructions,
@@ -162,7 +164,7 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          "Web search is supported but not configured. Set it up with `openclaw configure --section web` or Settings → Ask OpenClaw; `web_search` is unavailable until configured.",
+          "`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.",
         ]
       : []),
   ];

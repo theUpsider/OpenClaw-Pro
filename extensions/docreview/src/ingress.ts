@@ -15,7 +15,7 @@ export function hasPdfSignature(bytes: Uint8Array): boolean {
   return Buffer.from(bytes.subarray(0, PDF_SIGNATURE.length)).toString("latin1") === PDF_SIGNATURE;
 }
 
-export function hasZipSignature(bytes: Uint8Array): boolean {
+function hasZipSignature(bytes: Uint8Array): boolean {
   return ZIP_SIGNATURES.some((signature) =>
     signature.every((byte, index) => bytes[index] === byte),
   );
@@ -26,7 +26,7 @@ export function hasZipSignature(bytes: Uint8Array): boolean {
  * mistake a stray "word/document.xml" byte run for a Word part; the directory is parsed
  * instead. Returns undefined when the archive is not a plain (non-Zip64) ZIP.
  */
-export function readZipEntryNames(bytes: Uint8Array): string[] | undefined {
+function readZipEntryNames(bytes: Uint8Array): string[] | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const minimum = Math.max(0, bytes.byteLength - 65_557);
   let eocd = -1;

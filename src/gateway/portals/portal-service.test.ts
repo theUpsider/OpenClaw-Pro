@@ -8,7 +8,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as advertisedLanHost from "../../infra/advertised-lan-host.js";
-import { claimTailscaleServePort, type TailscaleRouteClaim } from "../../infra/tailscale.js";
+import {
+  claimTailscaleServePort,
+  getTailnetHostnameAfterServe,
+  type TailscaleRouteClaim,
+} from "../../infra/tailscale.js";
 import * as httpListen from "../server/http-listen.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import { createPortalOperations, type GatewayPortalService } from "./portal-service.js";
@@ -56,7 +60,6 @@ function reportTargetPortCollision(server: Server, targetPort: number): void {
   if (!address || typeof address === "string") {
     throw new Error("Missing portal listener address");
   }
-  // Keep the OS allocation owned; only the next collision check sees the target port.
   vi.spyOn(server, "address").mockReturnValueOnce({ ...address, port: targetPort });
 }
 
@@ -329,7 +332,6 @@ describe("gateway portal service", () => {
     if (lanHost) {
       expect(httpServers[0]?.address()).toMatchObject({ address: bindHost });
       expect(await getStatus("127.0.0.1", portal.listenPort, "/")).toBe(401);
-      // Publication belongs to this listener lifetime, not each listing or caller's hostname.
       resolveHost.mockResolvedValue("192.168.1.21");
       expect(service.list()).toEqual([portal]);
       expect(await service.open({ targetPort: 3000 })).toEqual(portal);
@@ -341,7 +343,6 @@ describe("direct HTTPS portal publication", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let certificates: Record<"dns" | "ip" | "wildcard", { cert: string; key: string }>;
 
-  // Fresh material keeps CA, expiry, and hostname checks enabled in every case.
   function createCertificate(subjectAltName: string) {
     const directory = tempDirs.make("portal-direct-tls-");
     const certPath = join(directory, "cert.pem");
@@ -370,7 +371,6 @@ describe("direct HTTPS portal publication", () => {
     };
   });
 
-  // Own the listener route while keeping CA, expiry, and URL hostname checks enabled.
   async function readPortal(url: string, ca: string) {
     const agent = new HttpsAgent({
       ca,
@@ -395,7 +395,6 @@ describe("direct HTTPS portal publication", () => {
     async (kind, identity, hostname, gatewayOrigins) => {
       const material = certificates[identity];
       if (kind === "LAN") {
-        // A broken candidate must fail on TLS, not routing.
         vi.spyOn(advertisedLanHost, "resolveAdvertisedLanHostCore").mockResolvedValue("127.0.0.2");
       }
       const { service } = makeService({
@@ -421,10 +420,10 @@ describe("direct HTTPS portal publication", () => {
   );
 });
 
-// Every managed route operation is fake: these tests must never change the host's tailnet.
 vi.mock(import("../../infra/tailscale.js"), async (importOriginal) => ({
   ...(await importOriginal()),
   claimTailscaleServePort: vi.fn(),
+  getTailnetHostnameAfterServe: vi.fn(),
 }));
 
 const withdraw: Array<() => void> = [];
@@ -434,6 +433,7 @@ afterEach(() => {
   }
   vi.restoreAllMocks();
   vi.mocked(claimTailscaleServePort).mockReset();
+  vi.mocked(getTailnetHostnameAfterServe).mockReset();
 });
 
 function wildcardService(httpBindHosts = ["127.0.0.1"]) {
@@ -468,6 +468,96 @@ async function ingressRequest(port: number, url: string, host?: string) {
   });
   return { ...response, cookie: response.headers["set-cookie"] ?? [] };
 }
+
+describe("portal-only Tailscale Serve", () => {
+  const tailscaleServeHostname = "machine.example.ts.net";
+  const options = { httpBindHosts: ["0.0.0.0"], tailscaleServeHostname };
+
+  it("publishes a loopback proxy on a private HTTPS port until claim loss", async () => {
+    const { claim, lose } = fakeClaim();
+    vi.mocked(getTailnetHostnameAfterServe).mockResolvedValue(tailscaleServeHostname);
+    vi.mocked(claimTailscaleServePort).mockResolvedValue(claim);
+    const { service, httpServers } = makeService({ ...options, tlsOptions: {} });
+    const onClose = vi.fn();
+    target.handler = (req, res) =>
+      res.end(
+        JSON.stringify({
+          path: req.url,
+          proto: req.headers["x-forwarded-proto"],
+          cookies: req.headers.cookie,
+          identity: req.headers["tailscale-user-login"],
+        }),
+      );
+    const portal = await service.open({ targetPort: target.port, path: "/app?x=1", onClose });
+    const listener = httpServers[0];
+    const port = portal.listenPort;
+    expect(listener?.address()).toMatchObject({ address: "127.0.0.1", port });
+    expect(port).not.toBe(443);
+    expect(claimTailscaleServePort).toHaveBeenCalledExactlyOnceWith(
+      port,
+      port,
+      expect.any(Function),
+    );
+    expect(portal.publicUrl).toBe(`https://${tailscaleServeHostname}:${port}/app?x=1`);
+    expect(portal.exposure?.kind).toBe("non-loopback");
+    expect((await ingressRequest(port, portal.publicUrl)).status).toBe(401);
+    const launch = new URL(portal.url);
+    const response = await requestText(
+      `http://127.0.0.1:${port}${launch.pathname}${launch.search}`,
+      {
+        headers: {
+          host: launch.host,
+          cookie: "gateway=secret",
+          "tailscale-user-login": "operator",
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.body)).toEqual({ path: "/app?x=1", proto: "https" });
+    const cookie = response.headers["set-cookie"]?.join(";");
+    expect(cookie).toContain("HttpOnly; SameSite=None; Partitioned");
+    expect(cookie).toContain("Secure");
+    lose();
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(service.list()).toEqual([]);
+    expect(listener?.listening).toBe(false);
+    expect(claim.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["other.example.ts.net", "100.64.0.1", new Error("offline")])(
+    "never falls back to LAN for a mismatched or unavailable device: %s",
+    async (result) => {
+      const { service, httpServers } = makeService(options);
+      vi.mocked(getTailnetHostnameAfterServe).mockImplementation(async () => {
+        if (result instanceof Error) {
+          throw result;
+        }
+        return result;
+      });
+      await expect(service.open({ targetPort: target.port })).rejects.toThrow();
+      expect(claimTailscaleServePort).not.toHaveBeenCalled();
+      expect(httpServers).toEqual([]);
+      expect(service.list()).toEqual([]);
+    },
+  );
+
+  it("releases a claim if DNS changes during startup and rolls back a failed claim", async () => {
+    const { service, httpServers } = makeService(options);
+    const { claim } = fakeClaim();
+    vi.mocked(getTailnetHostnameAfterServe)
+      .mockResolvedValueOnce(tailscaleServeHostname)
+      .mockResolvedValueOnce("other.example.ts.net")
+      .mockResolvedValue(tailscaleServeHostname);
+    vi.mocked(claimTailscaleServePort)
+      .mockResolvedValueOnce(claim)
+      .mockRejectedValueOnce(new Error("busy"));
+    await expect(service.open({ targetPort: target.port })).rejects.toThrow("MagicDNS");
+    expect(claim.stop).toHaveBeenCalledOnce();
+    await expect(service.open({ targetPort: target.port })).rejects.toThrow("busy");
+    expect(httpServers).toEqual([]);
+    expect(service.list()).toEqual([]);
+  });
+});
 
 describe("private portal ingress", () => {
   it("publishes authoritative HTTPS paths on random per-lifetime hosts and gates every target", async () => {
@@ -579,7 +669,6 @@ describe("private portal ingress", () => {
       withdrawGateway();
     }
     expect(service.list()).toEqual([]);
-    // Explicit close joins the owner teardown instead of polling the event loop.
     await service.close(portal.id);
     expect(claim.stop).toHaveBeenCalledOnce();
     expect(releaseTarget).toHaveBeenCalledOnce();

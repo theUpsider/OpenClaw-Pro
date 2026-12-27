@@ -15,6 +15,10 @@ import {
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  homeSessionRequiresConfirmation,
+  resolveHomeSession,
+} from "../lib/sessions/home-session.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
@@ -26,7 +30,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
-import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { newSessionLocationFromSearch, newSessionSearch } from "../pages/new-session/location.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
@@ -34,11 +38,10 @@ import type {
   ApplicationNavigationOptions,
 } from "./context.ts";
 import { waitForGatewayClient } from "./gateway-readiness.ts";
+import { guestWelcomeApplies } from "./guest-welcome-handle.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
-// Saved selection only fills an implicit landing. Agent paths and plugin slug
-// candidates remain explicit, even before Gateway hello registers plugin tabs.
 function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
     isDefaultChatLanding(location, basePath) &&
@@ -76,10 +79,13 @@ export function normalizeInitialApplicationLocation(
   return { ...location, pathname: options.pathname, search: search.size ? `?${search}` : "" };
 }
 
+// Home stays out of the connect-time catalog target until a hello shows this
+// operator can open it; restricted operators would otherwise ask for a hidden session.
 export function resolveBootstrapModelCatalogTarget(
   location: RouteLocation,
   basePath: string,
   gatewayUrl: string,
+  home: { visible: boolean; mainKey: string },
 ): ModelCatalogTarget | undefined {
   if (routeIdFromPath(location.pathname, basePath) === "new-session") {
     const agentId = newSessionLocationFromSearch(location.search).agentId;
@@ -94,33 +100,44 @@ export function resolveBootstrapModelCatalogTarget(
     basePath,
     selection.sessionKey,
     selection.selectedAgentId ?? "",
+    home.mainKey,
   );
   const target = sessionRefFromPath(initial.pathname, basePath);
-  if (target?.kind === "literal") {
-    return { agentId: target.agentId, sessionKey: target.sessionKey };
-  }
-  if (target?.kind === "main") {
-    return {
-      agentId: target.agentId,
-      sessionKey: buildAgentMainSessionKey({ agentId: target.agentId }),
-    };
-  }
-  if (target?.kind === "short") {
-    return {
-      agentId: target.agentId,
-      shortId: target.shortId,
-      ...(target.slugHint ? { slugHint: target.slugHint } : {}),
-    };
+  if (target) {
+    const { agentId } = target;
+    const isHome =
+      target.kind === "main" ||
+      (target.kind === "literal" &&
+        parseAgentSessionKey(target.sessionKey)?.rest === home.mainKey.toLowerCase());
+    if (isHome && !home.visible) {
+      return { agentId };
+    }
+    return target.kind === "short"
+      ? {
+          agentId,
+          shortId: target.shortId,
+          ...(target.slugHint ? { slugHint: target.slugHint } : {}),
+        }
+      : {
+          agentId,
+          sessionKey:
+            target.kind === "main" ? buildAgentMainSessionKey({ agentId }) : target.sessionKey,
+        };
   }
   if (isDefaultChatLanding(location, basePath)) {
-    const agentId =
-      parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
-    return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
+    const parsed = parseAgentSessionKey(selection.sessionKey);
+    const agentId = parsed?.agentId ?? selection.selectedAgentId;
+    const agentScope = agentId ? { agentId } : {};
+    const isHome =
+      isUiGlobalSessionKey(selection.sessionKey) ||
+      (parsed?.rest ?? selection.sessionKey).toLowerCase() === home.mainKey.toLowerCase();
+    return isHome && !home.visible
+      ? agentScope
+      : { sessionKey: selection.sessionKey, ...agentScope };
   }
   return undefined;
 }
 
-/** Leave same-document links, Gateway handoffs and released session roots to the browser. */
 export function navigateApplicationLink(
   context: Pick<ApplicationContext, "basePath" | "navigate">,
   url: URL,
@@ -141,7 +158,6 @@ export function navigateApplicationLink(
   return route !== null;
 }
 
-/** Explicit location parts replace a route's default; Workboard keeps its active board path. */
 export function applicationRouteLocation(
   router: Pick<ApplicationRouter, "getState">,
   basePath: string,
@@ -169,10 +185,6 @@ export function applicationRouteLocation(
   return location;
 }
 
-/**
- * Whether the browser still shows the default landing, or the session startup
- * restored for it, once that resolution settles. Navigation meanwhile wins.
- */
 export async function isResolvedDefaultLanding(
   resolved: Promise<RouteLocation>,
   history: Pick<RouterHistory, "location">,
@@ -273,17 +285,41 @@ export async function resolveInitialApplicationLocation(params: {
       );
     } catch {
       params.signal.throwIfAborted();
-      // Validation is optional during a connection failure. The exact route below
-      // preserves the saved identity without guessing from a shortened key.
     }
     params.signal.throwIfAborted();
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
-      // The response belongs to the captured Gateway generation. Re-entering
-      // prevents a reconnect from installing state the replacement never confirmed.
       return resolveInitialApplicationLocation(params);
     }
     if (resolved && !resolved.ok) {
       sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+    }
+  }
+
+  if ((isMain || resolved?.ok === false) && homeSessionRequiresConfirmation({ hello })) {
+    let available: boolean;
+    try {
+      available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    } catch (error) {
+      params.signal.throwIfAborted();
+      const { snapshot } = params.gateway;
+      if (
+        snapshot.phase === "connected" &&
+        snapshot.client === client &&
+        snapshot.hello === hello
+      ) {
+        throw error;
+      }
+      return resolveInitialApplicationLocation(params);
+    }
+    params.signal.throwIfAborted();
+    if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
+      return resolveInitialApplicationLocation(params);
+    }
+    if (!available && !guestWelcomeApplies({ hello })) {
+      return {
+        ...locationForRoute("new-session", params.basePath),
+        search: newSessionSearch(agentId),
+      };
     }
   }
 
@@ -297,7 +333,6 @@ export async function resolveInitialApplicationLocation(params: {
   );
 }
 
-/** Bind route and selection facts to the connection scheduler before roster hydration subscribes. */
 export function subscribeForegroundChatBootstrap({
   router,
   gateway,
@@ -323,8 +358,6 @@ export function subscribeForegroundChatBootstrap({
     const data = asOptionalRecord(match?.data);
     const key =
       data?.kind === "session" && typeof data.sessionKey === "string" ? data.sessionKey : null;
-    // Admission previews have no transcript controller and cannot claim its
-    // bootstrap priority. Resume ordinary scheduling until the real pane mounts.
     const foregroundRoute =
       !isSessionRouteId(match?.routeId) ||
       chatSubmissions.creation ||
@@ -358,7 +391,6 @@ export function subscribeForegroundChatBootstrap({
       client: snapshot.client,
       connected: snapshot.phase === "connected",
     });
-    // Literal routes can settle before hello assigns their storage scope.
     synchronize();
   });
   const stops = [

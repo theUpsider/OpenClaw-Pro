@@ -13,6 +13,7 @@ import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   PersistedWorkboardNotificationSubscription,
+  WorkboardOwnerClaimResult,
 } from "./persistence-types.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import {
@@ -174,7 +175,6 @@ describe("workboard sqlite batch card persistence", () => {
   it("replaces ordered child collections across batches and clears them on a later write", async () => {
     await using stores = openKernel();
     const original = fixtureCard(0);
-    // Descending IDs make resetting ordinals at the next batch observable on readback.
     const children = Array.from({ length: 65 }, (_, index) => fixtureCard(100 - index));
     const replacement: WorkboardCard = {
       ...original,
@@ -209,7 +209,6 @@ describe("workboard sqlite batch card persistence", () => {
       stores.cards.registerIfUpdatedAt(replacement.id, persisted(replacement), original.updatedAt),
     ).resolves.toBe(true);
     if (!workboardTestDatabaseInput()) {
-      // A row-at-a-time write exceeds 700 statements for this bounded fixture.
       expect(sqliteStatements.count - before).toBeLessThan(100);
     }
     await expect(stores.cards.lookup(original.id)).resolves.toEqual(persisted(replacement));
@@ -228,7 +227,6 @@ describe("workboard sqlite batch card persistence", () => {
     );
   });
 
-  // Regression for large-board stalls from per-card child reads.
   test("issues the same number of statements no matter how many cards exist", async () => {
     await using stores = openKernel();
     const prepared = async (cardCount: number): Promise<number> => {
@@ -246,7 +244,6 @@ describe("workboard sqlite batch card persistence", () => {
     expect(many).toBe(few);
   });
 
-  // Injects malformed values through a native SQLite file handle.
   test("preserves native, child, and execution error order through entries and remains reusable", async () => {
     await using stores = openKernel();
     const { dbPath } = stores;
@@ -275,7 +272,6 @@ describe("workboard sqlite batch card persistence", () => {
     await expect(read()).resolves.toEqual([{ key: card.id, value: expected }]);
   });
 
-  // Injects malformed rows and counts native SQLite statements.
   test.each(["conflict", "updated"] as const)(
     "claims return %s without hydrating unrelated malformed children",
     async (result) => {
@@ -314,7 +310,11 @@ describe("workboard sqlite batch card persistence", () => {
 
   it.each([
     ["completed execution", { status: "done", execution: execution("occupied") }, "updated"],
-    ["nonterminal execution", { status: "review", execution: execution("occupied") }, "owner_busy"],
+    [
+      "nonterminal execution",
+      { status: "review", execution: execution("occupied") },
+      { ownerBusy: { count: 1, limit: 1 } },
+    ],
     [
       "another claim owner",
       {
@@ -331,7 +331,7 @@ describe("workboard sqlite batch card persistence", () => {
       },
       "updated",
     ],
-  ] satisfies Array<[string, Partial<WorkboardCard>, string]>)(
+  ] satisfies Array<[string, Partial<WorkboardCard>, WorkboardOwnerClaimResult]>)(
     "preserves owner capacity for %s",
     async (_name, card, expected) => {
       await using stores = openKernel();
@@ -346,7 +346,7 @@ describe("workboard sqlite batch card persistence", () => {
           now: 1_000_000,
           limit: 1,
         }),
-      ).resolves.toBe(expected);
+      ).resolves.toEqual(expected);
       await expect(stores.cards.lookup(target.id)).resolves.toEqual(
         persisted(expected === "updated" ? next : target),
       );
@@ -422,11 +422,9 @@ describe("workboard sqlite batch card persistence", () => {
       }
     },
   );
-  // Measures reads through the native SQLite open boundary.
   test("reads each keyed collection once while preserving rows, binary order, and attachment joins", async () => {
     const dbPath = databasePath();
     let stores = createKernelStores(dbPath);
-    // SQLite's binary order differs from locale sorting and from UTF-16 for the last two ids.
     const ids = ["Z", "a", "Å", "ä", "é", "中", "\uE000", "😀"];
     const boards: PersistedWorkboardBoard[] = ids.map((id, index) => ({
       version: 1,
@@ -556,7 +554,6 @@ async function reopen(dbPath: string) {
 
 async function legacyDatabase(dbPath: string) {
   await reopen(dbPath);
-  // Build the old format on a physical file this process has not admitted.
   fs.renameSync(dbPath, `${dbPath}.seed`);
   fs.copyFileSync(`${dbPath}.seed`, dbPath);
 }
@@ -585,7 +582,6 @@ describe("Workboard SQLite schema admission", () => {
     );
   });
 
-  // Inspects and repairs native SQLite indexes and EXPLAIN QUERY PLAN output.
   test("restores dropped card child indexes without changing the schema version", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);
@@ -623,7 +619,6 @@ describe("Workboard SQLite schema admission", () => {
     ).toEqual(initialMigrationIds);
   });
 
-  // Builds a legacy SQLite file and verifies its STRICT-table migration.
   test("migrates a version 2 workboard table to STRICT without losing rows", async () => {
     const dbPath = databasePath();
     await legacyDatabase(dbPath);

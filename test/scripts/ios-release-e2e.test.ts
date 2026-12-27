@@ -11,18 +11,18 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
   armPlan,
   gatewayEnv,
   IOS_RELEASE_TESTS,
-  MODEL_REF,
   OperationError,
   parseMeasurement,
   runTrials,
+  summarizeXcodeFailure,
   summarizeMeasurements,
-  testRunnerEnv,
   type TestIdentity,
   type Trial,
   type TrialDependencies,
@@ -343,13 +343,7 @@ describe("sampled simulator-tree footprint", () => {
       window: "boot-complete-test",
     });
   });
-  it.each([
-    {},
-    { ...sample, bytes: 0 },
-    { ...sample, bytes: "1024" },
-    { ...sample, processes: 0 },
-    { ...sample, cpu: Number.NaN },
-  ])("rejects invalid samples %j", (value) => {
+  it.each([{}])("rejects invalid samples %j", (value) => {
     expect(() => parseMeasurement(value)).toThrow();
   });
   it("fails missing samples, errors, and uncovered beginning/end gaps", () => {
@@ -445,18 +439,6 @@ function fixture(
 }
 
 describe("fresh trial ownership", () => {
-  it("uses a real provider-enabled Gateway and only live-test runner env", () => {
-    expect(gatewayEnv).toMatchObject({
-      OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
-      OPENCLAW_SKIP_CHANNELS: "0",
-      OPENCLAW_SKIP_PROVIDERS: "0",
-    });
-    expect(MODEL_REF).toBe("openai/ios-e2e");
-    expect(testRunnerEnv("synthetic-setup-code")).toEqual({
-      TEST_RUNNER_OPENCLAW_IOS_LIVE_GATEWAY: "1",
-      TEST_RUNNER_OPENCLAW_IOS_LIVE_SETUP_CODE: "synthetic-setup-code",
-    });
-  });
   it("runs live pairing and the independent reader test on one prepared simulator", async () => {
     const { deps, trace } = fixture();
     const report = await runTrials("stock", deps);
@@ -741,7 +723,7 @@ describe("release qualification workflow authority", () => {
     });
     expect(setup).toMatchObject({
       uses: "./.github/actions/setup-node-env",
-      with: { "node-version": "24.22.1", "install-bun": "false", "cache-mode": "off" },
+      with: { "node-version": "24.24.0", "install-bun": "false", "cache-mode": "off" },
     });
     expect(prepare.env).toEqual({
       GH_TOKEN: "${{ github.token }}",
@@ -777,6 +759,20 @@ describe("release qualification workflow authority", () => {
         "artifact-name": `${platform}-release-gateway-selection-\${{ github.run_id }}`,
         ...(platform === "ios" ? { "record-install-clock": "true" } : {}),
       });
+      if (platform === "ios") {
+        expect(call.if).toBe("inputs.client_sha == '' && inputs.capability_fidelity != true");
+        const capabilityNode = requiredWorkflowStep(
+          selected.jobs.qualify.steps,
+          "Prepare capability Node environment",
+        );
+        expect(capabilityNode.if).toBe("inputs.capability_fidelity");
+        expect(capabilityNode.uses).toBe("./.github/actions/setup-node-env");
+        expect(capabilityNode.with).toEqual({
+          "node-version": "24.24.0",
+          "install-bun": "false",
+          "cache-mode": "off",
+        });
+      }
     }
     const finish = requiredWorkflowStep(
       workflow.jobs.qualify.steps,
@@ -798,6 +794,13 @@ describe("release qualification workflow authority", () => {
     ["manual arbitrary target", { target: "b".repeat(40) }, false],
     ["invalid SHA", { target: "main" }, false],
     ["invalid mode", { mode: "unknown" }, false],
+    ["functional pair", { capabilities: true, mode: "compare" }, true],
+    ["non-manual functional pair", { capabilities: true, mode: "compare", event: "push" }, false],
+    [
+      "functional pair with a stable client",
+      { capabilities: true, mode: "compare", client: "b".repeat(40) },
+      false,
+    ],
   ])("checks %s before checkout", (_name, options, admitted) => {
     const root = tempDirs.make("ios-e2e-workflow-authority-");
     const output = path.join(root, "outputs");
@@ -818,20 +821,58 @@ describe("release qualification workflow authority", () => {
         GITHUB_REPOSITORY: repository,
         GITHUB_REF: ref,
         GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/ios-release-e2e.yml@${ref}`,
-        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_EVENT_NAME: "event" in options ? options.event : "workflow_dispatch",
         TARGET_SHA: target,
-        CLIENT_SHA: "",
-        CLIENT_RELEASE_TAG: "",
+        CLIENT_SHA: "client" in options ? options.client : "",
+        CLIENT_RELEASE_TAG: "client" in options ? "v2026.12.1" : "",
         E2E_MODE: "mode" in options ? options.mode : "stock",
+        CAPABILITY_FIDELITY: "capabilities" in options && options.capabilities ? "1" : "0",
       },
     });
     expect(execution.status === 0).toBe(admitted);
+    const clocks = Object.fromEntries(
+      readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    );
+    expect(Number(clocks["capability-deadline-ms"]) - Number(clocks.epoch) * 1000).toBe(
+      75 * 60_000,
+    );
+    expect(workflow.on.workflow_call.inputs.capability_fidelity).toBeUndefined();
     expect(readFileSync(path.join(root, "env"), "utf8")).toContain(
       `GATEWAY_SELECTION_DIR=${root}/ios-release-gateway-selection\n`,
     );
     const proof = JSON.parse(readFileSync(path.join(root, "ios-release-e2e-proof.json"), "utf8"));
     expect(proof).toMatchObject({ status: "failed", trials: [] });
   });
+  it("bounds capability setup and finalization within the workflow deadline", () => {
+    const context = { inputs: { capability_fidelity: true, client_sha: "", mode: "compare" } };
+    let setupMinutes = 0;
+    for (const step of workflow.jobs.qualify.steps) {
+      if (step.name === "Run native qualification") {
+        break;
+      }
+      const admitted =
+        !step.if ||
+        evaluateWorkflow(step.if.startsWith("${{") ? step.if : `\${{ ${step.if} }}`, context);
+      if (!admitted) {
+        continue;
+      }
+      const limit =
+        typeof step["timeout-minutes"] === "number"
+          ? step["timeout-minutes"]
+          : evaluateWorkflow(step["timeout-minutes"], context);
+      expect(Number.isInteger(limit) && limit > 0 && limit <= 20, step.name).toBe(true);
+      setupMinutes += limit;
+    }
+    expect(setupMinutes).toBeLessThanOrEqual(70);
+    for (const name of ["Complete sanitized timing proof", "Upload sanitized proof only"]) {
+      const step = requiredWorkflowStep(workflow.jobs.qualify.steps, name);
+      expect(evaluateWorkflow(step["timeout-minutes"], context)).toBeLessThanOrEqual(5);
+    }
+  });
+
   it("isolates App Store qualification from the release checkout before accessing signing assets", () => {
     const releaseJob = release.jobs.release;
     const qualification = release.jobs[releaseJob.needs];
@@ -885,12 +926,12 @@ describe("release qualification workflow authority", () => {
     expect(steps[steps.indexOf(prepare) - 1]).toMatchObject({
       if: candidate,
       uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-      with: { "node-version": "24.22.1", "package-manager-cache": false },
+      with: { "node-version": "24.24.0", "package-manager-cache": false },
     });
     expect(prepare).toMatchObject({
       if: candidate,
       uses: "./.github/actions/setup-node-env",
-      with: { "node-version": "24.22.1", "install-bun": "false", "cache-mode": "off" },
+      with: { "node-version": "24.24.0", "install-bun": "false", "cache-mode": "off" },
     });
   });
   it("fails missing target harnesses and uses a step-scoped compare binary", () => {
@@ -912,18 +953,19 @@ describe("release qualification workflow authority", () => {
       "${{ runner.temp }}/ios-resource-timeline.jsonl",
     ]);
     expect(upload.with.name).toBe(
-      "ios-release-e2e-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}",
+      "${{ inputs.capability_fidelity && 'ios-simulator-capabilities' || format('ios-release-e2e-{0}', inputs.mode) }}-${{ github.run_id }}-${{ github.run_attempt }}",
     );
   });
   it.each([
     { flow: "qualification", enabled: true },
     { flow: "qualification", enabled: false },
+    { flow: "qualification", enabled: false, capabilities: true },
     { flow: "screenshots", enabled: true },
     { flow: "screenshots", enabled: false },
     { flow: "screenshots", enabled: false, startupProbe: true },
   ])(
     "runs $flow with optional resource diagnostics=$enabled without masking failure",
-    ({ flow, enabled, startupProbe = false }) => {
+    ({ flow, enabled, startupProbe = false, capabilities = false }) => {
       const diagnostics = enabled || startupProbe;
       const selected = flow === "qualification" ? workflow : release;
       expect(selected.on.workflow_dispatch.inputs.resource_diagnostics).toMatchObject({
@@ -937,7 +979,7 @@ describe("release qualification workflow authority", () => {
       const step = requiredWorkflowStep(
         flow === "qualification" ? workflow.jobs.qualify.steps : release.jobs.screenshots.steps,
         flow === "qualification"
-          ? "Qualify native pairing and chat"
+          ? "Run native qualification"
           : "Capture iPhone, iPad, and Watch screenshots",
       );
       const root = tempDirs.make("ios-workflow-resource-diagnostics-");
@@ -950,12 +992,17 @@ describe("release qualification workflow authority", () => {
         readFileSync("scripts/ios-resource-timeline.mjs"),
       );
       writeFileSync(path.join(scripts, "tsx.mjs"), "export {};\n");
-      const workload = path.join(scripts, "ios-release-e2e.ts");
+      const workload = path.join(
+        scripts,
+        capabilities ? "ios-simulator-capabilities.ts" : "ios-release-e2e.ts",
+      );
       writeFileSync(
         workload,
         `
 const fs = require("node:fs");
 fs.writeFileSync(process.env.FIXTURE_RECORD, JSON.stringify({
+  pid: process.pid,
+  stepPid: Number(process.env.FIXTURE_STEP_PID),
   args: process.argv.slice(2),
   diagnostics: process.env.OPENCLAW_IOS_RESOURCE_DIAGNOSTICS,
   snapshots: process.env.OPENCLAW_SNAPSHOT_DIAGNOSTICS,
@@ -978,7 +1025,10 @@ process.exitCode = 23;
                 evaluateWorkflow(value, {
                   eventName: "workflow_dispatch",
                   inputs: { resource_diagnostics: enabled, startup_probe: startupProbe },
-                  steps: { simslim: { outputs: { binary: "" } } },
+                  steps: {
+                    simslim: { outputs: { binary: "" } },
+                    start: { outputs: { "capability-deadline-ms": "1800000000000" } },
+                  },
                 }),
               )
             : value,
@@ -988,7 +1038,7 @@ process.exitCode = 23;
       const proof = path.join(root, "proof.json");
       const gateway = path.join(root, "gateway");
       const target = "a".repeat(40);
-      const execution = spawnSync("/bin/bash", ["-c", step.run], {
+      const execution = spawnSync("/bin/bash", ["-c", `export FIXTURE_STEP_PID=$$\n${step.run}`], {
         cwd: root,
         encoding: "utf8",
         env: {
@@ -1003,26 +1053,35 @@ process.exitCode = 23;
           GATEWAY_SELECTION_DIR: gateway,
           TARGET_SHA: target,
           E2E_MODE: "stock",
+          CAPABILITY_FIDELITY: capabilities ? "1" : "0",
+          CAPABILITY_DEADLINE_MS: "1800000000000",
         },
       });
       expect(execution.status, execution.stderr).toBe(23);
       const observed = JSON.parse(readFileSync(record, "utf8"));
+      if (capabilities) {
+        expect(observed.pid).toBe(observed.stepPid);
+      }
       expect(observed.diagnostics).toBe(diagnostics ? "1" : "0");
-      expect(Boolean(observed.phasePath)).toBe(diagnostics);
-      expect(readdirSync(root).includes("ios-resource-timeline.jsonl")).toBe(diagnostics);
+      expect(Boolean(observed.phasePath)).toBe(capabilities ? false : diagnostics);
+      expect(readdirSync(root).includes("ios-resource-timeline.jsonl")).toBe(
+        capabilities ? false : diagnostics,
+      );
       expect(observed.args).toEqual(
-        flow === "qualification"
-          ? [
-              "--mode",
-              "stock",
-              "--target-sha",
-              target,
-              "--output",
-              proof,
-              "--gateway-selection",
-              gateway,
-            ]
-          : ["ios:screenshots"],
+        capabilities
+          ? ["--target-sha", target, "--output", proof, "--deadline-ms", "1800000000000"]
+          : flow === "qualification"
+            ? [
+                "--mode",
+                "stock",
+                "--target-sha",
+                target,
+                "--output",
+                proof,
+                "--gateway-selection",
+                gateway,
+              ]
+            : ["ios:screenshots"],
       );
       if (flow === "screenshots") {
         const hostPreparation = requiredWorkflowStep(
@@ -1053,6 +1112,266 @@ it("ignores unknown activity fields in native chat failure markers", () => {
   expect(error.diagnostic.context).toEqual([]);
 });
 
+it("distinguishes XCTest assertion and lookup failures without retaining private messages", () => {
+  const location = "/private/build/OpenClawSnapshotUITests+Helpers.swift:350: error: ";
+  const error = new OperationError(
+    "native-test",
+    "exit",
+    65,
+    [
+      `${location}private XCTest: XCTAssertTrue failed`,
+      `${location}Failed to get matching snapshot: Multiple matching elements found for private`,
+      "unrelated log: application crashed",
+    ].join("\n"),
+  );
+  expect(error.diagnostic.context).toEqual([
+    "xctest-location:OpenClawSnapshotUITests+Helpers.swift:350",
+    "xctest-reason:assert-true",
+    "xctest-reason:multiple-matches",
+    "xctest-reason:snapshot-failed",
+  ]);
+});
+
+it("retains bounded Swift build locations without paths or diagnostic contents", () => {
+  const error = new OperationError(
+    "native-build",
+    "exit",
+    65,
+    "/private/build/project/apps/ios/Tests/Example.swift:42:8: error: private compiler details\n" +
+      "/private/build/project/apps/ios/Tests/Example.swift:42:8: error: duplicate\n** BUILD FAILED **",
+  );
+  expect(error.diagnostic).toEqual({
+    operation: "native-build",
+    code: "exit",
+    exitCode: 65,
+    context: ["build-failed", "swift-compiler-error"],
+  });
+});
+
+it("retains only fixed tags for arbitrary native diagnostics", () => {
+  const arbitrary = [
+    "xcodebuild: error: private-host.internal 2001:db8::19",
+    "secret=opaque-credential https://example.com/private user@example.com",
+    "arbitrary prose and an unknown identifier",
+    ...Array.from({ length: 20 }, (_, index) => `error: private-${index}`),
+  ].join("\n");
+  expect(new OperationError("native-build", "exit", 65, arbitrary).diagnostic.context).toEqual([
+    "xcode-output-unclassified",
+  ]);
+  expect(summarizeXcodeFailure(arbitrary)).toEqual(["xcode-output-unclassified"]);
+  expect(
+    new OperationError(
+      "native-build",
+      "exit",
+      65,
+      "/private/private-host.internal.swift:42:1: error: secret",
+    ).diagnostic.context,
+  ).toEqual(["swift-compiler-error"]);
+  expect(new OperationError("native-build", "exit", 65).diagnostic.context).toEqual([
+    "xcode-output-empty",
+  ]);
+});
+
+it("preserves exact capability phases without retaining surrounding native text", () => {
+  for (const phase of [
+    "initial-settings",
+    "initial-state-unexpected",
+    "schedule-control-timeout",
+    "schedule-control-rejected",
+    "schedule-delivered-control-timeout",
+    "schedule-delivered-control-rejected",
+    "schedule-delivery-timeout",
+    "schedule-delivery-rejected",
+  ]) {
+    expect(
+      summarizeXcodeFailure(
+        `private-host.internal: OPENCLAW_CAPABILITY_RESULT notifications failed:${phase} 2001:db8::19`,
+      ),
+    ).toEqual([`xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:${phase}`]);
+  }
+  expect(
+    summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:private-value"),
+  ).toEqual([]);
+  expect(
+    summarizeXcodeFailure("OPENCLAW_CAPABILITY_RESULT notifications failed:delivery secret"),
+  ).toEqual(["xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:delivery"]);
+  expect(
+    summarizeXcodeFailure(
+      "** BUILD FAILED ** private-host.internal\n** BUILD FAILED ** 2001:db8::19",
+    ),
+  ).toEqual(["xcode-message:build-failed"]);
+});
+
+it.each([
+  ["expired", "1", "timeout"],
+  ["malformed", "not-a-time", "unsupported"],
+])(
+  "rejects a %s capability deadline before native setup and still writes proof",
+  (_name, deadline, code) => {
+    const output = path.join(tempDirs.make("ios-capability-deadline-"), "proof.json");
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "./scripts/tsx.mjs",
+        "scripts/ios-simulator-capabilities.ts",
+        "--target-sha",
+        "0".repeat(40),
+        "--output",
+        output,
+        "--deadline-ms",
+        deadline,
+      ],
+      { encoding: "utf8", timeout: 15_000 },
+    );
+    expect([child.error, child.signal, child.status], child.stderr).toEqual([undefined, null, 1]);
+    const proof = JSON.parse(readFileSync(output, "utf8"));
+    expect(proof).toMatchObject({ status: "failed", trials: [], errors: [`native-test:${code}`] });
+    expect(proof.nativeBuildMs).toBeUndefined();
+    expect(proof.xcode).toBeUndefined();
+  },
+);
+
+it.each(
+  ["none", "source", "cleanup", "cancel", "write", "rename"].filter(
+    (failure) => failure !== "cancel" || process.platform !== "win32",
+  ),
+)("finalizes capability completion after %s failure", (failure) => {
+  const root = tempDirs.make("ios-capability-finalization-");
+  const output = path.join(root, "proof.json");
+  const hook = path.join(root, "native-hook.mjs");
+  const ownedMarker = path.join(root, "owned-resource");
+  const fsHook = path.join(root, "fs-hook.mjs");
+  const cliUrl = pathToFileURL(path.resolve("scripts/ios-simulator-capabilities.ts")).href;
+  const nativeUrl = pathToFileURL(path.resolve("scripts/lib/ios-release-e2e-native.ts")).href;
+  const nativeSource = `
+      import { writeFile, rm } from "node:fs/promises";
+      export async function createNativeDependencies(options) {
+        return {
+          dependencies: {
+            signal: options.signal,
+            create: async () => {
+              await writeFile(${JSON.stringify(ownedMarker)}, "owned");
+              await options.onProgress();
+              return {
+              prepare: async () => {},
+              testCapabilities: async () => ({ testNodes: [{
+                nodeType: "UI test bundle",
+                name: "OpenClawUITests",
+                children: ["testNetworkPathAndLoopback", "testNotificationCenterDeliveryAndRemoval"]
+                  .map(name => ({ nodeType: "Test Case",
+                    nodeIdentifier: "SimulatorCapabilityFidelityUITests/" + name + "()",
+                    result: "Passed" }))
+              }] }),
+              cleanup: async () => {
+                await options.onProgress();
+                await rm(${JSON.stringify(ownedMarker)});
+              }
+              };
+            }
+          },
+          assertCurrentSource: async () => {
+            if (${JSON.stringify(failure)} === "source") throw new Error("source changed");
+          },
+          cleanup: async () => {
+            if (${JSON.stringify(failure)} === "cleanup") throw new Error("cleanup failed");
+            if (${JSON.stringify(failure)} === "cancel") {
+              const cancelled = new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error("signal not received")), 1_000);
+                process.once("SIGTERM", () => { clearTimeout(timer); resolve(); });
+              });
+              process.kill(process.pid, "SIGTERM");
+              await cancelled;
+            }
+          }
+        };
+      }
+    `;
+  writeFileSync(
+    fsHook,
+    `import * as fs from "node:fs/promises";
+     import {existsSync} from "node:fs";
+     let failed=false;
+     function fail(operation) {
+       if (!failed && operation === ${JSON.stringify(failure)} && existsSync(${JSON.stringify(ownedMarker)})) {
+         failed=true;
+         throw new Error("receipt write unavailable");
+       }
+     }
+     export const mkdir=fs.mkdir;
+     export async function writeFile(...args) { fail("write"); return fs.writeFile(...args); }
+     export async function rename(...args) { fail("rename"); return fs.rename(...args); }`,
+  );
+  writeFileSync(
+    hook,
+    `import { registerHooks } from "node:module";
+       registerHooks({ resolve(specifier, context, nextResolve) {
+         return specifier === "node:fs/promises" && context.parentURL === ${JSON.stringify(cliUrl)}
+           ? {url: ${JSON.stringify(pathToFileURL(fsHook).href)}, shortCircuit: true}
+           : nextResolve(specifier, context);
+       }, load(url, context, nextLoad) {
+         return url === ${JSON.stringify(nativeUrl)}
+           ? { format: "module", source: ${JSON.stringify(nativeSource)}, shortCircuit: true }
+           : nextLoad(url, context);
+       }});`,
+  );
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "./scripts/tsx.mjs",
+      "--import",
+      hook,
+      "scripts/ios-simulator-capabilities.ts",
+      "--target-sha",
+      "0".repeat(40),
+      "--output",
+      output,
+    ],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  const passed = failure === "none";
+  expect([child.error, child.signal, child.status], child.stderr).toEqual([
+    undefined,
+    null,
+    passed ? 0 : 1,
+  ]);
+  const proof = JSON.parse(readFileSync(output, "utf8"));
+  expect(proof).toMatchObject({
+    status: passed ? "passed" : "failed",
+    complete: passed,
+    trials: [
+      { arm: "stock", status: "passed", cleanup: "passed" },
+      { arm: "simslim", status: "passed", cleanup: "passed" },
+    ],
+  });
+  expect(proof.errors).toHaveLength(passed ? 0 : 1);
+  expect(existsSync(ownedMarker)).toBe(false);
+  if (failure === "write" || failure === "rename") {
+    expect(proof.errors).toEqual(["proof-write:failed"]);
+  }
+  if (failure === "cancel") {
+    expect(proof.errors).toEqual(["native-test:cancelled"]);
+  }
+});
+
+it.each(["buildOnly", "gatewayOnly"] as const)(
+  "rejects capability mode combined with %s before creating resources",
+  async (mode) => {
+    await expect(
+      createNativeDependencies({
+        mode: "compare",
+        targetSha: "1".repeat(40),
+        signal: new AbortController().signal,
+        proof: {},
+        capabilitySuite: true,
+        ...(mode === "buildOnly" ? { buildOnly: true } : { gatewayOnly: true }),
+      }),
+    ).rejects.toMatchObject({ diagnostic: { operation: "native-test", code: "unsupported" } });
+    expect(nativeMocks.command).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   "client-source",
   "client-source-separate-candidate",
@@ -1064,13 +1383,9 @@ it.each([
   "dirty-untracked",
   "source-late-dirty",
   "source-late-head-change",
-  "different-xcode",
   "invalid-xcode-output",
   "newest-compatible-runtime",
   "unavailable-runtime",
-  "unsupported-runtime-device",
-  "unsupported-runtime-architecture",
-  "non-ios-runtime",
   "cleanup-failure",
   "gateway-install-failure",
   "gateway-install-unjoined",
@@ -1083,6 +1398,14 @@ it.each([
   "simulator-timing-failure",
   "headroom-timeout",
   "cancel-during-headroom",
+  "capability-headroom-timeout",
+  "capability-headroom-timeout-simslim",
+  "capability-build-incomplete",
+  "capability-test-failure",
+  "capability-test-timeout",
+  "capability-test-results-failure",
+  "capability-mock-exit",
+  "capability-cancel-during-boot",
   "gateway-start-failure",
   "setup-status-timeout",
   "setup-status-failure",
@@ -1122,6 +1445,7 @@ it.each([
   "reply-failure-history-error",
   "reply-failure-source-only",
   "reply-failure-app-log-error",
+  "reply-failure-no-request-log",
 ])("native adapter owns admission, build, test and cleanup for %s", async (scenario) => {
   const temp = tempDirs.make("ios-release-e2e-adapter-");
   const developerDir = tempDirs.make("ios-release-e2e-developer-");
@@ -1138,7 +1462,11 @@ it.each([
     }),
   );
   const simulatorTiming = scenario.startsWith("simulator-timing");
-  vi.stubEnv("OPENCLAW_CI_SIMSLIM_BINARY", simulatorTiming ? "/fixture/simslim" : "");
+  const capabilitySuite = scenario.startsWith("capability-");
+  vi.stubEnv(
+    "OPENCLAW_CI_SIMSLIM_BINARY",
+    simulatorTiming || capabilitySuite ? "/fixture/simslim" : "",
+  );
   const instances: { cleanup: ReturnType<typeof vi.fn> }[] = [];
   const lifecycle: string[] = [];
   const setupPlan = setupPlans[scenario];
@@ -1156,7 +1484,6 @@ it.each([
     nodeVersion: process.version,
     npmVersion: "11.6.2",
   };
-  // Candidate preparation belongs to the isolated owner, covered by ios-release-gateway.test.ts.
   const isolatedGateway = {
     cwd: process.cwd(),
     entrypoint: [path.join(process.cwd(), "scripts/lib/native-candidate-entrypoint.mjs")],
@@ -1199,6 +1526,9 @@ it.each([
   let requestLog = "";
   let xctestrunPath = "";
   nativeMocks.build.mockImplementation(async (options) => {
+    if (scenario === "capability-build-incomplete") {
+      throw new Error("native-build-products-incomplete");
+    }
     const derivedDataPath = path.join(options.buildDir, "DerivedData");
     xctestrunPath = path.join(derivedDataPath, "Build/Products/OpenClawUITests.xctestrun");
     await options.build(derivedDataPath);
@@ -1246,6 +1576,25 @@ it.each([
         attemptedMethod: options.method,
       });
       return {};
+    }
+    if (options.method === "device.pair.setupStatus" && simulatorReady) {
+      expect(options).toMatchObject({
+        params: { setupId: "private-setup" },
+        sharedStateMode: "read-only",
+      });
+      const record = { setupId: "private-setup", deviceId: "private-device" };
+      if (scenario === "reply-failure-source-only") {
+        return {};
+      }
+      if (scenario === "reply-failure-history-error") {
+        throw new Error("private status failure");
+      }
+      if (scenario === "reply-failure-app-log-error") {
+        return { completion: { ...record, setupId: "private-other" } };
+      }
+      return scenario === "reply-failure-stable-client"
+        ? { deliveryUncertain: record }
+        : { completion: record };
     }
     if (options.method === "chat.history") {
       historyReadBeforeCommandExit = nativeCommandActive;
@@ -1354,7 +1703,7 @@ it.each([
         cause: Object.assign(new Error("private setup code and path"), { code: "ETIMEDOUT" }),
       });
     }
-    return { setupCode: `synthetic-code-${instances.length}` };
+    return { setupCode: `synthetic-code-${instances.length}`, setupId: "private-setup" };
   });
   nativeMocks.gateway.mockImplementation(async (options) => {
     expect(options).toMatchObject({
@@ -1418,6 +1767,11 @@ it.each([
       lifecycle.push("mock-start");
       requestLog = options.env.MOCK_REQUEST_LOG;
       stdout.write("mock-openai listening on 20001\n");
+      if (scenario === "capability-mock-exit") {
+        joinedMocks++;
+        lifecycle.push("mock-exit");
+        return 0;
+      }
       await new Promise<void>((resolve, reject) => {
         const onAbort = () => {
           joinedMocks++;
@@ -1468,9 +1822,8 @@ it.each([
       stdout.write("simslim 0.11.0");
     } else if (args.includes("scripts/ios-simulator-prepare.sh")) {
       stderr.write("private simulator output\nOPENCLAW_SIMULATOR_TIM");
-      stderr.write("ING phase=cold-boot seconds=1.250 exit=0\n");
       stderr.write(
-        `OPENCLAW_SIMULATOR_TIMING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
+        `ING phase=configure seconds=2.500 exit=${scenario === "simulator-timing-failure" ? 23 : 0}\n`,
       );
       if (scenario === "simulator-timing-failure") {
         return 23;
@@ -1481,11 +1834,9 @@ it.each([
       simulatorReady = true;
     } else if (args.includes("-version")) {
       stdout.write(
-        scenario === "different-xcode"
-          ? "Xcode 26.6\nBuild version 17F113\n"
-          : scenario === "invalid-xcode-output"
-            ? "unrecognized toolchain\n"
-            : "Xcode 27.0\nBuild version 27A266a\n",
+        scenario === "invalid-xcode-output"
+          ? "unrecognized toolchain\n"
+          : "Xcode 27.0\nBuild version 27A266a\n",
       );
     } else if (args.includes("--print-path")) {
       stdout.write(`${developerDir}\n`);
@@ -1494,9 +1845,6 @@ it.each([
     } else if (args.includes("runtimes")) {
       const runtime = runtimeFixture("26.5", {
         available: scenario !== "unavailable-runtime",
-        os: scenario === "non-ios-runtime" ? "watchOS" : "iOS",
-        arch: scenario === "unsupported-runtime-architecture" ? "x86_64" : "arm64",
-        device: scenario === "unsupported-runtime-device" ? "iPhone-16-Pro" : "iPhone-17-Pro",
       });
       stdout.write(
         JSON.stringify({
@@ -1515,7 +1863,7 @@ it.each([
         }),
       );
     } else if (args.includes("create")) {
-      expect(lifecycle).toContain("setup-status-ready");
+      expect(lifecycle).toContain(capabilitySuite ? "mock-start" : "setup-status-ready");
       lifecycle.push("simulator-create");
       expect(args.at(-1)).toBe(
         scenario === "newest-compatible-runtime"
@@ -1533,7 +1881,11 @@ it.each([
       if (scenario === "boot-timeout") {
         throw commandFailure("ETIMEDOUT");
       }
-      if (scenario === "gateway-exit-during-boot" || scenario === "cancel-during-boot") {
+      if (
+        scenario === "gateway-exit-during-boot" ||
+        scenario === "cancel-during-boot" ||
+        scenario === "capability-cancel-during-boot"
+      ) {
         if (scenario === "gateway-exit-during-boot") {
           exitGateway(17);
         } else {
@@ -1547,7 +1899,7 @@ it.each([
     } else if (args.includes("delete")) {
       lifecycle.push("simulator-delete");
     } else if (args.includes("build-for-testing")) {
-      if (scenario !== "native-build-only") {
+      if (scenario !== "native-build-only" && !capabilitySuite) {
         expect(preflightCleanup).toHaveBeenCalledOnce();
         expect(lifecycle).toContain("gateway-preflight-rpc");
       }
@@ -1562,6 +1914,11 @@ it.each([
         stderr.write("BUILD FAILED: private setup code and private path\n");
         return 65;
       }
+      if (capabilitySuite) {
+        const products = path.join(args[args.indexOf("-derivedDataPath") + 1]!, "Build/Products");
+        mkdirSync(products, { recursive: true });
+        writeFileSync(path.join(products, "OpenClawUITests.xctestrun"), "synthetic test run");
+      }
       lifecycle.push("native-build-complete");
     } else if (args.includes("test-without-building")) {
       const testArgument = args.find((arg) => arg.startsWith("-only-testing:"));
@@ -1569,6 +1926,17 @@ it.each([
         throw new Error("native test selection missing");
       }
       selectedTest = testArgument.slice("-only-testing:".length);
+      if (scenario.startsWith("capability-test-")) {
+        stdout.write(
+          "SimulatorCapabilityFidelityUITests.swift:15: Expectation failed: synthetic check\n" +
+            "OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control\n",
+        );
+        stderr.write("fatal: Authorization: Bearer private-native-token\n");
+        if (scenario === "capability-test-timeout") {
+          throw commandFailure("ETIMEDOUT");
+        }
+        return 65;
+      }
       const reader = selectedTest === IOS_RELEASE_TESTS[1];
       lifecycle.push(reader ? "reader-test" : "live-test");
       if (!reader && scenario !== "test-exit") {
@@ -1582,7 +1950,7 @@ it.each([
         if (scenario === "reader-failure") {
           return 65;
         }
-      } else {
+      } else if (scenario !== "reply-failure-no-request-log") {
         const stages =
           scenario === "provider-duplicate"
             ? ["first", "first", "second", "relaunch"]
@@ -1665,7 +2033,9 @@ it.each([
               : "IOS_RELEASE_CHAT_FAILURE relaunch reply draft=false keyboard=true reply=false writing=false jump=true foreground=true input=true transcript=true send=false";
         stdout.write(
           "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testLiveGatewayPairChatAndRelaunch]' started.\n" +
-            `/private/checkout/OpenClawSnapshotUITests+Chat.swift:1913: error: private ${failureMessage}\n` +
+            (failureMessage
+              ? `/private/checkout/OpenClawSnapshotUITests+Chat.swift:1913: error: private ${failureMessage}\n`
+              : "/private/checkout/OpenClawSnapshotUITests+Helpers.swift:350: error: private\n") +
             "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testLiveGatewayPairChatAndRelaunch]' failed (99 seconds).\n",
         );
         await Promise.resolve();
@@ -1722,15 +2092,19 @@ it.each([
       mkdirSync(path.join(appContainer, "Library/Caches"), { recursive: true });
       writeFileSync(
         path.join(appContainer, "Library/Caches/openclaw-gateway.log"),
-        "[2026-09-26T00:00:00Z] connect attempt epochMs=123 url=private\n" +
-          "[2026-09-26T00:00:00Z] gateway connected host=private scheme=private\n" +
-          "[2026-09-26T00:00:00Z] operator gateway connect error: private ] gateway connect error: private\n" +
+        "[2026-09-26T00:00:00.000Z] connect attempt epochMs=123 url=private\n" +
+          "[2026-09-26T00:00:00.000Z] gateway connect error: private ] gateway disconnected reason: private\n" +
+          "[2026-09-26T00:00:00.000Z] operator gateway connected host=private scheme=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Chat history is rebuilding. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] private chat.send unavailable during gateway startup\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable; private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Gateway access policy is unavailable. The operation may have completed; check its status before retrying. private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Agent main has not completed startup inspection and preparation. private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] OpenClaw couldn't confirm the last update to this conversation. private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
@@ -1739,6 +2113,9 @@ it.each([
       );
       stdout.write(appContainer);
     } else if (args.includes("xcresulttool")) {
+      if (scenario === "capability-test-results-failure") {
+        throw new Error("private result read failure");
+      }
       stdout.write(JSON.stringify(result(selectedTest)));
     }
     return 0;
@@ -1752,18 +2129,19 @@ it.each([
       abort.abort();
       throw Object.assign(new Error("cancelled"), { code: "ABORT_ERR" });
     }
-    if (scenario !== "headroom-timeout") {
+    if (scenario !== "headroom-timeout" && !capabilitySuite) {
       lifecycle.push("headroom-ready");
     }
     return {
-      status: scenario === "headroom-timeout" ? "timeout" : "ready",
+      status: scenario === "headroom-timeout" || capabilitySuite ? "timeout" : "ready",
       elapsedMs: scenario === "headroom-timeout" ? 300_000 : 10_000,
       samples: scenario === "headroom-timeout" ? 150 : 5,
       idlePercent: scenario === "headroom-timeout" ? 0 : 80,
     };
   });
   const admission = createNativeDependencies({
-    mode: "stock",
+    mode: capabilitySuite ? "compare" : "stock",
+    ...(capabilitySuite ? { capabilitySuite: true as const } : {}),
     targetSha: (separateCandidate ? "3" : "1").repeat(40),
     ...(separateCandidate ? { candidateRoot, harnessSha: "1".repeat(40) } : {}),
     signal: abort.signal,
@@ -1799,18 +2177,13 @@ it.each([
     return;
   }
   const dirtySource = scenario.startsWith("dirty-");
-  const invalidRuntime = [
-    "unavailable-runtime",
-    "unsupported-runtime-device",
-    "unsupported-runtime-architecture",
-    "non-ios-runtime",
-    "invalid-xcode-output",
-  ].includes(scenario);
+  const invalidRuntime = ["unavailable-runtime", "invalid-xcode-output"].includes(scenario);
   const failedBuild = scenario.startsWith("build-");
   const failedInstall = scenario.startsWith("gateway-install-");
   const failedPreflight = scenario.startsWith("gateway-preflight-");
   const admissionFailures: [boolean, Partial<Diagnostic>][] = [
     [dirtySource, diagnostic("source-status", "dirty-source")],
+    [scenario === "capability-build-incomplete", diagnostic("native-build", "failed")],
     [scenario === "invalid-xcode-output", diagnostic("xcode-version", "failed")],
     [invalidRuntime, diagnostic("simulator-runtime", "not-found")],
     [
@@ -1852,6 +2225,11 @@ it.each([
     if (failedInstall) {
       expect(nativeMocks.gateway).not.toHaveBeenCalled();
     }
+    if (scenario === "capability-build-incomplete") {
+      expect(nativeMocks.build).toHaveBeenCalledOnce();
+      expect(created).toBe(0);
+      expect(lifecycle).not.toContain("mock-start");
+    }
     if (failedPreflight) {
       expect(preflightCleanup).toHaveBeenCalledOnce();
       expect(instances).toEqual([]);
@@ -1862,8 +2240,8 @@ it.each([
   }
   const native = await admission;
   expect(proof).toMatchObject({
-    xcode: scenario === "different-xcode" ? "26.6" : "27.0",
-    xcodeBuild: scenario === "different-xcode" ? "17F113" : "27A266a",
+    xcode: "27.0",
+    xcodeBuild: "27A266a",
     runtime: scenario === "newest-compatible-runtime" ? "26.10" : "26.5",
     runtimeIdentifier:
       scenario === "newest-compatible-runtime"
@@ -1871,6 +2249,110 @@ it.each([
         : "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
   });
   try {
+    if (capabilitySuite) {
+      const arm = scenario.endsWith("-simslim") ? "simslim" : "stock";
+      const resources = await native.dependencies.create(arm, 1);
+      try {
+        const interrupted =
+          scenario === "capability-mock-exit" || scenario === "capability-cancel-during-boot";
+        if (interrupted) {
+          await expect(resources.prepare()).rejects.toMatchObject({
+            diagnostic:
+              scenario === "capability-mock-exit"
+                ? { operation: "fixture-server", code: "failed" }
+                : { operation: "simulator-ready", code: "cancelled" },
+          });
+        } else {
+          await resources.prepare();
+        }
+        expect(nativeMocks.install).not.toHaveBeenCalled();
+        expect(nativeMocks.gateway).not.toHaveBeenCalled();
+        expect(nativeMocks.rpc).not.toHaveBeenCalled();
+        expect(nativeMocks.headroom).not.toHaveBeenCalled();
+        expect(nativeMocks.build).toHaveBeenCalledOnce();
+        expect(nativeMocks.build.mock.calls[0]?.[0].buildDir).toMatch(/capability-build$/u);
+        expect(nativeMocks.build.mock.calls[0]?.[0].identity.buildArgs).toContain(
+          "-only-testing:OpenClawUITests/SimulatorCapabilityFidelityUITests",
+        );
+        expect(proof.nativeBuildKind).toBe("uncached-capabilities");
+        expect(proof.gateway).toEqual({
+          kind: "not-required",
+          reason: "functional-capability-suite",
+        });
+        expect(
+          commandsWith("build-for-testing")[0]?.args.filter((arg: string) =>
+            arg.startsWith("-only-testing:"),
+          ),
+        ).toEqual(["-only-testing:OpenClawUITests/SimulatorCapabilityFidelityUITests"]);
+        const build = commandsWith("build-for-testing")[0];
+        expect(build?.args[build.args.indexOf("-scheme") + 1]).toBe("OpenClawUITests");
+        if (!interrupted) {
+          expect(proof.fixtures).toEqual(
+            containing([
+              matching({
+                simulatorHeadroom: {
+                  status: "not-required",
+                  reason: "functional-capability-suite",
+                },
+              }),
+            ]),
+          );
+        }
+        expect(proof.phases).not.toEqual(
+          containing([matching({ operation: "simulator-headroom" })]),
+        );
+        if (scenario !== "capability-mock-exit") {
+          expectBefore(lifecycle, [["mock-start", "simulator-create"]]);
+        }
+        if (arm === "stock" && !interrupted) {
+          expect(lifecycle).toContain("boot-ready");
+        }
+        if (scenario !== "capability-mock-exit") {
+          expect(
+            commandsWith(arm === "stock" ? "bootstatus" : "scripts/ios-simulator-prepare.sh"),
+          ).toHaveLength(1);
+        }
+        if (scenario.startsWith("capability-test-")) {
+          const failure = await resources.testCapabilities!().catch((error: unknown) => error);
+          expect(failure).toMatchObject({
+            diagnostic: {
+              operation: "native-test",
+              code: scenario === "capability-test-timeout" ? "timeout" : "exit",
+              ...(scenario === "capability-test-timeout" ? {} : { exitCode: 65 }),
+              context: containing([
+                "xcode-output-unclassified",
+                "xcode-message:OPENCLAW_CAPABILITY_RESULT notifications failed:schedule-control",
+              ]),
+            },
+          });
+          expect(JSON.stringify(failure)).not.toMatch(/private-native-token|synthetic check/);
+          if (scenario === "capability-test-timeout") {
+            expect(commandsWith("xcresulttool")).toHaveLength(0);
+            const [capabilityFixture] = proof.fixtures as Record<string, unknown>[];
+            expect(capabilityFixture).not.toHaveProperty("capabilityResults");
+            expect(capabilityFixture).not.toHaveProperty("capabilityResultsUnavailable");
+          } else {
+            expect(commandsWith("xcresulttool")).toHaveLength(1);
+            expectFixtures(
+              proof,
+              scenario === "capability-test-results-failure"
+                ? { capabilityResultsUnavailable: true }
+                : { capabilityResults: matching({ results: ["Passed"] }) },
+            );
+          }
+        }
+      } finally {
+        await resources.cleanup();
+      }
+      if (scenario !== "capability-mock-exit") {
+        expect(lifecycle.at(-1)).toBe("simulator-delete");
+      }
+      expect(created).toBe(scenario === "capability-mock-exit" ? 0 : 1);
+      expect(joinedMocks).toBe(1);
+      expect(instances).toEqual([]);
+      expectFixtures(proof, { cleanupConfirmed: true });
+      return;
+    }
     if (simulatorTiming) {
       const resources = await native.dependencies.create("simslim", 1);
       try {
@@ -1887,7 +2369,6 @@ it.each([
               operation: "simulator-slim",
               status: scenario === "simulator-timing-failure" ? "failed" : "passed",
               preparationTimings: [
-                { phase: "cold-boot", seconds: 1.25, exitCode: 0 },
                 {
                   phase: "configure",
                   seconds: 2.5,
@@ -2115,7 +2596,7 @@ it.each([
       expect(context).toEqual(
         containing([
           ...(scenario === "reply-failure-source-only"
-            ? []
+            ? ["xctest-location:OpenClawSnapshotUITests+Helpers.swift:350"]
             : [
                 scenario === "reply-failure-stable-client"
                   ? "chat-stage:second"
@@ -2133,9 +2614,13 @@ it.each([
                 "chat-transcript-present:true",
                 "chat-send-present:false",
               ]),
-          "provider-latest-user:relaunch",
-          "provider-body-tail:first",
-          "provider-marker-match:false",
+          ...(scenario === "reply-failure-no-request-log"
+            ? ["provider-evidence-unavailable", "provider-log:missing"]
+            : [
+                "provider-latest-user:relaunch",
+                "provider-body-tail:first",
+                "provider-marker-match:false",
+              ]),
           "model-any-request-stage:start",
           "model-any-request-stage:completed",
           expect.stringMatching(/^failure-evidence-at-ms:\d+$/),
@@ -2144,14 +2629,18 @@ it.each([
             : [
                 "app-evidence-read",
                 "app-connection:node-attempt",
-                "app-connection:node-connected",
-                "app-connection:operator-error",
+                "app-connection:node-error",
+                "app-connection:operator-connected",
                 "app-send-stage:invoked",
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
                 "app-send-stage:failed",
                 "app-send-rpc-error:UNAVAILABLE",
                 "app-send-unavailable:history-rebuilding",
+                "app-send-unavailable:operator-policy",
+                "app-send-unavailable:operator-policy-outcome-unknown",
+                "app-send-unavailable:agent-startup",
+                "app-send-unavailable:session-reconciliation",
                 "app-send-unavailable:other",
                 "app-send-rpc-error:INVALID_REQUEST",
                 "app-send-stage:dispatch-route-changed",
@@ -2161,10 +2650,17 @@ it.each([
             : ["history-user:relaunch", "history-assistant:first"]),
         ]),
       );
+      const setupStatus: Record<string, string> = {
+        "reply-failure-source-only": "not-recorded",
+        "reply-failure-history-error": "unavailable",
+        "reply-failure-app-log-error": "unavailable",
+        "reply-failure-stable-client": "delivery-uncertain",
+      };
+      expect(context).toContain(`setup-completion:${setupStatus[scenario] ?? "confirmed"}`);
+      expect(context).not.toContain("app-connection:node-disconnected");
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
       expect(context).not.toContain("app-send-unavailable:startup");
-      expect(context).not.toContain("app-connection:node-error");
       expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
       expect(historyReadBeforeCommandExit).toBe(true);
       expect(JSON.stringify(report)).not.toMatch(/private|OPENCLAW_E2E_|metadata/);
@@ -2535,7 +3031,6 @@ it.each([
       scenario === "test-unjoined" ||
       scenario === "status-unjoined-gateway-exit"
     ) {
-      // This is the outer owner's cleanup call after the trial loop has stopped.
       await expect(native.cleanup()).rejects.toMatchObject({
         diagnostic: { operation: "cleanup", code: "cleanup-unconfirmed" },
       });

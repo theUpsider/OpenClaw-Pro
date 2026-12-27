@@ -55,6 +55,7 @@ import {
   createAgentRunRestartAbortError,
   resolveAgentRunErrorLifecycleFields,
 } from "./run-termination.js";
+import { prepareAuthFixture } from "./runtime-plan/prepare-auth.test-support.js";
 import * as sessionSuspension from "./session-suspension.js";
 import {
   makeModelFallbackCfg,
@@ -322,7 +323,6 @@ function createFallbackOnlyRun() {
   });
 }
 
-// Reported Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400.
 const INSUFFICIENT_QUOTA_PAYLOAD =
   '{"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}';
 
@@ -507,8 +507,6 @@ describe("runWithModelFallback", () => {
     },
   );
 
-  // Transport harnesses preserve provider ceiling figures only in rawError after replacing
-  // the visible message with context-overflow copy.
   const GROQ_REQUEST_CEILING_413 =
     "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
     "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -944,6 +942,36 @@ describe("runWithModelFallback", () => {
       { isFinalFallbackAttempt: true },
     ]);
   });
+
+  it.each([{ backups: [] }, { backups: ["cheap/backup"] }])(
+    "limits an explicit worker launch to its configured backups ($backups)",
+    async ({ backups }) => {
+      const cfg = createModelFallbackConfig("expensive/primary", backups);
+      const selectedModel = { provider: "cheap", model: "mini" };
+      const calls: string[] = [];
+      await expect(
+        runWithModelFallback({
+          cfg,
+          ...selectedModel,
+          fallbacksOverride: resolveEffectiveModelFallbacks({
+            cfg,
+            agentId: "main",
+            sessionKey: "agent:main:subagent:worker",
+            selectedModel,
+            hasSessionModelOverride: true,
+            modelOverrideSource: "user",
+            hasAutoFallbackProvenance: true,
+            subagentSpawnLineage: true,
+          }),
+          run: async (provider, model) => {
+            calls.push(`${provider}/${model}`);
+            throw new FailoverError("rate limited", { reason: "rate_limit", provider, model });
+          },
+        }),
+      ).rejects.toThrow();
+      expect(calls).toEqual(["cheap/mini", ...backups]);
+    },
+  );
 
   it("tries inherited fallbacks before primary for override credential validation errors", async () => {
     const cfg = makeCfg();
@@ -1396,6 +1424,27 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
 });
 
 describe("model fallback live selection", () => {
+  it("redirects past an unrelated candidate to the exact literal sibling", async () => {
+    const calls: string[] = [];
+    const result = await runWithModelFallback({
+      cfg: { plugins: { enabled: false } },
+      provider: "lab",
+      model: "lab/vision",
+      requestedRouteResolution: "resolved",
+      manifestPlugins: [],
+      fallbacksOverride: ["lab/other", "lab/vision"],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        calls.push(model);
+        if (model === "lab/vision") {
+          throw new LiveSessionModelSwitchError({ provider, model: "vision" });
+        }
+        return model;
+      },
+    });
+    expect(calls).toEqual(["lab/vision", "vision"]);
+    expect(result).toMatchObject({ provider: "lab", model: "vision", attempts: [] });
+  });
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };
   it.each([true, false])(
     "handles a live switch on the last candidate (target selected=%s)",
@@ -1608,7 +1657,6 @@ describe("runWithModelFallback quota recovery", () => {
         providers: { openai: { apiKey: "configured-platform-key", baseUrl: "", models: [] } },
       },
     };
-    const { prepareAuthFixture } = await import("./runtime-plan/prepare-auth.test-support.js");
     const run = vi.fn(async (provider: string, model: string) => {
       if (provider !== "openai") {
         return "fallback reply";
@@ -1663,3 +1711,50 @@ describe("runWithModelFallback quota recovery", () => {
     expect(run).not.toHaveBeenCalled();
   });
 });
+
+it.each(["failed refresh", "expired grant"] as const)(
+  "reaches the configured backup after a pinned OAuth %s fails auth preparation",
+  async (failure) => {
+    const provider = "oauth-primary";
+    const profileId = "oauth-primary:selected";
+    const credential = oauthCredential(provider);
+    const store: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        [profileId]:
+          failure === "failed refresh"
+            ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+            : { ...credential, refreshExpiresAt: 1 },
+      },
+    };
+    const before = structuredClone(store);
+    const visits: string[] = [];
+    const result = await runWithModelFallback({
+      ...configuredFallback(`${provider}/selected`, ["backup/recovery"]),
+      skipAuthProfileRuntime: true,
+      run: async (candidate, model) => {
+        visits.push(candidate);
+        if (candidate === provider) {
+          prepareAuthFixture({
+            provider,
+            modelId: model,
+            config: { plugins: { enabled: false } },
+            env: {},
+            authProfileStore: store,
+            sessionAuthProfileId: profileId,
+            sessionAuthProfileSource: "user",
+            harnessId: "openclaw",
+          });
+        }
+        return "backup answer";
+      },
+    });
+    expect(result.result).toBe("backup answer");
+    expect(visits).toEqual([provider, "backup"]);
+    expect(result.attempts[0]).toMatchObject({
+      reason: "auth",
+      code: "selected_auth_profile_unavailable",
+    });
+    expect(store).toEqual(before);
+  },
+);

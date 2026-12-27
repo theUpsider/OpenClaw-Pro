@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 
@@ -21,10 +22,6 @@ export type ModelChainIssue =
 
 export function emptyModelChainEntry(): ModelChainEntry {
   return { model: "", profile: "", thinking: "" };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** The provider a stored ref names, lowercased; empty when the ref has no provider part. */

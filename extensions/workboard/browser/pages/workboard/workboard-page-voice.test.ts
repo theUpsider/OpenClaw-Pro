@@ -1,12 +1,14 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import { afterWorkboardUpdate } from "../../test/settle.ts";
 import { voiceGateButton } from "../../test/voice-gate.ts";
 import { setCardDetails } from "./view-card-details.tsx";
 import { mountPage } from "./workboard-page.test-support.ts";
+
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 
 beforeEach(() => {
   vi.useFakeTimers();

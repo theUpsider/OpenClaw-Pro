@@ -88,6 +88,11 @@ and gets no System row.
 A result queued for a busy requester is not a delivery failure. The queue
 delivers it when the requester can accept it, without another user message.
 
+While a requester turn is running, OpenClaw keeps the result owed and appends
+the entry after that turn ends, preserving the prompt cache. Until then, up to
+eight finished (not paused) results appear in the `Child results awaiting delivery`
+prompt context. An owed result survives a Gateway restart.
+
 The entry names the child label, session and run, and its status:
 
 - `completed`, with the child's result (at most 8,000 characters per child and
@@ -378,6 +383,28 @@ should be rewritten in normal assistant voice.
 
 Usage is read once after the child settles. If usage has not been recorded yet,
 the stats line says `tokens unknown`; completion delivery does not wait for it.
+
+### Commands left behind
+
+When a hidden sub-agent finishes a task, including a `sessions_send` follow-up,
+OpenClaw stops its [background commands](/gateway/background-process). Other
+tasks in the same chat keep running. A persistent conversation binding at
+launch or completion protects its commands. Visible sessions keep theirs too.
+
+The inline reply, single announcement or batch after `sessions_yield` reports
+what OpenClaw knows at delivery time. It shows each command's label, duration
+and status, including natural exits. It lists unread results separately.
+After a restart, a saved exit code does not tell OpenClaw whether the child
+received it, so the notice shows the result without calling it unread.
+
+Each list shows at most five commands and counts the rest. Replies do not wait
+for cleanup. If ownership is uncertain, including after a restart before the
+task link was saved, the command may keep running. Check it with `process list`.
+An announcement built only from saved terminal facts omits the section.
+
+Command labels come from the child's own command text, so the section is marked
+as child-derived data (`Commands left behind`), the same way as the child's
+result, and each label is flattened to one line.
 
 ### Why prefer `sessions_history`
 

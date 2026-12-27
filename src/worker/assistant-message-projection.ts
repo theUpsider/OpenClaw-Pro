@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core";
 import type {
   AssistantMessage,
   HistoryUsage,
@@ -5,6 +6,7 @@ import type {
   TextContent,
   Usage,
 } from "../llm/types.js";
+import { normalizeWorkerJsonValue } from "./worker-json.js";
 
 function projectWorkerTextContent(part: TextContent) {
   return {
@@ -20,7 +22,6 @@ export function projectWorkerTextOrImageContent(part: TextContent | ImageContent
     : { type: "image" as const, data: part.data, mimeType: part.mimeType };
 }
 
-// Provider adapters retain scratch fields; outbound messages use the closed worker schema.
 export function projectWorkerAssistantContent(part: AssistantMessage["content"][number]) {
   if (part.type === "text") {
     return projectWorkerTextContent(part);
@@ -33,12 +34,14 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
       ...(part.redacted !== undefined ? { redacted: part.redacted } : {}),
     };
   }
+  const normalizedArguments = normalizeWorkerJsonValue(part.arguments);
   return {
     type: "toolCall" as const,
     id: part.id,
     name: part.name,
-    arguments: structuredClone(part.arguments),
+    arguments: isRecord(normalizedArguments) ? normalizedArguments : part.arguments,
     ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+    ...(part.thoughtSignatureFormat ? { thoughtSignatureFormat: part.thoughtSignatureFormat } : {}),
     ...(part.executionMode ? { executionMode: part.executionMode } : {}),
   };
 }

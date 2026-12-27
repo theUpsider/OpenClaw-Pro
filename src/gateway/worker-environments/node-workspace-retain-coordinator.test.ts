@@ -234,6 +234,7 @@ function createHarness(params: {
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
+      listSessionAttachmentRecords: () => [],
       listForNode: (nodeId) =>
         (params.environments ?? [environment()]).filter(
           (entry) => entry.nodeDeviceId === nodeId,
@@ -604,7 +605,6 @@ describe("node workspace retain coordinator", () => {
       },
       beforeDispatch: () => {
         if (change === "late-pending") {
-          // Both snapshots would retain every manifest, but revoked custody cannot dispatch.
           placements[0] = { ...placements[0]!, updatedAtMs: 3 };
         }
       },

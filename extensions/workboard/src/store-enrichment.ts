@@ -94,21 +94,17 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
     proof?: WorkboardProof,
     artifact?: WorkboardArtifact,
   ): Promise<WorkboardCard> {
-    return this.updateMetadata(
-      id,
-      (existing) => {
-        assertCanMutateClaimedCard(existing, scope);
-        const metadata = { ...clearDiagnostics(existing.metadata, ["missing_proof"]) };
-        if (proof) {
-          metadata.proof = [...(metadata.proof ?? []), proof].slice(-MAX_CARD_PROOF);
-        }
-        if (artifact) {
-          metadata.artifacts = [...(metadata.artifacts ?? []), artifact].slice(-MAX_CARD_ARTIFACTS);
-        }
-        return metadata;
-      },
-      { preserveProofId: proof?.id },
-    );
+    return this.updateMetadata(id, (existing) => {
+      assertCanMutateClaimedCard(existing, scope);
+      const metadata = { ...clearDiagnostics(existing.metadata, ["missing_proof"]) };
+      if (proof) {
+        metadata.proof = [...(metadata.proof ?? []), proof].slice(-MAX_CARD_PROOF);
+      }
+      if (artifact) {
+        metadata.artifacts = [...(metadata.artifacts ?? []), artifact].slice(-MAX_CARD_ARTIFACTS);
+      }
+      return metadata;
+    });
   }
 
   async addAttachment(
@@ -122,8 +118,6 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
       assertCanMutateClaimedCard(existing, scope);
       const now = Date.now();
       const { attachment, contentBase64 } = normalizeAttachmentInput(id, input, now);
-      // Blob storage and metadata publication are separate accepted writes. Each
-      // needs live upload authority; rejection cleanup must not require it.
       await this.withMutationAuthority(
         () =>
           this.attachmentStore.register(attachment.id, {

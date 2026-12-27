@@ -8,6 +8,7 @@ import { createManagedHandoffBuildConfigs } from "../scripts/lib/managed-handoff
 import { createNativeTypeScriptParser } from "../scripts/lib/native-typescript.mts";
 import { runtimeProcessBuildEntries } from "../scripts/lib/runtime-process-build-entries.mts";
 import {
+  isExternalUpdateCompatibilityExport,
   isInlineUpdateCompatibilityExport,
   readUpdateCompatibilityInventory,
   resolveUpdateCompatibilityOrigin,
@@ -36,8 +37,12 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/lib/npm-packlist-worker.mjs!",
+  "scripts/ci-qa-runtime.mts!",
+  "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
@@ -192,6 +197,7 @@ const repositoryScriptEntries = [
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
   "src/node-host/mac-worker-entry.ts!",
+  "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
@@ -273,9 +279,9 @@ const repositoryScriptEntries = [
   "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
   "scripts/perf/session-source-assertion-measure.ts!",
-  // docs/reference/test/performance.md invokes the Decision transport comparison driver.
+  // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
-  // docs/reference/test/performance.md invokes the frozen-revision benchmark builder.
+  // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
   "scripts/build-decision-transport-bench.mts!",
   // scripts/perf/README.md invokes this shared-writer benchmark by path.
   "scripts/bench-channel-ingress-writer.ts!",
@@ -436,6 +442,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
+  "scripts/e2e/lib/onboard/reachable-unhealthy-gateway.mjs!",
   "scripts/e2e/lib/onboard/write-config.mjs!",
   "scripts/e2e/lib/openai-chat-tools/client.mjs!",
   "scripts/e2e/lib/openai-chat-tools/cold-recall.mjs!",
@@ -542,6 +549,7 @@ const repositoryScriptEntries = [
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
   "scripts/ios-release-plan.ts!",
+  "scripts/ios-simulator-capabilities.ts!",
   // Android Fastlane invokes this planner and its pre-upload validation by path.
   "scripts/android-release-plan.ts!",
   "scripts/ios-release-signing.mts!",
@@ -589,6 +597,7 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/correction-continuation.mjs!",
   // worktree.sh executes the selected-task inventory and artifact closeout helper.
   "scripts/pr-lib/finalized-task.mjs!",
+  "scripts/pr-lib/orphan-refs.mjs!",
   "scripts/pr-lib/gh-api-preflight.mjs!",
   "scripts/pr-lib/materialize-dependencies.mjs!",
   "scripts/pr-lib/merge-body.mjs!",
@@ -605,6 +614,8 @@ const repositoryScriptEntries = [
   "scripts/pr-lib/review-transition-state.mjs!",
   // worktree.sh invokes explicit, supervised checkout-file salvage by path.
   "scripts/pr-lib/review-transition-recovery.mjs!",
+  // worktree.sh owns interrupted-cleanup planning and confirmed publication.
+  "scripts/pr-lib/worktree-recovery.mjs!",
   "scripts/pr-lib/process-group-runner.mjs!",
   "scripts/pr-lib/dependency-hold-release.mjs!",
   // worktree.sh launches the locked cold-worktree adapter by path.
@@ -893,7 +904,7 @@ const rootEntries = [
   "scripts/bench-agent-concurrency-worker.ts!",
   "scripts/bench-sqlite-reliability.ts!",
   "scripts/bench-cron-session-reaper.ts!",
-  // docs/reference/test/performance.md invokes this standalone comparison harness.
+  // contributing/reference/test/performance.md invokes this standalone comparison harness.
   "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
   "scripts/bench-worker-runtime.ts!",
@@ -926,6 +937,8 @@ const rootEntries = [
   "src/mcp/openclaw-tools-serve.ts!",
   // Spawned by ACPX and QA Lab from a generated plugin-tool MCP command line.
   "src/mcp/plugin-tools-serve.ts!",
+  // Spawned by ACP agents without HTTP MCP to reach their turn's loopback server.
+  "src/mcp/loopback-stdio-bridge.ts!",
   // Dedicated tsdown entry exercised against built plugin singletons.
   "src/plugins/build-smoke-entry.ts!",
   // Required metadata readers load this tsdown entry by computed source/dist path.
@@ -935,6 +948,7 @@ const rootEntries = [
   "src/config/doc-baseline.ts!",
   "src/plugins/runtime-sidecar-paths-baseline.ts!",
   // The runtime-script asset generator bundles these sources into checked-in production modules.
+  "src/agents/sandbox-relay-admission.ts!",
   "src/gateway/mcp-app-standalone-host.ts!",
   "src/gateway/worker-environments/repository-node-requirement.ts!",
   "src/shared/keyboard-shortcuts.ts!",
@@ -1144,10 +1158,22 @@ function compileUpdateCompatibilityConsumers(rootDir: string): string[] {
     if (isInlineUpdateCompatibilityExport(origin)) {
       continue;
     }
-    const sourceFile = path.join(rootDir, origin.module);
-    if (graph.names(sourceFile).includes(origin.symbol)) {
+    if (isExternalUpdateCompatibilityExport(origin)) {
       imports.push(
-        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
+        `import { ${origin.symbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(origin.module)};`,
+      );
+      continue;
+    }
+    const sourceFile = path.join(rootDir, origin.module);
+    // The bundle renames the local wrapper to distinguish it from the imported fs-safe function.
+    const sourceSymbol =
+      origin.module === "src/infra/boundary-path.ts" &&
+      origin.symbol === "resolvePathViaExistingAncestorSync$1"
+        ? "resolvePathViaExistingAncestorSync"
+        : origin.symbol;
+    if (graph.names(sourceFile).includes(sourceSymbol)) {
+      imports.push(
+        `import { ${sourceSymbol} as __updateCompatibilityConsumer${index} } from ${JSON.stringify(`./${origin.module}`)};`,
       );
       continue;
     }
@@ -1418,6 +1444,55 @@ const config = {
     "extensions/knowledge/src/service.ts": ["exports"],
     "extensions/knowledge/src/source-descriptors.ts": ["exports"],
     "extensions/knowledge/src/storage-host.ts": ["exports"],
+    // DocReview's focused domain and format tests exercise these parser, validation, and
+    // formatting seams directly; production reaches them through the review service.
+    // model.test.ts resolves anchors, checks offset order, starts sessions, and derives verdicts.
+    "extensions/docreview/src/domain/anchors.ts": ["exports"],
+    "extensions/docreview/src/domain/session.ts": ["exports"],
+    "extensions/docreview/src/domain/verdict.ts": ["exports"],
+    // edit.test.ts asserts empty marker predicates.
+    "extensions/docreview/src/domain/model.ts": ["exports"],
+    // review.test.ts asserts the delivery-confirmation guard.
+    "extensions/docreview/src/domain/review.ts": ["exports"],
+    // docx.test.ts and docx-revisions.test.ts inspect DOCX parts through these helpers.
+    "extensions/docreview/src/formats/docx.ts": ["exports"],
+    // ingress.test.ts probes PDF and DOCX signatures directly.
+    "extensions/docreview/src/ingress.ts": ["exports"],
+    // config.test.ts exercises local base URL normalization through this seam.
+    "extensions/example/src/config.ts": ["exports"],
+    // decision-bridge.test.ts drives command construction, policy validation, routing, and
+    // rubric versioning through these exports and types; production only wires the registry,
+    // rejection types, and evaluator through lobster-runner and lobster-tool.
+    "extensions/lobster/src/decision-bridge.ts": ["exports", "types"],
+    // note-outline.test.ts asserts line counting, fallback splitting, section labels, and the
+    // lead-character budget.
+    "extensions/workboard/browser/lib/workboard/note-outline.ts": ["exports"],
+    // operator-attention.test.ts and store-operator-ask.test.ts assert attention tiers,
+    // reasons, timestamps, and unowned-inbox classification directly.
+    "extensions/workboard/browser/lib/workboard/operator-attention.ts": ["exports"],
+    // share-channel.test.ts exercises channel filtering and suggestion ordering.
+    "extensions/workboard/browser/lib/workboard/share-channel.ts": ["exports"],
+    // artifact-preview-source.test.ts pins preview-plan resolution.
+    "extensions/workboard/browser/pages/workboard/artifact-preview-source.ts": ["exports"],
+    // view-inbox-face.test.ts drives the decide delay through this constant.
+    "extensions/workboard/browser/pages/workboard/view-inbox-face.tsx": ["exports"],
+    // dispatcher-start-failure-cap.test.ts asserts the default start-failure cap.
+    "extensions/workboard/src/dispatcher.ts": ["exports"],
+    // file-access.test.ts exercises disposition building, root-bounded reads, and artifact path
+    // resolution directly.
+    "extensions/workboard/src/file-access.ts": ["exports"],
+    // openreview-feedback.test.ts derives comment IDs through this helper.
+    "extensions/workboard/src/openreview-feedback.ts": ["exports"],
+    // openreview-sync.test.ts drives attachment sync directly.
+    "extensions/workboard/src/openreview-sync.ts": ["exports"],
+    // store-review-requests.test.ts asserts request caps and normalization.
+    "extensions/workboard/src/store-review-requests.ts": ["exports"],
+    // store-review.test.ts asserts the review byte cap.
+    "extensions/workboard/src/store-review.ts": ["exports"],
+    // lifecycle-sync.tombstone.test.ts formats restart tombstones with this reason.
+    "extensions/workboard/src/store.ts": ["exports"],
+    // lifecycle-sync.dangling.test.ts formats dangling-session tombstones with this reason.
+    "extensions/workboard/src/store-workflow.ts": ["exports"],
     "src/infra/heartbeat-wake.ts": ["exports"],
     // Lazy loaders import these modules opaquely (media-understanding runner, config model
     // validation), which Knip counts as using every export until a bare namespace reference
@@ -1436,6 +1511,60 @@ const config = {
     "src/gateway/openclaw-id/tunnel-principal.ts": ["types"],
     "src/gateway/openclaw-id/tunnel-runtime.ts": ["exports"],
     "src/gateway/openclaw-id/tunnel-supervisor.ts": ["exports", "types"],
+    // Test-only production export seams. The full-tree scan keeps auditing every export
+    // against the tests named here; production code reaches the same behavior internally.
+    // attempt-trajectory.test.ts and run-orchestrator.suspension.test.ts drive the trajectory seam.
+    "src/agents/embedded-agent-runner/run/attempt-trajectory.ts": ["exports"],
+    // goal-wait-subagent.test.ts drives resolveGoalWaitSessionKey.
+    "src/agents/goal-wait-invocation.ts": ["exports"],
+    // path-scope-policy.test.ts and path-scope-inheritance.test.ts assert these policy seams.
+    "src/agents/path-scope-policy.ts": ["exports"],
+    // Silent-turn reply tests compare the notice text through this constant.
+    "src/agents/reply-completion.ts": ["exports"],
+    // path-scope-inheritance.test.ts drives the spawn refusal seam.
+    "src/agents/spawn-requester-policy.ts": ["exports"],
+    // goal-wait-subagent.test.ts compares the unwakeable-run refusal text.
+    "src/agents/tools/goal-tools.ts": ["exports"],
+    // goal-continuation.test.ts drives the supersede predicate.
+    "src/auto-reply/reply/goal-continuation.ts": ["exports"],
+    // goal-verification.test.ts and goal-verification-coordinator.test.ts drive these seams.
+    "src/auto-reply/reply/goal-verification.ts": ["exports"],
+    // server.chat-goal-wait.product.test.ts imports the admitted-store list through startup.
+    "src/auto-reply/reply/goal-wait-startup.ts": ["exports"],
+    // goal-wait*, goal-tools, goal-wait-subagent, factory and gateway product tests drive these seams.
+    "src/auto-reply/reply/goal-wait.ts": ["exports"],
+    // reply-gate.test.ts asserts rubric versions, timeouts, purpose and question ids.
+    "src/auto-reply/reply/reply-gate.ts": ["exports"],
+    // status-reactions.quiet-lifecycle.test.ts asserts the quiet status reaction emoji set.
+    "src/channels/status-reactions.ts": ["exports"],
+    // agent-model-chain.test.ts drives agent model chain entry resolution.
+    "src/config/model-input.ts": ["exports"],
+    // config/sessions/goal-wait.test.ts asserts the default bounds and hard cap.
+    "src/config/sessions/goal-wait-config.ts": ["exports"],
+    // requester-owner-scope.test.ts drives the mismatch predicate and its typed result.
+    "src/cron/requester-owner-scope.ts": ["exports"],
+    // run-admission-error.test.ts drives the refusal message builder.
+    "src/cron/run-admission-error.ts": ["exports"],
+    // config-reload.plugin-drain.test.ts asserts retry backoff bounds and the retry error class.
+    "src/gateway/config-reload-plugin-drain.ts": ["exports"],
+    // models-list-result.runtime-choices.test.ts drives the worker subscription matcher.
+    "src/gateway/server-methods/models-list-runtime-choices.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts builds settlement diagnostics through this seam.
+    "src/gateway/server-plugin-forked-turn.ts": ["exports"],
+    // server-plugin-subagent-runtime.fork.test.ts asserts the no-answer code, error and shape.
+    "src/gateway/server-plugin-subagent-runtime.ts": ["exports"],
+    // risks.test.ts imports the payload walker through risks.ts; production uses it in-module.
+    "src/infra/command-analysis/risks.ts": ["exports"],
+    // tools-invoke-error-diagnostic.test.ts attaches the caller diagnostic through this seam.
+    "src/infra/error-diagnostics.ts": ["exports"],
+    // update-dev-branch.test.ts drives validation, env and refusal seams.
+    "src/infra/update-dev-branch.ts": ["exports"],
+    // service-child-group-anchor.input-lifetime.test.ts formats the anchor exit line here.
+    "src/process/supervisor/service-child-group-anchor-io.ts": ["exports"],
+    // worker-admission-rejection.test.ts drives record building and frame redaction.
+    "src/worker/worker-admission-rejection.ts": ["exports"],
+    // worker-connection-admission and worker-admission-handshake-harness tests drive these seams.
+    "src/worker/worker-connection-admission.ts": ["exports"],
   },
   workspaces: {
     ".": {
@@ -1811,6 +1940,10 @@ const config = {
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
+      "src/performance-cli.mts!",
+      "src/performance-source-cli.mts!",
+      "src/performance-observer.mjs!",
+      "src/performance-profiler.mjs!",
       // The private QA Gateway package profile builds this entry by path.
       "gateway-entry.ts!",
       // Core loads the CLI facade by basename; QA Lab also owns a nested Vite app.
@@ -1833,6 +1966,7 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/stencil`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),

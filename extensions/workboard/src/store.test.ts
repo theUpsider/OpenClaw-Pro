@@ -1,4 +1,3 @@
-// Workboard tests cover store plugin behavior.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -418,7 +417,6 @@ describe("WorkboardStore", () => {
     }
   });
 
-  // Corrupt child rows must not affect aggregate-only reads.
   test("lists sqlite board summaries without hydrating card child rows", async () => {
     const dbPath = path.join(tempDirs.make("openclaw-workboard-summary-"), "workboard.sqlite");
     let cardId: string;
@@ -785,10 +783,11 @@ describe("WorkboardStore", () => {
       store.complete(card.id, { ownerId: "main", token: "token-1", proofId: pendingProof?.id }),
       "proof is required to resolve a pending proof.",
     );
-    expect(pending.metadata?.artifacts?.length ?? 0).toBeLessThan(artifactCountBefore);
-    expect(Buffer.byteLength(JSON.stringify(pending.metadata), "utf8")).toBeLessThanOrEqual(
-      24 * 1024,
-    );
+    // Proof sits outside the card budget, so adding it displaces nothing.
+    expect(pending.metadata?.artifacts?.length ?? 0).toBe(artifactCountBefore);
+    expect(
+      Buffer.byteLength(JSON.stringify({ ...pending.metadata, proof: undefined }), "utf8"),
+    ).toBeLessThanOrEqual(24 * 1024);
 
     const completed = await store.complete(card.id, {
       ownerId: "main",
@@ -799,9 +798,9 @@ describe("WorkboardStore", () => {
     });
 
     expect(completed.metadata?.proof).toEqual([{ ...pendingProof, status: "passed" }]);
-    expect(Buffer.byteLength(JSON.stringify(completed.metadata), "utf8")).toBeLessThanOrEqual(
-      24 * 1024,
-    );
+    expect(
+      Buffer.byteLength(JSON.stringify({ ...completed.metadata, proof: undefined }), "utf8"),
+    ).toBeLessThanOrEqual(24 * 1024);
   });
 
   it("resolves only correlated proof and refuses to rewrite terminal evidence", async () => {
@@ -1454,11 +1453,6 @@ describe("WorkboardStore", () => {
     expect(dispatch.promoted.map((card) => card.id).toSorted(idComparator)).toEqual(
       children.map((child) => child.id).toSorted(idComparator),
     );
-    // Regression guard for the dependencyTargetStatus N+1: before the fix, every
-    // parented card being checked in this pass triggered its own additional
-    // unscoped list() call (an extra full-corpus scan per child, here 8 of them).
-    // Resolving parents via targeted get() calls keeps this flat regardless of
-    // how many dependent cards are promoted together.
     expect(entriesSpy.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
@@ -1724,6 +1718,7 @@ describe("WorkboardStore", () => {
     });
     const subscription = await store.subscribeNotifications({ runId });
     await store.complete(card.id, {
+      summary: "s".repeat(2000),
       proof: { status: "passed", command: "test-command", note: "p".repeat(2000) },
     });
 
@@ -1736,9 +1731,9 @@ describe("WorkboardStore", () => {
     expect(completed?.metadata?.artifacts?.length ?? 0).toBeLessThan(
       card.metadata?.artifacts?.length ?? 0,
     );
-    expect(Buffer.byteLength(JSON.stringify(completed?.metadata), "utf8")).toBeLessThanOrEqual(
-      MAX_CARD_METADATA_BYTES,
-    );
+    expect(
+      Buffer.byteLength(JSON.stringify({ ...completed?.metadata, proof: undefined }), "utf8"),
+    ).toBeLessThanOrEqual(MAX_CARD_METADATA_BYTES);
     expect(await store.notificationEvents({ subscriptionId: subscription.id })).toMatchObject({
       events: [expect.objectContaining({ kind: "completed", runId })],
     });
@@ -2623,7 +2618,6 @@ describe("WorkboardStore", () => {
     });
   });
 
-  // Injects a failing SQLite trigger through a native file handle.
   test("rolls back attachment deletion when the card deletion fails", async () => {
     const { store, dbPath } = createWorkboardSqliteTestHarness();
     const card = await createCard(store, "Atomic deletion");
@@ -2933,7 +2927,6 @@ describe("WorkboardStore attachments", () => {
     });
   });
 
-  // Inspects pruned physical blob rows through a native SQLite file handle.
   test("removes attachment blobs when the card attachment index prunes old entries", async () => {
     const { store, dbPath } = createWorkboardSqliteTestHarness();
     const card = await createCard(store, "Many attachments", { templateId: "docs" });

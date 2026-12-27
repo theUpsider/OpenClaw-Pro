@@ -303,7 +303,6 @@ describe("config form renderer", () => {
       const input = query('input[type="number"]', HTMLInputElement);
       expect(input.value).toBe("443");
 
-      // Once opened, native disclosure toggles keep the actual editor and its draft.
       const disclosure = expectElement(findDisclosure(), label);
       input.value = "9443";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -415,8 +414,9 @@ describe("config form renderer", () => {
     });
     const fieldLabel = () =>
       container.querySelector("input.settings-input")?.getAttribute("aria-label");
-    // The locale chunk no longer carries hint copy; the first lookup starts its load.
-    expect(fieldLabel()).toBe(label);
+    // The locale chunk no longer carries hint copy; the first lookup shows the
+    // sentence-cased English fallback and starts its load.
+    expect(fieldLabel()).toBe("Gateway token");
     await vi.waitFor(() => expect(fieldLabel()).toBe(translated));
   });
 

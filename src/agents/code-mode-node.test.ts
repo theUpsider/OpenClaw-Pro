@@ -2,8 +2,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { symlink } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -120,8 +121,24 @@ async function runNodeProbe(
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
     const trace = path.join(directory, "threads");
-    const fixture = new URL(workerUrl);
+    let fixture = new URL(workerUrl);
     if (traceThreads) {
+      // Keep TypeScript loader work under strace out of the first cell's execution budget.
+      const { build } = await import("esbuild");
+      const outfile = path.join(directory, "watchdog.mjs");
+      await symlink(
+        fileURLToPath(new URL("../../node_modules", import.meta.url)),
+        path.join(directory, "node_modules"),
+      );
+      await build({
+        entryPoints: [fileURLToPath(workerUrl)],
+        outfile,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+      });
+      fixture = pathToFileURL(outfile);
       fixture.searchParams.set("threadTrace", trace);
     }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
@@ -301,18 +318,14 @@ it.skipIf(process.platform !== "linux")(
   async () => {
     const observed = await runNodeProbe(
       `
-        const evaluate = () => run("return watchdogThreads();");
-        const first = await evaluate();
-        const coldStartTimeout =
-          first.status === "failed" && first.code === "timeout" && first.failurePhase === "host";
-        const cells = coldStartTimeout ? [] : [first];
-        while (cells.length < 20) cells.push(await evaluate());
+        const cells = [];
+        for (let i = 0; i < 20; i++) cells.push(await run("return watchdogThreads();"));
         console.log(JSON.stringify(cells));
       `,
       new URL("./code-mode-node.watchdog.test-support.ts", import.meta.url),
       true,
     );
-    expect(observed, JSON.stringify(observed)).toMatchObject(
+    expect(observed).toMatchObject(
       Array.from({ length: 20 }, () => ({
         status: "completed",
         value: { kind: "complete", json: "[]" },
@@ -322,8 +335,6 @@ it.skipIf(process.platform !== "linux")(
 );
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
-  // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
-  // A standalone process exercises native OOM without changing the test runner's V8 flags.
   const observed = await runNodeProbe(`
       let boundaries = 0;
       let failure;
@@ -363,11 +374,9 @@ it("reports heap exhaustion, recovers, and bounds captured output below the heap
     result: { error: expect.stringContaining("Inspect any completed actions before retrying") },
   });
 });
-// Bun lacks V8's GCProfiler and --expose_gc; native OOM is covered above.
 it.skipIf(Boolean(process.versions.bun))(
   "stops sustained near-limit major collections even with zero reported duration and recovers",
   async () => {
-    // Keep retained allocations live and measure occupancy after native collections.
     const pressureSource = `
       const data = globalThis.retained = [];
       collectGarbage();
@@ -439,7 +448,6 @@ it.each([
             return;
           }
           const result = waiting(outcome);
-          // Pressure must spare live continuations even while their task is idle.
           channel("openclaw.memory.critical").publish({});
           expect(await resume(result)).toMatchObject({
             status: "completed",
@@ -476,7 +484,6 @@ it("interrupts guest execution after an async yield and recovers the worker", as
       { executionTimeoutMs: 30 },
     ),
   ).toMatchObject(guestTimeout);
-  // Includes cold Worker startup, but must not spend the 5 s wall budget.
   expect(performance.now() - started).toBeLessThan(2_000);
   expectComplete(await execute("return 42"), "42");
 });

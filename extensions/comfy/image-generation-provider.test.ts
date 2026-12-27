@@ -98,7 +98,6 @@ function generatedHistory(promptId: string) {
 }
 
 function installRealComfyFetchGuard(options: RealComfyFetchOptions) {
-  // Keep injected DNS authoritative and avoid ambient proxy capture.
   vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
   vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", undefined);
 
@@ -304,7 +303,6 @@ it.each([
 );
 
 it("caps oversized local workflow timeouts", async () => {
-  // Advance from fetch, not clock-call counts: provider init also reads this clock.
   let monotonicNow = 0;
   vi.spyOn(performance, "now").mockImplementation(() => monotonicNow);
   fetchWithSsrFGuardMock.mockImplementation(async () => {
@@ -397,7 +395,7 @@ it("uses cloud endpoints, auth headers, and partner-node extra_data", async () =
   mockComfyProviderApiKey("profile-key");
   installRealComfyFetchGuard({ dns: {} });
 
-  const result = await generateImage({ mode: "cloud" }, "cloud workflow prompt");
+  const cloudResult = await generateImage({ mode: "cloud" }, "cloud workflow prompt");
 
   const submitRequest = fetchRequest(1);
   expect(submitRequest.url).toBe("https://cloud.comfy.org/api/prompt");
@@ -413,7 +411,7 @@ it("uses cloud endpoints, auth headers, and partner-node extra_data", async () =
     "https://cloud.comfy.org/api/history_v2/job",
     "https://cloud.comfy.org/api/view?filename=generated.png&subfolder=&type=output",
   ]);
-  expect(result.metadata).toEqual({ promptId: "job", outputNodeIds: ["9"] });
+  expect(cloudResult.metadata).toEqual({ promptId: "job", outputNodeIds: ["9"] });
 });
 
 it("routes reference-image runs to a separate inline edit workflow", async () => {

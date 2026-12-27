@@ -109,8 +109,6 @@ async function engineFor(
     throw new Error("Docker MCP executable is unavailable");
   }
   const initial = { command: executable, env, cwd };
-  // Keep a named context so Docker preserves its TLS credentials as well as
-  // its endpoint. A later `docker context use` must not redirect this launch.
   const pinnedEnv = { ...env };
   if (!env.DOCKER_CONTEXT && !env.DOCKER_HOST) {
     pinnedEnv.DOCKER_CONTEXT = await command(initial, [
@@ -161,7 +159,6 @@ async function inspect(engine: Engine, id: string): Promise<Container | undefine
     }
     return value;
   } catch (error) {
-    // Docker reports a missing exact ID as an ordinary command failure.
     if (isMissingContainer(error)) {
       return undefined;
     }
@@ -188,8 +185,6 @@ async function settleRemovalError(engine: Engine, id: string, error: unknown): P
     return false;
   }
 
-  // --rm can still be deleting the container after stop returns. Join that
-  // daemon operation; neither its error nor a still-present inspect proves removal.
   const stop = new AbortController();
   let output = "";
   let destroyed = false;
@@ -254,8 +249,6 @@ async function remove(
   engine.assertCurrent();
   if (!forceSignal?.aborted) {
     try {
-      // Match stdio's grace with the container's stop signal. Force escalation
-      // can interrupt the wait without restarting the disposal deadline.
       await command(engine, ["stop", "-t", "2", id], forceSignal);
     } catch (error) {
       if (isMissingContainer(error)) {
@@ -454,7 +447,6 @@ export async function recoverMcpDockerContainers(
   }
 }
 
-/** The CID file is Docker's external-tool contract; persistent custody lives in labels. */
 export async function prepareMcpDockerLaunch(
   parsed: Extract<ReturnType<typeof parseMcpDockerCommand>, { kind: "docker" }>,
   env: NodeJS.ProcessEnv,
@@ -519,14 +511,10 @@ export async function prepareMcpDockerLaunch(
 
           let ended = false;
           if (exited) {
-            void exited.then(
-              () => {
-                ended = true;
-                changed();
-              },
-              // Lost exit identity is unknown; keep watching for a late CID.
-              changed,
-            );
+            void exited.then(() => {
+              ended = true;
+              changed();
+            }, changed);
           }
           try {
             watcher = watch(directory, changed);
@@ -542,8 +530,6 @@ export async function prepareMcpDockerLaunch(
               }
               if (!cidWatcher) {
                 try {
-                  // Docker creates an empty CID file before pulling. macOS does
-                  // not report its later content write through a directory watch.
                   cidWatcher = watch(cidfile, changed);
                   cidWatcher.on("error", (error) => {
                     watchError = error;
@@ -568,8 +554,6 @@ export async function prepareMcpDockerLaunch(
               if (ended) {
                 break;
               }
-              // The MCP deadline bounds reporting, not resource custody. Killing
-              // this client before creation settles can orphan a later container.
               if (force.signal.aborted && !pendingWarning) {
                 pendingWarning = true;
                 log.warn(

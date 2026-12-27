@@ -5,7 +5,6 @@ import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
 it("keeps verifications store-owned and inside the room other records leave", async () => {
   const store = createWorkboardSqliteTestStore();
-  // Twelve ~2 KB artifacts leave the card just under its 24 KiB metadata budget.
   const url = (i: number) => `https://example.com/${i}/${"x".repeat(1900)}`;
   const artifactsFor = (prefix: string) =>
     [...Array(12).keys()].map((i) => ({ id: `${prefix}${i}`, createdAt: 1, url: url(i) }));
@@ -31,7 +30,6 @@ it("keeps verifications store-owned and inside the room other records leave", as
   const settled = await store.get(card.id);
   expect(settled?.metadata?.attempts).toMatchObject([{ runId, status: "succeeded" }]);
   expect(settled?.metadata?.artifacts).toHaveLength(12);
-  // A manual move settles the run without a metadata patch; verifications still yield.
   const execution = codexExecution("exec", 1, { sessionKey, runId: "run-m" });
   const running = await store.create({
     title: "M",
@@ -49,7 +47,6 @@ it("keeps verifications store-owned and inside the room other records leave", as
 });
 
 it("carries checker verdicts out of main's evidence list without evicting card records", async () => {
-  // Cards written when automation.evidence held both checker verdicts and other records.
   const verdict = { id: "v1", recordedAt: 3, checkerId: "reviewer", checkedOwnWork: false };
   const evidence = [
     { kind: "claim", id: "c1", recordedAt: 1, claimedBy: "worker", statement: "c".repeat(300) },
@@ -67,7 +64,6 @@ it("carries checker verdicts out of main's evidence list without evicting card r
     beforeCardWrite: (_key, { card }) => {
       if (!seeded.has(card.id)) {
         seeded.add(card.id);
-        // Main's shape, which the current contract type no longer has.
         const automation = { ...card.metadata?.automation };
         Reflect.set(automation, "evidence", evidence);
         card.metadata = { ...card.metadata, automation };
@@ -87,4 +83,26 @@ it("carries checker verdicts out of main's evidence list without evicting card r
   const patched = await store.create({ title: "legacy patch" });
   const updated = await store.update(patched.id, { metadata: {} });
   expect(updated.metadata?.automation).toMatchObject({ verifications: carried });
+});
+
+it("rotates oldest worker logs before refusing or losing a verification", async () => {
+  const store = createWorkboardSqliteTestStore();
+  const workerLogs = Array.from({ length: 28 }, (_, i) => ({
+    id: `log-${i}`,
+    message: "x".repeat(780),
+    level: "info" as const,
+    createdAt: i + 1,
+  }));
+  const card = await store.create({ title: "Busy worker", metadata: { workerLogs } });
+  expect(card.metadata?.workerLogs).toHaveLength(28);
+  const input = { scope: "検".repeat(300), note: "検".repeat(300), outcome: "confirmed" };
+  await store.verify(card.id, input, { ownerId: "reviewer" });
+  await store.addWorkerLog(card.id, { message: "latest".repeat(130) });
+  const stored = await store.get(card.id);
+  expect(stored?.metadata?.automation?.verifications).toMatchObject([input]);
+  const logs = stored?.metadata?.workerLogs ?? [];
+  expect(logs.at(-1)?.message).toBe("latest".repeat(130));
+  expect(logs.length).toBeGreaterThan(1);
+  expect(logs.length).toBeLessThan(29);
+  expect(logs.slice(0, -1)).toMatchObject(workerLogs.slice(1 - logs.length));
 });

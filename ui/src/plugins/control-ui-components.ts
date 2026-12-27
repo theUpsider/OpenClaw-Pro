@@ -56,17 +56,19 @@ export function createControlUiComponents(options: {
         apply(element, props, current);
       }
     };
+    let stopAbort: (() => void) | undefined;
     const dispose = () => {
       if (!active) {
         return;
       }
       active = false;
-      options.signal.removeEventListener("abort", dispose);
+      stopAbort?.();
+      stopAbort = undefined;
       unsubscribe?.();
       unlisten?.();
       element?.remove();
     };
-    options.signal.addEventListener("abort", dispose, { once: true });
+    stopAbort = listenTo(options.signal, "abort", dispose, { once: true });
     void load()
       .then((loaded) => {
         // Imports can finish after navigation or reload. The retired mount must
@@ -144,7 +146,6 @@ export function createControlUiComponents(options: {
       const unlistenAbort = listenTo(options.signal, "abort", dispose, { once: true });
       void load()
         .then(() => {
-          // Late imports must not reconnect retired dialogs, leases, or callbacks.
           if (!active || options.signal.aborted) {
             return;
           }
@@ -265,7 +266,6 @@ export function createControlUiComponents(options: {
           style: next.style ?? "",
         }),
         (element, getProps) => {
-          // Plugin content is a foreign DOM island with native autofocus semantics.
           element.initialFocus = () =>
             content?.matches("[autofocus]")
               ? content
@@ -278,7 +278,6 @@ export function createControlUiComponents(options: {
         },
         undefined,
         (element, next) => {
-          // SDK updates settle content custody and focus targets synchronously.
           if (next.returnFocusTarget !== undefined) {
             element.setReturnFocusTarget(next.returnFocusTarget);
           }
@@ -298,11 +297,25 @@ export function createControlUiComponents(options: {
       () => import("../components/agent-select-registration.ts"),
       (next, current) => {
         const agents = current().agents.state.agentsList?.agents ?? [];
+        let agentsById: Map<string, (typeof agents)[number]> | undefined;
+        if (next.options.length > 1) {
+          agentsById = new Map();
+          for (const agent of agents) {
+            const id = agent.id;
+            if (!agentsById.has(id)) {
+              agentsById.set(id, agent);
+            }
+          }
+        }
         return {
-          "prop:options": next.options.map((option) => ({
-            ...option,
-            agent: agents.find((agent) => agent.id === option.agent?.id) ?? option.agent,
-          })),
+          "prop:options": next.options.map((option) => {
+            if (!option.agent) {
+              return { ...option, agent: undefined };
+            }
+            const id = option.agent.id;
+            const live = agentsById ? agentsById.get(id) : agents.find((agent) => agent.id === id);
+            return { ...option, agent: live ?? option.agent };
+          }),
           "prop:value": next.value,
           "prop:placeholder": next.placeholder ?? "",
           "prop:accessibleLabel": next.accessibleLabel,

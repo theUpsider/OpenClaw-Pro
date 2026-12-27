@@ -48,7 +48,6 @@ type GatewayPluginBootstrapLog = {
   debug: (message: string) => void;
 };
 
-/** Best-effort repair runs under the Gateway's existing post-ready maintenance lifetime. */
 export async function runGatewayPostReadyStartupMaintenance(params: {
   getConfig: () => OpenClawConfig;
   getPluginRegistry: () => PluginRegistry;
@@ -127,8 +126,6 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
       },
     ],
     [
-      // An earlier updater can leave this installation's pnpm launcher pointing at its
-      // removed stage while the Gateway runs the new version; heal it without a command.
       "cli-launcher",
       async () => {
         const [{ repairPublishedPnpmLaunchers }, { repairLegacyGitReleaseLauncher }] =
@@ -190,7 +187,6 @@ export async function runGatewayPostReadyStartupMaintenance(params: {
   );
 }
 
-/** Builds plugin startup state and gateway method lists before the server binds. */
 export async function prepareGatewayPluginBootstrap(params: {
   cfgAtStart: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -202,8 +198,6 @@ export async function prepareGatewayPluginBootstrap(params: {
 }) {
   const activationSourceConfig = params.activationSourceConfig ?? params.cfgAtStart;
 
-  // Activation uses the pre-runtime source so auto-enable policy cannot be skewed by
-  // defaults injected while loading runtime config; runtime-only plugin config still merges in.
   const gatewayPluginConfig = params.minimalTestGateway
     ? params.cfgAtStart
     : resolveGatewayStartupPluginActivationConfig({
@@ -231,8 +225,6 @@ export async function prepareGatewayPluginBootstrap(params: {
           workerProviderIds: params.workerProviderIds ?? [],
           ambientEnvTriggers: params.ambientEnvTriggers,
         });
-  // Startup logging and lifecycle publication consume the process-stable metadata snapshot.
-  // Minimal gateways skip runtime lookup-table construction, not metadata ownership.
   const pluginManifestRecords =
     pluginLookUpTable?.manifestRegistry.plugins ??
     params.pluginMetadataSnapshot?.manifestRegistry.plugins ??
@@ -252,7 +244,6 @@ export async function prepareGatewayPluginBootstrap(params: {
       : new Set<string>();
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  // Advertisement uses only packaging markers and layout shape, never adoption records.
   let externallyManaged = Boolean(await readInstallOwner(installRoot));
   if (!externallyManaged && installRoot) {
     try {
@@ -266,7 +257,6 @@ export async function prepareGatewayPluginBootstrap(params: {
   const baseMethods = listGatewayMethods().filter(
     (method) => method !== "update.run" || !externallyManaged,
   );
-  // Core requests need a live local registry without displacing another Gateway's plugins.
   const emptyPluginRegistry = createEmptyPluginRegistry();
   markPluginRegistryActive(emptyPluginRegistry);
   const pluginRegistry =
@@ -281,8 +271,6 @@ export async function prepareGatewayPluginBootstrap(params: {
       env: process.env,
       workspaceDir: defaultWorkspaceDir,
     });
-  // Requests can reach this registry before runtime attachment (or without it).
-  // Carry the complete boot generation so cold capabilities never rediscover source plugins.
   setPluginRuntimeLoadContext(pluginRegistry, {
     rawConfig: params.cfgAtStart,
     config: gatewayPluginConfig,
@@ -314,11 +302,6 @@ export async function prepareGatewayPluginBootstrap(params: {
   };
 }
 
-/**
- * Warn when `memory.search.provider` selects a memory embedding provider
- * that no loaded plugin registered. Without the owning plugin, `active-memory`
- * cannot embed and silently falls back to keyword/FTS-only recall.
- */
 export function warnUnregisteredConfiguredMemoryEmbeddingProviders(params: {
   config: OpenClawConfig;
   pluginRegistry: Partial<Pick<PluginRegistry, "embeddingProviders">>;
@@ -391,7 +374,6 @@ async function warnConfiguredMemoryEmbeddingProviderSetup(params: {
   );
 }
 
-/** Loads startup plugin runtimes after the gateway listener binds. */
 export async function loadGatewayStartupPluginRuntime(params: {
   cfg: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -419,8 +401,6 @@ export async function loadGatewayStartupPluginRuntime(params: {
   } catch (error) {
     params.log.warn(`Plugin data/settings readiness could not be confirmed: ${String(error)}`);
   }
-  // Keep server-plugin-bootstrap behind one lazy boundary; startup config tests can exercise
-  // planning without importing plugin package runtimes.
   const beforeBootstrapImport = performance.now();
   const { prepareGatewayPluginLoad } = await import("./server-plugin-bootstrap.js");
   params.startupTrace?.detail("plugins.gateway-bootstrap-import", [
@@ -457,7 +437,6 @@ export async function loadGatewayStartupPluginRuntime(params: {
       pluginRegistry: loaded.pluginRegistry,
       log: params.log,
     });
-    // Setup diagnostics may be asynchronous; a stalled provider must not hold startup.
     void withPluginRuntimeRegistryScope(loaded.pluginRegistry, () =>
       warnConfiguredMemoryEmbeddingProviderSetup({
         config: loaded.resolvedConfig,

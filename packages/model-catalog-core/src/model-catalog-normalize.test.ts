@@ -278,6 +278,7 @@ it("keeps finite numeric reasoning efforts and drops non-numbers, blanks, and em
             numericReasoningEfforts: {
               " low ": 40,
               medium: 50,
+              // @ts-expect-error Manifest JSON can carry string efforts; normalization drops them.
               high: " 70 ",
               xhigh: Number.NaN,
               max: Number.POSITIVE_INFINITY,
@@ -289,6 +290,7 @@ it("keeps finite numeric reasoning efforts and drops non-numbers, blanks, and em
         {
           id: "non-number-only",
           reasoning: true,
+          // @ts-expect-error Manifest JSON can carry string efforts; normalization drops them.
           compat: { numericReasoningEfforts: { medium: "50" } },
         },
       ],
@@ -546,7 +548,8 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     chat: false,
     decision: {
       protocol: "fixture.decisions",
-      input: ["text"],
+      input: ["text", "image"],
+      mediaInput: { audio: true, video: true, document: true },
       questions: { boolean: { probabilities: "boolean", abstention: true } },
       limits: { maxQuestions: 32 },
       billing: { unit: "requests", source: "provider-catalog" },
@@ -561,6 +564,11 @@ it("preserves canonical task facts on v3 and keeps chat references chat-only", (
     models: [native, dual],
   };
   expect(parseV3(bundle).models).toEqual([native, dual]);
+  const futureMedia = { ...inference.decision.mediaInput, futureModality: true };
+  const future = { ...inference, decision: { ...inference.decision, mediaInput: futureMedia } };
+  expect(
+    sanitizeV3({ ...bundle, models: [{ ...native, inference: future }, dual] }).models,
+  ).toEqual([native, dual]);
   for (const provider of [
     { defaultModel: "native" },
     { defaultUtilityModel: "missing" },
@@ -599,7 +607,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
       second: {},
     },
     models: [
-      // Unknown keys at any depth are dropped silently.
       row("chat", {
         futureRow: { unit: "image" },
         pricing: { ...priced, futureRate: 1 },
@@ -642,7 +649,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
     row("future-status", { pricing: unknownPrice }),
     row("eur", { pricing: unknownPrice }),
     row("negative", { pricing: unknownPrice }),
-    // Deprecated rows stay selectable for configured refs but leave pickers and utility defaults.
     row("retired", { status: "deprecated" }),
     row("future-decision", { inference: { chat: false } }),
     row("nulls"),
@@ -654,7 +660,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
   warn.mockClear();
   expect(sanitizeV3(bundle, warn)).toEqual(bundle);
   expect(warn).not.toHaveBeenCalled();
-  // The publisher schema stays strict, and frozen v2 readers still reject the same envelope.
   expect(newer.models[0]).toHaveProperty("futureRow");
   for (const model of [newer.models[0], newer.models[7]]) {
     expect(() => parseV3({ ...validBundleV2, schemaVersion: 3, models: [model] })).toThrow();

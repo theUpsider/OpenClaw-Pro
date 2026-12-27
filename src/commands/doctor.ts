@@ -23,8 +23,6 @@ async function resolveExplicitSessionSqliteMaintenancePaths(
     import("../config/sessions/session-sqlite-target.js"),
     import("../infra/sqlite-files.js"),
   ]);
-  // Explicit path mode intentionally bypasses runtime config. Resolve through
-  // the same selector as the migration so ownership checks cover exact targets.
   const cfg = resolveDoctorSessionSqliteConfig(sessionSqliteOptions);
   const { targets } = resolveDoctorSessionSqliteTargets({
     ...sessionSqliteOptions,
@@ -70,7 +68,7 @@ export async function doctorCommand(
   if (options?.sessionSqlite) {
     const sessionSqliteMode = options.sessionSqlite;
     const { countBlockingSessionSqliteIssues } = await import("./doctor-session-sqlite-types.js");
-    const { resolveStrictDoctorSessionSqliteAgentId } =
+    const { resolveStrictDoctorSessionSqliteAgentId, resolveStrictDoctorSessionSqliteStorePath } =
       await import("./doctor-session-sqlite-targets.js");
     const { isDestructiveDoctorSessionSqliteMode, withDoctorSqliteMaintenanceLock } =
       await import("./doctor-sqlite-maintenance-lock.js");
@@ -78,10 +76,21 @@ export async function doctorCommand(
       await import("./doctor-session-sqlite.js");
     const { withArtifactPreservingStateReads } =
       await import("../state/openclaw-state-db-readonly.js");
+    let store: string | undefined;
+    try {
+      store = resolveStrictDoctorSessionSqliteStorePath(options.sessionSqliteStore);
+    } catch (error) {
+      if (!options.json) {
+        throw error;
+      }
+      const { formatCliJsonFailure } = await import("../cli/failure-output.js");
+      writeRuntimeJson(outputRuntime, formatCliJsonFailure(error));
+      exitCliAfterOutput(outputRuntime, 1);
+    }
     const sessionSqliteOptions: DoctorSessionSqliteOptions = {
       mode: sessionSqliteMode,
-      ...(options.fullIntegrityCheck ? { integrityCheck: "full" as const } : {}),
-      ...(options.sessionSqliteStore ? { store: options.sessionSqliteStore } : {}),
+      integrityCheck: options.integrityCheck,
+      ...(store !== undefined ? { store } : {}),
       ...(options.sessionSqliteAgent !== undefined ? { agent: options.sessionSqliteAgent } : {}),
       ...(options.sessionSqliteAllAgents ? { allAgents: true } : {}),
     };
@@ -90,13 +99,12 @@ export async function doctorCommand(
       await runDoctorSessionSqlite(sessionSqliteOptions, authority);
     const reconcileHardlink = (filePath: string) =>
       reconcileDoctorSessionSqlitePublication(sessionSqliteOptions, filePath);
-    // Custom-target discovery can create a missing shared WAL before maintenance admission.
     const report = await withArtifactPreservingStateReads(async () =>
       isDestructiveDoctorSessionSqliteMode(sessionSqliteMode)
         ? await withDoctorSqliteMaintenanceLock({
             env: process.env,
             operation: `session SQLite ${sessionSqliteMode}`,
-            ...(options.sessionSqliteStore
+            ...(store !== undefined
               ? {
                   protectedPaths:
                     await resolveExplicitSessionSqliteMaintenancePaths(sessionSqliteOptions),

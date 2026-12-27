@@ -1127,7 +1127,8 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey: String,
-        agentID: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         if let composerCapabilityCatalogHook {
             return await composerCapabilityCatalogHook(sessionKey, agentID)
@@ -1845,7 +1846,7 @@ struct ChatViewModelTests {
                     legacyPlanStep("  Inspect state  ", status: "in_progress"),
                     AnyCodable("Write fix"),
                     legacyPlanStep("Verify", status: "completed"),
-                    legacyPlanStep("Duplicate active", status: "in_progress"),
+                    legacyPlanStep("Also active", status: "in_progress"),
                     legacyPlanStep("   ", status: "pending"),
                     legacyPlanStep("Invalid status", status: "blocked"),
                     AnyCodable(42),
@@ -1858,8 +1859,8 @@ struct ChatViewModelTests {
         #expect(card.sessionkey == "main")
         #expect(card.updatedat == 4321)
         #expect(card.markdown == "Working through the change")
-        #expect(card.steps?.map(\.step) == ["Inspect state", "Write fix", "Verify"])
-        #expect(card.steps?.map(\.status.rawValue) == ["in_progress", "pending", "completed"])
+        #expect(card.steps?.map(\.step) == ["Inspect state", "Write fix", "Verify", "Also active"])
+        #expect(card.steps?.map(\.status.rawValue) == ["in_progress", "pending", "completed", "in_progress"])
     }
 
     @Test(arguments: [false, true])
@@ -2743,6 +2744,32 @@ struct ChatViewModelTests {
         #expect(viewModel.subagentWait == nil)
     }
 
+    @Test @MainActor func `unchanged Swarm progress still follows parent ownership`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "global", transport: TestChatTransport(historyResponses: []), activeAgentId: "work")
+        defer { model.detachTransport() }
+        let note = OpenClawChatSessionsChangedEvent(
+            sessionKey: "global", agentId: "work", reason: "swarm-note", swarmGroupId: "swarm:global:turn",
+            kind: "log", text: "Ready")
+        model.swarmEnabled = true
+        model.sessions = [.init(key: "global", agentId: "work")]
+        model.swarmSessions = [
+            .init(key: "agent:work:a", parentSessionKey: "global", status: "running", swarmGroupId: note.swarmGroupId),
+        ]
+        #expect(model.observeSwarmEvent(note))
+        #expect(model.activeSwarmGroups.first?.narrator == "Ready")
+
+        let changed = Mutex(false)
+        withObservationTracking { _ = model.activeSwarmGroups } onChange: { changed.withLock { $0 = true } }
+        #expect(model.observeSwarmEvent(note))
+        #expect(!changed.withLock { $0 })
+
+        model.sessions = [.init(key: "global", agentId: "main")]
+        #expect(model.observeSwarmEvent(note))
+        #expect(changed.withLock { $0 })
+        #expect(model.activeSwarmGroups.isEmpty)
+    }
+
     @Test @MainActor func `global Swarm activity follows the selected agent owner`() async {
         let (_, viewModel) = await makeViewModel(
             sessionKey: "global",
@@ -3602,6 +3629,37 @@ struct ChatViewModelTests {
 
         #expect(viewModel.currentSessionEntry()?.activeRunIds == nil)
         #expect(viewModel.activeSessionRunIDs.isEmpty)
+    }
+
+    @Test @MainActor func `project continuation shows activity without claiming a run id`() {
+        let key = "agent:main:dashboard:billing"
+        let vm = OpenClawChatViewModel(sessionKey: key, transport: TestChatTransport(historyResponses: []))
+        defer { vm.detachTransport() }
+        vm.replaceMessages([cacheMessage(role: "user", text: "Move to Billing and review the files", timestamp: 1)])
+        vm.sessions = [sessionEntry(key: key, updatedAt: 1, hasActiveRun: true, activeRunIds: ["original"])]
+        vm.pendingRuns = ["original"]
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "end",
+            runId: "original",
+            session: sessionEntry(key: key, updatedAt: 2, hasActiveRun: false, activeRunIds: []))))
+        #expect(!vm.hasBlockingRunActivity)
+
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "start",
+            runId: "continuation",
+            session: sessionEntry(key: key, updatedAt: 3, hasActiveRun: true),
+            activeRunIdsPresent: true)))
+        #expect(vm.hasBlockingRunActivity)
+        #expect(vm.abortableRunIDs.isEmpty)
+        #expect(vm.liveUsageRunID == nil)
+
+        vm.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: key,
+            phase: "end",
+            session: sessionEntry(key: key, updatedAt: 4, hasActiveRun: false, activeRunIds: []))))
+        #expect(!vm.hasBlockingRunActivity)
     }
 
     @Test @MainActor func `lifecycle tombstone clears instead of inferring an exact run id`() {
@@ -5615,6 +5673,127 @@ struct ChatViewModelTests {
         await refreshGate.open()
         await send.value
         await refresh?.value
+    }
+
+    @Test func `side reply stays once under its question and out of other clients`() async throws {
+        let later = historyPayload(messages: [
+            chatTextMessage(role: "user", text: "next question", timestamp: 9_000_000_000_000),
+        ])
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload(), later],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+
+        func sideResult(_ runID: String) throws -> OpenClawChatTransportEvent {
+            let payload = AnyCodable([
+                "kind": AnyCodable("btw"), "runId": AnyCodable(runID), "sessionKey": AnyCodable("main"),
+                "question": AnyCodable("what is left?"), "text": AnyCodable("Side answer."),
+                "isError": AnyCodable(true), "ts": AnyCodable(1), "seq": AnyCodable(1),
+            ])
+            let frame = EventFrame(type: "event", event: "chat.side_result", payload: payload)
+            #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
+            return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
+        }
+        await vm.handleTransportEvent(try sideResult("another-client"))
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
+        await vm.handleTransportEvent(try sideResult(runId))
+        await vm.handleTransportEvent(try sideResult(runId))
+        let refresh = await vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+            runId: runId, sessionKey: "main", state: "final", message: nil, errorMessage: nil)))
+        await send.value
+        await refresh?.value
+        #expect(await MainActor.run { vm.pendingRunCount } == 0)
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+
+        // The Gateway never saves the exchange, so a later turn's history must not drop it.
+        let request = await MainActor.run { vm.beginHistoryRequest() }
+        let decoded = await OpenClawChatViewModel.decodeMessages(later.messages ?? [])
+        _ = await MainActor.run {
+            vm.applyHistoryPayload(
+                later, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded)
+        }
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.", "next question",
+        ])
+    }
+
+    @Test @MainActor func `side reply does not answer or complete the main turn`() async throws {
+        let question = chatTextMessage(role: "user", text: "main question", timestamp: 1000)
+        let answer = chatTextMessage(role: "assistant", text: "Main answer.", timestamp: 2000)
+        let unanswered = historyPayload(messages: [question])
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [unanswered],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        #expect(vm.messages.compactMap { $0.content.first?.text } == [
+            "main question", "/btw what is left?", "Side answer.",
+        ])
+        // A side reply is not a final waiting for history, which would hold the main run's narration open.
+        #expect(vm.provisionalFinalMessagesByID.isEmpty)
+        #expect(OpenClawChatViewModel.hasUnansweredLatestUser(in: vm.conversationMessages))
+        #expect(!vm.clearPendingRunIfAssistantMessagePresent(runId: "main-run", after: 0))
+
+        // A page without the main answer must not reject an earlier request that has it.
+        let earlier = vm.beginHistoryRequest()
+        let later = vm.beginHistoryRequest()
+        for (request, messages) in [(later, [question]), (earlier, [question, answer])] {
+            _ = await vm.applyHistoryPayload(
+                historyPayload(messages: messages), for: request, preservingOptimisticLocalMessages: true,
+                decodedMessages: OpenClawChatViewModel.decodeMessages(messages))
+        }
+        #expect(vm.messages.contains { $0.content.first?.text == "Main answer." })
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `side exchange does not split a main answer from its saved copy`(repliesFirst: Bool) async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload(messages: [
+                chatTextMessage(role: "user", text: "main question", timestamp: 1000),
+            ])],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        let sideReply = OpenClawChatTransportEvent.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer."))
+        if repliesFirst { vm.handleTransportEvent(sideReply) }
+
+        // The live answer and its saved copy carry different timestamps and only the first names its run.
+        let live = OpenClawChatTransportEvent.chat(OpenClawChatEventPayload(
+            runId: "main-run",
+            sessionKey: "main",
+            state: "final",
+            message: chatTextMessage(role: "assistant", text: "Main answer.", timestamp: 2000),
+            errorMessage: nil))
+        let saved = OpenClawChatTransportEvent.sessionMessage(OpenClawSessionMessageEventPayload(
+            sessionKey: "agent:main:main",
+            message: cacheMessage(role: "assistant", text: "Main answer.", timestamp: 3000),
+            messageId: "saved-answer",
+            messageSeq: 2))
+        vm.handleTransportEvent(live)
+        vm.handleTransportEvent(saved)
+        if !repliesFirst { vm.handleTransportEvent(sideReply) }
+        #expect(vm.messages.filter { $0.content.first?.text == "Main answer." }.count == 1)
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test func `run wait returns a side reply the live event missed`() throws {
+        let data = Data(#"""
+        {"runId":"run-1","status":"ok","endedAt":2,
+         "payloads":[{"text":"Side answer.","btw":{"question":"what is left?"},"isError":true}]}
+        """#.utf8)
+        #expect(try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) == .sideReply("Side answer."))
     }
 
     @Test func `session message adopts provisional final event reply`() async throws {
@@ -8173,10 +8352,14 @@ struct ChatViewModelTests {
         #expect(await transport.sentRunIds().isEmpty)
 
         vm.input = "Keep this draft"
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "# marker\n*item*", senderLabel: "Agent")
+        vm.replyTarget = excerpt
         #expect(vm.startNewChatDraft(agentID: "reviewer"))
         let submittedKey = vm.sessionKey
         await vm.bootstrapTask?.value
         #expect(vm.input == "Keep this draft")
+        #expect(vm.replyTarget == excerpt)
+        #expect(vm.savedReplyTargetsBySession[abandonedKey] == nil)
         #expect(submittedKey != abandonedKey)
         #expect(submittedKey.hasPrefix("agent:reviewer:ios-"))
         vm.selectModel("anthropic/draft-model")
@@ -8189,7 +8372,7 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "First message")?.value
         #expect(await transport.lastSentSessionKey() == submittedKey)
-        #expect(await transport.sentMessages() == ["First message"])
+        #expect(await transport.sentMessages() == ["> **Agent:**\n> \\# marker\n> \\*item\\*\n\nFirst message"])
         let patches = await transport.sessionSettingsPatches()
         #expect(patches.count == 1)
         #expect((patches.first?.model ?? nil) == "anthropic/draft-model")
@@ -8436,8 +8619,12 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectComposerPermissionMode(.guarded) }
         await patchCalls.wait { $0 >= 1 }
         #expect(await patchCalls.current() == 1)
-        let send = await sendUserMessage(vm, text: "wait for restrictions")
+        let send = await MainActor.run {
+            vm.input = "wait for restrictions"
+            return vm.send(queueMode: nil) { Issue.record("An earlier send must not dismiss a newer draft") }
+        }
         try await Task.sleep(for: .milliseconds(50))
+        await MainActor.run { vm.input = "next draft" }
 
         #expect(await transport.sentRunIds().isEmpty)
         #expect(await transport.sessionSettingsTargets().map(\.sessionKey) == ["main"])
@@ -8446,6 +8633,7 @@ struct ChatViewModelTests {
 
         await releasePatch.open()
         await send?.value
+        #expect(await MainActor.run { vm.input } == "next draft")
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await transport.sentRunIds().count == 1)
         #expect(await transport.sentSettingsExpectations() == [
@@ -8489,7 +8677,7 @@ struct ChatViewModelTests {
         let send = await MainActor.run {
             vm.selectComposerPermissionMode(.guarded)
             vm.input = "do not send with full access"
-            return vm.send()
+            return vm.send(queueMode: nil) { Issue.record("A rejected settings change must not accept the draft") }
         }
         await patchStarted.wait()
         await send?.value
@@ -8501,7 +8689,10 @@ struct ChatViewModelTests {
         #expect(await transport.sentRunIds().isEmpty)
         #expect(await MainActor.run { vm.composerPermissionMode } == .full)
 
-        await vm.send()?.value
+        await confirmation("Retry accepts the same draft once") { accepted in
+            let retry = await vm.send(queueMode: nil) { accepted() }
+            await retry?.value
+        }
         #expect(await transport.sentRunIds().count == 1)
         #expect(await transport.sentSettingsExpectations() == [
             OpenClawChatSessionSettingsExpectation(
@@ -8628,6 +8819,53 @@ struct ChatViewModelTests {
         #expect(await vm.turnOnComposerSkillAndInsert(skill))
         #expect(await MainActor.run { vm.composerSkillEnabled(skill) })
         #expect(await MainActor.run { vm.input } == "/release Check the release")
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `a pending skill activation respects a newer command`(sending: Bool) async throws {
+        let skill = OpenClawChatComposerSkill(
+            key: "first",
+            name: "First",
+            baseEnabled: true,
+            missingDependencies: false,
+            blocked: false,
+            agentFiltered: true)
+        let gate = AsyncGate()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: [sessionsResponse([sessionEntry(key: "main", updatedAt: 1)])],
+            sessionSettingsPatchHook: { _ in
+                await gate.wait()
+                return nil
+            },
+            composerCapabilityCatalog: .init(
+                sessionSettingsAvailable: true,
+                skills: [skill],
+                skillsAvailable: true,
+                toolOverrideMutationAvailable: true))
+        try await loadAndWaitBootstrap(vm: vm)
+        await vm.loadComposerCapabilities()
+        vm.input = "draft"
+        let activation = Task { await vm.turnOnComposerSkillAndInsert(skill) }
+        await transport.waitForState { !$0.sessionSettingsPatches.isEmpty }
+        let submission: Task<Void, Never>?
+        if sending {
+            vm.preparingAttachments = [
+                .init(id: UUID(), fileName: "photo.jpg", mimeType: "image/jpeg", preview: nil, durationSeconds: nil),
+            ]
+            submission = vm.send()
+            #expect(submission != nil)
+        } else {
+            vm.input = "/second draft"
+            submission = nil
+        }
+        await gate.open()
+
+        #expect(await activation.value == false)
+        #expect(vm.composerSkillEnabled(skill))
+        #expect(vm.input == (sending ? "" : "/second draft"))
+        submission?.cancel()
+        await submission?.value
     }
 
     @Test func `old gateway hides capability controls and rejects their mutations`() async throws {
@@ -9782,6 +10020,46 @@ struct ChatViewModelTests {
 
             #expect(vm.composerModelAvailabilityMessage == message)
             #expect(!vm.canSend)
+        }
+    }
+
+    @Test @MainActor func `no connected model only when every model is missing its sign-in`() async throws {
+        let missing = modelChoice(
+            id: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            available: false,
+            unavailableReason: "missing-auth")
+        let missingOther = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "missing-auth")
+        let ready = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
+        let failed = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "auth-failed")
+        for (catalog, expected) in [
+            ([missing, missingOther], true),
+            ([missing, ready], false),
+            ([missing, failed], false),
+        ] {
+            let (_, vm) = await makeViewModel(
+                historyResponses: [historyPayload()],
+                sessionsResponses: [sessionsResponse(sessionEntry(
+                    key: "main",
+                    updatedAt: 1,
+                    model: missing.modelID,
+                    modelProvider: missing.provider))],
+                modelResponses: [catalog],
+                modelAvailabilityIsSessionScoped: true)
+            try await loadAndWaitBootstrap(vm: vm)
+
+            #expect(vm.hasNoConnectedModel == expected)
+            #expect(vm.selectedModelUnavailableReason == .missingAuth)
         }
     }
 
@@ -13724,6 +14002,53 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `a rejected pick after a refresh keeps the latest model and effort`(changeModel: Bool) async {
+        let gate = AsyncGate()
+        let levels = ["low", "medium", "high"].map { thinkingOption($0) }
+        let session = sessionEntry(
+            key: "main",
+            updatedAt: 1,
+            model: "a",
+            modelProvider: "openai",
+            thinkingLevel: "low",
+            thinkingLevels: levels)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [],
+            sessionsResponses: [sessionsResponse(session)],
+            sessionSettingsPatchHook: { patch in
+                guard let model = patch.model, model == "openai/b" else {
+                    throw OpenClawChatTransportSendError.notDispatched
+                }
+                return openAIModelPatchResult("b", thinking: "high", levels: levels)
+            },
+            listSessionsHook: { _ in
+                await gate.wait()
+                return nil
+            })
+        vm.modelChoices = ["a", "b", "c"].map { modelChoice(id: $0, name: $0, provider: "openai", reasoning: true) }
+        let refresh = Task { await vm.fetchSessions(limit: nil) }
+        await transport.waitForState { !$0.listSessionsQueries.isEmpty }
+        vm.selectModel("openai/b")
+        await vm.waitForPendingSessionSettings(in: "main")
+        await gate.open()
+        await refresh.value
+        #expect(vm.thinkingLevel == "high")
+
+        await vm.fetchSessions(limit: nil)
+        #expect(vm.thinkingLevel == "low")
+        if changeModel {
+            vm.selectModel("openai/c")
+        } else {
+            vm.selectThinkingLevel("medium")
+        }
+        await vm.waitForPendingSessionSettings(in: "main")
+        #expect(await transport.sessionSettingsPatches().count > 1)
+        #expect(vm.sessions.first?.model == "a")
+        #expect(vm.sessions.first?.thinkingLevel == "low")
+        #expect(vm.thinkingLevel == "low")
+    }
+
     @Test func `sessions refresh preserves a patch that succeeds while retry waits`() async throws {
         let staleListGate = AsyncGate()
         let modelPatchGate = AsyncGate()
@@ -14688,6 +15013,25 @@ struct ChatViewModelSessionManagementTests {
         #expect(await MainActor.run { vm.errorText } == "Couldn’t update this chat.")
     }
 
+    @Test @MainActor func `a failed chat rename keeps newer run activity`() async {
+        let transport = TestChatTransport(
+            historyResponses: [],
+            renameSessionHook: { _, _ in throw OpenClawChatTransportSendError.notDispatched })
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:topic", transport: transport)
+        defer { model.detachTransport() }
+        let key = model.sessionKey
+        model.sessions = [sessionEntry(
+            key: key, updatedAt: 1, displayName: "Original", hasActiveRun: true, activeRunIds: ["run"])]
+        model.renameSession(key: key, label: "Proposed")
+        model.handleTransportEvent(.sessionObserver(.init(
+            sessionkey: key, runid: "run", revision: 1, updatedat: 2, headline: "Checking", health: .onTrack)))
+        #expect(model.activeSessionEntry()?.observerDigest?.revision == 1)
+
+        await waitForObservedState { model.errorText != nil }
+        #expect(model.activeSessionEntry()?.displayName == "Original")
+        #expect(model.activeSessionEntry()?.observerDigest?.revision == 1)
+    }
+
     @Test func `archive removes the session from the active list`() async {
         let archivedSession = sessionEntry(
             key: "agent:main:topic-b",
@@ -14733,6 +15077,33 @@ struct ChatViewModelSessionManagementTests {
         let queries = await transport.listSessionsQueries()
         #expect(queries.contains(TestSessionListQuery(limit: 200, search: nil, archived: true)))
         #expect(queries.contains(TestSessionListQuery(limit: 200, search: "trip", archived: false)))
+    }
+
+    @Test func `an archived chat can be restored and nothing is deleted`() async {
+        let chat = sessionEntry(key: "agent:main:topic-b", updatedAt: 100, sessionId: "session-topic-b")
+        let main = sessionEntry(key: "agent:main:topic-a", updatedAt: 200)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: [
+                sessionsResponse([main, chat]),
+                sessionsResponse([main]),
+                sessionsResponse([main, chat]),
+            ])
+
+        await MainActor.run { vm.refreshSessions() }
+        await waitForObservedState { vm.sessions.count >= 2 }
+
+        await MainActor.run { vm.setSessionArchived(chat, archived: true) }
+        #expect(await MainActor.run { vm.sessions.map(\.key) } == ["agent:main:topic-a"])
+        await transport.waitForState { $0.archivedChanges.count >= 1 }
+
+        let archived = sessionEntry(key: chat.key, updatedAt: 100, sessionId: "session-topic-b", archived: true)
+        #expect(await vm.restoreSession(archived))
+        await waitForObservedState { vm.sessions.contains { $0.key == chat.key } }
+        let changes = await transport.archivedChanges()
+        #expect(changes.map(\.key) == [chat.key, chat.key])
+        #expect(changes.map(\.archived) == [true, false])
+        #expect(changes.allSatisfy { $0.expectedSessionID == "session-topic-b" })
     }
 
     @Test func `restore session only reports success when the patch lands`() async {
@@ -14791,6 +15162,23 @@ struct ChatViewModelSessionManagementTests {
 }
 
 struct ChatRunTelemetryObservationTests {
+    @Test @MainActor func `a selected run keeps the working identity stable across snapshot invalidations`() {
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { vm.detachTransport() }
+        vm.updateActiveSessionRunIDs(["run"])
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = vm.workingIndicatorIdentity
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        vm.invalidateRunSnapshots()
+        #expect(!changed.withLock { $0 })
+        vm.retireTerminalRun("run")
+        #expect(changed.withLock { $0 })
+    }
+
     @Test @MainActor func `token updates do not invalidate run lifecycle`() {
         final class Fired: @unchecked Sendable { var count = 0 }
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
@@ -14815,9 +15203,62 @@ struct ChatRunTelemetryObservationTests {
         #expect(!vm.hasBlockingRunActivity)
         #expect(vm.liveUsageRunID == nil)
     }
+
+    @Test @MainActor func `first usage and assistant text leave transcript run membership unchanged`() {
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { vm.detachTransport() }
+        vm.adoptRun(runId: "run", bufferedText: "Starting")
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = vm.liveLocalRunIDs
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        #expect(vm.acceptLiveRunSequence(runID: "run", sequence: 1, outputTokens: 2))
+        vm.handleTransportEvent(.agent(.init(
+            runId: "run", seq: 2, stream: "assistant", ts: 2, data: ["text": .init("Answer")])))
+        #expect(vm.liveRunOutputTokens == 2)
+        #expect(vm.streamingAssistantText == "Answer")
+        #expect(!changed.withLock { $0 })
+        vm.retireTerminalRun("run")
+        #expect(changed.withLock { $0 })
+    }
 }
 
 struct ChatHistoryObservationTests {
+    @Test @MainActor func `live narration only wakes readers for accepted items`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        model.adoptRun(runId: "run", bufferedText: "")
+        func item(_ sequence: Int, _ phase: String, _ text: String) {
+            model.handleTransportEvent(.agent(.init(
+                runId: "run", seq: sequence, stream: "item", ts: sequence, data: [
+                    "kind": .init("preamble"), "itemId": .init("step"), "phase": .init(phase),
+                    "progressText": .init(text),
+                ])))
+        }
+        item(2, "end", "Reading")
+        let id = try #require(model.transcriptMessages.first?.id)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.transcriptMessages
+            _ = model.timelineRevision
+        } onChange: { changed.withLock { $0 = true } }
+        item(1, "end", "Stale")
+        item(3, "update", "Partial")
+        #expect(!changed.withLock { $0 })
+        #expect(model.transcriptMessages.map(\.rawText) == ["Reading"])
+        item(4, "end", "Checked")
+        #expect(changed.withLock { $0 })
+        #expect(model.transcriptMessages.map(\.id) == [id])
+        #expect(model.transcriptMessages.map(\.rawText) == ["Checked"])
+        model.appendMessage(.init(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 5))
+        #expect(model.transcriptMessages.map(\.rawText) == ["Checked", "Next"])
+        item(5, "end", "")
+        #expect(model.transcriptMessages.map(\.rawText) == ["Next"])
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `unchanged history does not invalidate transcript`(hasNarration: Bool) {
         final class Fired: @unchecked Sendable { var count = 0 }
@@ -15631,6 +16072,31 @@ struct ChatHistoryCoalescingTests {
         #expect(model.historyDeltaCursor == "route-B")
     }
 
+    @Test @MainActor func `a completed history refresh releases the replaced rows`() async {
+        let live = chatTextMessage(role: "assistant", text: "Live", timestamp: 2)
+        let transport = TestChatTransport(historyResponses: [
+            .init(sessionKey: "main", sessionId: "main", messages: [live], thinkingLevel: "off"),
+        ])
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        weak var oldDetails: NSString?
+        autoreleasepool {
+            let detail = NSString(string: UUID().uuidString)
+            oldDetails = detail
+            let cached = OpenClawChatMessage(
+                role: "assistant",
+                content: [.init(type: "text", text: "Cached")],
+                timestamp: 1,
+                details: AnyCodable(detail))
+            model.paintCachedTranscript([cached], session: model.currentSessionSnapshot())
+        }
+        #expect(oldDetails != nil)
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.messages.flatMap { $0.content.compactMap(\.text) } == ["Live"])
+        #expect(oldDetails == nil)
+    }
+
     @Test @MainActor func `equivalent overlapping refreshes share one wire read and publication`() async {
         let script = HistoryDeltaScript()
         let gate = SessionSubscribeGate()
@@ -15750,6 +16216,71 @@ struct ChatHistoryCoalescingTests {
         #expect(await !(follower.value).applied)
         #expect(model.messages.isEmpty)
         #expect(model.historyDeltaCursor == nil)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func `chat opening retries a retryable access facts refusal`(retryable: Bool) async {
+        let calls = AsyncCounter()
+        let reply = chatTextMessage(role: "assistant", text: "Resumed reply", timestamp: 1)
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [reply])],
+            requestHistoryHook: { _ in
+                if await calls.increment() == 1 {
+                    throw GatewayResponseError(
+                        method: "chat.history", code: "UNAVAILABLE",
+                        message: "Session access facts are unavailable; retry after session storage is ready.",
+                        details: ["retryable": AnyCodable(retryable), "retryAfterMs": AnyCodable(250)])
+                }
+            })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(!model.isLoading)
+        #expect(await calls.current() == (retryable ? 2 : 1))
+        if retryable {
+            #expect(model.messages.contains { $0.content.contains { $0.text == "Resumed reply" } })
+            #expect(model.errorText == nil)
+        } else {
+            #expect(model.messages.isEmpty)
+            #expect(model.errorText == "Couldn’t load this chat.")
+        }
+    }
+
+    @Test(arguments: [
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "chat.history timed out after 15000ms",
+        ]), ChatLoadFailure.Reason.timedOut),
+        (URLError(.timedOut) as NSError, .timedOut),
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "INVALID_REQUEST: session store returned 500",
+        ]), .unrecognized),
+    ])
+    @MainActor func `a failed history read keeps its reason for the empty chat`(
+        error: NSError,
+        reason: ChatLoadFailure.Reason) async
+    {
+        let transport = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in throw error })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == "Couldn’t load this chat.")
+        #expect(model.chatLoadFailure?.errorText == model.errorText)
+        #expect(model.chatLoadFailure?.reason == reason)
+
+        // A lost socket keeps the connection's own wording and is not a failed read the card describes.
+        let lost = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in
+            throw URLError(.networkConnectionLost)
+        })
+        let disconnected = OpenClawChatViewModel(sessionKey: "main", transport: lost)
+        defer { disconnected.detachTransport() }
+        disconnected.load()
+        await disconnected.bootstrapTask?.value
+        #expect(disconnected.errorText == "not connected")
+        #expect(disconnected.chatLoadFailure == nil)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {

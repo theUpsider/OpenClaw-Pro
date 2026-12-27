@@ -1,18 +1,12 @@
 import { PATH_ALIAS_POLICIES } from "@openclaw/fs-safe/advanced";
-/**
- * Shell plans for pinned sandbox filesystem operations.
- *
- * Selects the local interpreter and supplies quoted Python source to local and remote transports.
- */
-import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import type {
   PathSafetyCheck,
   PinnedSandboxDirectoryEntry,
   PinnedSandboxEntry,
 } from "./fs-bridge-path-safety.js";
 import type { SandboxResolvedFsPath } from "./fs-paths.js";
+import { SANDBOX_GUEST_FILESYSTEM_PYTHON } from "./fs-safe-guest-python.js";
 
-// Plans carry path-safety checks alongside the command so checks and execution stay coupled.
 export type SandboxFsCommandPlan = {
   checks: PathSafetyCheck[];
   script: string;
@@ -36,16 +30,14 @@ export const PINNED_MUTATION_ACTION_LABELS = {
   "copy-destination": "copy files",
 } as const;
 
-export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = `'${GUEST_FILESYSTEM_PYTHON.replaceAll("'", `'\\''`)}'`;
+export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = `'${SANDBOX_GUEST_FILESYSTEM_PYTHON.replaceAll("'", `'\\''`)}'`;
 
 export const SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE = 27;
 
-// The guest program's stderr is diagnostic text. Preserve its actual bounded-read
-// exception at this invocation boundary without parsing or changing that program.
 const sandboxPinnedReadPython = [
   "import errno, sys",
   "try:",
-  `    exec(${JSON.stringify(GUEST_FILESYSTEM_PYTHON)})`,
+  `    exec(${JSON.stringify(SANDBOX_GUEST_FILESYSTEM_PYTHON)})`,
   "except OSError as error:",
   "    if sys.argv[1] == 'read' and len(sys.argv) > 5 and error.errno == errno.EFBIG:",
   `        sys.exit(${SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE})`,
@@ -91,7 +83,6 @@ function pinnedEntryArgs(pinned: PinnedSandboxEntry): string[] {
   return [pinned.mountRootPath, pinned.relativeParentPath, pinned.basename];
 }
 
-/** Encode only already-admitted pinned facts; transport and path checks stay with each bridge. */
 export function buildPinnedMutationArgs(operation: PinnedSandboxOperation): string[] {
   switch (operation.kind) {
     case "read":
@@ -166,7 +157,6 @@ export function buildPinnedMutationPlan(operation: CheckedPinnedOperation): Sand
   const args = buildPinnedMutationArgs(operation);
   return {
     checks,
-    // -c executes reliably on older Python builds while stdin carries payload bytes.
     script: [
       "set -eu",
       "python_cmd=''",

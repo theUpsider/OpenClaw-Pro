@@ -58,6 +58,11 @@ export function registerBackupCommand(program: Command) {
       false,
     )
     .option("--only-config", "Back up only the active JSON config file", false)
+    .option(
+      "--allow-case-collisions",
+      "Record archive paths that differ only by case or Unicode normalization",
+      false,
+    )
     .option("--no-include-workspace", "Exclude workspace directories from the backup")
     .addHelpText(
       "after",
@@ -75,6 +80,10 @@ export function registerBackupCommand(program: Command) {
           [
             "openclaw backup create --verify",
             "Create the archive and immediately validate its manifest and payload layout.",
+          ],
+          [
+            "openclaw backup create --allow-case-collisions --verify",
+            "Allow and record archive paths that differ only by case or Unicode normalization.",
           ],
           [
             "openclaw backup create --no-include-workspace",

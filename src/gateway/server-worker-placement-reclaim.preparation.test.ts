@@ -152,8 +152,6 @@ it.each(["same-owner", "replacement", "incarnation", "authorization"] as const)(
       }
       expect(active.generation).toBeGreaterThan(initial.generation);
       let authorized = true;
-      // Awaiting dispatch above also retires its coordinator record. B captures only
-      // the older Stop, while its own initial placement is the completed active owner.
       second = f.coordinated
         .reclaim(REQUEST, () => {
           if (!authorized) {
@@ -409,7 +407,7 @@ it.each(
   },
 );
 
-it.each([
+const dispatchAdvances = [
   ...(["syncing", "completed", "failed", "replacement", "incarnation", "observer"] as const).map(
     (advance) => ({ advance, action: "stop" as const }),
   ),
@@ -417,9 +415,18 @@ it.each([
     advance,
     action: "archive" as const,
   })),
-])(
-  "$action retains captured dispatch authority across cancellation loading ($advance)",
-  async ({ advance, action }) => {
+];
+it.each(
+  dispatchAdvances.flatMap(({ advance, action }) =>
+    (["worker-turn", "remote-exec"] as const).map((executionMode) => ({
+      advance,
+      action,
+      executionMode,
+    })),
+  ),
+)(
+  "$action retains captured dispatch authority across cancellation loading ($advance, $executionMode)",
+  async ({ advance, action, executionMode }) => {
     const f = await cancellationLoadFixture(advance === "failed" ? { failAt: "sync" } : {});
     const provisioning = createPlacementTestHold();
     const attaching = createPlacementTestHold();
@@ -439,7 +446,7 @@ it.each([
       });
     }
     const dispatch = f.coordinated
-      .dispatch(REQUEST, (placement) => {
+      .dispatch({ ...REQUEST, executionMode }, (placement) => {
         if (advance === "observer" && placement.state === "active") {
           placement.generation += 100;
         }
@@ -511,6 +518,7 @@ it.each([
         }
         expect(action === "archive" ? f.placements.get(REQUEST.sessionId) : result).toMatchObject({
           state: advance === "completed" || advance === "observer" ? "reclaimed" : "local",
+          executionMode,
         });
         expect(f.cancellationStarted).toHaveBeenCalled();
         expect(f.harness.environments.get(f.harness.ready.environmentId)?.state).toBe("destroyed");
@@ -548,7 +556,6 @@ it.each([
       },
       withPreparedRecovery: async (identity, assertCurrent, run) => {
         const result = await recovery.withPreparedRecovery(identity, assertCurrent, run);
-        // Recovery releases its source after publishing the local placement.
         await cleaning.wait();
         return result;
       },

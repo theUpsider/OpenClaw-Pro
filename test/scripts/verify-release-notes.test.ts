@@ -649,6 +649,7 @@ syncBuiltinESMExports();
     expect(isEligibleHandle("human-contributor")).toBe(true);
     expect(isEligibleHandle("steipete")).toBe(true);
     expect(isEligibleHandle("copilot-contributor")).toBe(true);
+    expect(isEligibleHandle("cursoragent-dev")).toBe(true);
     for (const handle of [
       "steipete-oai",
       "hugin-bot",
@@ -657,6 +658,7 @@ syncBuiltinESMExports();
       "Copilot",
       "copilot",
       "COPILOT",
+      "CursorAgent",
     ]) {
       expect(isEligibleHandle(handle)).toBe(false);
     }
@@ -2369,8 +2371,6 @@ console.log(JSON.stringify({ data }));
       commit("chore(release): main closeout", "closeout.txt");
       const target = git(cwd, ["rev-parse", "HEAD"]);
 
-      // A divergent stable tag already contains PR #12; its side commit is in
-      // this Git range, so subtraction must happen after complete discovery.
       git(cwd, ["checkout", "-qb", "shipped-release", base]);
       git(cwd, ["cherry-pick", "-x", shipped]);
       git(cwd, [
@@ -2406,8 +2406,6 @@ console.log(JSON.stringify({ data }));
       git(cwd, ["tag", "v2026.6.1"]);
       git(cwd, ["checkout", "-q", "main"]);
 
-      // Exercise the real CLI and Git DAG. Only GitHub's external boundary is
-      // replaced; associations have no PR suffix for the collector to guess.
       const associations = {
         [first]: 10,
         [second]: 10,
@@ -2478,7 +2476,6 @@ console.log(JSON.stringify({ data }));
           rootDir: cwd,
         });
       expect(record).toContain("Canonical main history: " + manifest.canonicalMain + ".");
-      // Candidate replay uses the recorded immutable main head, not a fresh selector.
       git(cwd, ["commit", "--allow-empty", "-qm", "chore: moving main"]);
       expect(validate(record).status).toBe("passed");
       expect(() =>
@@ -2503,7 +2500,16 @@ console.log(JSON.stringify({ data }));
     },
   );
 
+  const fork = "example-user/openclaw";
+  const forkRun = `[public validation run #49924267879](https://github.com/${fork}/actions/runs/49924267879)`;
   it.each([
+    { message: forkRun, fork, accepted: true },
+    { message: forkRun, fork, identity: "wrong-repo", accepted: false },
+    { message: forkRun, fork, identity: "wrong-url", accepted: false },
+    { message: forkRun, fork, identity: "wrong-id", accepted: false },
+    { message: forkRun.replace("67879)", "67878)"), fork, accepted: false },
+    { message: forkRun, fork, other: "Fixes #49924267879.", accepted: false },
+    { message: forkRun, fork, other: "CI #49924267879.", accepted: false },
     { message: "Exact-head CI #41 passed.", accepted: true },
     { message: "CI run #41 passed.", accepted: true },
     { message: "Actions run #41 passed.", accepted: true },
@@ -2549,11 +2555,14 @@ console.log(JSON.stringify({ data }));
       `#!${process.execPath}\n
 const scenario = ${JSON.stringify(scenario)};
 const referenceNumber = ${referenceNumber};
-if (process.argv[3] === "repos/openclaw/openclaw/actions/runs/" + referenceNumber) {
+const repository = scenario.fork ?? "openclaw/openclaw";
+const runPath = repository + "/actions/runs/" + referenceNumber;
+if (process.argv[3] === "repos/" + runPath) {
   require("node:fs").appendFileSync("run-requests", referenceNumber + "\\n");
   console.log(JSON.stringify(scenario.identity === "missing" ? { message: "Not Found" } : {
     id: scenario.identity === "wrong-id" ? referenceNumber + 1 : referenceNumber,
-    repository: { full_name: scenario.identity === "wrong-repo" ? "other/repository" : "openclaw/openclaw" },
+    repository: { full_name: scenario.identity === "wrong-repo" ? "other/repository" : repository },
+    html_url: scenario.identity === "wrong-url" ? "https://github.com/other/run" : "https://github.com/" + runPath,
     pull_requests: [],
   }));
   process.exit(0);
@@ -2604,7 +2613,7 @@ console.log(JSON.stringify({ data }));
     if (!scenario.node) {
       expect(manifest.directCommits[0].references).toEqual([]);
       expect(manifest.workflowRuns).toEqual([
-        { id: referenceNumber, repository: "openclaw/openclaw" },
+        { id: referenceNumber, repository: scenario.fork ?? "openclaw/openclaw" },
       ]);
     } else {
       expect(() => readFileSync(join(cwd, "run-requests"))).toThrow();
@@ -2744,7 +2753,6 @@ console.log(JSON.stringify({ data }));
     mkdirSync(privateTmp);
     const index = join(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
     const originalIndex = readFileSync(index);
-    // Packing or pruning duplicate loose copies must not affect object isolation.
     const originalObjects = git(cwd, [
       "cat-file",
       "--batch-all-objects",

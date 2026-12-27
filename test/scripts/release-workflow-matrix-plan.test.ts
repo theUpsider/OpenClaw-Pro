@@ -87,12 +87,10 @@ function parseOutputs(text: string) {
   );
 }
 
-// Direct dispatches build from the selected ref. Only trusted workflow callers
-// may provide the complete immutable package artifact tuple.
 const WORKFLOW_CALL_ONLY_INPUTS = new Set(
   `runner_group package_sha256
 prepublish_plugin_registry_manifest_sha256 shared_image_archive_sha256
-published_upgrade_survivor_baseline_scope prepare_only emit_candidate_evidence release_soak
+published_upgrade_survivor_baseline_scope prepare_only package_only emit_candidate_evidence release_soak
 package_published package_artifact_name prepared_npm_bundle_json package_artifact_id
 package_artifact_digest package_artifact_run_id package_artifact_run_attempt package_file_name
 package_source_sha package_version enable_prepublish_plugin_registry
@@ -348,8 +346,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const job = requiredJob(workflow(), jobName);
     const credentials = requiredStep(job.steps, "Validate Docker E2E credentials");
     const run = requiredStep(job.steps, runStepName);
-    // Credential validation must be reached only after every setup/binding step
-    // succeeds; nothing fallible may intervene before diagnostic continuation.
     expect(job.steps.indexOf(run)).toBe(job.steps.indexOf(credentials) + 1);
     expect(credentials["continue-on-error"]).not.toBe(true);
     expect(credentials.if ?? "").not.toMatch(/\b(?:always|cancelled|failure|success)\s*\(/u);
@@ -393,7 +389,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     ] as const) {
       const evaluate = (step: WorkflowStep) => {
         const expression = (step.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
-        // GitHub implicitly adds success() unless a status function is present.
         const implicitSuccess = /\b(?:always|cancelled|failure|success)\s*\(/u.test(expression)
           ? true
           : success;
@@ -443,7 +438,7 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const { steps } = plannerJob;
     const setup = requiredStep(plannerJob.steps, "Setup admission Node.js");
     expect(setup.if).toBeUndefined();
-    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.22.1" });
+    expect(setup.env).toMatchObject({ REQUESTED_NODE_VERSION: "24.24.0" });
     expect(setup.run).toContain("source .github/actions/setup-pnpm-store-cache/ensure-node.sh");
     expect(setup.run).toContain('openclaw_ensure_node "$REQUESTED_NODE_VERSION"');
     const planner = requiredStep(plannerJob.steps, "Plan shared live image plugins");
@@ -639,8 +634,6 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       );
     for (const stepName of ["Plan Docker E2E chunk", "Run Docker E2E chunk"]) {
       const step = requiredStep(job.steps, stepName);
-      // Preserve every scheduler selector from the real workflow. PLAN_JSON
-      // only substitutes scheduling for execution; it does not change lanes.
       const selectors = Object.fromEntries(
         Object.entries({ ...definition.env, ...job.env, ...step.env })
           .filter(([key]) =>

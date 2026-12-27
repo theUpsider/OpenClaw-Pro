@@ -136,6 +136,7 @@ type TestSessionOptions = Partial<
     | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
     | "callableToolNames"
+    | "authProfileId"
   >
 > & { extension?: Parameters<typeof createResourceLoader>[0] };
 
@@ -213,7 +214,6 @@ export async function appendHistory(
   await sessionManager.appendMessageAsync({ ...assistant, timestamp: Date.now() - 1 });
 }
 
-/** Collect compaction_end events in order; both compaction suites assert on them. */
 export function collectCompactionEnds(session: {
   subscribe: (listener: (event: AgentSessionEvent) => void) => unknown;
 }) {

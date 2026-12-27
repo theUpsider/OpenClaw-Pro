@@ -1,5 +1,4 @@
 import type { ChildProcess } from "node:child_process";
-// Process-local handoff sharing complements the durable cross-process lease.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -35,7 +34,6 @@ const findSystemdGatewayInstallationMock = vi.hoisted(() =>
     kind: "none",
   })),
 );
-// The coordinator must outlive mocked lease cleanup in afterEach.
 const tempRoots = createManagedHandoffTempDirTracker();
 const mockedHandoffLeaseCleanups = new Set<() => void>();
 const parents = new Set<ChildProcess>();
@@ -83,11 +81,10 @@ vi.mock("./tmp-openclaw-dir.js", async (importOriginal) => ({
 }));
 
 beforeEach(async () => {
-  // Competing helpers share this fixture's coordinator, never the operator's database.
   resolvePreferredOpenClawTmpDirMock.mockReturnValue(
     tempRoots.make("openclaw-handoff-coordinator-"),
   );
-  let pid = 24680;
+  let pid = process.pid + 1;
   const liveChildren = new Set<number>();
   const processIdentity = await import("../shared/pid-alive.js");
   const parentStartIdentity = processIdentity.getFileLockProcessStartTime(process.pid);

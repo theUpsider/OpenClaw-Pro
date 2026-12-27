@@ -29,7 +29,6 @@ export type AgentExecCliOptions = {
   skillExposureReceipt?: boolean;
 };
 
-/** Resolve the one allowed prompt source for `agent exec`. */
 export async function resolveAgentExecPrompt(
   positionalMessage: string | undefined,
   messageFile: string | undefined,
@@ -77,11 +76,6 @@ export async function resolveAgentExecPrompt(
   return positionalMessage;
 }
 
-/**
- * Coding one-shot defaults. These merge *under* the resolved config so an
- * operator who configured a tool profile, shell env, or sandbox keeps it;
- * notably exec must never downgrade a configured sandbox to `off`.
- */
 function buildExecConfigDefaults(): OpenClawConfig {
   return {
     env: { shellEnv: { enabled: false } },
@@ -89,19 +83,11 @@ function buildExecConfigDefaults(): OpenClawConfig {
     tools: {
       profile: "coding",
       fs: { workspaceOnly: true },
-      // No `exec.host`: the default `auto` already resolves to the gateway when
-      // no sandbox is configured, and pinning `gateway` here would route
-      // commands back onto the host for an inherited config that enables one.
-      // `mode: "full"` stays because a headless one-shot has no approval channel.
       exec: { mode: "full" },
     },
   };
 }
 
-/**
- * Config is a credential source (provider keys, headers, env and shell imports).
- * Environment-only execution therefore skips it entirely; ordinary exec inherits it.
- */
 export async function resolveExecBaseConfig(
   opts: Pick<AgentExecCliOptions, "authEnvOnly" | "config" | "configOverride" | "isolated">,
 ): Promise<OpenClawConfig> {
@@ -122,7 +108,6 @@ export async function resolveExecBaseConfig(
   if (published) {
     return published;
   }
-  // A pinned file bypasses the published runtime snapshot and fails if missing or invalid.
   const io = createConfigIO({
     ...(opts.config ? { configPath: path.resolve(opts.config) } : {}),
     observe: false,
@@ -145,7 +130,6 @@ export async function resolveExecBaseConfig(
   return captureRuntimeConfigWithSource(config, applyConfigOverrides(sourceConfig));
 }
 
-/** Overlay the selected config before resolving the run's agent and credential owner. */
 export async function applyExecConfigOverrides(
   base: OpenClawConfig,
   overrides: string[] = [],
@@ -158,7 +142,6 @@ export async function applyExecConfigOverrides(
     try {
       override = JSON.parse(value);
     } catch {
-      // Parser diagnostics can echo credential-bearing input.
       throw new Error("--config-override must contain valid JSON.");
     }
     if (!isPlainObject(override)) {
@@ -192,9 +175,6 @@ export function buildExecRunConfig(params: {
   opts?: Pick<AgentExecCliOptions, "localModelLean">;
 }): OpenClawConfig {
   const opts = params.opts ?? {};
-  // Keep state under exec's lock and bind every agent to the requested folder.
-  // Per-agent workspaces outrank defaults; ACP cwd can redirect the native harness.
-  // Channel binding cwd needs no adjustment because exec matches no channel.
   const { base: inheritedBase, cwd } = params;
   const { session, ...root } = inheritedBase;
   const { store: _store, ...sessionWithoutStore } = session ?? {};
@@ -226,7 +206,6 @@ export function buildExecRunConfig(params: {
         ...(opts.localModelLean ? { experimental: { localModelLean: true } } : {}),
       },
     },
-    // A one-shot process cannot observe invalidation; a watcher would retain it after the turn.
     skills: { load: { watch: false } },
   }) as OpenClawConfig; // SAFETY: Merging three typed configs preserves the OpenClawConfig shape.
 }

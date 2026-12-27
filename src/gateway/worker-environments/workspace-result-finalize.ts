@@ -102,7 +102,6 @@ function assertRemoteExecTurnRuntime(turn: SessionPlacementTurnParams): void {
 }
 
 function retainRemoteExecCleanupFailure(error: unknown, diagnostic?: string): Error {
-  // Preserve typed/abort identity, including frozen errors; display text never owns replay policy.
   const primary = error instanceof Error ? error : new Error(formatErrorMessage(error));
   recordModelFallbackStop(primary);
   return diagnostic
@@ -127,7 +126,6 @@ export function workerWorkspaceFailure(
   return new Error(
     `${executionMessage}\n\nWorkspace recovery also failed: ${reconciliationFailure.message}. ` +
       "Remote changes may not have been applied locally. Resolve the workspace error, then retry.",
-    // Keep the typed reconciliation failure discoverable so model fallback cannot replay the turn.
     { cause: reconciliationFailure },
   );
 }
@@ -198,7 +196,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   publishAcceptedWorkspace?: (claim: WorkerSessionTurnClaim) => Promise<void>;
 }): Promise<WorkspaceConflictReport | undefined> {
   if (params.workspace.kind === "device-folder") {
-    // This is a turn-completion fence only; the device owns all filesystem state.
     await params.placements.prepareWorkspaceResultClaim(params.turnClaim);
     if (!params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
       throw new Error("Device folder turn lost its placement owner");
@@ -241,8 +238,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   try {
     const reconcile = async () => {
       if (pendingResult.repositoryDiskAuthority) {
-        // Accepted custody selects settlement, not a later config/workspace read. The
-        // result writer checks the original disk; only queued publication may capture it.
         assertResultCurrent();
         await params.prepareAcceptedWorkspacePublication?.(params.turnClaim).catch(() => undefined);
         await params.placements.acceptWorkspaceResult(params.turnClaim, assertResultCurrent);
@@ -323,7 +318,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
             assertResultCurrent();
             await withSessionTranscriptWriteAssertion(transcriptTarget, assertResultCurrent, () =>
               withSessionManagerWrite(manager, async () => {
-                // Execution may have ended; the exact pending result still owns settlement.
                 assertResultCurrent();
                 if ("cleared" in report) {
                   await manager.appendCustomMessageEntryAsync(
@@ -373,7 +367,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
                   if (!pending) {
                     throw new Error("Cloud worker input refresh lost its pending result");
                   }
-                  // Input acceptance clears its fence; this claim still owns the upcoming turn.
                   await params.placements.abandonWorkspaceResult(pending, assertResultCurrent);
                   return currentPlacement;
                 },
@@ -397,7 +390,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
       params.beforeTurnSignal,
     );
   } catch (error) {
-    // Cancelling input refresh is not a reconciliation failure; its caller keeps the abort reason.
     if (params.beforeTurnSignal?.aborted && error === params.beforeTurnSignal.reason) {
       throw error;
     }
@@ -590,7 +582,6 @@ export async function executeRemoteExecTurn(params: {
   } catch (error) {
     execution = { ok: false, error };
   } finally {
-    // Execution admission ends before artifact cleanup; placement still owns teardown.
     executionActive = false;
     params.turn.prompt = originalPrompt;
     params.turn.transcriptPrompt = originalTranscriptPrompt;
@@ -598,7 +589,6 @@ export async function executeRemoteExecTurn(params: {
   try {
     await skillResources?.cleanup();
   } catch (error) {
-    // Security-sensitive cleanup remains a rejecting boundary, not an advisory result.
     const primary = execution.ok ? error : execution.error;
     const diagnostic = execution.ok
       ? undefined
@@ -642,7 +632,6 @@ export async function executeRemoteExecTurn(params: {
       reconciliationError instanceof WorkerWorkspaceReconciliationError &&
       reconciliationError.cause instanceof WorkerTunnelOwnerDisconnectedError
     ) {
-      // Offline nodes keep their exact lease; the next turn reconciles its dirty workspace.
       await params.placements.cancelWorkspaceResultAndReleaseTurn(
         params.turnClaim,
         { reason: "node-disconnect" },

@@ -65,7 +65,6 @@ const RUNNING_FROM_BUILT_ARTIFACT =
 const ORDERED_SETUP_API_EXTENSIONS = RUNNING_FROM_BUILT_ARTIFACT
   ? SETUP_API_EXTENSIONS
   : [...SETUP_API_EXTENSIONS.slice(3), ...SETUP_API_EXTENSIONS.slice(0, 3)];
-// Shipped implicit setup entries in the root outrank every package-local dist format.
 const SETUP_API_PATHS = ["", "dist"].flatMap((directory) =>
   ORDERED_SETUP_API_EXTENSIONS.map((extension) => path.join(directory, `setup-api${extension}`)),
 );
@@ -300,8 +299,6 @@ function loadSetupManifestRecords(params: {
     return loadPluginManifestRegistryForInstalledIndex({ ...params, index, includeDisabled: true })
       .plugins;
   }
-  // Setup consumes descriptors and entry paths, not channel presentation. Keep
-  // prepared records intact; the generic registry still normalizes supplied fields.
   return tracePluginLifecyclePhase(
     "manifest registry",
     () =>
@@ -332,8 +329,6 @@ function findUniqueSetupManifestOwner({
   const matches = loadSetupManifestRecords(params).filter((entry) =>
     listIds(entry).some((id) => normalizeProviderId(id) === normalizedId),
   );
-  // Setup lookup can execute plugin code. Refuse ambiguous ownership instead of
-  // depending on manifest ordering across bundled/workspace/global sources.
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -360,8 +355,6 @@ function withPluginSetupCache<TArgs extends unknown[], TResult>(
 ) {
   return (...args: TArgs): TResult => {
     const ambient = getPluginCache();
-    // Retained runtime callbacks keep captured package facts, but new setup
-    // queries belong to the published inventory. Candidate operations stay isolated.
     return withPluginCache(ambient.kind === "process" ? getProcessPluginCache() : ambient, () =>
       query(...args),
     );
@@ -404,8 +397,6 @@ function registerSetupRecord(record: PluginManifestRecord): SetupRecordRegistrat
     if (error instanceof PluginSetupPreparationRequiredError) {
       throw error;
     }
-    // A broken setup entry silently removes the plugin's providers/CLI
-    // backends/migrations from onboarding; record why instead of vanishing.
     registration.diagnostics.push({
       pluginId: record.id,
       code: "setup-entry-load-failed",
@@ -481,7 +472,6 @@ function registerSetupRecord(record: PluginManifestRecord): SetupRecordRegistrat
         ) {
           return false;
         }
-        // Setup keeps a legacy async entry's synchronous prefix; later registration stays closed.
         runPluginRegistration(
           resolved.register.bind(resolved.definition),
           registrationApi,
@@ -615,8 +605,6 @@ export const resolvePluginSetupRegistry = withPluginSetupCache(function (
     if (!registration) {
       registration = registerSetupRecord(record);
       setupCache.records.set(record, registration);
-      // The diagnostics array has no other operator surface; warn once per
-      // registration so broken setup entries and descriptor drift stay visible.
       for (const diagnostic of registration.diagnostics) {
         log.warn(`plugin setup [${diagnostic.pluginId}] ${diagnostic.code}: ${diagnostic.message}`);
       }
@@ -624,7 +612,6 @@ export const resolvePluginSetupRegistry = withPluginSetupCache(function (
     diagnostics.push(...registration.diagnostics);
     configMigrations.push(...registration.configMigrations);
     autoEnableProbes.push(...registration.autoEnableProbes);
-    // Keys carry the plugin id; earlier records keep duplicate plugin ids' entries.
     for (const [key, entry] of registration.providers) {
       if (!providers.has(key)) {
         providers.set(key, entry);
@@ -686,9 +673,6 @@ export const resolvePluginSetupCliBackend = withPluginSetupCache(function (param
   const normalized = normalizeProviderId(params.backend);
 
   const env = params.env ?? process.env;
-  // Narrow setup lookup from manifest-owned descriptors before executing any
-  // plugin setup module. This avoids booting every setup-api just to find one
-  // backend owner.
   const record = findUniqueSetupManifestOwner({
     config: params.config,
     workspaceDir: params.workspaceDir,
@@ -705,7 +689,6 @@ export const resolvePluginSetupCliBackend = withPluginSetupCache(function (param
   );
 });
 
-/** Keep selection and source preparation in the same setup inventory. */
 export const resolvePluginSetupRegistryAsync = withPluginSetupCache(async function (
   params: PluginSetupRegistryParams & { assertCurrent?: () => void; signal?: AbortSignal } = {},
 ): Promise<PluginSetupRegistry> {

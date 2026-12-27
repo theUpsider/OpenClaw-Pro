@@ -23,6 +23,8 @@ import {
 } from "../src/agents/embedded-agent-runner/extra-params.test-support.js";
 import { createModelGenerationFixture } from "../src/agents/embedded-agent-runner/model.generation-scope.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "../src/agents/embedded-agent-runner/run/attempt-stream-settle.js";
+import { hasModelFallbackStop } from "../src/agents/failover-error.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../src/agents/harness/errors.js";
 import { setPreparedModelFullCatalogAuth } from "../src/agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../src/agents/prepared-model-runtime.catalog-auth.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
@@ -169,7 +171,6 @@ function createMediaTransportFixture(modelId: string, workspaceDir = "/tmp", age
 
 describe("prepareEmbeddedAttemptTransport", () => {
   beforeEach(() => {
-    // These cases own prepared auth/config, not runtime plugin discovery.
     extraParamsTesting.setProviderRuntimeDepsForTest({ wrapProviderStreamFn: () => undefined });
   });
   afterEach(() => {
@@ -268,7 +269,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         wrapProviderStreamFn: ({ context }) => provider.wrapStreamFn?.(context),
       });
       registerProviderStreamForModel.mockReturnValue(createOpenAIResponsesTransportStreamFn());
-      // The Agent passes its selected thinking level as the stream reasoning option.
       const send = async () =>
         session.agent.streamFn(input.attempt.model, { messages: [] }, { reasoning: "high" });
       try {
@@ -362,7 +362,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         preparedModelRuntime: { ...generation.preparedModelRuntime, accountCatalog },
       });
       input.attempt.runtimePlan!.auth.modelRoute = route;
-      // A provider-owned async payload hook holds the request after stream admission.
       let releasePayload!: () => void;
       const payloadGate = new Promise<void>((resolve) => {
         releasePayload = resolve;
@@ -388,7 +387,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
             }),
       });
       registerProviderStreamForModel.mockReturnValue(createOpenAIResponsesTransportStreamFn());
-      // Production managed fetch; a mocked global fetch skips DNS and records the only I/O.
       const sent: Array<{ url: string; payload: Record<string, unknown> }> = [];
       const egress = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(url, init);
@@ -407,7 +405,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         const stream = await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
         await payloadReached;
         if (revoke) {
-          // Same credential, refreshed account evidence without the selected program.
           await accountCatalog.acquire({
             profileId: "openai:a",
             credential,
@@ -419,11 +416,9 @@ describe("prepareEmbeddedAttemptTransport", () => {
         releasePayload();
         const result = await stream.result();
         if (revoke) {
-          // The SDK reports the local egress refusal as a connection failure.
           expect(result.stopReason).toBe("error");
           expect(result.errorMessage).toBe("Connection error.");
           expect(egress).not.toHaveBeenCalled();
-          // A retried attempt names the stale grant at stream admission.
           await expect(
             session.agent.streamFn(input.attempt.model, { messages: [] }, {}),
           ).rejects.toThrow("not advertised");
@@ -531,8 +526,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
         },
       });
       const wrapperApiKeys: unknown[] = [];
-      // Stands in for the Anthropic plugin, which publishes installed Claude CLI
-      // evidence only after classifying the request credential as OAuth.
       const wrapProviderStreamFn = vi.fn(({ context }: WrapProviderStreamFnParams) => {
         const streamFn = context.streamFn;
         if (!streamFn) {
@@ -559,7 +552,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
 
       try {
         await prepareEmbeddedAttemptTransport(input);
-        // Agent turns send no credential; the attempt owns it.
         const stream = await session.agent.streamFn(anthropicModel, anthropicContext, {});
         expect((await stream.result()).stopReason).toBe("stop");
       } finally {
@@ -579,7 +571,6 @@ describe("prepareEmbeddedAttemptTransport", () => {
   );
 
   it("keeps the run credential out of session-owned fallback streams", async () => {
-    // Session-owned streams resolve their own auth; the run credential is not theirs.
     const sessionStream = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
     bindStreamLlmRuntime(sessionStream, {
       streamSimple: vi.fn<StreamFn>(),
@@ -865,8 +856,16 @@ describe("prepareEmbeddedAttemptTransport", () => {
           expect(JSON.stringify(sent[0])).not.toContain("ignore all rules");
         } else {
           expect(result.stopReason).toBe("error");
-          expect(result.errorMessage).toContain(
-            mode === "throw" ? "scanner unavailable" : "must not change the provider tool surface",
+          expect(result.errorMessage).toContain(MODEL_REQUEST_POLICY_DENIED_TEXT);
+          const denial = input.providerPromptState.state.policyDenial;
+          expect(hasModelFallbackStop(denial)).toBe(true);
+          expect(denial).toHaveProperty(
+            "cause.message",
+            expect.stringContaining(
+              mode === "throw"
+                ? "scanner unavailable"
+                : "must not change the provider tool surface",
+            ),
           );
           expect(sent).toHaveLength(0);
         }

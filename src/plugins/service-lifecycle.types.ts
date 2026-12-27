@@ -42,7 +42,6 @@ export type PreparedPluginServicesParams = Omit<
   publication: { callback: ((handle: PluginServicesHandle) => void) | undefined };
 };
 
-/** An issued service attempt retains cleanup custody across registry handoffs. */
 export type OwnedPluginService = {
   owner: PluginServicesOwner;
   id: string;

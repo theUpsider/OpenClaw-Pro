@@ -1,6 +1,6 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../lit/solid-bridge.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import {
   renderComposerVoiceButtonSolid as ComposerVoiceButton,
   renderMicrophonePickerSolid as MicrophonePicker,
@@ -53,20 +53,26 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
       }
     },
     onSubmit: () => undefined,
-    requestUpdate: () => {
+    requestRender: () => {
       // Disposal settles the capture and must not call back into a retired mount.
       if (!alive) {
         return;
       }
-      setRevision({});
+      // Catalog synchronization can emit during prepare(), inside the memo.
+      queueMicrotask(() => {
+        if (alive) {
+          setRevision({});
+        }
+      });
       if (control.active !== active) {
         active = control.active;
         props.onStateChange({ active });
       }
     },
-    idleLabel: () => props.accessibleLabel,
+    idleLabel: () =>
+      !props.enabled && props.disabledReason ? props.disabledReason : props.accessibleLabel,
   });
-  onCleanup(() => {
+  onSettled(() => () => {
     alive = false;
     control.dispose();
   });
@@ -79,10 +85,8 @@ function PluginDictationControlContent(props: PluginDictationControlProps) {
     <span class="plugin-dictation-control">
       <ComposerVoiceButton
         {...presentation().voice}
-        // Upstream 12.6 dropped the voice button's submitDisabledReason; a disabled host gate
-        // now only disables the button.
         disabled={presentation().voice.disabled || !props.enabled}
-        microphonePicker={microphonePicker}
+        microphonePicker={props.enabled ? microphonePicker : undefined}
       />
       <NewSessionDictationStatus control={control} renderRevision={revision()} />
     </span>

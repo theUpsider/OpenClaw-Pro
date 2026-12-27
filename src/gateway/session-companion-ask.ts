@@ -226,8 +226,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     } else {
       requestSignal?.addEventListener("abort", abortRequest, { once: true });
     }
-    // Once execution starts, the runner owns provider/CLI inactivity. Its watchdog
-    // follows actual work; a second wall clock here would kill healthy streams.
     const preparationTimeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_SLOW_MS);
     const timeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_MAX_MS);
     const aborted = createDeferredCore<never>();
@@ -241,8 +239,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         params.threads.delete(threadKey);
       }
     };
-    // Preparation shares the model's cancellation race. Late completions must
-    // still pass the ownership checks before dispatching or committing an answer.
     const execute = async () => {
       const thread = await prepareThread(
         threadKey,
@@ -332,7 +328,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       let rawAnswer: string;
       mustSettleExecution = true;
       if (fallbacks.length) {
-        // The fallback owner filters the whole chain before choosing a permitted route.
         const selection = resolveSessionCompanionModel({
           ...runParams,
           operatorAuthority: undefined,
@@ -468,8 +463,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
             : "Side chat could not answer right now.",
       );
     } finally {
-      // Keep RPC source facts and the busy slot until internal-session writes and cleanup
-      // settle. Ordinary context reads still time out without waiting for a model run.
       if (mustSettleExecution) {
         await execution.catch(() => undefined);
       }

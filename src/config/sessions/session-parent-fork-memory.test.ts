@@ -17,7 +17,6 @@ import {
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 
-// The real adapters must never open native storage or allocate database workers.
 vi.mock("node:sqlite", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:sqlite")>()),
   DatabaseSync: vi.fn(function () {
@@ -140,7 +139,7 @@ it("publishes memory replacements after projection without exposing private fact
       ...scope,
       facts: {
         kind: "replacement",
-        communicationBinding: JSON.stringify([entry.sessionId, ...Array(14).fill(null)]),
+        communicationBinding: JSON.stringify([entry.sessionId, ...Array(16).fill(null)]),
         membership: [scope.sessionKey, null, [], {}, entry.sessionId],
         lifecycleChanged: false,
       },

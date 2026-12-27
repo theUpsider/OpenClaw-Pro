@@ -95,12 +95,11 @@ suite.define(() => {
   ])(
     "attaches chat before admission and commits only the confirmed URL (incognito: $incognito, replacement: $canonicalReplacement)",
     async ({ incognito, canonicalReplacement }) => {
-      const viewport = incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 };
       await suite.withPage(
         {
           locale: "en-US",
           serviceWorkers: "block",
-          viewport,
+          viewport: incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 },
         },
         async ({ page }) => {
           const gateway = await installMockGateway(page, {
@@ -148,21 +147,12 @@ suite.define(() => {
           await followUpComposer.fill("Still writing my next message");
           expect(await page.locator(".chat-queue__text").allTextContents()).toEqual(followers);
           expect(await page.locator(".chat-pane__incognito").count()).toBe(incognito ? 1 : 0);
-          // The dashed frame must hold while the session is still being created.
           expect(await page.locator('.agent-chat__input[data-incognito="true"]').count()).toBe(
             incognito ? 1 : 0,
           );
           if (!incognito) {
             await navigationDrawerToggle(page).click();
-            // Park over the exposed backdrop, outside the sliding drawer. An open
-            // tooltip owns Escape before the drawer's document listener does.
-            await page.locator(".shell-nav-backdrop").hover({
-              position: { x: viewport.width - 12, y: viewport.height / 2 },
-            });
-            await expect
-              .poll(() => page.locator('.shell-nav[aria-modal="true"]:focus-within').count())
-              .toBe(1);
-            await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
+            await page.mouse.move(0, 0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
@@ -170,7 +160,6 @@ suite.define(() => {
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("false");
-            // Resume writing through the native editor after using the drawer.
             await followUpComposer.click();
             await page
               .locator(
@@ -512,7 +501,6 @@ suite.define(() => {
         });
         const composer = page.locator(".new-session-page__message");
         if (readiness) {
-          // Accepted input retires even while preview readiness is pending.
           await expect.poll(() => composer.inputValue()).toBe("");
         }
         await composer.fill(message);
@@ -576,8 +564,6 @@ suite.define(() => {
       await gateway.setOnline(true);
       const second = createParams(await gateway.waitForRequest("sessions.create", { after: 1 }));
       expect(second).toEqual(first);
-      // Deferred responses are FIFO, including the retired socket. Release
-      // both explicitly so the resumed request receives its own response.
       await gateway.resolveDeferred("sessions.create", { key: second.key });
       await gateway.resolveDeferred("sessions.create", { key: second.key });
       await waitForCommittedChatRoute(page);
@@ -738,7 +724,6 @@ suite.define(() => {
         sessionKeys.add(sessionKey);
         await expect.poll(() => page.locator("openclaw-chat-page").count()).toBe(1);
         if (storageFailure) {
-          // Count only the rejected turn's admission, not earlier draft autosaves.
           await page.evaluate(() => {
             window.instantThreadBlockedWrites = 0;
           });

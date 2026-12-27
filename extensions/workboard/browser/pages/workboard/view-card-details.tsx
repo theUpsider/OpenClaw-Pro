@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { For, Show, createEffect, createMemo, merge } from "solid-js";
+import { For, Show, createEffect, createMemo, merge, onSettled } from "solid-js";
 import {
   AgentAvatar,
   SessionSummary,
@@ -7,7 +7,7 @@ import {
   Markdown,
 } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
-import { VoiceBoardControl } from "../../components/voice-board-control.tsx";
+import { createVoiceGate, VoiceBoardControl } from "../../components/voice-board-control.tsx";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
 import {
@@ -117,32 +117,47 @@ export function CardDetailsPanel(props: DetailProps) {
   };
   return (
     <Show when={card()}>
-      {(visible) => (
-        <Show
-          when={JSON.stringify([
-            props.scopeAgentId,
-            getWorkboardState(props.host).boardFilter,
-            workboardCardBoardId(visible()),
-            visible().id,
-          ])}
-          keyed
-        >
-          {(scope) => {
-            const reading = cardReadingPosition(
-              props.getRecoveryStorage,
-              scope,
-              getWorkboardState(props.host),
-            );
-            return <CardDetailsContent {...props} card={visible()} reading={reading} />;
-          }}
-        </Show>
-      )}
+      {(visible) => {
+        // The card can change during dictation. Keep the captured turn until the panel closes.
+        const voiceGate = createVoiceGate();
+        return (
+          <Show
+            when={JSON.stringify([
+              props.scopeAgentId,
+              getWorkboardState(props.host).boardFilter,
+              workboardCardBoardId(visible()),
+              visible().id,
+            ])}
+            keyed
+          >
+            {(scope) => {
+              const reading = cardReadingPosition(
+                props.getRecoveryStorage,
+                scope,
+                getWorkboardState(props.host),
+              );
+              return (
+                <CardDetailsContent
+                  {...props}
+                  card={visible()}
+                  reading={reading}
+                  voiceGate={voiceGate}
+                />
+              );
+            }}
+          </Show>
+        );
+      }}
     </Show>
   );
 }
 
 function CardDetailsContent(
-  props: DetailProps & { card: WorkboardCard; reading: ReturnType<typeof cardReadingPosition> },
+  props: DetailProps & {
+    voiceGate: ReturnType<typeof createVoiceGate>;
+    card: WorkboardCard;
+    reading: ReturnType<typeof cardReadingPosition>;
+  },
 ) {
   const initialActiveElement = document.activeElement;
   const initialReturnFocusTarget =
@@ -163,8 +178,8 @@ function CardDetailsContent(
     editors.add(editor);
     return () => editors.delete(editor);
   };
-  const drawerOwner = createMemo(() => getWorkboardState(props.host));
-  createEffect(drawerOwner, (detailState) => {
+  onSettled(() => {
+    const detailState = getWorkboardState(props.host);
     detailEditors.set(detailState, editors);
     return () => {
       if (detailEditors.get(detailState) === editors) {
@@ -207,7 +222,6 @@ function CardDetailsContent(
     }
     let requesting = true;
     const proceed = requestTransition(() => {
-      // Clean clicks retain native navigation. Replay a deferred click only after discard.
       if (!requesting && link.isConnected) {
         link.click();
       }
@@ -530,6 +544,7 @@ function CardDetailsContent(
                         <div class="workboard-detail__voice-row">
                           <span>{t("workboard.voice.cardRow")}</span>
                           <VoiceBoardControl
+                            gate={props.voiceGate}
                             host={host()}
                             // The card's own board, not the filtered one: the all-boards view has none.
                             board={board() ?? { id: boardId(), kind: "cards" }}

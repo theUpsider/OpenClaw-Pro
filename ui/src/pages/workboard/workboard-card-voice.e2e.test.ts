@@ -5,7 +5,7 @@ import { it } from "vitest";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiViewportScreenshot } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 const suite = createControlUiE2eSuite({ name: "Workboard card voice" });
@@ -31,7 +31,7 @@ suite.define(() => {
     });
     const page = await context.newPage();
     try {
-      await installMockGateway(page, {
+      await installNativePluginMockGateway(page, {
         ...workboardUi,
         methodResponses: {
           "config.get": {
@@ -58,7 +58,10 @@ suite.define(() => {
       const surface = page.locator(".workboard-card", { hasText: card.title });
       await surface.hover();
       await surface.locator(".workboard-card__menu-trigger").click();
-      await surface.getByRole("button", { name: "View details", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "Card actions", exact: true })
+        .getByRole("button", { name: "View details", exact: true })
+        .click();
       const properties = page.locator(".workboard-detail__properties");
       await properties
         .getByRole("button", { name: "Talk about this card" })

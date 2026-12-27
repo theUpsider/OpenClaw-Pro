@@ -185,7 +185,6 @@ const CardIdSchema = strictObject({
   token: claimTokenField(),
 });
 
-// Schemas are module-owned; each factory call binds fresh execution and claim authority.
 const toolSchemas = {
   list: strictObject({
     status: Type.Optional(Type.String({ description: "Optional card status filter." })),
@@ -227,7 +226,9 @@ const toolSchemas = {
     parallelizable: parallelizableField(),
     maxConcurrentPerOwner: maxConcurrentPerOwnerField(),
     dispatchMode: dispatchModeField(),
-    scheduledAt: Type.Optional(Type.Number({ description: "Unix epoch milliseconds." })),
+    scheduledAt: Type.Optional(
+      Type.Number({ description: "Unix epoch milliseconds, not seconds." }),
+    ),
     decisionOptions: decisionOptionsField(),
     ask: askField(),
     askKind: askKindField(),

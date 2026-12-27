@@ -48,7 +48,7 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESUME = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
-  "I did not resume this run after the Gateway restarted. " +
+  "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
 const SHELL_CHECKPOINT = "no saved terminal result";
@@ -65,7 +65,7 @@ const shellCases = [
 const shellEffectFile = (cycle: number) => `shell-effect-${cycle}.txt`;
 const UNKNOWN_SHELL = "Its effect is unknown. I paused this turn without retrying the command.";
 const RECONCILED_SHELL =
-  "Checked the process list. The command outcome is still unknown; I did not retry it.";
+  "Checked the process list. The command outcome is still unknown; OpenClaw did not retry it.";
 const INDEPENDENT_FILE = "independent.txt";
 const INDEPENDENT_CONTENT = "INDEPENDENT_WORK_AVAILABLE";
 const CASES = ["stream", "tool", "parent", "background", "idle", "compact"] as const;
@@ -188,8 +188,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             }
           };
           const tools = restartToolNames(body);
-          // Warm and cold checkpoint requests both carry the session's own prompt and history and
-          // end with the one checkpoint instruction.
           if (input.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
             const match = /RESTART_CASE_(\d+)_(\w+)/.exec(input);
             const name = CASES.find((candidate) => candidate === match?.[2]);
@@ -235,7 +233,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
           });
           if (name === "child") {
             gate(`child:${cycle}`).resolve();
-            // A graceful restart resumes the running child; it finishes and its result reaches the parent.
             if (resumeInput) {
               text(`CHILD_RESUMED_${cycle}`);
               return;
@@ -257,7 +254,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 requestOrdinal,
               );
             }
-            // Before the restart the child keeps working (its stream stays open).
             return;
           }
           const toolOutput = asRecord(
@@ -331,7 +327,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
           if (restarting) {
             if (resumeInput) {
               if (name === "stream") {
-                // Compaction can replay this turn after the test releases its first request.
                 if (!releasedResumes.has(cycle)) {
                   heldResumes.set(cycle, { response, ordinal: requestOrdinal });
                   gate(`resume:${cycle}:${name}`).resolve();
@@ -383,8 +378,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
             const script = `fetch(${JSON.stringify(callback)},{method:'POST',body:'{}'}).then(()=>setInterval(()=>{},1000))`;
             tool("exec", {
               command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`,
-              // pty keeps the service ordinary; without it the service runs durable on
-              // hosts with a user service manager and survives the restart.
               ...(name === "background" ? { background: true, pty: true } : { yieldMs: 120_000 }),
               timeoutSeconds: 600,
             });
@@ -397,7 +390,6 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               tool("process", { action: "list" });
               return;
             }
-            // A launch callback alone does not prove the process still runs at shutdown.
             expect(String(toolOutput.output)).toMatch(/\brunning\s+\S+.* :: /);
           }
           if (name === "parent" && !issued.has(id)) {
@@ -818,7 +810,6 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
-        // Both stops leave the running child's row open for its restart resume.
         expect(storedChild()).toMatchObject({
           runId: original.runId,
           execution: { status: "running" },
@@ -833,7 +824,6 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
               messages: unknown[];
               sessionInfo: { hasActiveRun: boolean };
             }>("chat.history", { sessionKey });
-            // The resumed run takes over the row under its own run id and finishes the task.
             const stored = storedChild();
             expect(stored.runId).not.toBe(original.runId);
             expect(stored).toMatchObject({
@@ -992,7 +982,6 @@ it.skipIf(process.platform === "win32")(
         const interrupted = readRestartSession(instance.state.agentDir("other"), sessionKey);
         expect(interrupted?.lifecycleRunId).toEqual(expect.any(String));
         expect(interrupted?.resumeAfterRestart).toBeUndefined();
-        // Historical incomplete projections can be touched recently without belonging to this boot.
         const staleRun = await seedUnfinished(staleKey, staleStartedAt);
         provider.restart();
         await instance.startGateway();
@@ -1055,7 +1044,6 @@ it.skipIf(process.platform === "win32")(
           unmarkedKey,
         )?.startedAt;
         assert(typeof unmarkedStartedAt === "number");
-        // Historical unfinished work with no captured requester cannot inherit the chat owner.
         const olderPartialRun = await seedUnfinished(staleKey, staleStartedAt);
         await seedUnfinished(unmarkedKey, unmarkedStartedAt);
         provider.restart();
@@ -1190,8 +1178,12 @@ it.skipIf(process.platform === "win32")(
 
 it
   .skipIf(process.platform === "win32")
-  .for(["marked run", "Memory import interrupted twice"] as const)(
-  "records a visible outcome when a %s loses requester authority before restart",
+  .for([
+    "marked run",
+    "crashed task and dashboard runs",
+    "Memory import interrupted twice",
+  ] as const)(
+  "rechecks requester access after restart (%s)",
   { timeout: 180_000 },
   async (scenario, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal);
@@ -1207,7 +1199,6 @@ it
       config: {
         ...restartResumeConfig(model),
         gateway: {
-          // A role assignment narrows recovery only when named-role enforcement is enabled.
           roles: {
             default: "operator",
             definitions: {
@@ -1250,7 +1241,7 @@ it
     const connectAs = (user: string, requested = scopes) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
     let client: Awaited<ReturnType<typeof connectAs>> | undefined;
-    let deniedRunId: string | undefined;
+    const runIds = new Map<number, string>();
     let deniedProfileId: string | undefined;
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
@@ -1302,7 +1293,7 @@ it
                 sessionKey,
               });
               expect(JSON.stringify(history.messages)).toContain(
-                "I did not resume this run after the Gateway restarted.",
+                "OpenClaw did not resume this run after the Gateway restarted.",
               );
             },
             { timeout: 15_000 },
@@ -1310,92 +1301,157 @@ it
           expect(provider.calls.filter((call) => call.resumeInput)).toHaveLength(1);
           return;
         }
-        for (const cycle of [0, 1]) {
+        const crash = scenario === "crashed task and dashboard runs";
+        const cycles = crash ? [0, 1, 2] : [0, 1];
+        const sessionKeyFor = (cycle: number) =>
+          crash
+            ? `agent:other:${cycle === 2 ? "dashboard" : "task"}:restart-${cycle}`
+            : key(cycle, "stream");
+        for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
             const self = await client.call<{ profile: { id: string } }>("users.self", {});
             deniedProfileId = self.profile.id;
           }
-          const accepted = await client.call<{ runId: string }>("chat.send", {
-            sessionKey: key(cycle, "stream"),
-            message: marker(cycle, "stream"),
-            idempotencyKey: randomUUID(),
-          });
-          if (cycle === 0) {
-            deniedRunId = accepted.runId;
+          const sessionKey = sessionKeyFor(cycle);
+          const queuedFollowup = crash && cycle === 0 ? "ADOPTED_TASK_FOLLOWUP" : undefined;
+          const predecessor = queuedFollowup
+            ? await client.call<{ runId: string }>("chat.send", {
+                sessionKey,
+                message: marker(cycle, "stream"),
+                idempotencyKey: randomUUID(),
+              })
+            : undefined;
+          if (predecessor) {
+            await provider.wait(`ready:${cycle}:stream`);
           }
-          await provider.wait(`ready:${cycle}:stream`);
-          if (cycle === 0) {
-            await client.close();
-            client = undefined;
+          const accepted =
+            cycle === 2
+              ? await client.call<{ runId: string }>("sessions.create", {
+                  key: sessionKey,
+                  agentId: "other",
+                  task: marker(cycle, "stream"),
+                })
+              : await client.call<{ runId: string }>("chat.send", {
+                  sessionKey,
+                  message: queuedFollowup ?? marker(cycle, "stream"),
+                  idempotencyKey: randomUUID(),
+                  ...(queuedFollowup ? { queueMode: "followup" } : {}),
+                });
+          runIds.set(cycle, accepted.runId);
+          if (predecessor && queuedFollowup) {
+            await vi.waitFor(
+              async () => {
+                const history = await client!.call<{
+                  pendingInputs?: { items: Array<{ state: string; message: unknown }> };
+                }>("chat.history", { sessionKey });
+                expect(history.pendingInputs?.items).toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({ state: "queued", runId: accepted.runId }),
+                  ]),
+                );
+              },
+              { timeout: 10_000 },
+            );
+            await client.call("chat.abort", { sessionKey, runId: predecessor.runId });
+            await vi.waitFor(
+              () =>
+                expect(provider.calls.some((call) => call.current.includes(queuedFollowup))).toBe(
+                  true,
+                ),
+              { timeout: 10_000 },
+            );
+          } else {
+            await provider.wait(`ready:${cycle}:stream`);
           }
+          await client.close();
+          client = undefined;
         }
         const child = instance.child;
         assert(child?.pid, "Owned Gateway process unavailable");
-        const closed = once(child, "close");
-        provider.restart();
-        expect(process.kill(child.pid, "SIGTERM")).toBe(true);
-        expect(await withinTest(closed, signal), instance.logs()).toEqual([0, null]);
-        assert(client, "Healthy sibling client unavailable after marking");
-        await client.close();
-        client = undefined;
-        await instance.stopGateway();
+        if (crash) {
+          await instance.crashGateway();
+        } else {
+          const closed = once(child, "close");
+          expect(process.kill(child.pid, "SIGTERM")).toBe(true);
+          expect(await withinTest(closed, signal), instance.logs()).toEqual([0, null]);
+          await instance.stopGateway();
+        }
         const scope = {
           agentId: "other",
           env: instance.env,
           storePath: resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
         };
         const rows = await readSessionEntrySummariesInWorker(scope);
-        for (const cycle of [0, 1]) {
-          expect(rows.find((row) => row.sessionKey === key(cycle, "stream"))?.entry).toHaveProperty(
-            "resumeAfterRestart",
-          );
-        }
-        const denied = rows.find((row) => row.sessionKey === key(0, "stream"))?.entry;
-        assert(denied);
-        expect(denied).toHaveProperty(
-          "resumeAfterRestart.operatorSource.snapshot.profileId",
+        const saved = (cycle: number) =>
+          crash
+            ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
+            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry;
+        expect(saved(0)).toHaveProperty(
+          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
           deniedProfileId,
         );
-        // Change only the captured requester, not the owner or Gateway-wide auth generation.
+        for (const cycle of cycles) {
+          if (crash) {
+            const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
+            expect(savedMarker).toMatchObject({
+              sourceRunId: runIds.get(cycle),
+              admittedSource: { kind: "gateway" },
+            });
+            expect(savedMarker?.operatorSource).toBeUndefined();
+          } else {
+            expect(saved(cycle)?.resumeAfterRestart).toBeDefined();
+          }
+        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
         const started = performance.now();
+        provider.restart();
         await instance.startGateway();
         client = await connectAs(admin, ["operator.admin"]);
-        await provider.wait("resume:1:stream");
-        provider.release(1);
+        await vi.waitFor(
+          () =>
+            expect(
+              provider.calls
+                .filter((call) => call.resumeInput)
+                .map((call) => call.cycle)
+                .toSorted((a, b) => a - b),
+              instance.logs(),
+            ).toEqual(cycles.slice(1)),
+          { timeout: 15_000 },
+        );
+        for (const cycle of cycles.slice(1)) {
+          provider.release(cycle);
+        }
         await vi.waitFor(
           async () => {
-            for (const cycle of [0, 1]) {
+            for (const cycle of cycles) {
               const history = await client!.call<{
                 messages: unknown[];
                 sessionInfo: { hasActiveRun: boolean };
-              }>("chat.history", { sessionKey: key(cycle, "stream") });
+              }>("chat.history", { sessionKey: sessionKeyFor(cycle) });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "I did not resume this run after the Gateway restarted."
-                  : "RESUMED_1_stream",
+                  ? "OpenClaw did not resume this run after the Gateway restarted."
+                  : `RESUMED_${cycle}_stream`,
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
             }
           },
           { timeout: 15_000 },
         );
-        expect(provider.calls.filter((call) => call.resumeInput).map((call) => call.cycle)).toEqual(
-          [1],
-        );
-        expect(instance.logs()).toContain(key(0, "stream"));
+        expect(instance.logs()).toContain(sessionKeyFor(0));
         expect(instance.logs()).toContain(
-          "I did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+          "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
         );
+        const deniedRunId = runIds.get(0);
         assert(deniedRunId);
         expect(instance.logs()).toContain(deniedRunId);
         expect(instance.logs()).toContain('"admissionStage":"principal"');
         process.stdout.write(
-          `[restart-admission-proof] marked=2 resumed=1 visibleFailure=1 recoveryMs=${performance.now() - started}\n`,
+          `[restart-admission-proof] interrupted=${cycles.length} resumed=${cycles.length - 1} visibleFailure=1 recoveryMs=${performance.now() - started}\n`,
         );
       },
       () => client?.close(),
@@ -1445,23 +1501,37 @@ it.skipIf(process.platform === "win32")(
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
     const sessionKey = key(2, "stream");
     let client: Awaited<ReturnType<typeof connectAs>> | undefined;
+    const started = performance.now();
+    const stages: { stage: string; elapsedMs: number; childPid?: number }[] = [];
+    const mark = (stage: string) => {
+      stages.push({
+        stage,
+        elapsedMs: Math.round(performance.now() - started),
+        childPid: instance.child?.pid,
+      });
+    };
+    let observedLock: { pid: number; port?: number } | undefined;
     onTestFailed(() => {
-      process.stderr.write(`${instance.logs()}\n`);
+      process.stderr.write(
+        `[signed-in-restart] ${JSON.stringify({ elapsedMs: Math.round(performance.now() - started), port: instance.port, observedLock, stages })}\n${instance.logs()}\n`,
+      );
     });
     await runQaGatewayFixture(
       async () => {
+        mark("launch");
         await instance.startGateway();
+        mark("connect");
         client = await connectAs(email, scopes);
+        mark("start-turn");
         const self = await client.call<{ profile: { id: string } }>("users.self", {});
         expect(self.profile.id).not.toBe("gateway-owner");
-        // The first send creates the session; its accepted input alone records the source.
         await client.call("chat.send", {
           sessionKey,
           message: marker(2, "stream"),
           idempotencyKey: randomUUID(),
         });
         await provider.wait("ready:2:stream");
-        // Another person's queued input runs under that sender's own recorded source.
+        mark("queue-input");
         const sender = await connectAs(admin, ["operator.admin"]);
         try {
           await sender.call("chat.send", {
@@ -1472,6 +1542,7 @@ it.skipIf(process.platform === "win32")(
         } finally {
           await sender.close();
         }
+        mark("stop");
         const child = instance.child;
         assert(child?.pid, "Owned Gateway process unavailable");
         const closed = once(child, "close");
@@ -1481,6 +1552,7 @@ it.skipIf(process.platform === "win32")(
         await client.close();
         client = undefined;
         await instance.stopGateway();
+        mark("verify-persisted-queue");
         const marked = (
           await readSessionEntrySummariesInWorker({
             agentId: "other",
@@ -1500,17 +1572,23 @@ it.skipIf(process.platform === "win32")(
         expect(pending.rows.map((row) => row.message_json)).toEqual([
           expect.stringContaining(queued(2, 1)),
         ]);
-        // The recorded source keeps the connection's own scopes; restart grants no more.
         expect(marked?.operatorSources?.[self.profile.id]?.scopes).toEqual(scopes);
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
+        mark("relaunch");
         await instance.startGateway();
+        mark("reconnect");
         client = await connectAs(email, scopes);
-        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+        mark("check-custody");
+        const lock = await readActiveGatewayLockIdentity({ env: instance.env });
+        observedLock = lock && { pid: lock.pid, port: lock.port };
+        expect(lock).toMatchObject({
           pid: instance.child?.pid,
           port: instance.port,
         });
+        mark("resume");
         await provider.wait("resume:2:stream");
+        mark("replay-queue");
         provider.release(2);
         await vi.waitFor(
           async () => {
@@ -1525,7 +1603,7 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 15_000 },
         );
-        // A host event in the person's session runs as its principal, outside restart recovery.
+        mark("system-turn");
         const operator = await connectAs(admin, ["operator.admin"]);
         try {
           await operator.call("system-event", {
@@ -1545,6 +1623,7 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 15_000 },
         );
+        mark("verify-logs");
         expect(instance.logs()).not.toContain("no current run authority");
       },
       () => client?.close(),
@@ -1554,9 +1633,6 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-// An input the Gateway acknowledged is owed a turn when a graceful restart follows its ack. A
-// follow-up either queues behind the running turn, or, when the previous turn has just ended,
-// becomes its own turn and is still being admitted at SIGTERM.
 it.skipIf(process.platform === "win32").for([
   { state: "queued behind a running turn", delayMs: 60, predecessorEnded: false },
   { state: "admitted as its own turn", delayMs: 0, predecessorEnded: true },
@@ -1624,7 +1700,6 @@ it.skipIf(process.platform === "win32").for([
         await instance.stopGateway();
         await closeOpenClawAgentDatabasesAsync();
         await closeOpenClawStateDatabaseAsync();
-        // Accepted rows key the request's idempotency key with a ':user' suffix.
         const cancelled = () => {
           using database = new DatabaseSync(
             resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
@@ -1638,7 +1713,6 @@ it.skipIf(process.platform === "win32").for([
         };
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        // An interrupted turn resumes; its held resume request is released when it arrives.
         void provider
           .wait("resume:3:stream")
           .then(() => provider.release(3))
@@ -1649,8 +1723,6 @@ it.skipIf(process.platform === "win32").for([
             const resumedFollowup = provider.calls.some(
               (call) => call.resumeInput && call.current.includes(followupRunId),
             );
-            // The follow-up can finish before shutdown, drain from the queue, or resume as
-            // its own interrupted run. Seeing it in provider history is not a visible answer.
             let inputs = 0;
             let replies = 0;
             for (const message of messages.filter(isRecord)) {
@@ -1683,8 +1755,6 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
-// A shell interrupted before its result is saved must not replay its input or tool.
-// A separate queued message keeps its own admission after the Gateway restarts.
 it.skipIf(process.platform === "win32")(
   "resumes from a shell checkpoint without rerunning the interrupted command",
   { timeout: 180_000 },
@@ -1857,7 +1927,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
       },
     });
-    // Two logical agents share one physical store; resume must retain the session's agent.
     const sharedStore = suspended ? undefined : path.join(instance.stateDir, "shared.sqlite");
     const sessionStore =
       sharedStore ?? resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env });
@@ -2202,7 +2271,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(markerSummary, shutdownLogs).toBeGreaterThan(-1);
           expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
           expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
-          // Identical close receipts can be silent. Only the seal certifies this store's final bytes.
           let sealRefusal: SqliteCleanCloseSealRefusal | undefined;
           const cleanCloseSeal = readSqliteCleanCloseSeal(
             sessionStore,
@@ -2259,7 +2327,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
               "the newly admitted turn must carry the standard resume input",
             )
             .toContain(RESUME);
-          // Admission must finish while the resumed provider request is still held.
           await expect(
             race(send(key(cycle, "stream"), fresh(cycle), "steer")),
             "a fresh message must not wait behind restart recovery admission",
@@ -2278,11 +2345,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
                 name,
                 text: name === "tool" ? RECONCILED_SHELL : `RESUMED_${cycle}_${name}`,
               })),
-            // The stopped background command is reported as its own input, not as a resume.
             ...(cases.includes("background")
               ? [{ name: "background" as const, text: "HANDLED_NEW_INPUT" }]
               : []),
-            // A yielded parent receives its interrupted child's restored completion.
             ...(cases.includes("parent")
               ? [{ name: "parent" as const, text: "HANDLED_NEW_INPUT" }]
               : []),
@@ -2322,7 +2387,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
             );
             const resumes = calls.filter((call) => call.resumeInput);
             if (name === "background") {
-              // The process registry reports the stopped command; the resume input does not.
               expect(
                 calls.some((call) =>
                   call.current.includes("was stopped when the Gateway shut down"),
@@ -2330,7 +2394,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
               ).toBe(true);
             }
             if (name === "parent") {
-              // The running child resumed after the graceful restart; its result wakes the parent once.
               const completions = calls.filter((call) =>
                 call.current.includes(`CHILD_RESUMED_${cycle}`),
               );
@@ -2476,7 +2539,6 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await waitProvider("resume:2:stream");
         provider.release(2);
         await waitFinal(crashKey, `HANDLED_${queued(2, 1)}`);
-        // A replayed resume can carry the earlier queued input as compacted history.
         expect(
           provider.calls.filter(
             (call) => call.cycle === 2 && !call.resumeInput && call.current.includes(CRASH_QUEUED),

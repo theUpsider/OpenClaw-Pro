@@ -116,7 +116,6 @@ it("normalizes providers, trims profiles, and clamps the timeout", async () => {
       timeoutMs: 5_000,
     }),
   });
-  // Test access sends no output cap, so reasoning models can answer.
   expect(mocks.runAuthProbes.mock.calls[0]?.[0].options).not.toHaveProperty("maxTokens");
 });
 
@@ -206,6 +205,18 @@ it("does not invent a native default for a harness-runtime agent", async () => {
     cfg,
     providers: ["openai"],
     modelCandidates: [],
+  });
+});
+
+it("returns a neutral skipped check without an error", async () => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ profileId: "audio", status: "skipped" })]),
+  );
+  const { respond } = await probe({ provider: "openai", profileId: "audio" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status: "skipped",
+    results: [{ profileId: "audio", label: "Profile env", status: "skipped" }],
   });
 });
 

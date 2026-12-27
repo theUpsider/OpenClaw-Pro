@@ -6,9 +6,9 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
-import { peekSystemEvents } from "../infra/system-events.js";
+import { drainSystemEvents, peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
-import { captureSessionGeneration } from "../sessions/session-notice.js";
+import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
@@ -29,11 +29,8 @@ installRequesterCronAuthorityTestHooks();
 
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
-async function shownNoticeRoles(
-  sessionKey: string = SESSION,
-  noticeTail = "was auto-disabled: proof notice.",
-): Promise<unknown[]> {
-  const generation = await captureSessionGeneration({
+async function readProjectedMessages(sessionKey: string) {
+  const generation = await sessionNotice.captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
     sessionKey,
@@ -44,14 +41,19 @@ async function shownNoticeRoles(
     sessionId: generation?.sessionId ?? SESSION_ID,
     ...(generation ? { storePath: generation.storePath } : {}),
   });
-  // Roles of what chat shows; JSON escapes the notice's quotes, so match its unquoted tail.
-  return projectChatDisplayMessages(entries.map((entry) => entry.message))
+  return projectChatDisplayMessages(entries.map((entry) => entry.message));
+}
+
+async function shownNoticeRoles(
+  sessionKey: string = SESSION,
+  noticeTail = "was auto-disabled: proof notice.",
+): Promise<unknown[]> {
+  return (await readProjectedMessages(sessionKey))
     .filter((message) => JSON.stringify(message).includes(noticeTail))
     .map((message) => message.role);
 }
 
 async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2]) {
-  // The owner conversation runs on a provider with no usable account, like a signed-out one.
   const config = {
     agents: { entries: { main: { model: "openai/gpt-4.1" } } },
     plugins: { enabled: false },
@@ -97,10 +99,142 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   });
   await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
   await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
-  expect(await shownNoticeRoles(SESSION, "Couldn't sign in to the AI service.")).toEqual([
-    "assistant",
+  const text = [
+    'Automation "Health check" failed',
+    "OpenClaw couldn’t sign in to the model provider.",
+    "Check the provider account under Models in the OpenClaw app.",
+    "OpenClaw will check again on a later scheduled run.",
+  ].join("\n");
+  expect(enqueue).toHaveBeenCalledWith(
+    text,
+    expect.objectContaining({
+      agentId: "main",
+      sessionKey: SESSION,
+      jobId: job.id,
+      skipRepairAfterPost: true,
+    }),
+  );
+  expect(await readProjectedMessages(SESSION)).toMatchObject([
+    { role: "assistant", content: [{ type: "text", text }] },
   ]);
   expect(handoff).not.toHaveBeenCalled();
+});
+
+it.each(["failed", "no exact session"] as const)(
+  "keeps a possible-write notice visible without a model turn when direct posting has %s",
+  async (outcome) => {
+    const { job, resolver } = await createNoticeFixture();
+    const sessionKey = outcome === "no exact session" ? "agent:main:missing-notice" : SESSION;
+    const targetResolver =
+      outcome === "no exact session"
+        ? createGatewayCronTargetResolver(process.env, { warn: vi.fn() })
+        : resolver;
+    using post = vi
+      .spyOn(sessionNotice, "postSessionNotice")
+      .mockResolvedValue(
+        outcome === "failed"
+          ? { status: "failed", stage: "transcript", error: "synthetic post failure" }
+          : { status: "skipped", reason: "session-changed" },
+      );
+    using handoff = vi
+      .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        throw new Error("Plain possible-write notice started a model turn");
+      });
+    const text = "This run may have made changes, so it was not retried. Check what changed.";
+    try {
+      expect(
+        await targetResolver.enqueueSessionEvent(text, {
+          agentId: "main",
+          sessionKey,
+          jobId: job.id,
+          plainOnly: true,
+        }),
+      ).toEqual({ ok: true });
+      expect(peekSystemEvents(sessionKey)).toContain(text);
+      expect(handoff).not.toHaveBeenCalled();
+      expect(post).toHaveBeenCalledTimes(outcome === "no exact session" ? 0 : 1);
+    } finally {
+      drainSystemEvents(sessionKey);
+    }
+  },
+);
+
+it.each(["unavailable", "not delivered"] as const)(
+  "queues the generated possible-write warning without a model turn when alert transport is %s",
+  async (transport) => {
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "Cron job aborted by operator.",
+        errorClassification: { kind: "aborted" },
+        hadPotentialSideEffects: true,
+      }),
+      enqueueSessionEvent: enqueue,
+      ...(transport === "not delivered"
+        ? {
+            sendCronFailureAlert: async ({ onDeliverySettled }) => {
+              await onDeliverySettled({ delivered: false, status: "not-delivered" });
+            },
+          }
+        : {}),
+    });
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    using post = vi.spyOn(sessionNotice, "postSessionNotice").mockResolvedValue({
+      status: "failed",
+      stage: "transcript",
+      error: "synthetic post failure",
+    });
+    using handoff = vi
+      .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        throw new Error("Possible-write alert started a model turn");
+      });
+    try {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+      await vi.waitFor(() =>
+        expect(peekSystemEvents(SESSION).join("\n")).toContain("may have made changes"),
+      );
+      expect(enqueue).toHaveBeenCalledOnce();
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+      expect(post).toHaveBeenCalledOnce();
+      expect(handoff).not.toHaveBeenCalled();
+    } finally {
+      drainSystemEvents(SESSION);
+    }
+  },
+);
+
+it("preserves the sign-in repair handoff when direct posting fails", async () => {
+  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+  const { context, job, resolver } = await createNoticeFixture({
+    runIsolatedAgentJob: async () => ({
+      status: "error",
+      error: "Sign in again.",
+      errorClassification: { kind: "reason", reason: "auth" },
+    }),
+    enqueueSessionEvent: enqueue,
+  });
+  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "failed", stage: "transcript", error: "synthetic post failure" });
+  using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
+    id: "sign-in-fallback",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+  });
+  try {
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+    await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    expect(post).toHaveBeenCalledOnce();
+    expect(peekSystemEvents(SESSION)).toEqual([]);
+  } finally {
+    drainSystemEvents(SESSION);
+  }
 });
 
 it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
@@ -111,9 +245,7 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     const receipt = expectDefined(handoff.mock.results[0]?.value, "notice receipt");
     const settled = await receipt.settled;
     expect(settled.status).not.toBe("completed");
-    // Shown once, as the posted notice rather than the turn's input.
     expect(await shownNoticeRoles()).toEqual(["assistant"]);
-    // The failed repair turn recorded no input, so the next turn gets the notice as context.
     expect(peekSystemEvents(SESSION)).toEqual([NOTICE]);
   } finally {
     handoff.mockRestore();
@@ -129,8 +261,8 @@ it.each(["session replaced", "job removed"] as const)(
       agentId: "main",
       sessionKey: SESSION,
       context,
+      purpose: "notice",
     });
-    // Return the actual captured target after invalidating it, without racing the notice writer.
     const capture = vi
       .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
       .mockResolvedValue(target);

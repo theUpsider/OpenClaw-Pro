@@ -68,13 +68,12 @@ export type SessionUsageRollupContribution = {
   durationMs?: number;
   provider?: string;
   model?: string;
+  authProfile?: string;
   stopReason?: string;
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
-  /** True when this row already carries its timing, even without a user turn. */
   navigated?: boolean;
-  /** This row's own user turn, resolved by navigation or the file-order cursor. */
   userTimestamp?: number;
 };
 
@@ -179,10 +178,11 @@ function mergeTools(
 
 function mergeModels(target: Map<string, SessionModelUsage>, models: SessionModelUsage[]): void {
   for (const model of models) {
-    const modelRef = usageModelIdentity(model.provider, model.model);
+    const modelRef = usageModelIdentity(model.provider, model.model, model.authProfile);
     const existing = target.get(modelRef) ?? {
       provider: model.provider,
       model: model.model,
+      ...(model.authProfile ? { authProfile: model.authProfile } : {}),
       count: 0,
       totals: createEmptyCostUsageTotals(),
     };
@@ -205,7 +205,6 @@ export function appendSessionUsageRollupContribution(
     rollup.lastUserTimestamp = timestamp;
   }
   if (sink) {
-    // Resolve file-order timing before a sink filters or sorts the contributions.
     contribution.navigated = true;
     contribution.userTimestamp = userTimestamp;
     sink(contribution);
@@ -241,14 +240,20 @@ export function appendSessionUsageRollupContribution(
   }
   if (contribution.usageTotals) {
     addCostUsageTotals(bucket.totals, contribution.usageTotals);
-    const { provider, model } = contribution;
+    const { provider, model, authProfile } = contribution;
     if (provider || model) {
-      const modelRef = usageModelIdentity(provider, model);
+      const modelRef = usageModelIdentity(provider, model, authProfile);
       let existing = bucket.models.find(
-        (entry) => usageModelIdentity(entry.provider, entry.model) === modelRef,
+        (entry) => usageModelIdentity(entry.provider, entry.model, entry.authProfile) === modelRef,
       );
       if (!existing) {
-        existing = { provider, model, count: 0, totals: createEmptyCostUsageTotals() };
+        existing = {
+          provider,
+          model,
+          ...(authProfile ? { authProfile } : {}),
+          count: 0,
+          totals: createEmptyCostUsageTotals(),
+        };
         bucket.models.push(existing);
       }
       existing.count += 1;
@@ -270,7 +275,6 @@ export function appendSessionUsageRollupContribution(
   }
 }
 
-/** Fold already parsed contributions without retaining their event timestamps. */
 export function mergeSessionUsageRollupBucket(
   target: SessionUsageRollupBucket,
   source: SessionUsageRollupBucket,
@@ -362,7 +366,7 @@ function addDailyModelUsage(target: SessionDailyModelUsage, source: SessionDaily
 
 function createDailyModelAccumulator() {
   return createDatedRowsAccumulator<SessionDailyModelUsage>(addDailyModelUsage, {
-    key: (row) => usageDailyModelIdentity(row.date, row.provider, row.model),
+    key: (row) => usageDailyModelIdentity(row.date, row.provider, row.model, row.authProfile),
   });
 }
 
@@ -451,7 +455,6 @@ function mergeMessageCountSummaries(
 
 type LatencyFields = Omit<SessionLatencyStats, "p95Ms"> & { p95Ms?: number };
 
-// Daily rows carry no p95, so their merge has none either.
 function mergeLatencyStats(
   left: SessionLatencyStats | undefined,
   right: SessionLatencyStats | undefined,
@@ -549,7 +552,6 @@ export function createSessionCostSummaryAccumulator(
       dailyModels.add(source.dailyModelUsage);
       target.messageCounts = mergeMessageCountSummaries(target.messageCounts, source.messageCounts);
 
-      // Later count ties inherit the preceding ranking, so tools still fold after each instance.
       const tools = new Map<string, number>();
       mergeTools(tools, target.toolUsage?.tools ?? []);
       mergeTools(tools, source.toolUsage?.tools ?? []);
@@ -640,6 +642,7 @@ export function buildSessionCostSummaryFromRollup(params: {
         date: dayKey,
         provider: model.provider,
         model: model.model,
+        ...(model.authProfile ? { authProfile: model.authProfile } : {}),
         tokens: model.totals.totalTokens,
         cost: model.totals.totalCost,
         count: model.count,

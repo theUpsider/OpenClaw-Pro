@@ -239,6 +239,7 @@ describe("configured speed defaults", () => {
       const result = await output.result();
       expect(result.errorMessage).toContain("does not support Ultrafast");
       expect(result.errorType).toBe("invalid_request_error");
+      expect(result.errorCode).toBe("unsupported_service_tier");
       expect(params).toHaveLength(before);
     }
   });
@@ -317,7 +318,6 @@ describe("configured speed defaults", () => {
       apiKey: "synthetic-test-key",
       onPayload: async (payload) => {
         fastMode = false;
-        // Async callers can replace a payload; the in-flight speed must not change.
         await Promise.resolve();
         if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
           throw new Error("Expected a Responses request object");

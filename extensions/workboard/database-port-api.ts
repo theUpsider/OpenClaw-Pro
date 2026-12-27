@@ -52,7 +52,6 @@ function inspectWorkboardPortSource(db: DatabaseSync) {
   };
 }
 
-/** Only private copies/staged destinations: reuse the normal owner's migrations and admission. */
 function admitWorkboardPort(dbPath: string, input?: DatabaseEngineInput): void {
   createWorkboardDatabase(dbPath, undefined, input).close();
 }

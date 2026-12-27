@@ -20,7 +20,6 @@ import {
   type AgentDatabaseAdmissionRefusal,
 } from "../state/agent-database-admission.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
-import { getToolsInvokeHttpModule } from "./server-http-modules.js";
 import {
   AUTH_TOKEN,
   AUTH_NONE,
@@ -164,8 +163,6 @@ it("refuses authenticated tool calls until startup plugins are ready", async () 
   await withProbeServer(
     { isStartupPluginRuntimeReady: () => false },
     async (probe) => {
-      // Prepare the real lazy route before dispatch starts either response timer.
-      await getToolsInvokeHttpModule();
       const post = { path: "/tools/invoke", method: "POST" };
       expect((await probe.request(post)).res.statusCode).toBe(401);
       await probe.json({ ...post, authorization: "Bearer test-token" }, 503, {
@@ -186,8 +183,6 @@ it("uses Accept to route only the unclaimed Control UI SPA fallback", async () =
       isStartupPluginRuntimeReady: () => sidecarsReady,
     },
     async (probe) => {
-      // Negotiation variants belong to control-ui-routing.test.ts; retain both
-      // dispatch branches here, before and after plugin startup.
       for (const ready of [false, true]) {
         sidecarsReady = ready;
         for (const [accept, html] of [
@@ -615,8 +610,6 @@ describe("gateway probe endpoints", () => {
       getGatewayDraining: () => gatewayDraining,
     };
     const getStartup = createStartupChecker(startupDeps, () => refusals);
-    // Channel-health policy is covered by server/readiness.test.ts; here the
-    // contract is that HTTP startup uses its own lifecycle, not readiness.
     const getReadiness = createPreparedReadinessFixture(() => ({
       ...unready,
       ...readyState(channelFailed ? ["whatsapp"] : []),

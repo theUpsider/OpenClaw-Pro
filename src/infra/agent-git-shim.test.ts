@@ -156,27 +156,132 @@ async function createGitExecTool(root: string, cwd: string) {
   });
 }
 
+function createGitFixture() {
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Fixture",
+    GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    GIT_ALLOW_PROTOCOL: "file",
+  };
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  return { env, git };
+}
+
+function supportsFetchAll(version: string) {
+  const match = /^git version (\d+)\.(\d+)/m.exec(version);
+  if (!match) {
+    throw new Error(`Unrecognized Git version: ${version}`);
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 2 || (major === 2 && minor >= 44);
+}
+
+it.skipIf(process.platform === "win32")(
+  "imports bundles into shared partial clones without adding promisor remotes",
+  () =>
+    withTempDir("agent-git-bundle-", async (root) => {
+      const { env, git } = createGitFixture();
+      const origin = path.join(root, "origin");
+      const shared = path.join(root, "shared");
+      const linked = path.join(root, "linked");
+      git(root, "init", "-b", "main", origin);
+      git(origin, "config", "uploadpack.allowFilter", "true");
+      git(origin, "commit", "--allow-empty", "-m", "base");
+      git(root, "clone", "--filter=blob:none", pathToFileURL(origin).href, shared);
+      git(shared, "worktree", "add", "--detach", linked);
+      git(shared, "remote", "add", "unused", "../unavailable");
+      const promisors = () =>
+        git(shared, "config", "--local", "--get-regexp", "^remote\\..*\\.promisor$");
+      expect(promisors()).toBe("remote.origin.promisor true");
+      await installAgentGitShim(root, process.env.PATH ?? "");
+      const fetch = (...args: string[]) =>
+        spawnSync(path.join(root, "git"), ["-C", linked, "fetch", ...args], {
+          cwd: root,
+          env,
+          encoding: "utf8",
+        });
+      for (const [index, { options, relative, separator }] of [
+        { options: [], relative: true, separator: ["--"] },
+        { options: ["--filter=blob:none"], relative: true, separator: ["--"] },
+        {
+          options: ["-vj", "1", "--filter=blob:none"],
+          relative: true,
+          separator: ["--end-of-options"],
+        },
+        { options: ["--filter", "blob:none"], relative: false, separator: [] },
+      ].entries()) {
+        const contents = `bundle payload ${index}\n`;
+        const bundle = separator.includes("--end-of-options")
+          ? "-import.bundle"
+          : `../import ${index}.bundle`;
+        const absolute = path.resolve(linked, bundle);
+        await fs.writeFile(path.join(origin, "file.txt"), contents);
+        git(origin, "add", "file.txt");
+        git(origin, "commit", "-m", `bundle ${index}`);
+        git(origin, "bundle", "create", absolute, "main", "HEAD");
+        const result = fetch(...options, ...separator, relative ? bundle : absolute, "main");
+        expect(result.status, result.stderr).toBe(0);
+        expect(git(linked, "rev-parse", "FETCH_HEAD")).toBe(git(origin, "rev-parse", "main"));
+        expect(git(linked, "-c", "protocol.allow=never", "show", "FETCH_HEAD:file.txt")).toBe(
+          contents.trim(),
+        );
+        expect(promisors()).toBe("remote.origin.promisor true");
+        expect(
+          git(shared, "config", "--local", "--get-regexp", "^remote\\..*\\.partialclonefilter$"),
+        ).toBe("remote.origin.partialclonefilter blob:none");
+      }
+      git(shared, "remote", "remove", "unused");
+      git(shared, "remote", "add", "bundle", path.join(root, "import 3.bundle"));
+      git(linked, "switch", "-c", "bundle-import");
+      git(linked, "config", "branch.bundle-import.remote", "bundle");
+      const multiple = fetch("--all", "--filter=blob:none");
+      expect(multiple.status).not.toBe(0);
+      expect(multiple.stderr).toContain("--filter can only be used");
+      git(linked, "config", "fetch.all", "true");
+      const version = spawnSync(path.join(root, "git"), ["--version"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(version.status, version.stderr).toBe(0);
+      const respectsFetchAll = supportsFetchAll(version.stdout);
+      for (const options of [["--no-all"], ["--all"], ...(respectsFetchAll ? [[]] : [])]) {
+        if (!options.includes("--no-all")) {
+          git(linked, "config", "remote.origin.skipFetchAll", "true");
+        }
+        const implicit = fetch(...options, "--filter=blob:none");
+        expect(implicit.status, implicit.stderr).toBe(0);
+        expect(git(linked, "rev-parse", "refs/remotes/bundle/main")).toBe(
+          git(origin, "rev-parse", "main"),
+        );
+        expect(promisors()).toBe("remote.origin.promisor true");
+      }
+      git(linked, "config", "branch.bundle-import.remote", "../import 3.bundle");
+      const literalDefault = fetch("--no-all", "--filter=blob:none");
+      expect(literalDefault.status, literalDefault.stderr).toBe(0);
+      expect(git(linked, "rev-parse", "FETCH_HEAD")).toBe(git(origin, "rev-parse", "main"));
+      expect(promisors()).toBe("remote.origin.promisor true");
+      await fs.symlink(origin, path.join(linked, "-peer"), "dir");
+      const dashRepo = fetch("--end-of-options", "-peer", "main");
+      expect(dashRepo.status, dashRepo.stderr).toBe(2);
+      expect(dashRepo.stderr).toContain("./");
+      expect(promisors()).toBe("remote.origin.promisor true");
+    }),
+);
+
 it.skipIf(process.platform === "win32")(
   "negotiates missing revision roots before shared-clone content commands",
   () =>
     withTempDir("agent-git-commits-", async (root) => {
-      const env = {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-        ),
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const git = (cwd: string, ...args: string[]) => {
-        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(0);
-        return result.stdout.trim();
-      };
+      const { env, git } = createGitFixture();
       const origin = path.join(root, "origin");
       const seed = path.join(root, "seed");
       const originUrl = pathToFileURL(origin).href;
@@ -247,7 +352,6 @@ it.skipIf(process.platform === "win32")(
         if (args.includes("refs/heads/remote-tip:file.txt")) {
           await fs.writeFile(path.join(clone, ".git/refs/heads/remote-tip"), `${missing}\n`);
         }
-        // Both repository selection and command-local transport configuration must survive prefetch.
         git(clone, "config", "protocol.file.allow", "never");
         const before = packedObjects(clone);
         const packet = path.join(root, `packet-${index}`);
@@ -359,23 +463,7 @@ it.skipIf(process.platform === "win32")(
   "keeps probes local, bounds projection fetches, and preserves shared worktree history",
   () =>
     withTempDir("agent-git-probes-", async (root) => {
-      const env = {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
-        ),
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const git = (cwd: string, ...args: string[]) => {
-        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(0);
-        return result.stdout.trim();
-      };
+      const { git } = createGitFixture();
       const origin = path.join(root, "origin");
       const clone = path.join(root, "partial");
       git(root, "init", "--initial-branch=main", origin);
@@ -445,7 +533,6 @@ it.skipIf(process.platform === "win32")(
       ).toBe(0);
       expect((await command(["cat-file", "-t", missing])).aggregated).toBe("commit\n");
       expect(await fs.readFile(path.join(clone, ".git/config"), "utf8")).toBe(config);
-      // A fork can contain blobs that the projection's origin cannot hydrate.
       const fork = path.join(root, "fork");
       const projection = path.join(root, "projection");
       const forkUrl = "https://github.com/fixture/contributor.git";
@@ -467,7 +554,6 @@ it.skipIf(process.platform === "win32")(
         signal: new AbortController().signal,
         assertCurrent: () => {},
       });
-      // The projection registers both spellings as promisor remotes.
       for (const url of [
         "https://github.com/fixture/base",
         "https://github.com/fixture/base.git",
@@ -548,7 +634,6 @@ it.skipIf(process.platform === "win32")(
       git(fork, "config", `url.${pathToFileURL(fork).href}.insteadOf`, forkUrl);
       expect((await command(["fetch", forkUrl, "contributor-pr"], fork)).exitCode).toBe(0);
       expect(git(fork, "config", "--local", "--list")).not.toContain("promisor");
-      // Linked worktrees share shallow boundaries, but sandbox projections do not.
       git(origin, "tag", "cutoff", old);
       const shared = path.join(root, "shared base");
       const linked = path.join(root, "linked worktree");
@@ -569,18 +654,28 @@ it.skipIf(process.platform === "win32")(
         "pull",
       );
       git(fork, "branch", "pull-tip", pullHead);
-      // Each peer fetch must preserve usable promises, including tips absent from origin.
+      const version = await command(["--version"]);
+      expect(version.exitCode, version.aggregated).toBe(0);
+      const respectsFetchAll = supportsFetchAll(version.aggregated);
+      const fetchHelp = (await command(["fetch", "-h"])).aggregated;
+      const negotiationArgs = ["negotiation-restrict", "negotiation-include"]
+        .filter((option) => fetchHelp.includes(`--[no-]${option}`))
+        .map((option) => [`--${option}`, "HEAD", "peer", "contributor-pr"]);
       for (const [index, args] of [
         [pathToFileURL(fork).href, "contributor-pr"],
         ["peer", "contributor-pr"],
+        ["--recurse-submodules", "peer", "contributor-pr"],
+        ...negotiationArgs,
         ["--all"],
         ["--multiple", "origin", "peer"],
+        ["-vm", "origin", "peer"],
         ["both"],
-        [],
+        ...(respectsFetchAll ? [[]] : []),
         ["peer-local", "contributor-pr"],
         ["--all", "--upload-pack", uploadPack],
         ["pull", "--ff-only", pathToFileURL(fork).href, "pull-tip"],
         ["pull", "--ff-only", "peer", "pull-tip"],
+        ["pull", "--ff-only", "-vs", "ort", "peer", "pull-tip"],
       ].entries()) {
         const base = path.join(root, `shared-fetch-${index}`);
         await fs.cp(shared, base, { recursive: true });
@@ -658,11 +753,20 @@ it.skipIf(process.platform === "win32")(
           expect(result.aggregated).toContain("compare/<base>...<head>");
         }
       }
+      for (const args of [
+        ["--end-of-options", "origin", "--depth=2", "main"],
+        ["-Salias", "--depth=2", "origin", "main"],
+        ["-vj", "--depth=2", "--jobs=2", "origin", "main"],
+        ["-rmerges", "--depth=2", "origin", "main"],
+      ]) {
+        const pull = await command(["pull", ...args], linked);
+        expect(pull.exitCode, pull.aggregated).toBe(2);
+        expect(pull.aggregated).toContain("shallow-changing fetch/pull");
+      }
       git(shared, "config", `url.${pathToFileURL(fork).href}.insteadOf`, forkUrl);
       expect(
         (await command(["fetch", "--depth=1", forkUrl, "contributor-pr"], linked)).exitCode,
       ).toBe(2);
-      // The primary checkout shares the same boundary too, including via --git-dir.
       expect(
         (await command([`--git-dir=${shared}/.git`, "fetch", "--depth", "2", "origin", "main"]))
           .exitCode,
@@ -673,14 +777,12 @@ it.skipIf(process.platform === "win32")(
       expect((await command(["fetch", forkUrl, "contributor-pr"], linked)).exitCode).toBe(0);
       expect(await fs.readFile(shallow, "utf8")).toBe(boundary);
       expect(Number(git(linked, "rev-list", "--count", "FETCH_HEAD"))).toBeGreaterThan(64);
-      // Ordinary fetch gets new tips without deepening; API/Doctor guidance is necessary.
       git(origin, "commit", "--allow-empty", "-m", "next tip");
       const next = git(origin, "rev-parse", "HEAD");
       expect((await command(["fetch", "origin", "main"], linked)).exitCode).toBe(0);
       expect(git(linked, "rev-parse", "origin/main")).toBe(next);
       expect(git(linked, "rev-list", "--count", "origin/main")).toBe("2");
       expect(await fs.readFile(shallow, "utf8")).toBe(boundary);
-      // The maintenance owner can unshallow; agent log then sees the requested history.
       git(shared, "fetch", "--unshallow", "origin", "main");
       expect((await command(["log", "--format=%H", "origin/main"], linked)).aggregated).toContain(
         old,

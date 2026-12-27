@@ -1,5 +1,3 @@
-// Gateway E2E test helpers.
-// Starts gateway servers, connects test clients, and handles device-auth fixtures.
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -46,7 +44,6 @@ import { startGatewayServer, type GatewayServer, type GatewayServerOptions } fro
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.listener.js";
 
-/** Connect a GatewayClient with test defaults and resolve after hello-ok. */
 export async function connectGatewayClient(params: {
   url: string;
   token?: string;
@@ -67,7 +64,7 @@ export async function connectGatewayClient(params: {
   commands?: string[];
   permissions?: Record<string, boolean>;
   instanceId?: string;
-  deviceIdentity?: DeviceIdentity | null;
+  deviceIdentity?: DeviceIdentity;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
   onClose?: GatewayClientOptions["onClose"];
@@ -87,26 +84,24 @@ export async function connectGatewayClient(params: {
   const platform = params.platform ?? process.platform;
   const identityRoot = process.env.OPENCLAW_STATE_DIR ?? process.env.HOME ?? os.tmpdir();
   const deviceIdentity =
-    params.deviceIdentity === null
-      ? null
-      : (params.deviceIdentity ??
-        loadOrCreateDeviceIdentity({
-          path: (() => {
-            const safe = normalizeLowercaseStringOrEmpty(
-              `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
-                /[^a-zA-Z0-9._-]+/g,
-                "_",
-              ),
-            );
-            return path.join(
-              identityRoot,
-              "test-device-identities",
-              safe,
-              "client",
-              "credentials.sqlite",
-            );
-          })(),
-        }));
+    params.deviceIdentity ??
+    loadOrCreateDeviceIdentity({
+      path: (() => {
+        const safe = normalizeLowercaseStringOrEmpty(
+          `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
+            /[^a-zA-Z0-9._-]+/g,
+            "_",
+          ),
+        );
+        return path.join(
+          identityRoot,
+          "test-device-identities",
+          safe,
+          "client",
+          "credentials.sqlite",
+        );
+      })(),
+    });
   return await acquireGatewayTestClient(
     {
       url: params.url,
@@ -155,12 +150,10 @@ export async function connectGatewayClient(params: {
   );
 }
 
-/** Join a connected GatewayClient's bounded stop contract. */
 export async function disconnectGatewayClient(client: GatewayClient): Promise<void> {
   await client.stopAndWait();
 }
 
-/** A bare timeout ends one observation, not the accepted chat turn. */
 export async function waitForTestChatRun(
   client: GatewayClient,
   runId: string,
@@ -219,8 +212,6 @@ function waitForDeviceAuthMessage<T>(
     ws.once("close", onClose);
     ws.once("error", onError);
   });
-  // The challenge starts before open; retain the original waiter even when
-  // another acquisition fails first, then join it during socket cleanup.
   void message.catch(() => {});
   return message;
 }
@@ -250,7 +241,6 @@ export async function connectDeviceAuthReq(params: { url: string; token?: string
   const opening = acquireGatewayTestWebSocket(ws, 5_000);
   let connectResponsePromise: Promise<DeviceAuthConnectResponse> | undefined;
   const response = (async () => {
-    // The challenge budget starts at construction, including time spent opening.
     const [, connectNonce] = await Promise.all([opening, connectNoncePromise]);
     const identity = loadOrCreateDeviceIdentity();
     const signedAtMs = Date.now();
@@ -328,7 +318,6 @@ export async function startGatewayWithClient(
     secure?: boolean;
     tlsFingerprint?: string;
     clientName?: GatewayClientName;
-    deviceIdentity?: DeviceIdentity | null;
     modelCatalog?: ModelCatalogTarget;
     mode?: GatewayClientMode;
     origin?: string;
@@ -339,6 +328,7 @@ export async function startGatewayWithClient(
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
     connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
+    dangerouslyAllowSessionsAsUser?: GatewayServerOptions["dangerouslyAllowSessionsAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -357,7 +347,6 @@ export async function startGatewayWithClient(
     clearConfigCache();
     clearSessionStoreCacheForTest();
 
-    // The retained listener is HTTP-only; TLS must create its own secure server.
     const secureClaim = params.secure
       ? (params.portClaim ??
         (await acquireTestPortBlock({ port: params.port, offsets: [0, 1, 2, 3, 4] })))
@@ -372,6 +361,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
+        dangerouslyAllowSessionsAsUser: params.dangerouslyAllowSessionsAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
@@ -387,7 +377,6 @@ export async function startGatewayWithClient(
       edgeAuthHeaders: params.edgeAuthHeaders,
       tlsFingerprint: params.tlsFingerprint,
       clientName: params.clientName,
-      deviceIdentity: params.deviceIdentity,
       modelCatalog: params.modelCatalog,
       mode: params.mode,
       origin: params.origin,
@@ -404,7 +393,6 @@ export async function startGatewayWithClient(
       server: {
         startupSettled: startedServer.startupSettled,
         close: async (...args: Parameters<typeof startedServer.close>) => {
-          // Failed shutdown retains selectors needed by the still-owned server.
           await startedServer.close(...args);
           await listener?.closeUnadopted();
           await params.portClaim?.release();
@@ -425,7 +413,6 @@ export async function startGatewayWithClient(
           )
         ) {
           await listener?.closeUnadopted();
-          // Failed kernel cleanup retains selectors, but cannot own an unadopted listener.
           return;
         }
         await server?.close({ reason: "gateway E2E client setup failed" });

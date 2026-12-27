@@ -68,7 +68,6 @@ it("explains a removed active session worktree without a snapshot before prepari
       "sessions.create",
       {
         key: sessionKey,
-        // Longer than the 40-character cap, so the refusal still fits the chat error preview.
         label: "Repair the Telegram final delivery custody lane for issue 182487",
         worktree: true,
         worktreeSource: "empty",
@@ -88,7 +87,6 @@ it("explains a removed active session worktree without a snapshot before prepari
     }
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
-    // Parents usually resume a child lane the person never opened, so the refusal names it.
     const refusal =
       'Session "Repair the Telegram final delivery cust…": its worktree was removed. Agents can\'t restore it. Its creator or an admin can open that session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.';
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
@@ -107,7 +105,6 @@ it("explains a removed active session worktree without a snapshot before prepari
       ).rejects.toThrow(refusal);
       expect(loadSessionEntry(scope)).toMatchObject(activity);
     }
-    // A parent agent resumes its child with sessions_send; this refusal is the text it reads.
     await expect(
       client.request(
         "agent",
@@ -128,12 +125,10 @@ it("explains a removed active session worktree without a snapshot before prepari
       idempotencyKey: randomUUID(),
     });
     const errorMessage = await terminal.promise;
-    // The whole refusal, including its last step, survives the chat error preview.
     expect(errorMessage).toContain(refusal);
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(preparation).not.toHaveBeenCalled();
     expect(loadSessionEntry(scope)?.lastInteractionAt).toBeGreaterThan(activity.lastInteractionAt);
-    // Bypassing admission must still refuse a removed binding at the projection owner.
     await expect(resolveLocalWorkspaceOwner({ cfg, agentId: "main", sessionKey })).rejects.toThrow(
       "Local sandbox managed workspace owner changed",
     );
@@ -166,7 +161,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     const incognito = mode === "incognito";
     const sessionKey = `agent:main:dashboard:${incognito ? "incognito-" : ""}restore`;
     const workspaceStates: unknown[] = [];
-    const failed = createDeferredCore<string>();
+    let failed = createDeferredCore<string>();
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
     try {
       const provider = buildMockOpenAiResponsesProvider(
@@ -211,6 +206,23 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         },
       );
       await client.request("sessions.subscribe", {});
+      const initial = await client.request<{ runId: string }>("chat.send", {
+        sessionKey,
+        message: "Prepare the empty workspace.",
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      expect(
+        await client.request(
+          "agent.wait",
+          { runId: initial.runId, timeoutMs: 30_000 },
+          { timeoutMs: 35_000 },
+        ),
+      ).toMatchObject({ status: "ok" });
+      await failed.promise;
+      failed = createDeferredCore<string>();
+      expect(requests).toHaveLength(1);
+      const requestsBeforeRemoval = requests.length;
       const saved = path.join(created.worktree.path, "saved-task.txt");
       await fs.writeFile(saved, "saved work survives cleanup\n");
       expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
@@ -241,7 +253,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
-      expect(requests).toHaveLength(0);
+      expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
         session: { worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot" },
@@ -301,7 +313,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
           { timeoutMs: 35_000 },
         ),
       ).toMatchObject({ status: "ok" });
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
       expect(failures).toEqual([]);
       if (mode !== "fresh") {
         expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
@@ -318,7 +330,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       await expect(
         client.request("worktrees.restore", { id: created.worktree.id }),
       ).rejects.toThrow("snapshot-invalid");
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
     } finally {
       if (gateway) {
         await disconnectGatewayClient(gateway.client);
@@ -377,15 +389,12 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
     const localFile = path.join(created.worktree.path, "local-work.txt");
     await fs.writeFile(localFile, "keep local work\n");
 
-    // Case 1: Checkout still exists on disk, registry row vanished -> re-adopts seamlessly.
     await deleteRegistryWorktree(process.env, created.worktree.id);
     expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
       session: { worktreeState: "ready" },
     });
     expect(await fs.readFile(localFile, "utf8")).toBe("keep local work\n");
 
-    // Case 2: Registry row vanished and checkout directory is gone, source repo still exists ->
-    // classified as removed-fresh and Restore fresh checkout actually creates a fresh checkout.
     const boundRepoRoot = loadSessionEntry({ agentId: "main", sessionKey })!.worktree!.repoRoot;
     await fs.unlink(localFile);
     await git(boundRepoRoot, "worktree", "remove", "--", created.worktree.path);
@@ -406,8 +415,6 @@ it("recovers missing registry records: re-adopts live checkouts, restores fresh 
       session: { worktreeState: "ready" },
     });
     await fs.access(created.worktree.path);
-
-    // Case 3: Registry row vanished, checkout is gone, and source repo is gone -> unavailable.
 
     expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
       removed: true,

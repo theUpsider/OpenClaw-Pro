@@ -368,7 +368,8 @@ prompt. A tool action that would require approval is denied, and the child can
 report that denial in its result so the script can decide what to do next.
 
 For structured output, OpenClaw adds a synthetic `structured_output` tool to
-the child and validates its payload against the supplied JSON Schema. If a
+the child and validates its payload against the supplied JSON Schema. A valid call
+is the child’s result and needs no closing text. If a
 string-valued `result` fails validation, OpenClaw decodes it once as JSON and accepts
 the decoded value only if it matches the schema. Valid string results stay unchanged;
 integer literals outside JavaScript's safe range are preserved as strings.
@@ -423,12 +424,12 @@ follow available swarm workers. Select a worker to open its transcript.
 The parent turn’s activity keeps the launch and collector results even after
 worker sessions expire.
 
-Native Android, iOS, and macOS chat surfaces show active-only phase-grouped
-grids between the transcript and composer, capped at 256 markers per phase with
-an overflow count. Accessible labels identify each child's status.
-Native clients present killed and timed-out children
-as failed. Native groups leave the widget when none of their children are queued
-or running. The native widget disappears when no active groups remain.
+On iPhone, tap the group name above the composer to see its latest log and
+workers grouped by phase. Tap a worker to open its chat; go back to return to
+the parent chat. On Android, iPad, and macOS, the chat shows a grid with up to
+256 status markers per phase and an overflow count. Native clients show killed
+and timed-out workers as failed. A group disappears when none of its workers
+are queued or running.
 
 Collector children appear in their session transcripts. They have no session-sidebar
 rows. Their activity and unread failures still contribute to the parent’s sidebar

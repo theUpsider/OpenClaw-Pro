@@ -191,16 +191,32 @@ export type ClassificationDraft = ReturnType<typeof createClassificationDraft>;
  * the primary path), after a refusal or step back the open overwrite step or the field.
  */
 export function focusClassificationEditor(root: HTMLElement, moment: "open" | "refused") {
-  const selectors =
-    moment === "open"
-      ? [".workboard-palette__slot--used:not([aria-disabled])", ".workboard-palette__create input"]
-      : [".workboard-palette__overwrite select", ".workboard-palette__create input"];
-  for (const selector of selectors) {
-    const element = root.querySelector<HTMLElement>(selector);
-    if (element) {
+  const focusFirst = (elements: HTMLCollectionOf<Element>) => {
+    const element = elements[0];
+    if (element instanceof HTMLElement) {
       element.focus();
+      return true;
+    }
+    return false;
+  };
+  if (moment === "open") {
+    const slot = Array.from(root.getElementsByClassName("workboard-palette__slot--used")).find(
+      (element): element is HTMLElement =>
+        element instanceof HTMLElement && element.getAttribute("aria-disabled") !== "true",
+    );
+    if (slot) {
+      slot.focus();
       return;
     }
+  } else {
+    const overwrite = root.getElementsByClassName("workboard-palette__overwrite")[0];
+    if (overwrite && focusFirst(overwrite.getElementsByTagName("select"))) {
+      return;
+    }
+  }
+  const create = root.getElementsByClassName("workboard-palette__create")[0];
+  if (create) {
+    focusFirst(create.getElementsByTagName("input"));
   }
 }
 

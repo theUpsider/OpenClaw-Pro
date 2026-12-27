@@ -1,8 +1,7 @@
-// Runs before check-release loads anything from node_modules: imports stay on node: built-ins.
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
@@ -11,11 +10,6 @@ import { isMissingPathError } from "../infra/errno.js";
 
 type BundledFile = { path: string; sha256: string };
 
-/**
- * Shipped updaters through 2026.12.2 discard the archive and run npm install in the
- * extracted project. Restore any replaced bundled files from the release itself, without
- * assuming its version was fetched from the public registry (or published there at all).
- */
 export async function restoreBundledFiles(root: string): Promise<number> {
   let inventory: BundledFile[];
   try {
@@ -23,7 +17,6 @@ export async function restoreBundledFiles(root: string): Promise<number> {
       await fs.readFile(path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH), "utf8"),
     );
   } catch (error) {
-    // Source builds have no packed inventory.
     if (isMissingPathError(error)) {
       return 0;
     }
@@ -33,9 +26,7 @@ export async function restoreBundledFiles(root: string): Promise<number> {
     await Promise.all(
       inventory.map(async (file) => {
         const bytes = await fs.readFile(path.join(root, file.path)).catch(() => undefined);
-        return bytes && createHash("sha256").update(bytes).digest("hex") === file.sha256
-          ? null
-          : file;
+        return bytes && sha256Hex(bytes) === file.sha256 ? null : file;
       }),
     )
   ).filter((file) => file !== null);
@@ -47,7 +38,6 @@ export async function restoreBundledFiles(root: string): Promise<number> {
       await fs.readFile(path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH)),
     ).toString("utf8"),
   );
-  // Check every replacement before touching the staged install.
   const replacements = changed.map((file) => {
     const entry = Object.hasOwn(repair, file.path) ? repair[file.path] : undefined;
     const bytes =
@@ -58,7 +48,7 @@ export async function restoreBundledFiles(root: string): Promise<number> {
       !Number.isInteger(entry.mode) ||
       entry.mode < 0 ||
       entry.mode > 0o777 ||
-      createHash("sha256").update(bytes).digest("hex") !== file.sha256
+      sha256Hex(bytes) !== file.sha256
     ) {
       throw new Error("the bundled repair payload does not match " + file.path);
     }

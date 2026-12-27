@@ -175,7 +175,6 @@ const pendingLabelMeasurements = new Map<HTMLElement, () => (() => () => void) |
 let labelMeasurementFrame: number | undefined;
 function flushLabelMeasurements() {
   labelMeasurementFrame = undefined;
-  // Prepare all chips, then read every card before hiding chips on any card.
   const measurements = [...pendingLabelMeasurements.values()].flatMap((prepare) => {
     const measure = prepare();
     return measure ? [measure] : [];
@@ -195,7 +194,6 @@ function labelOverflowRef(
   let refresh: (() => void) | undefined;
   onCleanup(() => dispose());
   createEffect(
-    // Overflow copy also follows live locale and deferred catalog changes.
     () => [labels(), t("workboard.cardMoreLabels")],
     () => refresh?.(),
   );
@@ -272,7 +270,12 @@ function labelOverflowRef(
     };
   };
 }
-export function CardLabelChip(input: { label: string; color?: string; class?: string }) {
+export function CardLabelChip(input: {
+  label: string;
+  color?: string;
+  class?: string;
+  ref?: (element: HTMLSpanElement) => void;
+}) {
   return (
     <span
       class={[
@@ -281,6 +284,7 @@ export function CardLabelChip(input: { label: string; color?: string; class?: st
         input.color ? "workboard-card__label--colored" : "",
       ]}
       style={input.color ? { "--workboard-label-color": input.color } : undefined}
+      ref={input.ref}
       title={input.label}
     >
       {/* The colored chip is a flex row, so its text needs its own truncating box. */}
@@ -342,10 +346,13 @@ export function CardMeta(input: {
    */
   maxLabels?: number;
 }) {
-  const labels = () =>
-    input.maxLabels === undefined
-      ? input.classification.orderedLabels
-      : input.classification.orderedLabels.slice(0, input.maxLabels);
+  const labels = createMemo(
+    () =>
+      input.maxLabels === undefined
+        ? input.classification.orderedLabels
+        : input.classification.orderedLabels.slice(0, input.maxLabels),
+    { equals: (a, b) => a.length === b.length && a.every((label, index) => label === b[index]) },
+  );
   const hiddenLabels = () => input.classification.orderedLabels.slice(labels().length);
   const chips = createElementRefs<HTMLElement>();
   let overflow: HTMLElement | undefined;

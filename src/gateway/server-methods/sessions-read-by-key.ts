@@ -128,7 +128,6 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         lifecycleRevision: selected.entry.lifecycleRevision,
         storePath: selected.storeTarget.storePath,
       };
-      // Observe retained work even when its parent's selected runtime has since changed.
       const owners = params.includeNativeSubagents
         ? captureAgentHarnessLifecycleHooks("readNativeSubagents")
         : [];
@@ -288,6 +287,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             client,
             cfg: policyConfig,
             membership: record?.membership,
+            pluginOwnerId: client?.internal?.pluginRuntimeOwnerId,
           })
         : undefined;
       if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
@@ -335,6 +335,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             client,
             cfg: policyConfig,
             membership: current?.membership,
+            pluginOwnerId: client?.internal?.pluginRuntimeOwnerId,
           })
         : undefined;
       if (

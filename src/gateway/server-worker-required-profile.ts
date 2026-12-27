@@ -10,9 +10,12 @@ import { bindGatewayDeviceRevocation } from "./device-revocation.js";
 import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
 import { ensureSessionWorkspaceForPlacement } from "./session-lifecycle-preparation.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 
-/** Required placement contributes policy; the session and placement owners retain its effects. */
 export function createRequiredWorkerSessionPreparation(options: {
   getConfig: () => OpenClawConfig;
   dispatch: Pick<ReturnType<typeof coordinateWorkerPlacementDispatch>, "ensurePlacement">;
@@ -34,18 +37,22 @@ export function createRequiredWorkerSessionPreparation(options: {
       );
     }
     const snapshot = structuredClone(profile);
+    const assertProfileCurrent = () => {
+      const workers = options.getConfig().cloudWorkers;
+      if (
+        workers?.requiredProfile !== required ||
+        !isDeepStrictEqual(workers.profiles?.[required], snapshot)
+      ) {
+        throw new RequiredWorkerProfileError(
+          "Session source or required worker policy changed during placement; retry.",
+        );
+      }
+    };
     const assertPolicyCurrent = bindGatewayDeviceRevocation(
       composeSessionSourceAssertion([authorize], (assertSource) => {
         signal?.throwIfAborted();
         assertSource();
-        if (
-          options.getConfig().cloudWorkers?.requiredProfile !== required ||
-          !isDeepStrictEqual(options.getConfig().cloudWorkers?.profiles?.[required], snapshot)
-        ) {
-          throw new RequiredWorkerProfileError(
-            "Session source or required worker policy changed during placement; retry.",
-          );
-        }
+        assertProfileCurrent();
       }),
       authorize,
     );
@@ -57,19 +64,31 @@ export function createRequiredWorkerSessionPreparation(options: {
           agentId: identity.agentId,
         },
         getConfig: options.getConfig,
-        authorize: assertPolicyCurrent,
+        authorize,
         signal,
         retainEntryFields: ["agentRuntimeOverride", "execNode"],
       },
       async (source) => {
+        const sandboxError = requiredSandboxDevicePlacementError(
+          source.entry.sandbox,
+          isPairedDeviceDestination(options.getConfig(), { profileId: required }),
+          required,
+        );
+        if (sandboxError) {
+          throw new RequiredWorkerProfileError(sandboxError);
+        }
+        let placementReady = false;
         const assertCurrent = composeSessionSourceAssertion(
           [source.assertCurrent],
           (assertSource) => {
             assertSource();
-            assertRequiredWorkerSelection(options.getConfig(), {
-              agentRuntime: source.entry.agentRuntimeOverride,
-              execNode: source.entry.execNode,
-            });
+            if (!placementReady) {
+              assertProfileCurrent();
+              assertRequiredWorkerSelection(options.getConfig(), {
+                agentRuntime: source.entry.agentRuntimeOverride,
+                execNode: source.entry.execNode,
+              });
+            }
           },
         );
         const readNativeCredential =
@@ -81,10 +100,11 @@ export function createRequiredWorkerSessionPreparation(options: {
               agentId: identity.agentId!,
             },
             { profileId: required, executionMode: "worker-turn", runSetupScript: false },
-            // The dispatch owner retains source custody after the preparation scope returns.
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
+          configuredProfile: snapshot,
+          sandbox: source.entry.sandbox,
           request: {
             sessionId: identity.sessionId,
             sessionKey: identity.sessionKey!,
@@ -97,7 +117,6 @@ export function createRequiredWorkerSessionPreparation(options: {
             devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
           },
           assertCurrent,
-          // Dispatch acquires its own session scope and retains it beyond an RPC acknowledgment.
           authorizeDispatch: assertPolicyCurrent,
           signal: source.signal,
           waitForReady: preparation?.waitForReady,
@@ -113,6 +132,7 @@ export function createRequiredWorkerSessionPreparation(options: {
         });
         try {
           placement.assertCurrent();
+          placementReady = preparation?.waitForReady !== false;
           return await task(placement.assertCurrent);
         } finally {
           placement.release();

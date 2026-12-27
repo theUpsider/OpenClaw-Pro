@@ -24,22 +24,22 @@ import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-reque
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 
 /** One fresh verifier call; long enough for a real judgment, short enough not to stall a turn. */
-export const GOAL_VERIFICATION_TIMEOUT_MS = 45_000;
-export const GOAL_VERIFICATION_PURPOSE = "goal-verification.completion";
-export const GOAL_VERIFICATION_RUBRIC_VERSION = "1";
+const GOAL_VERIFICATION_TIMEOUT_MS = 45_000;
+const GOAL_VERIFICATION_PURPOSE = "goal-verification.completion";
+const GOAL_VERIFICATION_RUBRIC_VERSION = "1";
 export const GOAL_CLAIM_QUESTION_ID = "claims_completion";
 
 /** Bounds on the evidence sent to the verifier; a transcript dump never leaves this module. */
 export const MAX_VERIFIER_OBJECTIVE_CHARS = 4_000;
-export const MAX_VERIFIER_CLAIM_CHARS = 6_000;
-export const MAX_VERIFIER_EVIDENCE_CHARS = 4_000;
-export const MAX_VERIFIER_MISSING_POINTS = 10;
-export const MAX_VERIFIER_TEXT_ITEM_CHARS = 400;
+const MAX_VERIFIER_CLAIM_CHARS = 6_000;
+const MAX_VERIFIER_EVIDENCE_CHARS = 4_000;
+const MAX_VERIFIER_MISSING_POINTS = 10;
+const MAX_VERIFIER_TEXT_ITEM_CHARS = 400;
 
 /** Cheap pre-filter threshold on `claims_completion`; below it the verifier never runs. */
 export const GOAL_CLAIM_THRESHOLD = 0.5;
 
-export type GoalVerificationOutcome = "pass" | "fail" | "unknown" | "unverified";
+type GoalVerificationOutcome = "pass" | "fail" | "unknown" | "unverified";
 
 export type GoalVerificationVerdict = {
   outcome: GoalVerificationOutcome;
@@ -220,7 +220,7 @@ export async function evaluateGoalClaimPrefilter(params: {
  * agent's primary model is used, and the utility/decision model is never
  * substituted.
  */
-export function resolveGoalVerifierModelRef(params: {
+function resolveGoalVerifierModelRef(params: {
   cfg: OpenClawConfig;
   agentId: string;
   configured?: string;

@@ -1,4 +1,5 @@
-import type { ControlUiDictationControlProps } from "openclaw/plugin-sdk/control-ui";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import type { ControlUiComponents } from "openclaw/plugin-sdk/control-ui";
 import { flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardCard } from "./lib/workboard/test/index-helpers.ts";
@@ -8,6 +9,8 @@ import { createViewContext } from "./test/host.ts";
 import { voiceGateButton } from "./test/voice-gate.ts";
 import { createWorkboardWidget } from "./widgets.tsx";
 import { WorkboardWidgetModel } from "./widgets/runtime.ts";
+
+type ControlUiDictationControlProps = Parameters<ControlUiComponents["mountDictationControl"]>[1];
 
 function mountWidget(
   canMutate = true,
@@ -186,6 +189,26 @@ it("sends a board widget voice turn about its configured board", async () => {
     idempotencyKey: expect.any(String),
     workContext: context,
   });
+});
+
+it("stops refused widget reads and recovers when read access returns", async () => {
+  const w = mountWidget(true, false);
+  w.request.mockRejectedValueOnce(
+    new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Workboard read denied" }),
+  );
+  w.present(true);
+  await w.title("Workboard read denied");
+  w.emit("plugin.workboard.changed", {});
+  await Promise.resolve();
+  expect(w.request).toHaveBeenCalledTimes(1);
+
+  w.connection.canRead = false;
+  w.notify();
+  expect(w.request).toHaveBeenCalledTimes(1);
+  w.connection.canRead = true;
+  w.notify();
+  await w.title();
+  expect(w.request).toHaveBeenCalledTimes(2);
 });
 
 it.each(["mini", "board"] as const)(

@@ -1,4 +1,3 @@
-// Openai tests cover default models plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-onboard";
 import { describe, expect, it } from "vitest";
 import { applyOpenAIConfig, applyOpenAIProviderConfig, OPENAI_DEFAULT_MODEL } from "./api.js";
@@ -87,13 +86,13 @@ describe("openai default models", () => {
       },
     } as OpenClawConfig);
 
-    expect(Object.keys(next.agents?.defaults?.models ?? {}).sort()).toEqual(
+    expect(Object.keys(next.agents?.defaults?.models ?? {}).toSorted()).toEqual(
       [
         "anthropic/claude-opus-4-6",
         "anthropic/claude-sonnet-4-6@anthropic:work",
         "openai/gpt-5.2",
         OPENAI_DEFAULT_MODEL,
-      ].sort(),
+      ].toSorted(),
     );
   });
 

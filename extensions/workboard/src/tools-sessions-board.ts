@@ -5,7 +5,10 @@ import { Type } from "typebox";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import type { WorkboardStore } from "./store.js";
 import { strictObject } from "./tools-card-mutations.js";
+import { sessionsBoardScopeField } from "./tools-sessions-board-scope.js";
 import { resolveBoundBoardId, type VoiceBoardBinding } from "./voice-board-binding.js";
+
+type SessionsBoardCaller = NonNullable<Parameters<WorkboardSessionsBoardService["read"]>[2]>;
 
 const boardIdField = Type.Optional(
   Type.String({
@@ -54,9 +57,26 @@ const columnSchema = strictObject({
   ),
 });
 
+const sessionsBoardReadSchema = strictObject({ boardId: boardIdField });
+
+const sessionsBoardUpdateSchema = strictObject({
+  boardId: boardIdField,
+  columns: Type.Optional(Type.Array(columnSchema, { minItems: 2, maxItems: 12 })),
+  scope: sessionsBoardScopeField,
+});
+
+const sessionsBoardMoveSchema = strictObject({
+  boardId: boardIdField,
+  sessionKey: Type.String({ description: "Exact session key from the board read." }),
+  columnId: Type.String({
+    description: "Destination column id from the board read.",
+  }),
+});
+
 export function createWorkboardSessionsBoardTools(params: {
   store: WorkboardStore;
-  caller: { assertCurrent: () => void };
+  caller?: SessionsBoardCaller;
+  resolveCaller?: () => Promise<SessionsBoardCaller>;
   sessionsBoard?: Pick<WorkboardSessionsBoardService, "read" | "update" | "move">;
   voiceBoard?: VoiceBoardBinding;
 }): AnyAgentTool[] {
@@ -66,6 +86,10 @@ export function createWorkboardSessionsBoardTools(params: {
     }
     return params.sessionsBoard;
   };
+  const caller = async (): Promise<SessionsBoardCaller> =>
+    params.resolveCaller
+      ? await params.resolveCaller()
+      : (params.caller ?? { assertCurrent: () => {} });
   const resolveBoardId = async (record: Record<string, unknown>): Promise<string> => {
     if (record.boardId !== undefined) {
       return readStringParam(record, "boardId", { required: true });
@@ -92,11 +116,15 @@ export function createWorkboardSessionsBoardTools(params: {
       name: "workboard_sessions_board_read",
       label: "Sessions Board Read",
       description:
-        "Read a Sessions board and its session placements. Columns match Gateway-owned session status, observer health, and pull-request facts in order; operator pins take precedence. Card tools do not apply to Sessions boards.",
-      parameters: strictObject({ boardId: boardIdField }),
+        "Read a Sessions board, its saved scope, and matching sessions. Columns match Gateway-owned session status, observer health, and pull-request facts in order; operator pins take precedence. Card tools do not apply to Sessions boards.",
+      parameters: sessionsBoardReadSchema,
       execute: async (_toolCallId, rawParams) => {
         const record = asNonArrayRecord(rawParams);
-        const result = await service().read(await resolveBoardId(record), undefined, params.caller);
+        const result = await service().read(
+          await resolveBoardId(record),
+          undefined,
+          await caller(),
+        );
         return jsonResult(
           params.voiceBoard ? { ...result, voiceBoard: params.voiceBoard } : result,
         );
@@ -106,33 +134,15 @@ export function createWorkboardSessionsBoardTools(params: {
       name: "workboard_sessions_board_update",
       label: "Sessions Board Update",
       description:
-        "Edit a Sessions board's columns, match rules, or scope. columns replaces the full ordered list; preserve ids when renaming labels. All fields in each rule must match; a match array accepts any rule, and the first matching column wins. Exactly one fallback is required. Card tools do not apply to Sessions boards.",
-      parameters: strictObject({
-        boardId: boardIdField,
-        columns: Type.Optional(Type.Array(columnSchema, { minItems: 2, maxItems: 12 })),
-        scope: Type.Optional(
-          strictObject({
-            agentIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
-            includeArchived: Type.Optional(Type.Boolean()),
-            includeAutomation: Type.Optional(
-              Type.Boolean({
-                description: "Include automation (cron) and system sessions. Defaults to false.",
-              }),
-            ),
-            includeHome: Type.Optional(
-              Type.Boolean({
-                description: "Include each agent's Home session. Defaults to false.",
-              }),
-            ),
-            maxAgeHours: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
-          }),
-        ),
-      }),
+        "Edit a Sessions board's columns, match rules, or scope. Read the board before changing scope: scope replaces the entire saved scope, so keep fields you are not changing, including hiddenSessionKeys. All scope filters apply together. columns replaces the full ordered list; preserve ids when renaming labels. All fields in each rule must match; a match array accepts any rule, and the first matching column wins. Exactly one fallback is required. Card tools do not apply to Sessions boards.",
+      parameters: sessionsBoardUpdateSchema,
       execute: async (_toolCallId, rawParams) => {
         const record = asNonArrayRecord(rawParams);
         const boardId = await resolveBoardId(record);
         const { boardId: _boardId, ...patch } = record;
-        return jsonResult({ board: await service().update(boardId, patch, params.caller) });
+        return jsonResult({
+          board: await service().update(boardId, patch, await caller()),
+        });
       },
     },
     {
@@ -140,21 +150,16 @@ export function createWorkboardSessionsBoardTools(params: {
       label: "Sessions Board Move",
       description:
         "Pin a session in a Sessions board column. The pin overrides match rules while the column exists. Card tools do not apply to Sessions boards.",
-      parameters: strictObject({
-        boardId: boardIdField,
-        sessionKey: Type.String({ description: "Exact session key from the board read." }),
-        columnId: Type.String({ description: "Destination column id from the board read." }),
-      }),
+      parameters: sessionsBoardMoveSchema,
       execute: async (_toolCallId, rawParams) => {
         const record = asNonArrayRecord(rawParams);
-        return jsonResult(
-          await service().move(
-            await resolveBoardId(record),
-            readStringParam(record, "sessionKey", { required: true }),
-            readStringParam(record, "columnId", { required: true }),
-            params.caller,
-          ),
+        const { placement: _placement, ...snapshot } = await service().move(
+          await resolveBoardId(record),
+          readStringParam(record, "sessionKey", { required: true }),
+          readStringParam(record, "columnId", { required: true }),
+          await caller(),
         );
+        return jsonResult(snapshot);
       },
     },
   ];

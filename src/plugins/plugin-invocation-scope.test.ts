@@ -67,7 +67,6 @@ it("derives independent retained authority with each registry's provenance", asy
   const inboundTool = inbound.wrap(registry);
   try {
     parent.release();
-    // A released scope stops routing: the late call takes ordinary admission and is refused while retiring.
     expect(() => parent.run(primaryTool)).toThrow(PluginInstanceUnavailableError);
     expect(child.run(primaryTool)).toBe(primaryRegistry);
     expect(child.run(inboundTool)).toBe(inboundRegistry);
@@ -105,7 +104,6 @@ it("creates only final teardown views while fencing each retained owner's callba
   const views = vi.spyOn(instance, "createRegistryView");
   const cleanup = first.beginCleanup();
   try {
-    // One final view, with no throwaway ordinary view before teardown admission.
     expect(views).toHaveBeenCalledTimes(1);
     instance.quiesce();
     expect(() => firstCallback()).toThrow(/closed/);
@@ -114,7 +112,6 @@ it("creates only final teardown views while fencing each retained owner's callba
     const cleanupCallback = cleanup.scope.wrap(callback);
     expect(cleanupCallback()).toBe("owner");
     await cleanup.release();
-    // Teardown authority ends with its owner; a retiring instance refuses the ordinary call.
     expect(() => cleanupCallback()).toThrow(PluginInstanceUnavailableError);
     expect(() => firstCallback()).toThrow(/closed/);
     expect(secondCallback()).toBe("owner");
@@ -143,7 +140,6 @@ it("finishes retained consumer teardown inside its closed caller scope", async (
       await consumer.close(async () => {
         await Promise.resolve();
         expect(callback()).toBe(registry);
-        // The released caller no longer routes; teardown's own admission carries the call.
         expect(retiredCallback()).toBe(registry);
         expect(() => consumerCallback()).toThrow(/consumer is closed/);
         expect(() => forbidden()).toThrow(PluginInstanceUnavailableError);
@@ -202,11 +198,9 @@ it.each(["idle", "active"])(
     });
     delayed.resolve();
     if (mode === "idle") {
-      // Detached late work takes ordinary admission, which the retiring instance refuses.
       await expect(late).rejects.toThrow(PluginInstanceUnavailableError);
       expect(called).toHaveBeenCalledOnce();
     } else {
-      // A teardown call admitted inside host cleanup completes as one counted in-flight call.
       await expect(late).resolves.toBeUndefined();
       expect(called).toHaveBeenCalledTimes(2);
     }

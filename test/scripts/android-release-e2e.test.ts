@@ -125,8 +125,8 @@ it.each([
   "build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
-  "wear-long-reply",
   "wear-long-reply-stale",
+  "phone-reader-exhausted",
   "dirty-client",
   "wrong-client-head",
   "changed-client",
@@ -148,9 +148,8 @@ it.each([
         : candidateSha;
     const client = path.join(root, "stable");
     const clientSha = checkout(client);
-    const clientTag = scenario.startsWith("wear-long-reply")
-      ? "v2026.12.10"
-      : (/^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1] ?? tag);
+    const phoneReviewTag = /^phone-review-(v[\d.]+)-build-failure$/u.exec(scenario)?.[1];
+    const clientTag = phoneReviewTag ?? tag;
     const needsPhoneReviewFixture = clientTag !== tag;
     git(client, "tag", clientTag);
     const sdk = path.join(root, "sdk");
@@ -168,7 +167,6 @@ it.each([
     vi.spyOn(os, "tmpdir").mockReturnValue(root);
     const buildRoot = scenario === "default" ? mocks.repo : client;
     if (scenario === "dirty-client") {
-      // The candidate has no such file: mixed-root hashing cannot read it.
       writeFileSync(path.join(client, "stable-only.txt"), "untracked stable content");
     }
     const counters = new Map<string, number>();
@@ -213,6 +211,7 @@ it.each([
     const serialRoles = new Map<string, string>();
     const phasePids = new Map<string, number>();
     const finishes = new Map<string, () => void>();
+    let failPhoneReader: (() => void) | undefined;
     let failWearLongReply: (() => void) | undefined;
     let wearContinueCount = 0;
     const traffic = Object.fromEntries(
@@ -224,6 +223,9 @@ it.each([
         const role = url.includes(":4001/") ? "phone" : "wear";
         if (url.endsWith("/finish")) {
           finishes.get(role)?.();
+        }
+        if (role === "phone" && url.endsWith("/continue")) {
+          failPhoneReader?.();
         }
         if (role === "wear" && url.endsWith("/continue") && ++wearContinueCount === 2) {
           failWearLongReply?.();
@@ -257,7 +259,7 @@ it.each([
         if (args.includes("--version")) {
           if (scenario === "gradle-bootstrap-failure") {
             child.stderr.write(
-              "Could not download https://services.gradle.org/distributions/private-version",
+              "java.io.IOException: Server returned HTTP response code: 408 for URL: https://services.gradle.org/distributions/private-version.zip",
             );
             return 1;
           }
@@ -269,7 +271,7 @@ it.each([
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
         if (scenario.endsWith("build-failure")) {
           child.stderr.write(
-            "Gradle Core Plugins\nPlugin Repositories (could not resolve plugin artifact 'com.android.application:com.android.application.gradle.plugin:private-version')\nSearched in the following repositories: Google, private-repo",
+            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
           );
           return 1;
         }
@@ -358,20 +360,42 @@ it.each([
         emit("16384");
       } else if (args.includes("tcp:0")) {
         emit(args.some((arg) => serialRoles.get(arg) === "phone") ? "4001" : "4002");
+      } else if (args.includes("files/release-validation-failure/phone-reader.json")) {
+        emit(
+          JSON.stringify({
+            transport: "private-transport",
+            assistantSentinels: { "HEAD SENTINEL": 1, "TRAILING SENTINEL": 1 },
+            sentinels: {
+              "HEAD SENTINEL": [],
+              "TRAILING SENTINEL": [{ visible: true, text: "private-reply" }],
+            },
+          }),
+        );
       } else if (args.includes("instrument")) {
         const role = args.some((arg) => serialRoles.get(arg) === "phone") ? "phone" : "wear";
         const count = (counters.get(role) ?? 0) + 1;
         counters.set(role, count);
         phasePids.set(role, count);
+        const failsReader =
+          scenario === "phone-reader-exhausted" && role === "phone" && count === 2;
         const failsLongReply =
           scenario === "wear-long-reply-stale" && role === "wear" && count === 2;
         emit(
           ["initial", "relaunch", "phone-restart", "long-reply", "reader"]
+            .filter((phase) => !failsReader || phase !== "reader")
             .filter((phase) => !failsLongReply || phase !== "long-reply")
             .map((phase) => "OPENCLAW_ANDROID_PHASE_READY " + phase)
             .join("\n"),
         );
         return new Promise<number>((resolve) => {
+          if (failsReader) {
+            failPhoneReader = () => {
+              emit(
+                "java.lang.IllegalStateException: The rendered head of the long phone reply was not reachable\nFAILURES!!!\n",
+              );
+              resolve(0);
+            };
+          }
           if (failsLongReply) {
             failWearLongReply = () => {
               emit("androidx.test.uiautomator.StaleObjectException\nFAILURES!!!\n");
@@ -426,6 +450,28 @@ it.each([
       });
       expect(JSON.stringify(proof)).not.toContain("private-");
       expect(counters.size).toBe(0);
+    } else if (scenario === "phone-reader-exhausted") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "phone-reader",
+        cleanupConfirmed: true,
+      });
+      expect(proof.phases).toContain("wear:long-reply");
+      expect(proof.diagnostics).toContainEqual(
+        expect.objectContaining({
+          kind: "native",
+          details: expect.objectContaining({ unreachablePhoneEdge: "head" }),
+        }),
+      );
+      expect(proof.diagnostics).toContainEqual({
+        stage: "phone-reader",
+        kind: "phone-reader",
+        details: {
+          head: { inHistory: true, matched: false, visible: false },
+          tail: { inHistory: true, matched: true, visible: true },
+        },
+      });
+      expect(JSON.stringify(proof)).not.toContain("private-");
     } else if (scenario === "wear-long-reply-stale") {
       expect(proof).toMatchObject({
         status: "failed",
@@ -464,6 +510,8 @@ it.each([
         details: expect.objectContaining({
           buildFailure: "dependency-resolution",
           buildRepositories: ["gradle-distribution"],
+          buildResolutionStage: "distribution",
+          buildHttpStatus: "408",
           exitCode: 1,
         }),
       });
@@ -477,12 +525,12 @@ it.each([
         kind: "command",
         details: expect.objectContaining({
           buildFailure: "dependency-resolution",
-          buildResolutionCause: "android-plugin",
-          buildRepositories: [],
-          exitCode: 1,
+          buildResolutionStage: "metadata",
+          buildHttpStatus: "408",
+          buildRepositories: ["google"],
         }),
       });
-      expect(JSON.stringify(proof)).not.toMatch(/private-|com\.android\.application/u);
+      expect(JSON.stringify(proof)).not.toContain("secret.pom");
       expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (["dirty-client", "wrong-client-head"].includes(scenario)) {
@@ -515,11 +563,7 @@ it.each([
       expect(bootstrap).toMatchObject({ cwd: client, args: expect.arrayContaining(["--version"]) });
       expect(assemble).toMatchObject({
         cwd: client,
-        args: expect.arrayContaining([
-          ":app:assemblePlayDebug",
-          ":wear:assembleDebugAndroidTest",
-          "--stacktrace",
-        ]),
+        args: expect.arrayContaining([":app:assemblePlayDebug", ":wear:assembleDebugAndroidTest"]),
       });
       const gradleHome = bootstrap.env.GRADLE_USER_HOME;
       expect(gradleHome).toMatch(new RegExp(`^${root}/.*[/]gradle$`));
@@ -533,9 +577,6 @@ it.each([
     expect(readFileSync(path.join(client, phoneTest), "utf8")).toBe("stable");
     expect(wearTestsAtBuild).toEqual(launchedFrom.map(() => path.basename(buildRoot)));
     expect(readFileSync(path.join(client, wearTest), "utf8")).toBe("stable");
-    if (scenario === "wear-long-reply") {
-      expect(proof.phases).toContain("wear:long-reply");
-    }
     expect(proof.targetSha).toBe(scenario === "candidate-mismatch" ? "0".repeat(40) : targetSha);
     expect(proof.harnessSha).toBe(candidateSha);
     if (scenario === "separate-candidate") {

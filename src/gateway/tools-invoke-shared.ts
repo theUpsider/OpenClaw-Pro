@@ -1,6 +1,4 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-// Gateway tool invocation engine.
-// Shared implementation behind HTTP and RPC tool invocation adapters.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -9,6 +7,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
@@ -38,6 +37,11 @@ import { formatErrorMessageForCaller } from "../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
+import {
+  markPluginToolRefusedBeforeEntry,
+  PluginInstanceUnavailableError,
+  readPluginToolRefusedBeforeEntry,
+} from "../plugins/plugin-instance-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -54,6 +58,7 @@ import {
   resolveOperatorRolePolicy,
   resolveOperatorRolePolicyForProfile,
 } from "./operator-role-policy.js";
+import { APPROVALS_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -88,7 +93,6 @@ import {
 
 const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
-/** Protocol input shape accepted by gateway tool invocation surfaces. */
 export type ToolsInvokeInput = {
   tool?: unknown;
   name?: unknown;
@@ -211,9 +215,7 @@ type InvokeGatewayToolParams = {
   agentTo?: string;
   agentThreadId?: string;
   authenticatedUserProfile?: GatewayClient["authenticatedUserProfile"];
-  /** Host-minted authority from the calling connection; never derived from wire params. */
   operatorRoleActor?: NonNullable<GatewayClient["internal"]>["operatorRoleActor"];
-  /** Original authenticated HTTP principal or the enclosing RPC scope's principal. */
   openclawIdPrincipal?: NonNullable<GatewayClient["internal"]>["openclawIdPrincipal"];
   operatorScopes?: readonly string[];
   approvalReviewerDeviceId?: string;
@@ -256,9 +258,6 @@ async function invokeGatewayToolWithSignal(
     params.conversationReadOrigin,
   );
   const requestedToolName = normalizeOptionalString(params.input.name ?? params.input.tool) ?? "";
-  // "cron" is a permanently accepted inbound alias for the scheduler tool
-  // (owner decision, RFC 0026; same contract as bash -> exec). Canonicalize
-  // before core-id checks and exact-name dispatch below.
   const toolName = isAutomationsToolName(requestedToolName)
     ? AUTOMATIONS_TOOL_NAME
     : requestedToolName;
@@ -293,14 +292,11 @@ async function invokeGatewayToolWithSignal(
     argsRaw && typeof argsRaw === "object" && !Array.isArray(argsRaw)
       ? (argsRaw as Record<string, unknown>)
       : {};
-  // HTTP wraps operators in synthetic clients too. Only an RPC's host-owned
-  // runtime identity exempts it; requested conversation origin is wire data.
   const sourceClient = getPluginRuntimeGatewayRequestScope()?.client;
   const internalRpc =
     params.toolCallIdPrefix === "rpc" &&
     (sourceClient?.internal?.syntheticClient === true ||
       sourceClient?.internal?.agentRuntimeIdentity !== undefined);
-  // Plugins opt in at their byte writer, including names the wire classifier cannot know.
   const assertInputCommitAllowed = () => {
     params.signal.throwIfAborted();
     if (!internalRpc) {
@@ -322,7 +318,6 @@ async function invokeGatewayToolWithSignal(
     (profile && resolveOperatorRolePolicyForProfile(profile.profileId, params.cfg))
       ? profile
       : undefined;
-  // HTTP and RPC auth boundaries supply authority independently of profile attribution.
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     operatorRoleActor: params.operatorRoleActor,
@@ -336,6 +331,7 @@ async function invokeGatewayToolWithSignal(
           cfg: params.cfg,
           key: sessionKey,
           agentId: selectedAgentId,
+          signal: params.signal,
           assertActive: assertInvocationCurrent,
         })
       ).entry;
@@ -403,7 +399,6 @@ async function invokeGatewayToolWithSignal(
     sessionKey,
     selectedAgentId,
     (cfg, prepared) =>
-      // Standalone calls cannot create the sandbox provenance a normal session run records.
       authorizeSessionAgentRun(
         {
           cfg,
@@ -511,6 +506,8 @@ async function invokeGatewayToolWithSignal(
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,
         agentId: selectedAgentId,
+        modelProvider: sessionModel?.provider,
+        modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         messageProvider: params.messageChannel,
         accountId: params.accountId,
@@ -536,6 +533,11 @@ async function invokeGatewayToolWithSignal(
       owner: { disposals: params.disposals, sessionChecks },
       signal: params.signal,
     },
+  }).catch((error: unknown) => {
+    // No tool call has started while tools resolve, so a plugin swap here is safe to retry.
+    throw error instanceof PluginInstanceUnavailableError
+      ? markPluginToolRefusedBeforeEntry(error, toolName)
+      : error;
   });
   const { agentId, tools, workspaceDir } = resolved;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
@@ -573,7 +575,7 @@ async function invokeGatewayToolWithSignal(
         : args;
     assertInvocationCurrent();
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      const result = await tool.execute?.(toolCallId, toolArgs, params.signal);
+      const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       return failure(
         403,
         "tool_call_blocked",
@@ -584,12 +586,25 @@ async function invokeGatewayToolWithSignal(
       toolName,
       params: toolArgs,
       toolCallId,
-      // Operator calls share a session key but are outside its agent run.
       ctx: {
         agentId,
         config: params.cfg,
         sessionKey,
         approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+        requestOperatorHookApproval:
+          params.toolCallIdPrefix === "rpc" &&
+          !internalRpc &&
+          sourceClient?.connect.role === "operator"
+            ? async (request, timeoutMs) => {
+                const { dispatchTrustedPluginGatewayMethod } = await import("./server-plugins.js");
+                assertInvocationCurrent();
+                return dispatchTrustedPluginGatewayMethod("plugin.approval.request", request, {
+                  scopes: [APPROVALS_SCOPE],
+                  timeoutMs,
+                  signal: params.signal,
+                });
+              }
+            : undefined,
         workspaceDir,
       },
       signal: params.signal,
@@ -600,7 +615,6 @@ async function invokeGatewayToolWithSignal(
         requiresApproval: hookResult.deniedReason === "plugin-approval",
       });
     }
-    // Keep byte custody even when hooks or hydration replace buffers with stored paths.
     hasClientUploads ||= !internalRpc && isToolUploadRequest(toolName, hookResult.params);
     const result = await withOperatorToolGatewayAuthority(
       {
@@ -614,8 +628,6 @@ async function invokeGatewayToolWithSignal(
         assertInvocationCurrent();
         assertCapturedInputCommitAllowed();
         createGatewayToolPolicyAssertion(tool, params.cfg)(hookResult.params);
-        // Bind the request's Gateway as an admitted agent run does, so the tool's own
-        // Gateway calls dispatch in process under this caller's scopes.
         const scope = getPluginRuntimeGatewayRequestScope();
         const context = scope?.context;
         return await withGatewayToolCallerIdentity(
@@ -625,7 +637,6 @@ async function invokeGatewayToolWithSignal(
             gatewayContextResolver: scope?.resolveGatewayContext ?? (context && (() => context)),
           },
           () =>
-            // MCP requests recheck caller authority at server I/O, after reconnection or catalog waits.
             runWithSessionMcpToolCallAuthority(
               getPluginToolMeta(tool)?.mcp ? assertInvocationCurrent : undefined,
               () => tool.execute?.(toolCallId, hookResult.params, params.signal),
@@ -648,7 +659,6 @@ async function invokeGatewayToolWithSignal(
             asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
           )
         : undefined;
-    // The send may create its session row. Returning its receipt still requires live caller authority.
     if (delivery?.status === "settled" || delivery?.partialDelivery === true) {
       assertCallerCurrent();
     } else {
@@ -662,6 +672,10 @@ async function invokeGatewayToolWithSignal(
       result,
     };
   } catch (err) {
+    // Only the requested tool's own pre-entry refusal is safe to retry; a nested tool's is not.
+    if (readPluginToolRefusedBeforeEntry(err) === toolName) {
+      throw err;
+    }
     const inputStatus = resolveToolInputErrorStatus(err);
     if (inputStatus !== null) {
       return failure(
@@ -682,7 +696,6 @@ async function invokeGatewayToolWithSignal(
   }
 }
 
-/** Resolves, authorizes, and invokes one gateway-visible core/plugin/MCP/channel tool. */
 export async function invokeGatewayTool(
   params: InvokeGatewayToolParams,
 ): Promise<ToolsInvokeOutcome> {

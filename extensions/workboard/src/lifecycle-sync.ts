@@ -5,15 +5,21 @@ import {
   resolveAgentRunLifecycleTerminalFacts,
 } from "openclaw/plugin-sdk/agent-lifecycle";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 import {
   cleanupWorkboardCardWorktree,
   isWorkboardWorktreeCleanupCandidate,
   type WorkboardWorktreeCleanupRuntime,
 } from "./dispatcher-workspace.js";
+import { isWorkboardCardStarting } from "./dispatcher.js";
 import { reconcileDanglingWorkboardSession } from "./lifecycle-dangling.js";
+import {
+  readWorkboardLifecycleSessions,
+  type WorkboardLifecycleSession,
+  type WorkboardLifecycleSessionReadOptions,
+  type WorkboardLifecycleSessionSnapshot,
+  type WorkboardLifecycleSweep,
+} from "./lifecycle-sessions.js";
 import {
   workboardCardMatchesLifecycleLink,
   workboardCardSessionLookupKey,
@@ -23,10 +29,18 @@ import type { WorkboardStore } from "./store.js";
 
 const WORKBOARD_LIFECYCLE_SWEEP_MS = 60_000;
 const WORKBOARD_STALE_SESSION_MS = 30 * 60 * 1000;
-const WORKBOARD_SESSION_LOOKUP_LIMIT = 2;
 const WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT = 32;
-// Prepared hook generations route to the active service, never a worker's
-// caller authority. Gateway restart clears readiness and the active handler.
+const CLEANUP_MAX_DELAY_MS = 60 * 60_000;
+
+function cleanupBinding(card: WorkboardCard) {
+  const workspace = card.metadata?.automation?.workspace;
+  return JSON.stringify([
+    workspace?.path,
+    workspace?.branch,
+    workspace?.sourcePath,
+    workspace?.sourceBranch,
+  ]);
+}
 const workboardLifecycleGatewayState = resolveGlobalSingleton<{
   ready: boolean;
   abortSignal?: AbortSignal;
@@ -48,28 +62,6 @@ type WorkboardLifecycleObservation = Partial<
   state: keyof typeof LIFECYCLE_TARGETS;
 };
 
-type WorkboardLifecycleSession = {
-  key: string;
-  updatedAt?: number;
-  status?: "running" | "done" | "failed" | "killed" | "timeout";
-  hasActiveRun?: boolean;
-  abortedLastRun?: boolean;
-  subagentRunState?: "paused";
-  /** Set by the session row when a Gateway restart tombstoned the session. */
-  restartRecoveryStatus?: "tombstoned";
-};
-
-type WorkboardLifecycleSessionSnapshot = {
-  sessions: WorkboardLifecycleSession[];
-  complete: boolean;
-  /**
-   * True only when a keyed read actually consulted the Gateway. An empty list is a
-   * confirmed absence only then; while the Gateway is unavailable the same empty list
-   * means unknown, and absence conclusions must never be drawn from it.
-   */
-  authoritative?: boolean;
-};
-
 function sessionProvesPreparedAcceptance(session: WorkboardLifecycleSession): boolean {
   return (
     session.hasActiveRun === true ||
@@ -80,18 +72,11 @@ function sessionProvesPreparedAcceptance(session: WorkboardLifecycleSession): bo
   );
 }
 
-type WorkboardLifecycleSweep = {
-  agentIds?: Promise<string[]>;
-};
-
-type WorkboardLifecycleSessionReadOptions = {
-  sessionKey: string;
-  sweep?: WorkboardLifecycleSweep;
-};
-
 type WorkboardLifecycleSessionReader = (
   options: WorkboardLifecycleSessionReadOptions,
 ) => Promise<WorkboardLifecycleSessionSnapshot>;
+
+export { readWorkboardLifecycleSessions };
 
 type WorkboardLifecycleMatchHandler = (input: {
   cards: readonly WorkboardCard[];
@@ -114,8 +99,6 @@ function needsWorkboardLifecycleReconciliation(card: WorkboardCard, now: number)
   if (card.metadata?.archivedAt) {
     return false;
   }
-  // A running claim can own an accepted session even when persisting its link failed.
-  // Keep those cards, and stale cleanup, in the missed-event recovery sweep.
   const claim = card.metadata?.claim;
   const settled = card.status === "review" || card.status === "blocked" || card.status === "done";
   return Boolean(
@@ -215,8 +198,6 @@ export async function syncWorkboardSubagentEnded(params: {
     for (const matched of synced.cards) {
       const card = await params.store.get(matched.id);
       if (card && isWorkboardWorktreeCleanupCandidate(card)) {
-        // The end hook can precede command cleanup. Gateway replay waits for the
-        // command to release its worktree lease; removal still checks custody.
         if (params.event.runId) {
           await params.runtime.subagent.waitForRun({ runId: params.event.runId });
         }
@@ -239,8 +220,6 @@ async function syncWorkboardRunSettled(params: {
 }): Promise<number> {
   const { event } = params;
   const phase = event.data.phase;
-  // The execution owner publishes this only after fallback settles. Attempt hooks
-  // and yielded parents are not completion facts; never infer completion from idleness.
   if (
     event.stream !== "lifecycle" ||
     (phase !== "end" && phase !== "error") ||
@@ -306,130 +285,6 @@ function lifecycleFromSession(
   return { state: "idle", sourceUpdatedAt };
 }
 
-function normalizeSession(value: unknown): WorkboardLifecycleSession | undefined {
-  if (!isRecord(value) || typeof value.key !== "string" || !value.key) {
-    return undefined;
-  }
-  const status =
-    value.status === "running" ||
-    value.status === "done" ||
-    value.status === "failed" ||
-    value.status === "killed" ||
-    value.status === "timeout"
-      ? value.status
-      : undefined;
-  return {
-    key: value.key,
-    ...(typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
-      ? { updatedAt: value.updatedAt }
-      : {}),
-    ...(status ? { status } : {}),
-    ...(typeof value.hasActiveRun === "boolean" ? { hasActiveRun: value.hasActiveRun } : {}),
-    ...(value.abortedLastRun === true ? { abortedLastRun: true } : {}),
-    ...(value.subagentRunState === "paused" ? { subagentRunState: "paused" as const } : {}),
-    ...(value.restartRecoveryStatus === "tombstoned"
-      ? { restartRecoveryStatus: "tombstoned" as const }
-      : {}),
-  };
-}
-
-export async function readWorkboardLifecycleSessions(
-  gateway: Pick<OpenClawPluginApi["runtime"]["gateway"], "isAvailable"> & {
-    request: (
-      ...args: Parameters<OpenClawPluginApi["runtime"]["gateway"]["request"]>
-    ) => Promise<unknown>;
-  },
-  options: WorkboardLifecycleSessionReadOptions,
-): Promise<WorkboardLifecycleSessionSnapshot> {
-  if (!(await gateway.isAvailable())) {
-    return { sessions: [], complete: false };
-  }
-  if (parseAgentSessionKey(options.sessionKey)) {
-    const payload = await gateway.request(
-      "sessions.describe",
-      { key: options.sessionKey, includeDerivedTitles: false, includeLastMessage: false },
-      { scopes: ["operator.read"] },
-    );
-    if (!isRecord(payload) || (payload.session !== null && !isRecord(payload.session))) {
-      throw new Error("sessions.describe returned an invalid lifecycle snapshot");
-    }
-    const session = normalizeSession(payload.session);
-    // Completeness is scoped to the requested identity, never the catalog, but it does
-    // establish this identity: the Gateway was consulted, so an empty list is a
-    // confirmed absence rather than an unknown one. `authoritative` carries that
-    // confirmation to the fork's dangling-link reader, which only blocks on a keyed
-    // read that actually consulted the Gateway.
-    return { sessions: session ? [session] : [], complete: true, authoritative: true };
-  }
-  if (options.sessionKey.startsWith("subagent:workboard-")) {
-    // Success and failure are shared only within this admitted sweep.
-    const sweep: WorkboardLifecycleSweep = options.sweep ?? {};
-    sweep.agentIds ??= gateway
-      .request("agents.list", {}, { scopes: ["operator.read"] })
-      .then((payload) => {
-        if (!isRecord(payload) || !Array.isArray(payload.agents)) {
-          throw new Error("agents.list returned an invalid ownership snapshot");
-        }
-        return payload.agents.map((agent) => {
-          if (!isRecord(agent) || typeof agent.id !== "string" || !agent.id) {
-            throw new Error("agents.list returned an invalid agent identity");
-          }
-          return agent.id;
-        });
-      });
-    const sessions: WorkboardLifecycleSession[] = [];
-    for (const agentId of await sweep.agentIds) {
-      const exact = await readWorkboardLifecycleSessions(gateway, {
-        sessionKey: `agent:${agentId}:${options.sessionKey}`,
-      });
-      if (!exact.complete) {
-        return { sessions: [], complete: false, authoritative: true };
-      }
-      sessions.push(...exact.sessions);
-    }
-    return { sessions, complete: true };
-  }
-  let includeUnknown = false;
-  if (options.sessionKey === "unknown") {
-    const agentsPayload = await gateway.request("agents.list", {}, { scopes: ["operator.read"] });
-    if (!isRecord(agentsPayload) || typeof agentsPayload.selectionRequired !== "boolean") {
-      throw new Error("agents.list returned an invalid ownership snapshot");
-    }
-    // The unknown key is a legacy ownerless sentinel. Preserve an existing
-    // captured link only while the Gateway proves that its owner is unambiguous.
-    includeUnknown = !agentsPayload.selectionRequired;
-  }
-  const payload = await gateway.request(
-    "sessions.list",
-    {
-      source: "workboard-lifecycle",
-      rowMode: "compact",
-      search: options.sessionKey,
-      limit: WORKBOARD_SESSION_LOOKUP_LIMIT,
-      configuredAgentsOnly: true,
-      archived: "all",
-      includeGlobal: false,
-      includeUnknown,
-    },
-    { scopes: ["operator.read"] },
-  );
-  if (!isRecord(payload) || !Array.isArray(payload.sessions)) {
-    throw new Error("sessions.list returned an invalid lifecycle snapshot");
-  }
-  const sessions = payload.sessions.flatMap((value) => {
-    const session = normalizeSession(value);
-    return session ? [session] : [];
-  });
-  return {
-    sessions,
-    // An exact hit establishes this identity despite unrelated title matches.
-    // Otherwise, only a short page can prove absence or a unique suffix owner.
-    complete:
-      sessions.some((session) => session.key === options.sessionKey) ||
-      payload.sessions.length < WORKBOARD_SESSION_LOOKUP_LIMIT,
-  };
-}
-
 export function createWorkboardLifecycleService(params: {
   store: WorkboardStore;
   worktrees?: WorkboardWorktreeCleanupRuntime;
@@ -441,6 +296,10 @@ export function createWorkboardLifecycleService(params: {
   let begin: (() => void) | undefined;
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
+  const retries = new Map<
+    string,
+    { binding: string; delay: number; retryAt: number; warnAt: number }
+  >();
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
@@ -449,20 +308,63 @@ export function createWorkboardLifecycleService(params: {
     if (!params.worktrees) {
       return;
     }
-    const candidates = cards.filter(isWorkboardWorktreeCleanupCandidate);
+    const now = Date.now();
+    const eligible = cards.filter(isWorkboardWorktreeCleanupCandidate);
+    const active = new Set(eligible.map((card) => card.id));
+    for (const id of retries.keys()) {
+      if (!active.has(id)) {
+        retries.delete(id);
+      }
+    }
+    // Cooling down must not spend any of the rotating batch's slots.
+    const candidates = eligible.filter((card) => {
+      const retry = retries.get(card.id);
+      if (!retry) {
+        return true;
+      }
+      if (retry.binding !== cleanupBinding(card)) {
+        retries.delete(card.id);
+        return true;
+      }
+      return now >= retry.retryAt;
+    });
     const start = cleanupCursor % Math.max(candidates.length, 1);
     const rotated = [...candidates.slice(start), ...candidates.slice(0, start)];
     const batch = rotated.slice(0, WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT);
     cleanupCursor = candidates.length === 0 ? 0 : (start + batch.length) % candidates.length;
     for (const card of batch) {
+      let failure: string | undefined;
       try {
-        await cleanupWorkboardCardWorktree({
+        const outcome = await cleanupWorkboardCardWorktree({
           store: params.store,
           worktrees: params.worktrees,
           card,
         });
+        if (outcome !== "retained") {
+          retries.delete(card.id);
+          continue;
+        }
       } catch (error) {
-        warn(`workboard worktree cleanup failed for card ${card.id}: ${String(error)}`);
+        failure = String(error);
+      }
+      const previous = retries.get(card.id);
+      const delay = Math.min(
+        CLEANUP_MAX_DELAY_MS,
+        2 * (previous?.delay ?? WORKBOARD_LIFECYCLE_SWEEP_MS),
+      );
+      const failedAt = Date.now();
+      const warnAt = previous?.warnAt ?? 0;
+      const log = failure !== undefined && failedAt >= warnAt;
+      retries.set(card.id, {
+        binding: cleanupBinding(card),
+        delay,
+        retryAt: failedAt + delay,
+        warnAt: log ? failedAt + CLEANUP_MAX_DELAY_MS : warnAt,
+      });
+      if (log) {
+        warn(
+          `workboard worktree cleanup failed for card ${card.id} (retry in ${delay / 1000}s): ${failure}`,
+        );
       }
     }
   };
@@ -522,6 +424,7 @@ export function createWorkboardLifecycleService(params: {
             }
             const cardsByKey = new Map<string, WorkboardCard[]>();
             const now = Date.now();
+            await params.store.renewLiveClaims(cards, now);
             const sweep: WorkboardLifecycleSweep = {};
             for (const card of cards.filter((candidate) =>
               needsWorkboardLifecycleReconciliation(candidate, now),
@@ -534,7 +437,6 @@ export function createWorkboardLifecycleService(params: {
             for (const [sessionKey, linkedCards] of cardsByKey) {
               try {
                 const snapshot = await readSessions({ sessionKey, sweep });
-                // A partial suffix search cannot establish a unique owner or absence.
                 if (!snapshot.complete) {
                   continue;
                 }
@@ -545,7 +447,6 @@ export function createWorkboardLifecycleService(params: {
                   const candidates = lookupKey.startsWith("subagent:workboard-")
                     ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
                     : [];
-                  // Persisted links win; an unlinked dispatcher claim needs one configured owner.
                   const session =
                     sessions.find((entry) => entry.key === lookupKey) ??
                     (candidates.length === 1 ? candidates[0] : undefined);
@@ -565,6 +466,9 @@ export function createWorkboardLifecycleService(params: {
                     launch?.phase === "prepared" &&
                     (preparedAcceptanceAt === undefined || preparedAcceptanceAt < launch.preparedAt)
                   ) {
+                    if (isWorkboardCardStarting(store, card.id)) {
+                      continue;
+                    }
                     await store.failPreparedLaunch(card.id, {
                       expectedLaunch: launch,
                       reason:
@@ -672,8 +576,6 @@ export function createWorkboardLifecycleService(params: {
           return;
         }
         begun = true;
-        // The Gateway lifecycle signal owns the first bounded sweep; terminal
-        // hooks keep end-state writes immediate between 60-second sweeps.
         void reconcile();
       };
       beginWhenGatewayReady();

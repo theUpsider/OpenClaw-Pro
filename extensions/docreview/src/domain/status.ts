@@ -6,7 +6,7 @@ import type { Verdict, VerdictDecision } from "./verdict.js";
  * review already keeps (revisions, remarks, verdicts and the lifecycle entries below); it is
  * never stored, so it cannot drift from the facts it summarizes.
  */
-export const REVIEW_STATES = [
+const REVIEW_STATES = [
   "new",
   "in-review",
   "incorporating",
@@ -15,11 +15,11 @@ export const REVIEW_STATES = [
   "returned",
   "released",
 ] as const;
-export type ReviewState = (typeof REVIEW_STATES)[number];
+type ReviewState = (typeof REVIEW_STATES)[number];
 
 /** List sections: what waits for the reviewer, what someone else works on, what is done. */
-export const REVIEW_GROUPS = ["waiting", "working", "done", "technical"] as const;
-export type ReviewGroup = (typeof REVIEW_GROUPS)[number];
+const REVIEW_GROUPS = ["waiting", "working", "done", "technical"] as const;
+type ReviewGroup = (typeof REVIEW_GROUPS)[number];
 
 /**
  * Reviewer actions that are not a verdict. Append-only like verdicts; a withdrawn accept
@@ -28,6 +28,7 @@ export type ReviewGroup = (typeof REVIEW_GROUPS)[number];
 export type LifecycleEntry =
   | {
       type: "incorporate";
+      requestId?: string;
       at: string;
       by: string;
       /** The revision the agent was asked to work on; a newer one ends the wait. */
@@ -35,10 +36,27 @@ export type LifecycleEntry =
       /** "Einarbeiten und abnehmen": accept automatically when nothing was skipped. */
       accept: boolean;
     }
+  | {
+      type: "incorporate-cancelled";
+      at: string;
+      by: string;
+      requestId: string;
+      baseRevisionId: string;
+    }
   | { type: "reopened"; at: string; by: string; note?: string }
   /** A mail draft released for sending: bound to exactly this text (sha256). */
   | { type: "release"; at: string; by: string; revisionId: string; sha256: string }
   | { type: "verdict-withdrawn"; at: string; by: string; verdictAt: string };
+
+// A cancellation ends the wait without reviving an older auto-accept request.
+export function latestIncorporation(lifecycle: readonly LifecycleEntry[], revisionId: string) {
+  const latest = lifecycle.findLast(
+    (entry) =>
+      (entry.type === "incorporate" || entry.type === "incorporate-cancelled") &&
+      entry.baseRevisionId === revisionId,
+  );
+  return latest?.type === "incorporate" ? latest : undefined;
+}
 
 export type RevisionFacts = {
   id: string;
@@ -53,7 +71,7 @@ export type RevisionFacts = {
 
 export type NotAcceptedReason =
   | { reason: "skipped"; count: number; first: string }
-  | { reason: "reopened" | "decided" | "expired" };
+  | { reason: "reopened" | "decided" | "expired" | "requestMismatch" };
 
 export type DocumentStatus = {
   state: ReviewState;
@@ -97,8 +115,6 @@ export type StatusInput = {
   incorporateTimeoutMs: number;
 };
 
-const WAITING: ReadonlySet<ReviewState> = new Set(["new", "in-review", "revised"]);
-
 function later(a: string | undefined, b: string | undefined): string | undefined {
   if (!a) {
     return b;
@@ -117,7 +133,7 @@ function isAfter(a: string, b: string | undefined): boolean {
  * The revision a verdict judged. New verdicts name it; older ones carry it only in the
  * hash key `<name>#<revisionId>`, and the oldest only by time.
  */
-export function verdictRevisionId(verdict: Verdict, documentName: string): string | undefined {
+function verdictRevisionId(verdict: Verdict, documentName: string): string | undefined {
   if (verdict.revisionId) {
     return verdict.revisionId;
   }
@@ -153,7 +169,7 @@ export function effectiveVerdict(
 }
 
 /** The latest moment the reviewer did something on this review. */
-export function lastReviewerTouch(input: {
+function lastReviewerTouch(input: {
   annotations: readonly Annotation[];
   verdicts: readonly Verdict[];
   lifecycle: readonly LifecycleEntry[];
@@ -171,7 +187,19 @@ export function lastReviewerTouch(input: {
       touched = later(touched, verdict.decidedAt);
     }
   }
+  const cancelled = new Set<string>();
   for (const entry of input.lifecycle) {
+    if (entry.type === "incorporate-cancelled") {
+      cancelled.add(entry.requestId);
+    }
+  }
+  for (const entry of input.lifecycle) {
+    if (
+      entry.type === "incorporate-cancelled" ||
+      (entry.type === "incorporate" && entry.requestId && cancelled.has(entry.requestId))
+    ) {
+      continue;
+    }
     touched = later(touched, entry.at);
   }
   return touched;
@@ -218,13 +246,11 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
     since = verdict.decidedAt;
   } else {
     const reopened = input.lifecycle.findLast((entry) => entry.type === "reopened");
-    const asked = input.lifecycle.findLast(
-      (entry): entry is Extract<LifecycleEntry, { type: "incorporate" }> =>
-        entry.type === "incorporate" &&
-        entry.baseRevisionId === input.current.id &&
-        isAfter(entry.at, verdict?.decidedAt) &&
-        isAfter(entry.at, reopened?.at),
-    );
+    const request = latestIncorporation(input.lifecycle, input.current.id);
+    const asked =
+      request && isAfter(request.at, verdict?.decidedAt) && isAfter(request.at, reopened?.at)
+        ? request
+        : undefined;
     const waiting =
       asked && input.now.getTime() - Date.parse(asked.at) < input.incorporateTimeoutMs;
     const released = input.lifecycle.findLast(
@@ -276,9 +302,4 @@ export function deriveStatus(input: StatusInput): DocumentStatus {
       : {}),
     ...(technical ? { technical: true } : {}),
   };
-}
-
-/** Counted in "Wartet auf dich"; technical attachments are listed but never counted. */
-export function waitsForReviewer(status: DocumentStatus): boolean {
-  return status.group === "waiting" && WAITING.has(status.state);
 }

@@ -17,6 +17,10 @@ Gateway owns placement, including an empty managed workspace for a chat without
 a repository, and rejects attempts to select a local or different execution
 target. Normal users do not need manual dispatch privileges.
 
+Sessions that require sandboxing cannot use a paired-device profile, including
+as the deployment-required destination. Choose a cloud worker profile for those
+sessions. A paired device's managed workspace does not confine its OS account.
+
 If preparation fails, the initial message remains unsent and the existing
 placement recovery flow offers Retry or Stop. There is no local fallback. The
 optional selection procedures below apply when the Gateway has no required
@@ -36,8 +40,7 @@ request does not start a process.
 
 Codex launches its exec-server directly, so paired-device and cloud-node placement do not consume an OpenClaw worker slot and remain eligible when those slots are full. OpenClaw `worker-turn` placement still requires an available worker slot.
 
-Approval permits process execution and filesystem access anywhere the node's
-operating system account allows. The exact placement workspace controls the
+Launch approval does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The exact placement workspace controls the
 starting directory and reconciled changes, not OS-level confinement. Trust the
 paired device, and use a separate least-privilege OS account when isolation is
 required.

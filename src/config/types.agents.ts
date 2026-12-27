@@ -24,9 +24,9 @@ export type AgentConfig = Omit<
   heartbeat?: Omit<NonNullable<AgentDefaultsConfig["heartbeat"]>, "agentId">;
   memory?: {
     search?: MemorySearchConfig;
+    dreaming?: { enabled?: boolean };
   };
   tts?: TtsConfig & { prefsPath?: string };
-  /** Optional per-agent sandbox overrides. */
   sandbox?: AgentSandboxConfig;
   tools?: AgentToolsConfig;
 };

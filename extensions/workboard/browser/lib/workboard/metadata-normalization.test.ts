@@ -284,6 +284,15 @@ describe("Workboard review-request metadata boundary", () => {
     createdAt: 1_700_000_000_000,
   };
 
+  it("keeps review requests and a wake session alongside review and dispatch metadata", () => {
+    const metadata = {
+      automation: { wakeSessionKey: "agent:main:waiting", dispatchMode: "external" },
+      review: { id: "review-1", cardId: "card" },
+      reviewRequests: [request],
+    };
+    expect(normalizeMetadata(metadata)).toEqual(metadata);
+  });
+
   it("keeps whole review-request entries and drops the ones the board cannot render", () => {
     expect(
       normalizeMetadata({

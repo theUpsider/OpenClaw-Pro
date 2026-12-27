@@ -81,7 +81,6 @@ function selectsChildEntries(
   return request.selection?.kind === "children";
 }
 
-/** Private source preparation belongs to the async worker dispatch, before native row reads. */
 export async function readExactSessionEntriesWithLifecycleAsync(
   request: SessionExactEntriesWorkerInput,
   signal: AbortSignal,
@@ -95,7 +94,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
       inspectionSnapshot,
       ...selection
     } = request;
-    // Cold sources are identified here, without opening or initializing the original database.
     const expectedIdentity =
       admittedIdentity ?? readDatabasePathIdentitySync(request.database.path);
     if (
@@ -106,6 +104,7 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         request.projection !== "exact" &&
         request.projection !== "list" &&
         request.projection !== "worktree" &&
+        request.projection !== "worktree-terminal" &&
         request.projection !== undefined)
     ) {
       throw new Error("Session authority inspection requires its admitted physical source");
@@ -158,8 +157,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
         }
         throw new SessionMetadataUnavailableError(read.reason);
       }
-      // Keep the private reader's identity intact. The host binds this copy provenance
-      // to its pre-dispatch source and retained writer publications before disclosure.
       result = {
         ...read.value,
         snapshotSource: {
@@ -180,7 +177,6 @@ export async function readExactSessionEntriesWithLifecycleAsync(
   return readExactSessionEntriesWithLifecycle(request);
 }
 
-/** Exact facts are one statement; richer selections retain their shared snapshot. */
 export function readExactSessionEntriesWithLifecycle(
   request: SessionExactEntriesWorkerInput,
   capturedDatabase?: OpenClawAgentReadOnlyDatabase,
@@ -252,8 +248,6 @@ export function readExactSessionEntriesWithLifecycle(
             }),
           };
         };
-        // Lifecycle metadata uses the captured session ID. A replaced header may be newer
-        // than the entry; its own transcript snapshot suffices for this descriptive fallback.
         return read();
       },
       { ...request.database, env: request.env },
@@ -269,37 +263,37 @@ export function readExactSessionEntriesWithLifecycle(
     }
     return { kind: "session-exact-entries", entries: [], lifecycleTimestamps: {} };
   }
-  if (
-    (request.projection === "exact" || request.projection === "worktree") &&
-    !request.transcript
-  ) {
-    // Logical accessors validate only their candidates; unrelated rows are not listing admission.
+  const worktree = request.projection === "worktree" || request.projection === "worktree-terminal";
+  if ((request.projection === "exact" || worktree) && !request.transcript) {
     let source: SessionExactEntriesWorkerResult["source"];
     const read = readDatabase(
       (database) => {
         source = captureSessionEntryReadSource(database, request.expectedIdentity);
-        if (request.projection === "worktree" && !request.manualCompact) {
-          return {
-            entries: readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys),
-          };
+        const readOwners = () =>
+          readSessionWorktreeOwnerFactsInDatabase(
+            database,
+            request.sessionKeys,
+            request.projection === "worktree-terminal",
+          );
+        if (worktree && !request.manualCompact) {
+          return { entries: readOwners() };
         }
         using sourceGuard = prepareSessionColdSourceGuard(
           { ...request.database, env: request.env },
           request.manualCompact?.sources,
         );
         return snapshot(database, () => {
-          const entries =
-            request.projection === "worktree"
-              ? readSessionWorktreeOwnerFactsInDatabase(database, request.sessionKeys)
-              : request.sessionKeys.flatMap((sessionKey) => {
-                  const entry = readExactSessionEntryRow(
-                    database,
-                    sessionKey,
-                    request.snapshotFields ?? "full",
-                    "canonical",
-                  )?.entry;
-                  return entry ? [{ sessionKey, entry }] : [];
-                });
+          const entries = worktree
+            ? readOwners()
+            : request.sessionKeys.flatMap((sessionKey) => {
+                const entry = readExactSessionEntryRow(
+                  database,
+                  sessionKey,
+                  request.snapshotFields ?? "full",
+                  "canonical",
+                )?.entry;
+                return entry ? [{ sessionKey, entry }] : [];
+              });
           return {
             entries,
             ...(request.manualCompact
@@ -598,10 +592,8 @@ export function readExactSessionEntriesWithLifecycle(
   };
 }
 
-/** Entry, board presence, and summary validity describe one committed snapshot. */
 export function readSessionRowDatabaseFacts(
   request: SessionRowFactsWorkerInput,
-  /** Display reads load the title reader lazily; selection reads never need it. */
   readFirstUserMessage?: (scope: SessionTranscriptReadScope) => string | null,
 ): SessionRowFactsWorkerResult {
   if (request.sessionKeys.length > MAX_SESSION_ROW_FACTS_KEYS) {
@@ -631,8 +623,6 @@ export function readSessionRowDatabaseFacts(
                 return [];
               }
               const { entry } = selected;
-              // Metadata creates a window before any transcript exists. Its missing
-              // preview cache is not an unknown history requiring optional backfill.
               const storedTranscript = !selected.row.row_transcript_present
                 ? EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION
                 : readStoredSessionRowTranscriptProjection({
@@ -641,12 +631,15 @@ export function readSessionRowDatabaseFacts(
                     transcriptUpdatedAt: selected.row.row_transcript_source_updated_at,
                     indexedSeq: selected.row.row_transcript_indexed_seq,
                   });
-              // A legacy or append-only cache misses facts; a display row's exact read owns them.
               const transcript =
                 !request.transcript ||
                 (storedTranscript &&
                   storedTranscript.lastAssistantMessage !== "unknown" &&
-                  storedTranscript.hasMessages !== undefined)
+                  storedTranscript.hasMessages !== undefined &&
+                  (entry.status !== "done" ||
+                    !entry.lastRunId ||
+                    !entry.fallbackNotice ||
+                    storedTranscript.terminalModel !== null))
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,
@@ -658,14 +651,12 @@ export function readSessionRowDatabaseFacts(
                 entry,
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
-                // An exact read settles unreadable (cold) history: no preview.
                 transcriptPreview: transcript
                   ? transcript.lastMessagePreview
                   : request.transcript
                     ? null
                     : undefined,
                 transcriptHasMessages: transcript?.hasMessages,
-                // An exact read settles the assistant fact even when history is unreadable.
                 transcriptAssistantMessage:
                   transcript &&
                   transcript.lastAssistantMessage !== "unchanged" &&
@@ -676,7 +667,6 @@ export function readSessionRowDatabaseFacts(
                       : "unknown",
                 transcriptTerminalModel: transcript?.terminalModel,
               };
-              // Only a settled failed title shows the first message, never as a saved name.
               if (readFirstUserMessage && needsSessionRowFallbackTitle(entry)) {
                 facts.fallbackTitle = !transcript?.hasMessages
                   ? null

@@ -63,7 +63,8 @@ vi.mock("../../../gateway/server-plugin-in-process-dispatch.js", async (importOr
   dispatchGatewayMethodInProcess: dispatchMock,
 }));
 
-vi.mock("../../../infra/agent-events.js", () => ({
+vi.mock("../../../infra/agent-events.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/agent-events.js")>()),
   getAgentEventLifecycleGeneration: () => "test-generation",
   isAgentEventLifecycleGenerationCurrent: (generation: string) => generation === "test-generation",
   registerAgentEventLifecycleRotationHandler: vi.fn(),
@@ -73,14 +74,16 @@ vi.mock("../../../infra/agent-events.js", () => ({
   }),
 }));
 
-vi.mock("../../../config/config.js", () => ({
+vi.mock("../../../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../config/config.js")>()),
   getRuntimeConfig: vi.fn(() => ({
     agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } },
   })),
 }));
 
-vi.mock("../../../config/sessions.js", () => {
+vi.mock("../../../config/sessions.js", async (importOriginal) => {
   return {
+    ...(await importOriginal<typeof import("../../../config/sessions.js")>()),
     loadSessionStore: vi.fn(() => sessionStore),
     resolveAgentIdFromSessionKey: (key: string) => {
       const match = key.match(/^agent:([^:]+)/);
@@ -121,32 +124,40 @@ const noopContextEngine = {
   assemble: async () => ({ messages: [], estimatedTokens: 0 }),
   compact: async () => ({ ok: true, compacted: false }),
 } satisfies ContextEngine;
-vi.mock("../announce/subagent-announce.js", () => ({
+vi.mock("../announce/subagent-announce.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../announce/subagent-announce.js")>()),
   captureSubagentCompletionReply: vi.fn(async () => undefined),
   runSubagentAnnounceFlow: announceSpy,
 }));
 
-vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
+vi.mock("../../../browser-lifecycle-cleanup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../browser-lifecycle-cleanup.js")>()),
   cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
 }));
 
-vi.mock("../../../context-engine/init.js", () => ({ ensureContextEnginesInitialized: vi.fn() }));
-vi.mock("../../../context-engine/registry.js", () => ({
+vi.mock("../../../context-engine/init.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../context-engine/init.js")>()),
+  ensureContextEnginesInitialized: vi.fn(),
+}));
+vi.mock("../../../context-engine/registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../context-engine/registry.js")>()),
   resolveContextEngine: vi.fn(async () => noopContextEngine),
 }));
-vi.mock("../../runtime-plugins.js", async () => {
+vi.mock("../../runtime-plugins.js", async (importOriginal) => {
   const { createEmptyPluginRegistry } = await import("../../../plugins/registry-empty.js");
   const loadRegistry = vi.fn<
     typeof import("../../runtime-plugins.js").loadAgentRuntimePluginRegistryHandle
   >(() => createEmptyPluginRegistry());
   return {
+    ...(await importOriginal<typeof import("../../runtime-plugins.js")>()),
     loadAgentRuntimePluginRegistryHandle: loadRegistry,
     loadAgentRuntimePluginRegistryHandleAsync: async (...args: Parameters<typeof loadRegistry>) =>
       loadRegistry(...args),
   };
 });
 
-vi.mock("../../../plugins/hook-runner-global.js", () => ({
+vi.mock("../../../plugins/hook-runner-global.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/hook-runner-global.js")>()),
   getGlobalHookRunner: vi.fn(() => ({
     hasHooks: (hookName: string) => hookName === "subagent_ended",
     runSubagentEnded: runSubagentEndedHookMock,
@@ -160,10 +171,15 @@ vi.mock("../../../plugins/hook-runner-global.js", () => ({
 vi.mock("../../../sessions/session-lifecycle-events.js", async (importOriginal) => {
   const { onSessionIdentityMutation } =
     await importOriginal<typeof import("../../../sessions/session-lifecycle-events.js")>();
-  return { emitSessionLifecycleEvent: emitSessionLifecycleEventMock, onSessionIdentityMutation };
+  return {
+    ...(await importOriginal<typeof import("../../../sessions/session-lifecycle-events.js")>()),
+    emitSessionLifecycleEvent: emitSessionLifecycleEventMock,
+    onSessionIdentityMutation,
+  };
 });
 
-vi.mock("../../internal-session-effects.js", () => ({
+vi.mock("../../internal-session-effects.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal-session-effects.js")>()),
   removeInternalSessionEffectsSession: removeInternalSessionEffectsSessionMock,
 }));
 

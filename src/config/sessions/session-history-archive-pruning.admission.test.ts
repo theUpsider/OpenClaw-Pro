@@ -68,7 +68,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // own() and gate() keep failure cleanup here, before mocks and database owners are released.
   releases.splice(0).forEach((release) => release());
   await Promise.allSettled(pending.splice(0));
   vi.restoreAllMocks();
@@ -159,7 +158,14 @@ it("keeps native page cleanup outside archive admission", async () => {
   const run = () =>
     pageReclamation.withSqliteSessionPageReclamation(
       options,
-      async (reclaim, _assertCurrent, _databaseOptions, archives) => {
+      async (reclaim, _assertCurrent, prepared, archives) => {
+        const completed = await reclaimSqliteFreePages(prepared, undefined, {
+          reclaimPages: reclaim,
+          maxElapsedMs: 0,
+          maxPages: 1,
+        });
+        expect(completed).toBe(false);
+        expect(nativeReclaim).not.toHaveBeenCalled();
         expect(await reclaim(1)).toMatchObject({ checkpointCompleted: true });
         pageComplete.resolve();
         return archives.withWriter(async () => {

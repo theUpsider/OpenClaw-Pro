@@ -1,8 +1,6 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
 
-// Private result metadata never changes model-facing content or serialized tool details.
-// The delivery promise shares the same lifetime as the existing whole-read cache.
 const deliveredFingerprints = new WeakMap<object, string>();
 
 export function rememberSkillInstructionDelivery(
@@ -39,8 +37,6 @@ export function getSkillInstructionFingerprint(result: unknown): string | undefi
     ? deliveredFingerprints.get(result)
     : undefined;
 }
-
-import { hash } from "node:crypto";
 
 export type SkillInstructionResult = {
   name: string;
@@ -87,9 +83,9 @@ export function bindSkillInstructionRead(
     instructionReads.set(instructions, {
       ...provenance,
       name: instructions.name,
-      sha256: hash("sha256", instructions.content),
+      sha256: sha256Hex(instructions.content),
       bytes,
-      textSha256: hash("sha256", text),
+      textSha256: sha256Hex(text),
     });
   }
 }

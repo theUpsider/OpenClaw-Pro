@@ -1,4 +1,3 @@
-/** Cloneable facts needed to deliver one committed cron notification. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
@@ -28,6 +27,7 @@ export type CronNotificationJob = Pick<
   | "wakeMode"
   | "owner"
 > & {
+  payloadKind?: CronJob["payload"]["kind"];
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
@@ -44,6 +44,7 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     ...(job.sourceConversation && { sourceConversation: { ...job.sourceConversation } }),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
+    payloadKind: job.payload.kind,
     state: {
       lastRunAtMs: job.state.lastRunAtMs,
       lastFailureAlertAtMs: job.state.lastFailureAlertAtMs,
@@ -84,7 +85,6 @@ export type CronFailureAlertRoute = {
   alternateRoute: boolean;
 };
 
-/** Select the same destination for the transport and its paired failure notice. */
 export function resolveCronFailureAlertSessionRoute(
   job: CronNotificationJob,
   agentId: string,
@@ -137,7 +137,9 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
+  skipRepairAfterPost?: true;
   plainOnly?: true;
+  hadPotentialSideEffects?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

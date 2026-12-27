@@ -150,6 +150,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      stable1220_hosted:
+        description: Use GitHub-hosted Telegram for 2026.12.20 stable FRV only
+        type: boolean
+        required: false
+        default: false
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -442,7 +447,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   PACKAGE_ARTIFACT_NAME: package-under-test-${{ github.run_id }}-${{ github.run_attempt }}
   TELEGRAM_PLUGIN_REGISTRY_ARTIFACT_NAME: package-acceptance-telegram-plugin-registry-${{ github.run_id }}-${{ github.run_attempt }}
 
@@ -1243,7 +1248,7 @@ jobs:
       - name: Setup Node 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Download package-under-test artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1561,6 +1566,7 @@ jobs:
     if: needs.resolve_package.outputs.telegram_enabled == 'true'
     uses: ./.github/workflows/npm-telegram-beta-e2e.yml
     with:
+      stable1220_hosted: ${{ inputs.stable1220_hosted || false }}
       runner_group: ${{ inputs.runner_group }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions || false }}
       package_spec: ${{ inputs.package_spec }}

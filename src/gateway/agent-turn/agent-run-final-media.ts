@@ -320,7 +320,6 @@ export async function finalizeAgentRunMedia(
         if (!rewritten) {
           throw new Error("WebChat final media has no owning assistant transcript message");
         }
-        // Committed transcript references own their artifacts even if this run is then revoked.
         retained = true;
         await linkFinalMedia(rewritten.messageId, content);
         await publishAssistantTranscriptRewrite({

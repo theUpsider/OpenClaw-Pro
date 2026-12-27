@@ -20,7 +20,6 @@ export function resolveSilentReplySettings(params: {
 } {
   const conversationType = classifySilentReplyConversationType(params);
   const normalizedSurface = normalizeLowercaseStringOrEmpty(params.surface);
-  // Surfaces are stored under normalized ids; keep explicit conversationType untouched.
   const surface = normalizedSurface ? params.cfg?.surfaces?.[normalizedSurface] : undefined;
   return {
     policy: resolveSilentReplyPolicyFromPolicies({

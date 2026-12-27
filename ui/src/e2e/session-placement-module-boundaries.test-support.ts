@@ -5,6 +5,7 @@ import { buildGatewaySessionSnapshot } from "../../../src/gateway/session-event-
 import type { GatewaySessionRow } from "../../../src/gateway/session-utils.types.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "../pages/new-session/cloud-profile-discovery.ts";
+import { nativeRuntime } from "../test-helpers/chat-model.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { navigateToControlUiSession, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import {
@@ -96,7 +97,9 @@ export function defineSessionPlacementModuleBoundaryTests(
     const gateway = await installMockGateway(page, {
       sessions: [initialSession],
       defaultAgentId: "cloud",
-      models: NEW_SESSION_MODEL_CATALOG,
+      models: NEW_SESSION_MODEL_CATALOG.map((model) =>
+        Object.assign({}, model, { agentRuntime: nativeRuntime() }),
+      ),
       operatorScopes: ["operator.admin", "operator.read", "operator.write"],
       deferredMethods: ["sessions.dispatch"],
       featureMethods: [
@@ -128,6 +131,7 @@ export function defineSessionPlacementModuleBoundaryTests(
             {
               id: "aws",
               providerId: "crabbox",
+              executionModes: ["worker-turn"],
               machines: [
                 {
                   id: "standard",
@@ -303,12 +307,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         match: profiles,
       });
       await pollDisabled(startButton).toBe(true);
-      // Hold each retry's deadline until the next deferred response is installed.
       await pauseVirtualClock(page);
       await gateway.rejectDeferred("environments.list", profileCatalogError, { match: profiles });
 
-      // A recorded request is not a processed failure. Let the page settle and
-      // schedule its next retry before advancing the clock.
       await pollDisabled(startButton).toBe(false);
       for (const delayMs of CLOUD_PROFILE_RETRY_DELAYS_MS) {
         await gateway.deferNext("environments.list", profiles);
@@ -340,7 +341,6 @@ export function defineSessionPlacementModuleBoundaryTests(
       expect(await retainedMachine.getAttribute("aria-pressed")).toBe("true");
       await page.keyboard.press("Escape");
 
-      // Placement events must render while the initial descriptor is still pending.
       await gateway.deferNext("sessions.describe", { key: sessionKey });
       await startButton.click();
 
@@ -366,6 +366,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         sessionKey,
       );
       await pollLocatorText(page.locator(".chat-thread")).toContain(message);
+      const pendingTurn = page.locator(".chat-group.user", { hasText: message });
+      await pollLocatorText(pendingTurn.locator(".chat-send-status")).toContain("Waiting to send");
+      expect(await pendingTurn.locator("time, .chat-send-status button").count()).toBe(0);
       runtimeLoad.resolve();
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toMatchObject({
@@ -436,7 +439,6 @@ export function defineSessionPlacementModuleBoundaryTests(
         match: { key: sessionKey },
       });
       await gateway.waitForRequest("sessions.list", { match: { spawnedBy: sessionKey } });
-      // Child hydration stays bounded independently of placement snapshot delivery.
       const childReads = (await gateway.getRequests("sessions.list")).filter(
         (request) => asNullableRecord(request.params)?.spawnedBy === sessionKey,
       );

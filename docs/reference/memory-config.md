@@ -471,26 +471,27 @@ The error shows the server origin and `/api/tags`, not credentials or private pr
     | Key                    | Type     | Default                        | Description                     |
     | ---------------------- | -------- | ------------------------------- | -------------------------------- |
     | `model`                | `string` | `amazon.titan-embed-text-v2:0` | Any Bedrock embedding model ID  |
-    | `outputDimensionality` | `number` | model default                  | For Titan V2: 256, 512, or 1024 |
+    | `outputDimensionality` | `number` | model default                  | Choose a supported length |
 
-    **Supported models** (with family detection and dimension defaults):
+    **Bedrock embedding dimensions**
 
     | Model ID                                   | Provider   | Default Dims | Configurable Dims          |
     | ------------------------------------------- | ---------- | ------------- | -------------------------- |
     | `amazon.titan-embed-text-v2:0`             | Amazon     | 1024         | 256, 512, 1024             |
     | `amazon.titan-embed-text-v1`               | Amazon     | 1536         | --                          |
     | `amazon.titan-embed-g1-text-02`            | Amazon     | 1536         | --                          |
-    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | --                          |
+    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | 256, 384, 1024             |
     | `amazon.nova-2-multimodal-embeddings-v1:0` | Amazon     | 1024         | 256, 384, 1024, 3072       |
     | `cohere.embed-english-v3`                  | Cohere     | 1024         | --                          |
     | `cohere.embed-multilingual-v3`             | Cohere     | 1024         | --                          |
-    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 384, 512, 768, 1024, 1536 |
+    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 512, 1024, 1536       |
     | `twelvelabs.marengo-embed-3-0-v1:0`        | TwelveLabs | 512          | --                          |
     | `twelvelabs.marengo-embed-2-7-v1:0`        | TwelveLabs | 1024         | --                          |
 
-    Throughput-suffixed variants (e.g., `amazon.titan-embed-text-v1:2:8k`) and region-prefixed inference profile IDs (e.g., `us.amazon.titan-embed-text-v2:0`) inherit the base model's configuration.
+    Throughput suffixes and region prefixes inherit the same limits. Leave fixed lengths unset.
+    Use 384 or 768 for Cohere v4 only on endpoints supporting those lengths.
 
-    **Region:** resolved in this order: the `memory.search.remote.baseUrl` override, the `models.providers.amazon-bedrock.baseUrl` config, `AWS_REGION`, `AWS_DEFAULT_REGION`, then a default of `us-east-1`.
+    **Region** follows `memory.search.remote.baseUrl`, `models.providers.amazon-bedrock.baseUrl`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`.
 
     **Authentication:** OpenClaw checks for `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `AWS_BEARER_TOKEN_BEDROCK` first, then falls through to the standard AWS SDK default credential provider chain:
 
@@ -993,6 +994,24 @@ The managed Gateway dreaming sidecar may additionally read dreaming settings fro
 Dreaming runs as one scheduled sweep and uses internal light/deep/REM phases as an implementation detail.
 
 For conceptual behavior and slash commands, see [Dreaming](/concepts/dreaming).
+
+### Leave one agent out
+
+Set `agents.entries.<agentId>.memory.dreaming.enabled` to `false` to exclude that agent from the scheduled sweep. The default is `true`.
+
+```json5
+{
+  agents: {
+    entries: {
+      "mail-reader": { memory: { dreaming: { enabled: false } } },
+    },
+  },
+}
+```
+
+For that agent the sweep reads no sessions, does not evaluate existing memory, writes nothing to its workspace, and calls no model. Existing files and records stay as they are; setting the value back picks them up again.
+
+In a workspace shared by several agents, the sweep still runs for the others and reads only their sessions. Notes and recall entries already in that shared workspace belong to the workspace, so give an agent its own workspace if its memory must not be processed. Manual commands such as `openclaw memory promote` and session backfill are not affected.
 
 ### User settings
 

@@ -1,5 +1,9 @@
-import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  isGatewayRestartDraining,
+} from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -12,6 +16,7 @@ import {
   ensureCompletionState,
   ensureDeliveryState,
   clearSubagentPendingDelivery,
+  isSubagentDeliveryClosed,
   recordRequesterHandoff,
 } from "./subagent-delivery-state.js";
 import {
@@ -24,9 +29,12 @@ import {
   shouldRemoveSubagentAttachments,
   GATEWAY_ADMISSION_RETRY_DELAY_MS,
   MIN_ANNOUNCE_RETRY_DELAY_MS,
+  resolveAnnounceRetryDelayMs,
 } from "./subagent-registry-helpers.js";
 import {
+  MAX_DETACHED_CLEANUP_RETRIES,
   retireSupersededCleanupIfNeeded,
+  runWithSubagentCleanupWorkAdmission,
   scheduleResumeSubagentRun,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
@@ -39,7 +47,6 @@ import {
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
-/** A drain refusal retries only while the same unfinished owner still holds the row. */
 function retainsSubagentRetryAfterDrain(
   context: SubagentLifecycleAnnounceCleanupContext,
   runId: string,
@@ -69,6 +76,22 @@ export function resumeSubagentAfterDrain(
     );
     context.options.resumedRuns.add(getSubagentRunRuntimeKey(entry));
   }
+}
+
+function finalizeSkippedRequesterDelivery(
+  draft: SubagentRunRecord,
+  skipRequesterDelivery: boolean,
+) {
+  clearSubagentPendingDelivery(draft);
+  if (skipRequesterDelivery) {
+    const delivery = ensureDeliveryState(draft);
+    if (delivery.status !== "delivered") {
+      delivery.status = "not_required";
+      delivery.disposition = undefined;
+    }
+    draft.suppressCompletionDelivery = undefined;
+  }
+  draft.wakeOnDescendantSettle = undefined;
 }
 
 export const finalizeSubagentCleanup = async (
@@ -150,19 +173,9 @@ export const finalizeSubagentCleanup = async (
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
-    const finalizeDelivery = (draft: SubagentRunRecord) => {
-      clearSubagentPendingDelivery(draft);
-      if (skipRequesterDelivery) {
-        const delivery = ensureDeliveryState(draft);
-        if (delivery.status !== "delivered") {
-          delivery.status = "not_required";
-          delivery.disposition = undefined;
-        }
-        draft.suppressCompletionDelivery = undefined;
-      }
-      draft.wakeOnDescendantSettle = undefined;
-    };
-    await finishCleanup(skipRequesterDelivery, undefined, finalizeDelivery);
+    await finishCleanup(skipRequesterDelivery, undefined, (draft) =>
+      finalizeSkippedRequesterDelivery(draft, skipRequesterDelivery),
+    );
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
@@ -184,8 +197,6 @@ export const finalizeSubagentCleanup = async (
         clearSubagentPendingDelivery(draft);
         delivery.lastDropReason = undefined;
       } else {
-        // A handoff stays pending for requester-settle.
-        // Nothing wakes a cron run requester: it reads this row itself.
         delivery.status = isCronRunSessionKey(draft.requesterSessionKey)
           ? "not_required"
           : "pending";
@@ -204,7 +215,6 @@ export const finalizeSubagentCleanup = async (
       completion.fallbackCapturedAt = undefined;
     };
     if (action === "delivered") {
-      // The send receipt is already durable; finish its bookkeeping in one write.
       await finishCleanup(
         false,
         entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
@@ -218,8 +228,6 @@ export const finalizeSubagentCleanup = async (
   }
 
   if (action === "session_queued") {
-    // The correlated queue owns transport now. Settlement, not admission,
-    // decides delivered versus blocked and re-enters cleanup afterward.
     await commit(
       (draft) => {
         draft.cleanupHandled = false;
@@ -229,9 +237,7 @@ export const finalizeSubagentCleanup = async (
     return;
   }
 
-  // Expiry settles delivery regardless of descendants; failed preparation must not block it.
   const expired = Date.now() >= resolveAnnounceDeliveryDeadline(entry, Date.now());
-  // Settled descendant delivery cannot hold this completion for unfinished cleanup.
   const activeDescendantRuns = expired
     ? 0
     : await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
@@ -247,7 +253,6 @@ export const finalizeSubagentCleanup = async (
     activeDescendants: activeDescendantRuns,
   });
   if (remainingAction === "history") {
-    // A result that missed its turn settles into requester history; nothing retries it.
     await finalizeResumedAnnounceGiveUp(context, {
       entry,
       cleanup,
@@ -265,7 +270,6 @@ export const finalizeSubagentCleanup = async (
     },
     () => params.resumedRuns.delete(runtimeKey),
   );
-  // Descendants may settle while this attempt still owns the deferred-state write.
   if (
     (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent, {
       excludeSettledDelivery: true,
@@ -284,7 +288,6 @@ export const finalizeSubagentCleanup = async (
   }
 };
 
-/** The child's status entry in requester history is the delivery; cleanup then finishes. */
 export const finalizeResumedAnnounceGiveUp = async (
   context: SubagentLifecycleAnnounceCleanupContext,
   giveUpParams: {
@@ -293,6 +296,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     cleanupGeneration?: number;
     completedAt?: number;
     stateContext?: OpenClawStateWorkerContext;
+    historyRetry?: boolean;
   },
 ) => {
   const params = context.options;
@@ -313,13 +317,100 @@ export const finalizeResumedAnnounceGiveUp = async (
   if (!isCurrent()) {
     return;
   }
+  const finishClosedDelivery = () =>
+    finishSubagentCleanup(context, {
+      entry,
+      cleanup: cleanup ?? entry.cleanup,
+      cleanupGeneration,
+      completedAt,
+      stateContext,
+      isCurrent,
+      skipRequesterSettleWake: true,
+      finalizeDelivery: (draft) => finalizeSkippedRequesterDelivery(draft, true),
+    });
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
   const settled = await settleSubagentCompletionInHistory({ subagent: entry });
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
+  if (settled === "requesterBusy") {
+    // Retry only the history write: the announcement already ended and must not run again.
+    // A restart resumes the run through normal cleanup.
+    const runtimeKey = getSubagentRunRuntimeKey(entry);
+    const retry = (delayMs: number, drainDeferrals = 0) => {
+      clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
+      const retryHistory = () => {
+        let admitted = false;
+        void runWithSubagentCleanupWorkAdmission(() => {
+          admitted = true;
+          return context.runBackgroundWork(entry, async () => {
+            if (context.scheduledResumeTimers.get(runtimeKey) !== timer) {
+              return;
+            }
+            context.scheduledResumeTimers.delete(runtimeKey);
+            await finalizeResumedAnnounceGiveUp(context, {
+              ...giveUpParams,
+              entry,
+              stateContext,
+              historyRetry: true,
+            });
+          });
+        }).catch((error: unknown) => {
+          const deferred = !admitted && error instanceof GatewayDrainingError;
+          if (!deferred) {
+            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          }
+          // Admission removes the timer; before admission a replacement cancels this retry.
+          if (!admitted && context.scheduledResumeTimers.get(runtimeKey) !== timer) {
+            return;
+          }
+          // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
+          // back off, and bound retries once the history write has committed.
+          try {
+            if (!isCurrent()) {
+              return;
+            }
+          } catch {
+            return;
+          }
+          if (entry.cleanupCompletedAt) {
+            return;
+          }
+          if (deferred) {
+            // Refused admission did not run cleanup or spend a cleanup retry.
+            const count = drainDeferrals + 1;
+            retry(resolveAnnounceRetryDelayMs(count), count);
+            return;
+          }
+          const failureCount = context.incrementCleanupFailureCount(entry);
+          if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
+            return;
+          }
+          retry(resolveAnnounceRetryDelayMs(failureCount));
+        });
+      };
+      // Do not retain earlier retry scopes while waiting for a busy requester.
+      const timer = runInDetachedAsyncContext(() => setTimeout(retryHistory, delayMs));
+      timer.unref();
+      context.scheduledResumeTimers.set(runtimeKey, timer);
+    };
+    retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    return;
+  }
   if (!settled) {
-    if (entry.delivery?.status === "delivered") {
+    // A retry still holds this cleanup attempt. When an earlier retry committed the history
+    // write but failed before finishing cleanup, finish it now.
+    if (entry.delivery?.status !== "delivered") {
+      throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
+    }
+    if (!giveUpParams.historyRetry) {
       return;
     }
-    throw new Error(`subagent completion settlement lost its owner: ${entry.runId}`);
   }
   await finishSubagentCleanup(context, {
     entry,
@@ -363,8 +454,6 @@ async function finishSubagentCleanup(
   const cleanupOwnerCurrent = () =>
     (cleanupGeneration === undefined || context.isCleanupGeneration(entry, cleanupGeneration)) &&
     context.isCleanupOwnerCurrent(entry);
-  // Hook loading is best-effort; durable delivery and cleanup must already
-  // be terminal before plugin code can fail or stall.
   await context.completeCleanupBookkeeping({
     runId: entry.runId,
     entry,
