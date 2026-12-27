@@ -51,6 +51,30 @@ Returning to a retained task preserves widget interactions and reading position;
 changed content refreshes in place. Older tasks may reload when reopened. A browser
 reload or a change of Gateway or signed-in user clears these retained views.
 
+## Pick up work in Atlas
+
+Open **Atlas** from Dashboards, the command palette or `/atlas`. Counts
+marked **Partial** cover loaded items only. Check **Sources & access** for
+missing pages or permissions. The agent selector limits threads only.
+Repeat **Scan up to 5 more pages** to reach older cards. Refresh starts over.
+
+**For me** shows decisions and input requests, not reviews or external waits.
+Inspect an item to follow recorded links or act in the original.
+
+Board IDs set defaults: `arbeit`/`work`, `ops`, `experimente`/`experiments`,
+`privat`/`private`. Personal labels take precedence. On other boards,
+`research`/`promotion` labels indicate Research. **Your mapping** overrides
+or disables defaults per item without changing originals or permissions.
+
+**SMS** searches thread titles including archives. Try the full study name
+too. Matches never assign a place. SMS messaging threads are excluded.
+
+**Confirm loaded set** saves a checkpoint. **What changed?** compares
+snapshots, not history. Newly loaded items may be old. This browser stores
+mappings, resume references and fingerprints per profile, gateway and scope,
+without titles or raw IDs. Without profile storage they're temporary.
+**Clear local view** removes these preferences.
+
 ## Arrange your task
 
 The main area and side panel can show either the dashboard or chat. Browser,

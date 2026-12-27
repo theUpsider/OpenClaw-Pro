@@ -109,6 +109,7 @@ function getCommandPaletteBaseItems(
 ): CommandPaletteItem[] {
   return [
     navigationItem("new-session", t("newSession.title"), "plus"),
+    navigationItem("atlas", t("tabs.atlas"), "globe"),
     navigationItem("sessions", t("palette.items.sessions"), "fileText"),
     navigationItem("meetings", t("tabs.meetings"), "book", {
       description: t("subtitles.meetings"),
