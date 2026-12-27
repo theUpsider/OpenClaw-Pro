@@ -14,6 +14,7 @@ import {
   emitAgentEventForRunContext,
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
@@ -692,10 +693,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                       sessionKey: params.harness.sessionKey,
                       sessionEntry: params.selection.sessionEntry,
                     });
-                  const detail =
-                    preparationError instanceof Error
-                      ? preparationError.message
-                      : String(preparationError);
+                  const detail = formatErrorMessage(preparationError);
                   throw new Error(
                     `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement because candidate preparation failed: ${detail}; select a compatible runtime or move the session back to the Gateway.`,
                     { cause: preparationError },
