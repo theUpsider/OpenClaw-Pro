@@ -457,7 +457,7 @@ async function runEmbeddedAgentForSession(
               const fallbackConfigured = modelFallbackAvailability.kind === "active";
               if (modelFallbackAvailability.kind === "disabled_by_model_override") {
                 log.warn(
-                  `[model-fallback] configured fallbacks disabled by user model override run=${params.runId} session=${redactedSessionId}`,
+                  `[model-fallback] configured fallbacks disabled by strict model override run=${params.runId} session=${redactedSessionId}`,
                 );
               }
               const resolvedSessionKey = normalizedSessionKey ?? runSessionTarget.sessionKey;

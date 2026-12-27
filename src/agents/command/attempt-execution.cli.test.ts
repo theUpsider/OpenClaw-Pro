@@ -563,6 +563,8 @@ describe("CLI attempt execution", () => {
     sessionStore: Record<string, SessionEntry>;
     runId: string;
     privateCompletion?: true;
+    modelFallbacksOverride?: string[];
+    samePrimarySavedCli?: boolean;
     configuredSelection?: {
       cfg: OpenClawConfig;
       opts: RunAgentAttemptParams["opts"];
@@ -578,15 +580,24 @@ describe("CLI attempt execution", () => {
       import("../agent-command-execution-identity.js"),
       import("./run-embedded-attempt.js"),
     ]);
+    const savedCliPick = params.sessionEntry.modelOverrideSource === "user";
     const cfg: OpenClawConfig = params.configuredSelection?.cfg ?? {
       agents: {
-        defaults: { model: { primary: "claude-cli/sonnet", fallbacks: ["claude-cli/opus"] } },
+        defaults: {
+          model: savedCliPick
+            ? {
+                primary: params.samePrimarySavedCli ? "claude-cli/sonnet" : "fixture/default",
+                fallbacks: ["fixture/backup"],
+              }
+            : { primary: "claude-cli/sonnet", fallbacks: ["claude-cli/opus"] },
+        },
       },
     };
     const opts: RunAgentAttemptParams["opts"] = {
       ...(params.configuredSelection?.opts ?? {
         message: "outer fallback",
-        modelFallbacksOverride: ["claude-cli/opus"],
+        modelFallbacksOverride:
+          params.modelFallbacksOverride ?? (savedCliPick ? undefined : ["claude-cli/opus"]),
       }),
       ...(params.privateCompletion === true ? { privateCompletion: true as const } : {}),
     };
@@ -648,9 +659,9 @@ describe("CLI attempt execution", () => {
             configuredDefaultAuthProfileId: undefined,
             providerForAuthProfileValidation: "claude-cli",
             hasExplicitRunOverride: false,
-            storedProviderOverride: undefined,
-            storedModelOverride: undefined,
-            storedModelOverrideSource: undefined,
+            storedProviderOverride: params.sessionEntry.providerOverride,
+            storedModelOverride: params.sessionEntry.modelOverride,
+            storedModelOverrideSource: savedCliPick ? "user" : undefined,
             hasStoredAutoFallbackProvenance: false,
             autoFallbackPrimaryProbe: undefined,
             sessionEntryForAttempt: params.sessionEntry,
@@ -1031,6 +1042,100 @@ describe("CLI attempt execution", () => {
       uninstallReplacement?.();
       uninstallOriginal();
     }
+  });
+
+  it("keeps a saved CLI model on its backend instead of adding API backups", async () => {
+    const session = await createCliSession("agent:main:saved-cli-pick", {
+      ...makeSessionEntry("saved-cli-pick"),
+      providerOverride: "claude-cli",
+      modelOverride: "sonnet",
+      modelOverrideSource: "user",
+    });
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await runOuterCliFallback({ ...session, runId: "saved-cli-pick" });
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+  });
+
+  it("keeps a saved CLI selection equal to the configured primary strict", async () => {
+    const session = await createCliSession("agent:main:saved-cli-same-primary", {
+      ...makeSessionEntry("saved-cli-same-primary"),
+      providerOverride: "claude-cli",
+      modelOverride: "sonnet",
+      modelOverrideSource: "user",
+    });
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await runOuterCliFallback({
+      ...session,
+      runId: "saved-cli-same-primary",
+      samePrimarySavedCli: true,
+    });
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+  });
+
+  it("keeps a saved CLI selection strict when command fallback overrides are supplied", async () => {
+    const session = await createCliSession("agent:main:saved-cli-command-fallbacks", {
+      ...makeSessionEntry("saved-cli-command-fallbacks"),
+      providerOverride: "claude-cli",
+      modelOverride: "sonnet",
+      modelOverrideSource: "user",
+    });
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await runOuterCliFallback({
+      ...session,
+      runId: "saved-cli-command-fallbacks",
+      modelFallbacksOverride: ["claude-cli/opus"],
+    });
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+  });
+
+  it("keeps an explicit CLI run pick equal to the configured primary strict with command fallbacks", async () => {
+    const model = "claude-sonnet-4-6";
+    const modelRef = `anthropic/${model}`;
+    const sessionKey = "agent:main:explicit-cli-run-fallbacks";
+    const sessionEntry = makeSessionEntry("explicit-cli-run-fallbacks");
+    const sessionStore = { [sessionKey]: sessionEntry };
+    await writeSessionStoreSeed(sessionStore);
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      agents: {
+        entries: { main: { workspace: tmpDir } },
+        defaults: {
+          model: { primary: modelRef, fallbacks: ["backup/rescue"] },
+          modelPolicy: { allow: [modelRef, "backup/rescue"] },
+          models: { [modelRef]: { agentRuntime: { id: "claude-cli" } } },
+          thinkingDefault: "off",
+        },
+      },
+    };
+    const { metadataSnapshot, pluginRegistry } = createCliImageCapabilityPlugins(model);
+    setActivePluginRegistry(pluginRegistry);
+    const opts: RunAgentAttemptParams["opts"] = {
+      message: "explicit CLI run",
+      model: modelRef,
+      allowModelOverride: true,
+      modelFallbacksOverride: ["backup/rescue"],
+      thinking: "off",
+    };
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("done"));
+    await withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, () =>
+      runOuterCliFallback({
+        sessionKey,
+        sessionEntry,
+        sessionStore,
+        runId: "explicit-cli-run-fallbacks",
+        configuredSelection: { cfg, opts, metadataSnapshot },
+      }),
+    );
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: expect.objectContaining({ fallbacksOverride: [] }) }),
+    );
+    expect(runCliAgentMock).toHaveBeenCalledOnce();
   });
 
   it("forwards private completion from command options to the embedded entry", async () => {

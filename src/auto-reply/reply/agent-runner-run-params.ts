@@ -56,7 +56,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
-  selectionContext?: "chat",
+  selectionContext?: "chat" | "pinned",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
@@ -97,7 +97,7 @@ export function resolveModelFallbackOptions(
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
       resolveReplyRunTrigger({ followupRun: { run } }) === "user"
       ? "chat"
-      : undefined,
+      : "pinned",
   );
   return {
     cfg: config,

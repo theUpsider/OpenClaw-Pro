@@ -62,19 +62,22 @@ function installPlacement<TResolve extends () => Promise<string | undefined>>(
   return provider;
 }
 
-function installCodexRemoteExecHarness() {
+function resetEmptyAgentHarnessRegistry(label: string) {
   const originalRegistry = getActivePluginRegistry();
-  setActivePluginRegistry(createEmptyPluginRegistry(), "dev-run-1216", "default");
+  setActivePluginRegistry(createEmptyPluginRegistry(), label, "default");
   onTestFinished(() => {
     if (originalRegistry) {
-      setActivePluginRegistry(originalRegistry, "dev-run-1216-restore", "default");
+      setActivePluginRegistry(originalRegistry, `${label}-restore`, "default");
       return;
     }
     resetPluginRuntimeStateForTest();
   });
+}
+
+function registerRemoteExecHarness(id: string) {
   registerAgentHarness({
-    id: "codex",
-    label: "codex",
+    id,
+    label: id,
     cloudPlacement: {
       mode: "remote-exec",
       devicePlacement: {
@@ -90,6 +93,11 @@ function installCodexRemoteExecHarness() {
       throw new Error("unused");
     },
   });
+}
+
+function installCodexRemoteExecHarness() {
+  resetEmptyAgentHarnessRegistry("dev-run-1216");
+  registerRemoteExecHarness("codex");
 }
 
 function createCodexSessionHarness() {
@@ -264,9 +272,108 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
   });
 
-  it("admits explicit codex remote-exec before its harness plugin is registered", async () => {
+  it("admits explicit codex remote-exec once preparation registers its harness plugin", async () => {
+    resetEmptyAgentHarnessRegistry("dev-run-codex-prepared");
     installPlacement(
       vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    state.ensureSelectedAgentHarnessPlugin.mockImplementation(async () => {
+      registerRemoteExecHarness("codex");
+    });
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-codex-prepared" },
+      harness: createCodexSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("codex");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
+  });
+
+  it("rejects remote dispatch when explicit codex remains unregistered after preparation", async () => {
+    resetEmptyAgentHarnessRegistry("dev-run-codex-unregistered");
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-codex-unregistered" },
+      harness: createCodexSessionHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker.*codex/);
+    expect(runCandidate).not.toHaveBeenCalled();
+  });
+
+  it.each([new Error("plugin preparation failed"), undefined])(
+    "rejects remote dispatch when candidate harness preparation fails",
+    async (error) => {
+      installCodexRemoteExecHarness();
+      installPlacement(
+        vi.fn(async () => undefined),
+        false,
+        "remote-exec",
+      );
+      state.ensureSelectedAgentHarnessPlugin.mockRejectedValueOnce(error);
+      state.runWithModelFallback.mockImplementationOnce(async (params) => {
+        const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+          ...initialAttemptOptions(params),
+        });
+        return {
+          outcome: "completed",
+          result,
+          provider: "openai",
+          model: OPENAI_DEVICE_MODEL,
+          attempts: [],
+        };
+      });
+      const runCandidate = vi.fn(async (provider: string, model: string) =>
+        makeResult({ provider, model }),
+      );
+      const entry = runEmbeddedAgentEntry({
+        selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+        identity: { ...sessionIdentity, runId: "run-device-prepare-failed" },
+        harness: createCodexSessionHarness(),
+        behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+        sessionOverride: { kind: "preserve" },
+        runCandidate,
+      });
+      await expect(entry).rejects.toThrow(/remote-exec worker.*candidate preparation failed/);
+      expect(runCandidate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses a compatible placement runtime refreshed after harness preparation", async () => {
+    installCodexRemoteExecHarness();
+    registerRemoteExecHarness("codex-alt");
+    let runtimeReads = 0;
+    installPlacement(
+      vi.fn(async () => (++runtimeReads >= 3 ? "codex-alt" : "codex")),
       false,
       "remote-exec",
     );
@@ -284,16 +391,54 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     });
     const entry = runEmbeddedAgentEntry({
       selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
-      identity: { ...sessionIdentity, runId: "run-device-codex-unloaded" },
-      harness: createCodexSessionHarness(),
+      identity: { ...sessionIdentity, runId: "run-device-runtime-changed" },
+      harness: createDirectHarness(),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
       sessionOverride: { kind: "preserve" },
       runCandidate: async (provider, model, options) => {
-        expect(options.agentHarnessRuntimeOverride).toBe("codex");
+        expect(options.agentHarnessRuntimeOverride).toBe("codex-alt");
         return makeResult({ provider, model });
       },
     });
-    await expect(entry).resolves.toMatchObject({ model: OPENAI_DEVICE_MODEL });
+    await expect(entry).resolves.toMatchObject({
+      outcome: "completed",
+      model: OPENAI_DEVICE_MODEL,
+    });
+  });
+
+  it("rejects remote dispatch when placement runtime changes to an incompatible runtime", async () => {
+    installCodexRemoteExecHarness();
+    let runtimeReads = 0;
+    installPlacement(
+      vi.fn(async () => (++runtimeReads >= 3 ? "openclaw" : "codex")),
+      false,
+      "remote-exec",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-runtime-incompatible" },
+      harness: createDirectHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker.*openclaw/);
+    expect(runCandidate).not.toHaveBeenCalled();
   });
 
   it("rechecks placement mode before dispatch and rejects an incompatible queued candidate", async () => {
@@ -481,7 +626,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
           outcome: "completed",
           model: "fallback-model",
         });
-        expect(placement.resolveRuntimeOverride).toHaveBeenCalledOnce();
+        expect(placement.resolveRuntimeOverride).toHaveBeenCalledTimes(5);
       }
       for (const [prepared] of state.ensureSelectedAgentHarnessPlugin.mock.calls) {
         if (selection !== "configured") {
@@ -495,4 +640,92 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       }
     },
   );
+
+  it("selects the runtime from the placement state refreshed before dispatch", async () => {
+    let runtimeReads = 0;
+    installPlacement(
+      vi.fn(async () => (++runtimeReads >= 2 ? "openclaw" : undefined)),
+      true,
+      "worker-turn",
+    );
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-runtime-refresh" },
+      harness: createDirectHarness(),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: async (provider, model, options) => {
+        expect(options.agentHarnessRuntimeOverride).toBe("openclaw");
+        return makeResult({ provider, model });
+      },
+    });
+    await expect(entry).resolves.toMatchObject({
+      outcome: "completed",
+      model: OPENAI_DEVICE_MODEL,
+    });
+  });
+
+  it("revalidates the effective runtime after harness preparation", async () => {
+    const originalRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(createEmptyPluginRegistry(), "dev-run-late-harness", "default");
+    onTestFinished(() => {
+      if (originalRegistry) {
+        setActivePluginRegistry(originalRegistry, "dev-run-late-harness-restore", "default");
+        return;
+      }
+      resetPluginRuntimeStateForTest();
+    });
+    installPlacement(
+      vi.fn(async () => undefined),
+      false,
+      "remote-exec",
+    );
+    state.ensureSelectedAgentHarnessPlugin.mockImplementation(async () => {
+      registerAgentHarness({
+        id: "late-harness",
+        label: "late harness",
+        supports: () => ({ supported: true }),
+        async runAttempt() {
+          throw new Error("unused");
+        },
+      });
+    });
+    state.runWithModelFallback.mockImplementationOnce(async (params) => {
+      const result = await params.run("openai", OPENAI_DEVICE_MODEL, {
+        ...initialAttemptOptions(params),
+      });
+      return {
+        outcome: "completed",
+        result,
+        provider: "openai",
+        model: OPENAI_DEVICE_MODEL,
+        attempts: [],
+      };
+    });
+    const runCandidate = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const entry = runEmbeddedAgentEntry({
+      selection: { cfg: {}, provider: "openai", model: OPENAI_DEVICE_MODEL },
+      identity: { ...sessionIdentity, runId: "run-device-late-harness" },
+      harness: createDirectHarness("/tmp/workspace", "late-harness"),
+      behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+      sessionOverride: { kind: "preserve" },
+      runCandidate,
+    });
+    await expect(entry).rejects.toThrow(/remote-exec worker.*late-harness/);
+    expect(runCandidate).not.toHaveBeenCalled();
+  });
 });

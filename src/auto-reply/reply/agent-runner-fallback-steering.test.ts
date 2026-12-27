@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
 import { normalizeProviderModelRef } from "../../agents/embedded-agent-runner/model.registry-resolution.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "../../agents/embedded-agent-runner/run/attempt-queue-message.js";
 import { FailoverError } from "../../agents/failover-error.js";
@@ -40,7 +44,10 @@ import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 import { createMockTypingController, createReplyParams } from "./test-helpers.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  cliBackendsTesting.resetDepsForTest();
+  vi.restoreAllMocks();
+});
 
 type ReplyParams = Parameters<typeof runReplyAgent>[0];
 
@@ -371,6 +378,9 @@ describe("ordinary steering into automatic model fallback", () => {
     "explicit-redirect",
     "new-selection",
     "pinned-selection",
+    "same-primary-pinned-selection",
+    "same-primary-nonchat-pinned-selection",
+    "cli-pinned-selection",
     "locked-selection",
     "changed-tools",
     "hook-route",
@@ -388,8 +398,24 @@ describe("ordinary steering into automatic model fallback", () => {
     run.run.agentId = "main";
     run.run.sessionKey = key;
     run.run.sessionId = `fallback-${scenario}`;
+    const cliPin = scenario === "cli-pinned-selection";
+    if (cliPin) {
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: createClaudeCliBackends,
+      });
+      run.run.provider = "claude-cli";
+      run.run.model = "sonnet";
+    }
+    if (scenario === "same-primary-nonchat-pinned-selection") {
+      run.run.inputProvenance = { kind: "internal_system", sourceTool: "test" };
+    }
+    const requestedProvider = run.run.provider;
     const modelConfig = {
-      primary: scenario.endsWith("pinned-selection") ? "openai/other-primary" : "openai/gpt-test",
+      primary: cliPin
+        ? "claude-cli/sonnet"
+        : scenario.endsWith("pinned-selection") && !scenario.startsWith("same-primary-")
+          ? "openai/other-primary"
+          : "openai/gpt-test",
       fallbacks: scenario === "policy-fallback" ? undefined : ["test-alias/test-model"],
     };
     run.run.config = {
@@ -469,7 +495,7 @@ describe("ordinary steering into automatic model fallback", () => {
             config: run.run.config,
             workspaceDir: run.run.workspaceDir,
           });
-          if (provider === "openai") {
+          if (provider === requestedProvider) {
             if (scenario === "explicit-redirect") {
               throw new LiveSessionModelSwitchError({
                 provider: "test-alias",
@@ -528,7 +554,10 @@ describe("ordinary steering into automatic model fallback", () => {
           return "active candidate";
         },
       });
-      expect(candidates).toEqual(["openai/gpt-test", "test-alias/test-model"]);
+      expect(candidates).toEqual([
+        `${requestedProvider}/${cliPin ? "sonnet" : "gpt-test"}`,
+        "test-alias/test-model",
+      ]);
       const requesterPrincipalKey = operation.requesterPrincipalKey;
       const toolAuthorityFingerprint = operation.toolAuthorityFingerprint;
       if (scenario === "new-selection") {
@@ -570,8 +599,11 @@ describe("ordinary steering into automatic model fallback", () => {
         scenario === "same-profile-caps" ||
         scenario === "queued-followup" ||
         scenario === "collaborative-automatic" ||
+        scenario === "collaborative-pinned-selection" ||
         scenario === "policy-fallback" ||
-        scenario === "explicit-steer-same-requester";
+        scenario === "explicit-steer-same-requester" ||
+        scenario === "pinned-selection" ||
+        scenario === "same-primary-pinned-selection";
       if (scenario === "queued-followup") {
         const older = createQueueTestRun({ prompt: "run on the next turn", messageId: "older" });
         older.run.agentId = run.run.agentId;
@@ -631,13 +663,15 @@ describe("ordinary steering into automatic model fallback", () => {
               mode: "followup",
               reason: "collaborative-steering-disabled",
             }
-          : {
-              status: "accepted",
-              mode: shouldSteer ? "steer" : "followup",
-              ...(shouldSteer
-                ? {}
-                : { reason: crossProfile ? "requester-mismatch" : "steering-unavailable" }),
-            },
+          : shouldSteer
+            ? { status: "accepted", mode: "steer" }
+            : scenario === "same-primary-nonchat-pinned-selection"
+              ? { status: "accepted", mode: "followup" }
+              : {
+                  status: "accepted",
+                  mode: "followup",
+                  reason: crossProfile ? "requester-mismatch" : "steering-unavailable",
+                },
       );
       expect(delivered).toEqual(shouldSteer ? [run.prompt] : []);
       if (crossProfile && run.run.config.messages?.queue?.allowCollaborativeSteering !== true) {

@@ -2,6 +2,10 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import {
+  buildGenericCliContextEngineHostSupport,
+  type ContextEngineHostSupport,
+} from "../../context-engine/host-compat.js";
 import { resolveWorkerPlacementCapabilities } from "../../gateway/worker-environments/placement-capabilities.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -10,6 +14,7 @@ import {
   emitAgentEventForRunContext,
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
@@ -17,6 +22,7 @@ import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
+import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
 import { isFallbackCandidateSkipped } from "../fallback-skip-cache.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
@@ -27,6 +33,7 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { getRegisteredAgentHarness } from "../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
+import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
@@ -202,6 +209,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     provider: string,
     model: string,
     runtime: string | undefined,
+    options?: { requirePositiveCompatibility?: boolean },
   ) => {
     if (mode !== "remote-exec") {
       return;
@@ -220,9 +228,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (executionMode === "remote-exec") {
       return;
     }
-    // A plugin harness may not be registered until its candidate is prepared;
-    // a registered harness without remote-exec support is already incompatible.
+    // A plugin harness may not be registered until its candidate is prepared.
+    // Before preparation, defer an unknown runtime to the dispatch check;
+    // dispatch itself requires positively confirmed remote-exec support.
     if (
+      !options?.requirePositiveCompatibility &&
       executionMode === undefined &&
       effectiveRuntime !== OPENCLAW_AGENT_RUNTIME_ID &&
       getRegisteredAgentHarness(effectiveRuntime) === undefined
@@ -233,18 +243,22 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement; select a compatible runtime or move the session back to the Gateway.`,
     );
   };
-  const resolveRuntimeOverride = (provider: string, model: string) => {
+  const resolveRuntimeOverrideForPlacement = (
+    provider: string,
+    model: string,
+    placement: { runtime?: string; executionMode?: "worker-turn" | "remote-exec" },
+  ) => {
     const requestedRuntime = params.harness.resolveRuntimeOverride(provider, model);
     assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
-      assertRemoteExecRuntime(placementExecutionMode, provider, model, policy.runtime);
+      assertRemoteExecRuntime(placement.executionMode, provider, model, policy.runtime);
       return policy.runtime;
     }
     if (
       runContext?.transcriptContinuation &&
       !requestedRuntime &&
-      !placementRuntime &&
+      !placement.runtime &&
       !params.selection.pinnedHarnessId &&
       policy.runtime === "codex" &&
       policy.runtimeSource === "implicit" &&
@@ -253,16 +267,21 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       return "openclaw";
     }
     const selectedRuntime =
-      requestedRuntime || !placementRuntime
+      requestedRuntime || !placement.runtime
         ? requestedRuntime
         : policy.runtimeSource === "implicit"
-          ? placementRuntime
+          ? placement.runtime
           : undefined;
     // A remote-exec placement owns the host and workspace. Native Gateway turns ignore
     // its node sandbox, so an incompatible fallback must fail instead of running locally.
-    assertRemoteExecRuntime(placementExecutionMode, provider, model, selectedRuntime);
+    assertRemoteExecRuntime(placement.executionMode, provider, model, selectedRuntime);
     return selectedRuntime;
   };
+  const resolveRuntimeOverride = (provider: string, model: string) =>
+    resolveRuntimeOverrideForPlacement(provider, model, {
+      runtime: placementRuntime,
+      executionMode: placementExecutionMode,
+    });
   const resolveCandidateRoute = (
     provider: string,
     model: string,
@@ -573,14 +592,137 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
             | undefined;
           try {
-            const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
-            const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
-            const route = resolveCandidateRoute(
+            const dispatchPlacementRuntime = await resolveSessionPlacementRuntimeOverride(
+              params.identity,
+            );
+            const dispatchPlacementExecutionMode = await resolveSessionPlacementExecutionMode(
+              params.identity,
+            );
+            assertCurrent();
+            let agentHarnessRuntimeOverride = runOptions.forceFallbackRetry
+              ? (() => {
+                  assertRemoteExecRuntime(
+                    dispatchPlacementExecutionMode,
+                    provider,
+                    model,
+                    OPENCLAW_AGENT_RUNTIME_ID,
+                  );
+                  return OPENCLAW_AGENT_RUNTIME_ID;
+                })()
+              : resolveRuntimeOverrideForPlacement(provider, model, {
+                  runtime: dispatchPlacementRuntime,
+                  executionMode: dispatchPlacementExecutionMode,
+                });
+            let plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
+            let route = resolveCandidateRoute(
               provider,
               model,
               agentHarnessRuntimeOverride,
               runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
             );
+            for (let placementAttempt = 0; ; placementAttempt += 1) {
+              let candidateHost: ContextEngineHostSupport | undefined;
+              let preparationFailed = false;
+              let preparationError: unknown;
+              try {
+                await prepareHarnessRuntime({
+                  provider,
+                  model,
+                  ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
+                });
+                if (route.kind === "cli") {
+                  const backend = resolveCliBackendConfig(route.backend, params.selection.cfg, {
+                    agentId: params.identity.agentId,
+                  });
+                  candidateHost = buildGenericCliContextEngineHostSupport({
+                    backendId: backend?.id ?? route.backend,
+                    ...(backend?.contextEngineHostCapabilities
+                      ? { capabilities: backend.contextEngineHostCapabilities }
+                      : {}),
+                  });
+                } else {
+                  const harness = selectAgentHarness({
+                    ...harnessContext(provider, model),
+                    agentHarnessRuntimeOverride,
+                  });
+                  candidateHost = {
+                    id: `agent-harness:${harness.id}`,
+                    label: `agent harness "${harness.id}"`,
+                    capabilities: harness.contextEngineHostCapabilities ?? [],
+                  };
+                }
+              } catch (error) {
+                preparationFailed = true;
+                preparationError = error;
+              }
+              const preparedPlacementRuntime = await resolveSessionPlacementRuntimeOverride(
+                params.identity,
+              );
+              const preparedPlacementExecutionMode = await resolveSessionPlacementExecutionMode(
+                params.identity,
+              );
+              assertCurrent();
+              const preparedRuntimeOverride = runOptions.forceFallbackRetry
+                ? agentHarnessRuntimeOverride
+                : resolveRuntimeOverrideForPlacement(provider, model, {
+                    runtime: preparedPlacementRuntime,
+                    executionMode: preparedPlacementExecutionMode,
+                  });
+              if (preparedRuntimeOverride !== agentHarnessRuntimeOverride) {
+                if (placementAttempt > 0) {
+                  throw new Error(
+                    `The session placement runtime changed while preparing ${provider}/${model}; retry the turn.`,
+                  );
+                }
+                agentHarnessRuntimeOverride = preparedRuntimeOverride;
+                plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
+                route = resolveCandidateRoute(
+                  provider,
+                  model,
+                  agentHarnessRuntimeOverride,
+                  runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
+                );
+                continue;
+              }
+              if (preparedPlacementExecutionMode === "remote-exec") {
+                if (preparationFailed) {
+                  const effectiveRuntime =
+                    agentHarnessRuntimeOverride ??
+                    resolveEffectiveAgentRuntime({
+                      cfg: params.selection.cfg,
+                      provider,
+                      modelId: model,
+                      agentId: params.identity.agentId,
+                      sessionKey: params.harness.sessionKey,
+                      sessionEntry: params.selection.sessionEntry,
+                    });
+                  const detail = formatErrorMessage(preparationError);
+                  throw new Error(
+                    `This session is placed on a remote-exec worker. ${provider}/${model} requires runtime ${effectiveRuntime}, which cannot continue on that placement because candidate preparation failed: ${detail}; select a compatible runtime or move the session back to the Gateway.`,
+                    { cause: preparationError },
+                  );
+                }
+                assertRemoteExecRuntime(
+                  preparedPlacementExecutionMode,
+                  provider,
+                  model,
+                  agentHarnessRuntimeOverride,
+                  { requirePositiveCompatibility: true },
+                );
+              }
+              if (preparationFailed) {
+                contextEngineLogicalTurnLease.degradeBeforeStart(
+                  "a model fallback candidate harness could not be validated before dispatch",
+                );
+              } else if (candidateHost) {
+                contextEngineLogicalTurnLease.selectForHost({
+                  host: candidateHost,
+                  operation: "agent-run",
+                  requiresDurableCommit: false,
+                });
+              }
+              break;
+            }
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             // Planning can wait on a catalog load; re-read the placement with nothing

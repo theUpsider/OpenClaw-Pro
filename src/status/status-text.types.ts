@@ -15,7 +15,7 @@ export type BuildStatusTextParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
   agentId?: string;
-  modelSelectionContext?: "chat";
+  modelSelectionContext?: "chat" | "pinned";
   fallbackSessionEntry?: SessionEntry;
   modelFallbacksOverride?: string[];
   sessionEntry?: SessionEntry;

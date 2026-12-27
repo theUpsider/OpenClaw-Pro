@@ -78,6 +78,7 @@ export function resolveCronFallbacksOverride(params: {
       selectedModel: params.selectedModel,
       hasSessionModelOverride: true,
       modelOverrideSource: "user",
+      selectionContext: "pinned",
     });
   }
   if (params.useSubagentFallbacks === true && !hasCronPayloadModelOverride) {

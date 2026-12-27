@@ -826,35 +826,40 @@ export async function buildStatusReplyParts(
       }) ??
       modelRefs.selected)
     : modelRefs.selected;
-  const isChatCli =
-    params.modelSelectionContext === "chat" &&
-    isExplicitCliSelection({
-      modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
-      runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
-      config: cfg,
-      ...fallbackModel,
-      agentId: statusAgentId,
-      authProfileId: fallbackSessionEntry?.authProfileOverride,
-      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-        provider: fallbackModel.provider,
-        entry: fallbackSessionEntry,
-        cfg,
-      }),
-      pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
-    });
-  const fallbacksOverride =
-    params.modelFallbacksOverride ??
-    modelFallbackOverrideFromAvailability(
-      resolveSessionModelFallbackAvailability(
-        cfg,
-        statusAgentId,
-        sessionKey,
-        fallbackSessionEntry,
-        fallbackModel,
-        params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
-        isChatCli,
-      ),
-    );
+  const isCliPick = isExplicitCliSelection({
+    modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
+    runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
+    config: cfg,
+    ...fallbackModel,
+    agentId: statusAgentId,
+    authProfileId: fallbackSessionEntry?.authProfileOverride,
+    sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+      provider: fallbackModel.provider,
+      entry: fallbackSessionEntry,
+      cfg,
+    }),
+    pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
+  });
+  const statusModelSelectionContext =
+    params.modelSelectionContext === "pinned" || isCliPick
+      ? "pinned"
+      : params.modelSelectionContext === "chat"
+        ? "chat"
+        : undefined;
+  const fallbacksOverride = isCliPick
+    ? []
+    : (params.modelFallbacksOverride ??
+      modelFallbackOverrideFromAvailability(
+        resolveSessionModelFallbackAvailability(
+          cfg,
+          statusAgentId,
+          sessionKey,
+          fallbackSessionEntry,
+          fallbackModel,
+          statusModelSelectionContext,
+          isCliPick,
+        ),
+      ));
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,

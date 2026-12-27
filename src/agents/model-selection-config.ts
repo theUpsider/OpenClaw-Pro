@@ -103,7 +103,7 @@ export function resolveModelFallbackAvailability(params: {
   modelSelectionLocked?: boolean;
   modelFallbacksOverride?: string[];
   subagentSpawnLineage?: boolean;
-  selectionContext?: "chat";
+  selectionContext?: "chat" | "pinned";
 }): ModelFallbackAvailability {
   if (params.modelSelectionLocked) {
     return { kind: "disabled_by_model_selection_lock" };
@@ -125,18 +125,29 @@ export function resolveModelFallbackAvailability(params: {
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
     const selected = params.selectedModel;
     const primary = selected && resolveDefaultModelForAgent(params);
-    if (
-      !selected ||
-      !primary ||
-      primary.provider !== selected.provider ||
-      primary.model !== selected.model
-    ) {
-      if (params.selectionContext === "chat" && params.modelOverrideSource === "user") {
+    const matchesPrimary =
+      selected !== undefined &&
+      primary !== undefined &&
+      primary.provider === selected.provider &&
+      primary.model === selected.model;
+    if (!matchesPrimary) {
+      const sessionPick =
+        selected &&
+        params.selectionContext !== "pinned" &&
+        !hiddenSubagent &&
+        !params.subagentSpawnLineage;
+      if (
+        params.modelOverrideSource === "user" &&
+        (sessionPick || params.selectionContext === "chat")
+      ) {
         const models = resolveConfiguredModelFallbacks(params);
         if (models.length > 0) {
           return modelFallbackAvailabilityFromModels(models, "explicit");
         }
       }
+      return { kind: "disabled_by_model_override" };
+    }
+    if (params.selectionContext === "pinned") {
       return { kind: "disabled_by_model_override" };
     }
     hasSessionModelOverride = false;
@@ -202,7 +213,7 @@ export function resolveSessionModelFallbackAvailability(
   sessionKey: string | undefined,
   entry: SessionEntry | undefined,
   selectedModel?: ModelRef,
-  selectionContext?: "chat",
+  selectionContext?: "chat" | "pinned",
   modelSelectionLocked?: boolean,
 ): ModelFallbackAvailability {
   return resolveModelFallbackAvailability({

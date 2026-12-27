@@ -1,9 +1,11 @@
+import { isExplicitCliSelection } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import {
   captureReplyToolAuthorityCallerBinding,
   recordPreparedToolAuthorityRead,
   type ReplyToolAuthorityContinuation,
 } from "../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../agents/requester-origin.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { resolveModelSelectionFallbackPolicy } from "../auto-reply/reply/agent-runner-run-params.js";
 import {
   MessageInjectionPolicyMismatchError,
@@ -11,7 +13,11 @@ import {
 } from "../auto-reply/reply/message-injection-authority.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { prepareFollowupRunToolAuthorityFingerprint } from "../auto-reply/reply/reply-tool-authority.js";
+import { resolveReplyRunTrigger } from "../auto-reply/reply/reply-turn-kind.js";
 import type { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { resolveSessionPinnedHarnessId } from "./agent-harness-session-key.js";
+import { isHostGeneratedInputProvenance } from "./input-provenance.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyMessageInjectionTarget,
@@ -154,6 +160,7 @@ export async function prepareReplyMessageJoin(params: {
   continuation?: ReplyToolAuthorityContinuation;
   delivery: ReturnType<typeof prepareSteeringDelivery>;
   collaborativeCaller?: ReplyToolAuthorityOverlay;
+  sessionEntry?: SessionEntry;
 }) {
   const { followupRun, operation, target, assertCurrent } = params;
   const requesterMismatch = hasReplySteeringRequesterMismatch(followupRun, operation);
@@ -193,6 +200,7 @@ export async function prepareReplyMessageJoin(params: {
     operation,
     assertCurrent,
     params.collaborativeCaller,
+    params.sessionEntry,
   );
   if (legacy.shouldQueueAuthorityMismatch) {
     legacy.toolAuthority.release();
@@ -224,6 +232,7 @@ async function prepareLegacyReplySteeringAuthority(
   operation: ReplyOperation | undefined,
   assertCurrent: () => void = () => {},
   collaborativeCaller?: ReplyToolAuthorityOverlay,
+  sessionEntry?: SessionEntry,
 ) {
   const requesterMismatch = hasReplySteeringRequesterMismatch(followupRun, operation);
   const activeFingerprint = operation?.toolAuthorityFingerprint;
@@ -277,13 +286,37 @@ async function prepareLegacyReplySteeringAuthority(
       (activeRoute.provider !== followupRun.run.provider ||
         activeRoute.model !== followupRun.run.model);
     const fallbackRoute = operation?.automaticFallbackRoute;
+    const humanChatSteering =
+      followupRun.currentInboundEventKind !== "room_event" &&
+      !isHostGeneratedInputProvenance(followupRun.run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun }) === "user";
+    const explicitCliSelection = isExplicitCliSelection({
+      modelOverrideSource: followupRun.run.modelOverrideSource ?? sessionEntry?.modelOverrideSource,
+      runtimeOverrideSource: sessionEntry?.agentRuntimeOverrideSource,
+      config: followupRun.run.config,
+      provider: followupRun.run.provider,
+      model: followupRun.run.model,
+      agentId: followupRun.run.agentId,
+      authProfileId: followupRun.run.authProfileId ?? sessionEntry?.authProfileOverride,
+      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+        provider: followupRun.run.provider,
+        entry: sessionEntry,
+        cfg: followupRun.run.config,
+      }),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
+    });
     const fallbackSelection =
       routeOnlyMismatch || (collaborativeCaller && activeRouteDiffers)
-        ? resolveModelSelectionFallbackPolicy(followupRun.run)
+        ? resolveModelSelectionFallbackPolicy(
+            followupRun.run,
+            followupRun.run.config,
+            humanChatSteering && !explicitCliSelection ? "chat" : "pinned",
+          )
         : undefined;
     const compatibleFallbackRoute =
       selectedRoute !== undefined &&
       !selectionChanged &&
+      !explicitCliSelection &&
       fallbackSelection?.kind !== "disabled_by_model_override" &&
       fallbackSelection?.kind !== "disabled_by_model_selection_lock" &&
       fallbackRoute?.provider === activeRoute?.provider &&
@@ -342,7 +375,10 @@ async function prepareLegacyReplySteeringAuthority(
       collaborativeCaller: undefined,
       requesterMismatch,
       shouldQueueAuthorityMismatch:
-        requesterMismatch || selectionChanged || (authorityMismatch && !routeOnlyMismatch),
+        requesterMismatch ||
+        selectionChanged ||
+        (authorityMismatch && !routeOnlyMismatch) ||
+        (routeOnlyMismatch && !humanChatSteering),
     };
   } finally {
     if (retained !== incoming) {
