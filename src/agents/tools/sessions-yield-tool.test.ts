@@ -323,30 +323,41 @@ describe("sessions_yield under the tool repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
-  it("claims a child spawned earlier in the same tool batch", async () => {
-    let registered = false;
-    const spawn = {
-      ...makeTool("spawn"),
-      execute: async () => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 20);
-        });
+  it.each([false, true])(
+    "waits for same-batch spawn without blocking siblings (yield first=%s)",
+    async (yieldFirst) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let registered = false;
+      const spawn = makeTool("sessions_spawn");
+      spawn.execute = async () => {
+        await gate;
         registered = true;
-        return { content: [{ type: "text" as const, text: "accepted" }], details: {} };
-      },
-    };
-    const claims = vi.fn(() => registered);
-    const onYield = vi.fn();
-    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
-    const { agent } = captureAgent([spawn, tool], {}, [
-      [makeCall("spawn", "spawn-1"), { ...makeCall("sessions_yield", "yield-1"), arguments: {} }],
-      answer,
-    ]);
+        return { content: [], details: {} };
+      };
+      const sibling = makeTool("sibling");
+      sibling.execute = async () => {
+        release();
+        return { content: [], details: {} };
+      };
+      const onYield = vi.fn();
+      const tool = createSessionsYieldTool({
+        sessionId: "s",
+        onYield,
+        claimYield: () => registered,
+      });
+      const calls = [makeCall("sessions_spawn"), makeCall("sessions_yield")];
+      const { agent } = captureAgent([spawn, tool, sibling], {}, [
+        [...(yieldFirst ? calls.toReversed() : calls), makeCall("sibling")],
+        answer,
+      ]);
 
-    await agent.prompt("start");
-
-    expect(onYield).toHaveBeenCalledOnce();
-  });
+      await agent.prompt("start");
+      expect(onYield).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves a later tool's repeat streak across mixed-batch result finalization", async () => {
     const claims = vi.fn(() => false);

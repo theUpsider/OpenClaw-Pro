@@ -15,6 +15,8 @@ export interface AgentToolExecutionContext {
   pendingInput?: AgentToolPendingInput;
   /** Earlier async calls in this response have not reached a subsequent model request. */
   hasUnobservedAsyncToolResults?: boolean;
+  /** Wait for matching sources in this parallel group, not ordered transcript commits. */
+  waitForSiblingTools?: (name: string) => Promise<void>;
 }
 
 const activeToolExecution = new AsyncLocalStorage<AgentToolExecutionContext>();
