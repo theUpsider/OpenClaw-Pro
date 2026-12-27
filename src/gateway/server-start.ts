@@ -1,4 +1,3 @@
-import { loadProfilePauses } from "../agents/auth-profile-pause.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
@@ -27,7 +26,6 @@ export async function startGatewayServerCore(
     opts.startupConfigSnapshotRead?.snapshot,
     opts.startupConfigSnapshotRead?.databaseEngineSelection,
   );
-  await loadProfilePauses();
   const sdkResourceHost = new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
   const start = (signal?: AbortSignal) =>
     runOutsideAsyncWorkScope(() =>

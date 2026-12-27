@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { loadProfilePauses } from "../agents/auth-profile-pause.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
 import {
   collectConfigRuntimeEnvOwnership,
@@ -481,6 +482,8 @@ async function prepareGatewayServerBootstrapSelected(input: {
     };
   };
   await setAppliedRuntimeConfigSnapshot(cfgAtStart, configSnapshot.sourceConfig);
+  // Opening machine state earlier can pin WAL before a rollback-journal restart.
+  await loadProfilePauses();
   applyLoggingConfig(cfgAtStart.logging);
   initializePublishedConfigRuntimeEnv(configSnapshot.sourceConfig, {
     ownedEnv: collectConfigRuntimeEnvOwnership(
