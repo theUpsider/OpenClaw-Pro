@@ -1,6 +1,14 @@
+import { matchControlUiCatalogSharePath } from "@openclaw/session-url-contract";
 import { expect, it } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { connections, parameters, readPage } from "./atlas-data.ts";
-import { createAtlas, type Snapshot } from "./atlas-owner.ts";
+import {
+  atlasTarget,
+  createAtlas,
+  matchesAtlasTarget,
+  type Snapshot,
+  type AtlasScope,
+} from "./atlas-owner.ts";
 
 it("keeps decisions, external waits and unverified results distinct even for equal titles", () => {
   const cards = [
@@ -116,7 +124,7 @@ it("uses the compact job shape and never promotes content or supplied URLs into 
 });
 
 it("does not resurrect a stale read after refusal or retirement", async () => {
-  const pending = Promise.withResolvers<unknown>();
+  const pending = createDeferred<unknown>();
   const responses = [
     pending.promise,
     Promise.resolve({ projects: [{ id: "a", displayName: "New" }] }),
@@ -295,4 +303,112 @@ it("bounds a scan per click, then continues beyond 600 cards", async () => {
   expect(seen.at(-1)?.feeds.cards?.entries.at(-1)?.notice).toBe("decision");
   expect(seen.at(-1)?.feeds.cards?.next).toBeUndefined();
   owner.stop();
+});
+
+it("never treats the Atlas route as a catalog share", () => {
+  expect(matchControlUiCatalogSharePath({ pathname: "/atlas/0123456789ab" })).toBeFalsy();
+});
+
+function syntheticAtlas(request: AtlasScope["request"]) {
+  let snapshot: Snapshot = { saved: { bindings: {} }, feeds: {}, local: false };
+  const owner = createAtlas(
+    {
+      base: "",
+      agent: null,
+      fallback: "lab",
+      admin: false,
+      allowed: ["cards", "sessions"],
+      request,
+    },
+    (next) => {
+      snapshot = next;
+    },
+  );
+  function first(source: "cards" | "sessions") {
+    const row = snapshot.feeds[source]?.entries[0];
+    if (!row) {
+      throw new Error("Missing test row");
+    }
+    return row;
+  }
+  return { owner, read: () => snapshot, first };
+}
+
+it("invalidates trail and replay targets, mappings and resume across a privacy or thread boundary without storage", async () => {
+  const card = { id: "c", title: "Initial", status: "todo", labels: ["research"] };
+  const thread = { key: "agent:lab:dashboard:study", label: "Study", sessionId: "first" };
+  const { owner, read, first } = syntheticAtlas(async () => ({
+    cards: [card],
+    boards: [],
+    sessions: [thread],
+  }));
+  for (const source of ["cards", "sessions"] as const) {
+    await owner.load(source);
+    const original = first(source);
+    owner.remember(original.token);
+    owner.assign(original.token, "work");
+    const target = atlasTarget(original, read().saved.bindings);
+    const before = new Map([[original.key, original]]);
+    expect(matchesAtlasTarget(target, before, read().saved.bindings)).toBe(true);
+    expect(matchesAtlasTarget(target, before, { [original.token]: "private" })).toBe(false);
+    if (source === "cards") {
+      card.labels = ["private"];
+    } else {
+      thread.sessionId = "second";
+    }
+    await owner.load(source);
+    const replacement = first(source);
+    const after = new Map([[replacement.key, replacement]]);
+    expect(matchesAtlasTarget(target, after, read().saved.bindings)).toBe(false);
+    expect(read().saved.bindings[replacement.token]).toBeUndefined();
+    expect(read().saved.last).not.toBe(replacement.token);
+  }
+  owner.stop();
+});
+
+it("uses the freshest thread for both views and the checkpoint regardless of response order", async () => {
+  for (const latest of ["sessions", "study"]) {
+    const delayed = createDeferred<unknown>();
+    const row = { key: "agent:lab:dashboard:study", sessionId: "same" };
+    const active = { ...row, updatedAt: 10, label: "SMS earlier" };
+    const archived = {
+      ...row,
+      updatedAt: 12,
+      label: "SMS current",
+      archived: true,
+      status: "done",
+    };
+    const { owner, read, first } = syntheticAtlas(async (_, params) =>
+      "search" in params ? { sessions: [latest === "study" ? archived : active] } : delayed.promise,
+    );
+    const pending = owner.load("sessions");
+    await owner.searchStudy("SMS");
+    delayed.resolve({ sessions: [latest === "sessions" ? archived : active] });
+    await pending;
+    const current = first("sessions");
+    expect(current).toMatchObject({ title: "SMS current", state: "archived" });
+    expect(read().feeds.study?.entries).toEqual([current]);
+    owner.confirm();
+    expect(read().saved.baseline?.items).toEqual({ [current.token]: current.fingerprint });
+    owner.stop();
+  }
+});
+
+it("re-reads conflicting session identities or unorderable versions without exposing either choice", async () => {
+  const row = {
+    key: "agent:lab:dashboard:study",
+    label: "SMS initial",
+    sessionId: "a",
+    updatedAt: 1,
+  };
+  for (const sessionId of ["a", "b"]) {
+    const responses = [[row], [{ ...row, sessionId, label: "SMS conflict" }], []];
+    const { owner, read } = syntheticAtlas(async () => ({ sessions: responses.shift() }));
+    await owner.load("sessions");
+    await owner.searchStudy("SMS");
+    expect(responses).toHaveLength(0);
+    expect(read().feeds.study).toBeUndefined();
+    expect(read().feeds.sessions).toMatchObject({ status: "ready", entries: [] });
+    owner.stop();
+  }
 });

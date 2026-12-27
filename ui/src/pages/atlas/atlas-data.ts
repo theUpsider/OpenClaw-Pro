@@ -211,6 +211,8 @@ const session = z.object({
   spawnedBy: id.nullish(),
   status: id.nullish(),
   sessionId: id.nullish(),
+  archived: z.boolean().nullish(),
+  archivedAt: time,
 });
 const documentRow = z.object({
   id: reference,
@@ -414,7 +416,8 @@ export function readPage(
             row.lastTo,
           ].some((field) => field && /(?:^|:)sms(?:$|:)/i.test(field.trim())),
           title: label(row.label ?? row.displayName ?? undefined),
-          state: label(row.status ?? undefined),
+          state:
+            row.archived || row.archivedAt != null ? "archived" : label(row.status ?? undefined),
           updated: row.updatedAt ?? undefined,
           owner: label(row.agentId),
           revision: row.sessionId ?? undefined,

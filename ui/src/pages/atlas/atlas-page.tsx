@@ -4,7 +4,9 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { connections, places, sources, type Kind, type Place, type Notice } from "./atlas-data.ts";
 import {
+  atlasTarget,
   createAtlas,
+  matchesAtlasTarget,
   observeAtlas,
   type AtlasScope,
   type Receipt,
@@ -19,7 +21,8 @@ const kinds: Kind[] = ["boards", ...sources];
 const locations: Place[] = [...places, "sms"];
 const terms = ["SMS", "Systematic Mapping Study"] as const;
 const personal = (row: Receipt) => row.notice === "decision" || row.notice === "input";
-const keyOf = (row: Receipt) => row.key;
+const keyOf = (row: Receipt) => row.token;
+type Target = ReturnType<typeof atlasTarget>;
 type Filter = "all" | "personal" | "highlights" | "changes";
 function name(row: Receipt) {
   return row.title || t("atlasPage.unnamed");
@@ -50,7 +53,6 @@ function createAtlasView(scope: AtlasScope) {
   const [term, setTerm] = createSignal<(typeof terms)[number]>("SMS");
   const [limit, setLimit] = createSignal(6);
   const [matchLimit, setMatchLimit] = createSignal(6);
-  const [trail, setTrail] = createSignal<string[]>([]);
   const [playing, setPlaying] = createSignal(false);
   const [frameNumber, setFrameNumber] = createSignal(0);
   const [clearing, setClearing] = createSignal(false);
@@ -70,23 +72,26 @@ function createAtlasView(scope: AtlasScope) {
     () => new Map([...(study()?.entries ?? []), ...regular()].map((row) => [row.key, row])),
   );
   const candidates = createMemo(() =>
-    (study()?.entries ?? []).filter((row) => {
-      const current = index().get(row.key);
-      return current && current.token === row.token && !current.messaging && !area(current);
-    }),
+    (study()?.entries ?? []).filter((row) => !row.messaging && !area(row)),
   );
   const rows = createMemo(() => {
     const loaded = new Set(regular().map(keyOf));
     return [...index().values()]
-      .filter((row) => loaded.has(row.key) || area(row))
+      .filter((row) => loaded.has(row.token) || area(row))
       .toSorted(
         (a, b) =>
           Number(a.state === "archived") - Number(b.state === "archived") ||
           (b.updated ?? 0) - (a.updated ?? 0),
       );
   });
-  const selected = createMemo(() => index().get(trail().at(-1) ?? ""));
-  const previous = () => trail().at(-2);
+  const captureTarget = (row: Receipt) => atlasTarget(row, saved().bindings);
+  const [trail, setTrail] = createSignal<Target[]>((path = []) => {
+    const byKey = index();
+    const bindings = saved().bindings;
+    return path.every((item) => matchesAtlasTarget(item, byKey, bindings)) ? path : [];
+  });
+  const selected = createMemo(() => index().get(trail().at(-1)?.key ?? ""));
+  const previous = () => trail().at(-2)?.key;
   const waiting = () =>
     study()?.status === "loading" ||
     sources.some((source) => !feeds()[source] || feeds()[source]?.status === "loading");
@@ -209,7 +214,8 @@ function createAtlasView(scope: AtlasScope) {
     if (from) {
       trigger = from;
     }
-    setTrail((path) => (from ? [row.key] : [...path, row.key].slice(-30)));
+    const item = captureTarget(row);
+    setTrail((path) => (from ? [item] : [...path, item].slice(-30)));
     atlas.remember(row.token);
     focus(() => pane);
   }
@@ -266,17 +272,17 @@ function createAtlasView(scope: AtlasScope) {
       return;
     }
     show("changes");
-    const frames = changes().map(keyOf);
+    const frames = changes().map(captureTarget);
     let frame = 0;
     function step() {
-      const key = frames[frame++];
-      if (!key || !index().has(key)) {
+      const item = frames[frame++];
+      if (!item || !matchesAtlasTarget(item, index(), saved().bindings)) {
         stop();
         return;
       }
       setFrameNumber(frame);
       setPlaying(true);
-      setTrail([key]);
+      setTrail([item]);
       timer = setTimeout(step, 2500);
     }
     step();
@@ -552,7 +558,7 @@ function createAtlasView(scope: AtlasScope) {
         <section class="atlas-panel atlas-graph">
           <h2>{t("atlasPage.path")}</h2>
           <div class="atlas-preview">
-            <For each={preview()} keyed={(item) => item.row.key}>
+            <For each={preview()} keyed={(item) => item.row.token}>
               {(item) => (
                 <>
                   <Show when={item().relation}>
@@ -605,7 +611,10 @@ function createAtlasView(scope: AtlasScope) {
               places={locations.filter(
                 (v) => !row().messaging || (v !== "sms" && v !== "research"),
               )}
-              onAssign={(value) => atlas.assign(row().token, value)}
+              onAssign={(value) => {
+                stop();
+                atlas.assign(row().token, value);
+              }}
             />
           </section>
         )}

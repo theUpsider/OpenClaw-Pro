@@ -253,6 +253,24 @@ const gateways: Record<Place, RouteId> = {
   sms: "sessions",
 };
 
+function canOpenRoute(scope: AtlasScope, route: RouteId) {
+  switch (route) {
+    case "projects":
+      return scope.allowed.includes("projects");
+    case "workboard":
+      return scope.allowed.includes("cards");
+    case "sessions":
+      return scope.allowed.includes("sessions");
+    case "cron":
+      return scope.allowed.includes("jobs");
+    default:
+      return (
+        Boolean(scope.read) &&
+        (!isSettingsNavigationRoute(route) || isSettingsNavigationRouteVisible(route, scope.admin))
+      );
+  }
+}
+
 export function AtlasPlaces(props: {
   scope: AtlasScope;
   place?: Place;
@@ -260,18 +278,7 @@ export function AtlasPlaces(props: {
   onChoose: (item?: Place) => void;
 }) {
   const targetRoute = () => gateways[props.place ?? "other"];
-  const canOpen = () => {
-    switch (targetRoute()) {
-      case "projects":
-        return props.scope.allowed.includes("projects");
-      case "workboard":
-        return props.scope.allowed.includes("cards");
-      case "sessions":
-        return props.scope.allowed.includes("sessions");
-      default:
-        return true;
-    }
-  };
+  const canOpen = () => canOpenRoute(props.scope, targetRoute());
   return (
     <>
       {" "}
@@ -368,22 +375,7 @@ export function AtlasSources(props: {
   feeds: Snapshot["feeds"];
   onLoad: (source: Source, more: boolean) => void;
 }) {
-  const allowed = () =>
-    directory.filter((route) => {
-      if (route === "workboard") {
-        return props.scope.allowed.includes("cards");
-      }
-      if (route === "projects") {
-        return props.scope.allowed.includes("projects");
-      }
-      if (route === "cron") {
-        return props.scope.allowed.includes("jobs");
-      }
-      return (
-        !isSettingsNavigationRoute(route) ||
-        isSettingsNavigationRouteVisible(route, props.scope.admin)
-      );
-    });
+  const allowed = () => directory.filter((route) => canOpenRoute(props.scope, route));
   return (
     <section class="atlas-panel">
       <h2>{t("atlasPage.sources")}</h2>
