@@ -637,6 +637,7 @@ async function executeToolCallGroups(
 
     const entries: FinalizedToolCallEntry[] = [];
     let started: StartedToolCall[] = [];
+    let startedCalls: StartedToolCall[] = [];
     let thrown: ExecutedToolCallBatch["fatal"];
     const ordered: Array<FinalizedToolCallOutcome | undefined> = [];
     const settlements = new Map<number, Promise<FinalizedToolCallOutcome>>();
@@ -648,6 +649,9 @@ async function executeToolCallGroups(
       }
       disposedEntries.add(entry);
       entry.execution.dispose();
+    };
+    const settleToolBatchEntry = (entry: ReadyPreparedToolCall): void => {
+      batch.toolBatch?.settle(entry.sourceToolCall);
     };
     const settle = (
       index: number,
@@ -679,7 +683,7 @@ async function executeToolCallGroups(
             disposedEntries.add(entry);
           }
         } finally {
-          batch.toolBatch?.settle(entry.toolCall);
+          settleToolBatchEntry(entry);
         }
       })();
       settlements.set(index, pending);
@@ -728,9 +732,17 @@ async function executeToolCallGroups(
                 void settle(call.index, call.entry, call.outcome);
               },
               toolBatch ? (toolCall) => toolBatch.isAwaited(toolCall) : undefined,
+              ({ entry }) => {
+                try {
+                  disposeEntry(entry);
+                } finally {
+                  settleToolBatchEntry(entry);
+                }
+              },
             );
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
       started = launched?.started ?? [];
+      startedCalls = started;
       const startedIndices = new Set(started.map(({ index }) => index));
       if (!sequential && launched?.started.length && !launched.rejected) {
         batch.onParallelStarted?.();
@@ -760,8 +772,6 @@ async function executeToolCallGroups(
           throw completionFailure.error;
         }
       }
-      const skippedIndex =
-        steeringMessages.length > 0 ? 0 : (launched?.rejected?.index ?? entries.length);
       if (steeringMessages.length > 0) {
         for (const entry of entries) {
           if ("kind" in entry) {
@@ -769,9 +779,15 @@ async function executeToolCallGroups(
           }
         }
       }
-      for (let index = skippedIndex; index < entries.length; index++) {
+      for (let index = 0; index < entries.length; index++) {
         const entry = entries[index];
-        if (!entry || !("kind" in entry) || startedIndices.has(index) || ordered[index]) {
+        if (
+          !entry ||
+          !("kind" in entry) ||
+          startedIndices.has(index) ||
+          ordered[index] ||
+          settlements.has(index)
+        ) {
           continue;
         }
         try {
@@ -779,13 +795,13 @@ async function executeToolCallGroups(
             disposeEntry(entry);
           }
           ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
-            reason: fatal ? "admission" : "steering",
+            reason: fatal ? "admission" : steeringMessages.length > 0 ? "steering" : undefined,
             args: entry.execution.args,
             startEmitted: true,
             hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, entry.toolCall),
           });
         } finally {
-          batch.toolBatch?.settle(entry.toolCall);
+          settleToolBatchEntry(entry);
         }
       }
       if (launched) {
@@ -822,7 +838,7 @@ async function executeToolCallGroups(
     } catch (error) {
       thrown = mergeToolExecutionFailure(fatal, error);
     } finally {
-      const startedIndices = new Set(started.map(({ index }) => index));
+      const startedIndices = new Set(startedCalls.map(({ index }) => index));
       const pendingCompletions = [...settlements.entries()].filter(
         ([index]) => !startedIndices.has(index) && !reportedSettlements.has(index),
       );
@@ -856,7 +872,7 @@ async function executeToolCallGroups(
         } catch (error) {
           thrown = mergeToolExecutionFailure(thrown ?? fatal, error);
         } finally {
-          batch.toolBatch?.settle(entry.toolCall);
+          settleToolBatchEntry(entry);
         }
       }
       thrown =
@@ -984,7 +1000,7 @@ async function prepareToolCallEntry(
   );
   return execution.kind === "immediate"
     ? await finalizeExecutedToolCall(batch, preparation, execution.outcome, preparation.args)
-    : { ...preparation, execution };
+    : { ...preparation, execution, sourceToolCall: toolCall };
 }
 
 async function resolveToolCallTool(

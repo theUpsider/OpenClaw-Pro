@@ -77,6 +77,13 @@ async function rollbackYieldClaim(claim: unknown): Promise<YieldClaimRollbackOut
   }
 }
 
+async function releaseClaim(claim: unknown): Promise<void> {
+  const outcome = await rollbackYieldClaim(claim);
+  if (outcome.failed) {
+    throw outcome.error;
+  }
+}
+
 export function isResumingAlreadyPendingSessionsYieldResult(
   toolName: string,
   result: unknown,
@@ -204,6 +211,7 @@ export function createSessionsYieldTool(opts?: {
         signal.throwIfAborted();
       }
       if (typeof claim === "object" && "exitedExecs" in claim) {
+        await releaseClaim(claim);
         return attachInternalToolResultAcknowledgement(
           jsonResult({
             status: "exec_exited",
@@ -218,6 +226,14 @@ export function createSessionsYieldTool(opts?: {
         );
       }
       if (typeof claim === "object" && "error" in claim) {
+        const rollbackOutcome = await rollbackYieldClaim(claim);
+        if (rollbackOutcome.failed) {
+          throw new AggregateError(
+            [new Error(claim.error), rollbackOutcome.error],
+            "Yield claim rollback failed",
+            { cause: rollbackOutcome.error },
+          );
+        }
         return jsonResult({ status: "error", error: claim.error });
       }
       if (claim !== true && typeof claim !== "object") {
@@ -235,6 +251,7 @@ export function createSessionsYieldTool(opts?: {
       const acknowledgmentGate =
         !pendingChildren || resumingPendingChild ? opts.claimAcknowledgmentGate?.() : undefined;
       if (acknowledgmentGate === "required") {
+        await releaseClaim(claim);
         return jsonResult({
           status: "acknowledgment_required",
           note: ACKNOWLEDGMENT_REQUIRED_NOTE,
@@ -252,6 +269,7 @@ export function createSessionsYieldTool(opts?: {
             pendingChildren,
           });
         }
+        await releaseClaim(claim);
         return jsonResult({
           status: "already_pending",
           message: formatPendingChildrenMessage(pendingChildren),
@@ -264,7 +282,7 @@ export function createSessionsYieldTool(opts?: {
           : undefined;
       const resumesInPlace = typeof claim === "object" && "resumesInPlace" in claim;
       const requesterExecWake = typeof claim === "object" && "execWakeArmed" in claim;
-      const claimed = typeof claim === "object" && "claimed" in claim && claim.claimed === true;
+      const claimed = typeof claim === "object" && "claimed" in claim;
       const execWakeArmed = resumesInPlace || requesterExecWake;
       await (execWakeArmed
         ? opts.onYield(message, acknowledgment, messageWaitRegistered, {

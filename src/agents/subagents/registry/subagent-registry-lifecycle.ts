@@ -570,6 +570,7 @@ export class SubagentLifecycleController {
     assertCurrent?: () => void;
     stateContext?: OpenClawStateWorkerContext;
     preparedAuthority?: PreparedRequesterCronAuthority | null;
+    onOwnedMutations?: (runIds: readonly string[]) => void;
   }) => {
     const ownsPreparation = args.preparedAuthority === undefined;
     const preparedAuthority =
@@ -598,6 +599,7 @@ export class SubagentLifecycleController {
     requesterSessionKey: string;
     requesterAgentId?: string;
     requesterTurnRunId: string;
+    runIds: readonly string[];
     assertCurrent?: () => void;
     stateContext?: OpenClawStateWorkerContext;
   }) =>

@@ -84,27 +84,63 @@ export function createRequesterYieldCallback(params: {
     ? { agentId: params.requesterAgentId, sessionKey: requesterSessionKey }
     : undefined;
   const runId = params.requesterTurnRunId;
+  const runRollbacks = async (rollbacks: readonly SessionsYieldClaimRollback[]) => {
+    const failures: unknown[] = [];
+    for (const release of rollbacks.toReversed()) {
+      try {
+        await release();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) {
+      throw failures[0];
+    }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Yield claim rollback failed", { cause: failures[0] });
+    }
+  };
+  const rollbackAfterFailure = async (
+    rollbacks: SessionsYieldClaimRollback[],
+    primary: unknown,
+  ): Promise<never> => {
+    const pending = rollbacks.splice(0);
+    let rollbackFailed = false;
+    let rollbackError: unknown;
+    try {
+      await runRollbacks(pending);
+    } catch (error) {
+      rollbackFailed = true;
+      rollbackError = error;
+    }
+    if (rollbackFailed) {
+      const errors =
+        rollbackError instanceof AggregateError ? rollbackError.errors : [rollbackError];
+      throw new AggregateError([primary, ...errors], "Yield claim rollback failed", {
+        cause: primary,
+      });
+    }
+    throw primary;
+  };
+  const runOwnedRollbacks = async (rollbacks: SessionsYieldClaimRollback[]) => {
+    const pending = rollbacks.splice(0);
+    await runRollbacks(pending);
+  };
   const withRollback = (
     result: SessionsYieldClaimResult,
     rollbacks: readonly SessionsYieldClaimRollback[],
   ): SessionsYieldClaimResult => {
-    if (rollbacks.length === 0 || !params.abortSignal) {
+    if (rollbacks.length === 0) {
       return result;
     }
+    const pending = [...rollbacks];
     const rollback = async () => {
-      for (const release of rollbacks.toReversed()) {
-        await release();
-      }
+      await runRollbacks(pending);
     };
     if (typeof result === "object" && result !== null) {
-      return Object.assign(result, { rollback });
+      return { ...result, rollback };
     }
-    return result === true && params.abortSignal ? { claimed: true, rollback } : result;
-  };
-  const runRollbacks = async (rollbacks: readonly SessionsYieldClaimRollback[]) => {
-    for (const release of rollbacks.toReversed()) {
-      await release();
-    }
+    return result ? { claimed: true, rollback } : result;
   };
   const listChildren = async (key: string, excludeRequesterTurnRunId?: string) => {
     const { listUnsettledRequesterChildren } =
@@ -118,33 +154,37 @@ export function createRequesterYieldCallback(params: {
   if (!participationCeiling && isSchedulerOwnedRequesterYield(params)) {
     return async () => {
       const rollbacks: SessionsYieldClaimRollback[] = [];
-      const execs = listYieldAwaitableExecs(requesterChat);
-      if (execs.length > 0) {
-        await awaitExecsForYield(execs);
-        rollbacks.push(async () => {
-          await Promise.all(retireExecExitWakes(execs));
-        });
-        return withRollback(
-          isCronRunSessionKey(requesterSessionKey)
-            ? { resumesInPlace: true }
-            : { execWakeArmed: true },
-          rollbacks,
-        );
+      try {
+        const execs = listYieldAwaitableExecs(requesterChat);
+        if (execs.length > 0) {
+          await awaitExecsForYield(execs);
+          rollbacks.push(async () => {
+            await Promise.all(retireExecExitWakes(execs));
+          });
+          return withRollback(
+            isCronRunSessionKey(requesterSessionKey)
+              ? { resumesInPlace: true }
+              : { execWakeArmed: true },
+            rollbacks,
+          );
+        }
+        const claim = await params.claimYieldCompletion?.();
+        if (typeof claim === "object" && claim.rollback) {
+          rollbacks.push(claim.rollback);
+        }
+        const claimed =
+          claim === true ||
+          (claim && claim.pendingChildren.length > 0) ||
+          !requesterSessionKey ||
+          (await listChildren(requesterSessionKey)).length > 0;
+        if (!claimed) {
+          await runOwnedRollbacks(rollbacks);
+          return false;
+        }
+        return withRollback({ schedulerOwned: true }, rollbacks);
+      } catch (error) {
+        return await rollbackAfterFailure(rollbacks, error);
       }
-      const claim = await params.claimYieldCompletion?.();
-      if (typeof claim === "object" && claim.rollback) {
-        rollbacks.push(claim.rollback);
-      }
-      const claimed =
-        claim === true ||
-        (claim && claim.pendingChildren.length > 0) ||
-        !requesterSessionKey ||
-        (await listChildren(requesterSessionKey)).length > 0;
-      if (!claimed) {
-        await runRollbacks(rollbacks);
-        return false;
-      }
-      return withRollback({ schedulerOwned: true }, rollbacks);
     };
   }
   if (!params.claimYieldCompletion && !requesterSessionKey) {
@@ -159,121 +199,139 @@ export function createRequesterYieldCallback(params: {
   });
   const claimCompletion: YieldCompletionClaim = async (intent) => {
     const rollbacks: SessionsYieldClaimRollback[] = [];
-    if (params.oneShotCliRun && processScopeKey) {
-      const jobs = await import("./embedded-agent-runner/run/attempt-run-jobs.js");
-      const sent: string[] = [];
-      const acknowledge = await jobs.deliverRunJobResults({
-        scopeKey: processScopeKey,
-        signal: params.abortSignal ?? new AbortController().signal,
-        watchdogAttempt: undefined,
-        contextWindowTokens: () => params.modelContextWindowTokens ?? DEFAULT_CONTEXT_TOKENS,
-        context: { ...requesterChat, sessionId: params.sessionId, runId },
-        send: async ({ content }) => void sent.push(content),
-      });
-      if (acknowledge) {
-        return { exitedExecs: [{ text: sent.join("\n"), details: {}, acknowledge }] };
-      }
-    }
-    const runtimeClaim = participationCeiling
-      ? false
-      : ((await params.claimYieldCompletion?.()) ?? false);
-    if (typeof runtimeClaim === "object" && runtimeClaim.rollback) {
-      rollbacks.push(runtimeClaim.rollback);
-    }
-    let completionClaimed = runtimeClaim === true;
-    let pendingWork = false;
-    if (requesterChat && runId) {
-      const { markRequesterTurnYielded, clearRequesterTurnYielded, claimSubagentYield } =
-        await import("./subagents/registry/subagent-registry.js");
-      const markYielded = () =>
-        markRequesterTurnYielded({
-          requesterSessionKey: requesterChat.sessionKey,
-          requesterAgentId: requesterChat.agentId,
-          requesterTurnRunId: runId,
+    try {
+      if (params.oneShotCliRun && processScopeKey) {
+        const jobs = await import("./embedded-agent-runner/run/attempt-run-jobs.js");
+        const sent: string[] = [];
+        const acknowledge = await jobs.deliverRunJobResults({
+          scopeKey: processScopeKey,
+          signal: params.abortSignal ?? new AbortController().signal,
+          watchdogAttempt: undefined,
+          contextWindowTokens: () => params.modelContextWindowTokens ?? DEFAULT_CONTEXT_TOKENS,
+          context: { ...requesterChat, sessionId: params.sessionId, runId },
+          send: async ({ content }) => void sent.push(content),
         });
-      const marked = await (withCronAuthority ? withCronAuthority(markYielded) : markYielded());
-      if (marked > 0) {
-        rollbacks.push(async () => {
-          await clearRequesterTurnYielded({
+        if (acknowledge) {
+          return { exitedExecs: [{ text: sent.join("\n"), details: {}, acknowledge }] };
+        }
+      }
+      const runtimeClaim = participationCeiling
+        ? false
+        : ((await params.claimYieldCompletion?.()) ?? false);
+      if (typeof runtimeClaim === "object" && runtimeClaim.rollback) {
+        rollbacks.push(runtimeClaim.rollback);
+      }
+      let completionClaimed = runtimeClaim === true;
+      let pendingWork = false;
+      if (requesterChat && runId) {
+        const { markRequesterTurnYielded, clearRequesterTurnYielded, claimSubagentYield } =
+          await import("./subagents/registry/subagent-registry.js");
+        const markedRunIds: string[] = [];
+        const markYielded = () =>
+          markRequesterTurnYielded({
             requesterSessionKey: requesterChat.sessionKey,
             requesterAgentId: requesterChat.agentId,
             requesterTurnRunId: runId,
+            onOwnedMutations: (ownedRunIds) => {
+              markedRunIds.push(...ownedRunIds);
+            },
           });
-        });
-      }
-      completionClaimed ||= marked > 0;
-      if (participationCeiling) {
-        return completionClaimed ? withRollback(true, rollbacks) : false;
-      }
-      const claim = await claimSubagentYield({
-        runId,
-        ...requesterChat,
-        waitForMessage: intent?.waitFor === "message" && !completionClaimed,
-        acknowledgment: intent?.acknowledgment,
-        hasPendingWork: () =>
-          !completionClaimed &&
-          (listRunningSessions().some((session) => session.scopeKey === processScopeKey) ||
-            listUnclaimedExecExits(requesterChat, processScopeKey).length > 0),
-      });
-      if (typeof claim === "object") {
-        if (claim.rollback) {
-          rollbacks.push(claim.rollback);
+        let marked: number;
+        try {
+          marked = await (withCronAuthority ? withCronAuthority(markYielded) : markYielded());
+        } finally {
+          if (markedRunIds.length > 0) {
+            const ownedRunIds = [...markedRunIds];
+            rollbacks.push(async () => {
+              await clearRequesterTurnYielded({
+                requesterSessionKey: requesterChat.sessionKey,
+                requesterAgentId: requesterChat.agentId,
+                requesterTurnRunId: runId,
+                runIds: ownedRunIds,
+              });
+            });
+          }
         }
-        return withRollback(claim, rollbacks);
+        completionClaimed ||= marked > 0;
+        if (participationCeiling) {
+          if (!completionClaimed) {
+            await runOwnedRollbacks(rollbacks);
+            return false;
+          }
+          return withRollback(true, rollbacks);
+        }
+        const claim = await claimSubagentYield({
+          runId,
+          ...requesterChat,
+          waitForMessage: intent?.waitFor === "message" && !completionClaimed,
+          acknowledgment: intent?.acknowledgment,
+          hasPendingWork: () =>
+            !completionClaimed &&
+            (listRunningSessions().some((session) => session.scopeKey === processScopeKey) ||
+              listUnclaimedExecExits(requesterChat, processScopeKey).length > 0),
+        });
+        if (typeof claim === "object") {
+          if (claim.rollback) {
+            rollbacks.push(claim.rollback);
+          }
+          return withRollback(claim, rollbacks);
+        }
+        pendingWork = claim === "pending-work";
+        completionClaimed ||= claim === "task-children-pending";
+      } else if (participationCeiling) {
+        return false;
       }
-      pendingWork = claim === "pending-work";
-      completionClaimed ||= claim === "task-children-pending";
-    } else if (participationCeiling) {
-      return false;
-    }
-    // A probe may finish while the native task claim is pending. Check its result
-    // before arming a still-running sibling, with no await between those decisions.
-    if (pendingWork && requesterChat) {
-      const exited = listUnclaimedExecExits(requesterChat, processScopeKey);
-      if (exited.length > 0) {
-        const { collectFinishedProcess } = await import("./bash-tools.process.js");
+      // A probe may finish while the native task claim is pending. Check its result
+      // before arming a still-running sibling, with no await between those decisions.
+      if (pendingWork && requesterChat) {
+        const exited = listUnclaimedExecExits(requesterChat, processScopeKey);
+        if (exited.length > 0) {
+          const { collectFinishedProcess } = await import("./bash-tools.process.js");
+          return withRollback(
+            {
+              exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
+            },
+            rollbacks,
+          );
+        }
+      }
+      const execs = listYieldAwaitableExecs(requesterChat);
+      if (execs.length > 0) {
+        await awaitExecsForYield(execs, runId, wakeOwners);
+        rollbacks.push(async () => {
+          await Promise.all(
+            runId && requesterChat
+              ? retireExecYieldWake(runId, requesterChat.sessionKey, requesterChat.agentId)
+              : retireExecExitWakes(execs),
+          );
+        });
+        return withRollback({ execWakeArmed: true }, rollbacks);
+      }
+      if (completionClaimed) {
+        return withRollback(true, rollbacks);
+      }
+      if (pendingWork) {
         return withRollback(
           {
-            exitedExecs: exited.map((session) => collectFinishedProcess(session, requesterChat)),
+            error:
+              "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
           },
           rollbacks,
         );
       }
+      const pendingChildren =
+        typeof runtimeClaim === "object" ? [...runtimeClaim.pendingChildren] : [];
+      if (requesterSessionKey) {
+        pendingChildren.push(...(await listChildren(requesterSessionKey, runId)));
+      }
+      if (pendingChildren.length > 0) {
+        return withRollback({ pendingChildren }, rollbacks);
+      }
+      await runOwnedRollbacks(rollbacks);
+      return false;
+    } catch (error) {
+      return await rollbackAfterFailure(rollbacks, error);
     }
-    const execs = listYieldAwaitableExecs(requesterChat);
-    if (execs.length > 0) {
-      await awaitExecsForYield(execs, runId, wakeOwners);
-      rollbacks.push(async () => {
-        await Promise.all(
-          runId && requesterChat
-            ? retireExecYieldWake(runId, requesterChat.sessionKey, requesterChat.agentId)
-            : retireExecExitWakes(execs),
-        );
-      });
-      return withRollback({ execWakeArmed: true }, rollbacks);
-    }
-    if (completionClaimed) {
-      return withRollback(true, rollbacks);
-    }
-    if (pendingWork) {
-      return withRollback(
-        {
-          error:
-            "Background exec is still running in this subagent session, and its exit cannot resume this run. Use process to poll and collect it before yielding.",
-        },
-        rollbacks,
-      );
-    }
-    const pendingChildren =
-      typeof runtimeClaim === "object" ? [...runtimeClaim.pendingChildren] : [];
-    if (requesterSessionKey) {
-      pendingChildren.push(...(await listChildren(requesterSessionKey, runId)));
-    }
-    if (pendingChildren.length > 0) {
-      return withRollback({ pendingChildren }, rollbacks);
-    }
-    await runRollbacks(rollbacks);
-    return false;
   };
   return async (intent) => {
     const result = await claimCompletion(intent);
@@ -281,9 +339,7 @@ export function createRequesterYieldCallback(params: {
       requesterSessionKey &&
       (result === true ||
         (typeof result === "object" &&
-          ("pendingChildren" in result ||
-            "execWakeArmed" in result ||
-            ("claimed" in result && result.claimed === true))))
+          ("pendingChildren" in result || "execWakeArmed" in result || "claimed" in result)))
     ) {
       void import("./subagents/registry/subagent-registry-typing.js")
         .then(({ startRequesterWaitTypingSafely }) =>

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -14,7 +15,11 @@ import {
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { mutateSubagentRuns, SubagentRegistryWriteError } from "./subagent-registry-persistence.js";
-import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import type {
+  RequesterSettleWakeState,
+  SubagentCompletionRequest,
+  SubagentRunRecord,
+} from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
@@ -89,6 +94,49 @@ type SubagentYieldClaim =
   | "pending-work"
   | { messageWaitRegistered: boolean; rollback?: () => Promise<void> };
 
+const CLAIMED_WAKE_FIELDS = [
+  "pauseNotice",
+  "status",
+  "attemptCount",
+  "privateInput",
+  "nextAttemptAt",
+  "lastError",
+  "batchRunIds",
+] as const satisfies readonly (keyof RequesterSettleWakeState)[];
+
+function restoreRequesterSettleWakeAfterClaim(
+  current: RequesterSettleWakeState,
+  claimed: RequesterSettleWakeState,
+  previous: RequesterSettleWakeState | undefined,
+): RequesterSettleWakeState | undefined {
+  if (!previous) {
+    if (isDeepStrictEqual(current, claimed)) {
+      return undefined;
+    }
+    const preserved: RequesterSettleWakeState = { ...current };
+    if (isDeepStrictEqual(current.pauseNotice, claimed.pauseNotice)) {
+      delete preserved.pauseNotice;
+    }
+    return preserved;
+  }
+  const restored: Partial<RequesterSettleWakeState> = { ...current };
+  for (const field of CLAIMED_WAKE_FIELDS) {
+    if (!isDeepStrictEqual(current[field], claimed[field])) {
+      continue;
+    }
+    if (Object.hasOwn(previous, field)) {
+      Reflect.set(restored, field, structuredClone(previous[field]));
+    } else {
+      Reflect.deleteProperty(restored, field);
+    }
+  }
+  return {
+    ...restored,
+    status: restored.status ?? previous.status,
+    attemptCount: restored.attemptCount ?? previous.attemptCount,
+  };
+}
+
 export async function claimSubagentYieldInRuns(params: {
   runId: string;
   sessionKey: string;
@@ -159,8 +207,9 @@ export async function claimSubagentYieldInRuns(params: {
         : undefined;
       const pauseNoticeAdded = messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice;
       const next = { ...entry, waitForMessage: true as const };
+      let claimedRequesterSettleWake: RequesterSettleWakeState | undefined;
       if (pauseNoticeAdded) {
-        next.requesterSettleWake = {
+        claimedRequesterSettleWake = {
           ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),
           batchRunIds: entry.requesterSettleWake?.batchRunIds ?? [entry.runId],
           pauseNotice: {
@@ -173,6 +222,7 @@ export async function claimSubagentYieldInRuns(params: {
             ).toString("utf16le"),
           },
         };
+        next.requesterSettleWake = claimedRequesterSettleWake;
       }
       rollback = async () => {
         await mutateSubagentRuns(
@@ -188,12 +238,20 @@ export async function claimSubagentYieldInRuns(params: {
             }
             const restored: SubagentRunRecord = { ...current };
             delete restored.waitForMessage;
-            if (pauseNoticeAdded) {
-              if (previousRequesterSettleWake === undefined) {
-                delete restored.requesterSettleWake;
+            if (pauseNoticeAdded && claimedRequesterSettleWake && current.requesterSettleWake) {
+              const restoredWake = restoreRequesterSettleWakeAfterClaim(
+                current.requesterSettleWake,
+                claimedRequesterSettleWake,
+                previousRequesterSettleWake,
+              );
+              if (restoredWake) {
+                restored.requesterSettleWake = restoredWake;
               } else {
-                restored.requesterSettleWake = previousRequesterSettleWake;
+                delete restored.requesterSettleWake;
               }
+            }
+            if (isDeepStrictEqual(restored, current)) {
+              return { value: undefined };
             }
             return {
               value: undefined,

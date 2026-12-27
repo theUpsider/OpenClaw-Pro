@@ -51,10 +51,11 @@ export async function drainToolCallGroup(
 ): Promise<ExecutedToolCallBatch["fatal"]> {
   let failure: ExecutedToolCallBatch["fatal"];
   if (started.length > 0) {
-    const outcomes = await Promise.allSettled(started.map((call) => call.outcome));
+    const orderedStarted = started.toSorted((left, right) => left.index - right.index);
+    const outcomes = await Promise.allSettled(orderedStarted.map((call) => call.outcome));
     for (let index = 0; index < outcomes.length; index++) {
       const outcome = outcomes[index];
-      const call = started[index];
+      const call = orderedStarted[index];
       if (!outcome || !call) {
         continue;
       }

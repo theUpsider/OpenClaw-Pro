@@ -682,7 +682,10 @@ test.for(["launch", "later wait"])(
           sessionId: identity.sessionId,
         }),
       );
-      expect(await claim?.()).toEqual({ execWakeArmed: true });
+      expect(await claim?.()).toMatchObject({
+        execWakeArmed: true,
+        rollback: expect.any(Function),
+      });
       expect(captureExecRequestCancellation(origin).cancel()).toBe(false);
     }
     const stop = captureExecRequestCancellation(identity);
@@ -1172,7 +1175,10 @@ test.for(["before settlement", "after a later wait"])(
         requesterAgentId: "main",
         requesterTurnRunId,
       })?.();
-    expect(await claim(next.runId)).toEqual({ execWakeArmed: true });
+    expect(await claim(next.runId)).toMatchObject({
+      execWakeArmed: true,
+      rollback: expect.any(Function),
+    });
     const finishCommand = async () => {
       await fs.writeFile(release, "release");
       await withinTest(waitForExecScope(key), signal);
@@ -1186,7 +1192,10 @@ test.for(["before settlement", "after a later wait"])(
       expect(second).toEqual({ kind: "yielded" });
       expect(await owner.take(1)).toBeUndefined();
       if (!early) {
-        expect(await claim("later")).toEqual({ execWakeArmed: true });
+        expect(await claim("later")).toMatchObject({
+          execWakeArmed: true,
+          rollback: expect.any(Function),
+        });
         expect(await owner.take(1)).toBeUndefined();
         await finishCommand();
       }
