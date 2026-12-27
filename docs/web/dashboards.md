@@ -58,13 +58,25 @@ The map reads the first available pages of boards and cards, threads, projects,
 review documents, and automations. **Sources & access** shows which lists
 responded, when, and where to load another page. The agent selector limits
 threads, not the other lists. Missing access or an unloaded page can leave a
-connection without a target.
+connection without a target. **Partial** means the counts are not totals.
+Select **Scan up to 5 more pages** to check more cards, including pages
+after archived items. Repeat until the button disappears. Inspect **Sources &
+access** for failures or skipped records. Refresh starts at the first page.
 
 Select an item to inspect its links. **For me** filters operator decisions and
-requests for input, not all reviews or external blockers. Use **Your mapping**
-to put an item in a place, including **SMS** (Systematic Mapping Study).
-Select **Unassigned** to undo it. This changes neither permissions nor the
-original item. Follow an original link in a new tab to act, then refresh Atlas.
+requests for input, not all reviews or external blockers. Atlas uses exact
+board IDs for Work (`arbeit`, `work`), Personal (`privat`, `private`), Operations
+(`ops`) and Experiments (`experimente`, `experiments`). Personal labels take
+precedence. On other boards, including the mixed default board, `research`
+and `promotion` labels point to Research. Titles never determine a place.
+
+Select **SMS** (Systematic Mapping Study) to search thread titles beyond
+the first page, including archived threads. Switch to the full study name
+for another search. Matches are candidates, not assignments. Atlas excludes
+threads marked as SMS messaging from study suggestions. In the inspector,
+use **Your mapping** to override a default for one item, ignore defaults,
+or return to the default. This changes neither permissions nor the original
+item. Follow an original link in a new tab to act, then refresh Atlas.
 
 **Confirm loaded set** records a comparison point for the items currently
 loaded. **What changed?** compares snapshots, not a complete history. Items

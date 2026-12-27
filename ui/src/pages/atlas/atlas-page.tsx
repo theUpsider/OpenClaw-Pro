@@ -10,14 +10,14 @@ import {
   type Receipt,
   type Snapshot,
 } from "./atlas-owner.ts";
-import { AtlasDetail, AtlasSources } from "./atlas-panels.tsx";
+import { AtlasDetail, AtlasPlaces, AtlasSources } from "./atlas-panels.tsx";
 import "./atlas.css";
 
 registerEnglishCatalog(registerAtlasEnglish);
 const priorities: Notice[] = ["decision", "input", "incident", "external", "blocked", "review"];
 const kinds: Kind[] = ["boards", ...sources];
 const locations: Place[] = [...places, "sms"];
-const symbols = ["⌬", "▣", "◇", "◎", "△", "⋯"];
+const terms = ["SMS", "Systematic Mapping Study"] as const;
 const personal = (row: Receipt) => row.notice === "decision" || row.notice === "input";
 const keyOf = (row: Receipt) => row.key;
 type Filter = "all" | "personal" | "highlights" | "changes";
@@ -47,9 +47,12 @@ function createAtlasView(scope: AtlasScope) {
   const [filter, setFilter] = createSignal<Filter>("all");
   const [query, setQuery] = createSignal("");
   const [kind, setKind] = createSignal<Kind>();
-  const [limit, setLimit] = createSignal(24);
+  const [term, setTerm] = createSignal<(typeof terms)[number]>("SMS");
+  const [limit, setLimit] = createSignal(6);
+  const [matchLimit, setMatchLimit] = createSignal(6);
   const [trail, setTrail] = createSignal<string[]>([]);
   const [playing, setPlaying] = createSignal(false);
+  const [frameNumber, setFrameNumber] = createSignal(0);
   const [clearing, setClearing] = createSignal(false);
   let pane: HTMLElement | undefined;
   let results: HTMLElement | undefined;
@@ -57,35 +60,65 @@ function createAtlasView(scope: AtlasScope) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const feeds = () => snapshot().feeds;
   const saved = () => snapshot().saved;
-  const rows = createMemo(() =>
-    sources
-      .flatMap((source) => feeds()[source]?.entries ?? [])
-      .toSorted((a, b) => (b.updated ?? 0) - (a.updated ?? 0)),
+  const study = () => feeds().study;
+  const area = (row: Receipt) => {
+    const value = saved().bindings[row.token] ?? row.preset?.place;
+    return row.messaging && (value === "sms" || value === "research") ? undefined : value;
+  };
+  const regular = createMemo(() => sources.flatMap((source) => feeds()[source]?.entries ?? []));
+  const index = createMemo(
+    () => new Map([...(study()?.entries ?? []), ...regular()].map((row) => [row.key, row])),
   );
-  const graph = createMemo(() => connections(rows()));
-  const index = createMemo(() => new Map(rows().map((row) => [row.key, row])));
+  const candidates = createMemo(() =>
+    (study()?.entries ?? []).filter((row) => {
+      const current = index().get(row.key);
+      return current && current.token === row.token && !current.messaging && !area(current);
+    }),
+  );
+  const rows = createMemo(() => {
+    const loaded = new Set(regular().map(keyOf));
+    return [...index().values()]
+      .filter((row) => loaded.has(row.key) || area(row))
+      .toSorted(
+        (a, b) =>
+          Number(a.state === "archived") - Number(b.state === "archived") ||
+          (b.updated ?? 0) - (a.updated ?? 0),
+      );
+  });
   const selected = createMemo(() => index().get(trail().at(-1) ?? ""));
   const previous = () => trail().at(-2);
-  const resume = createMemo(() => rows().find((row) => row.token === saved().last));
   const waiting = () =>
+    study()?.status === "loading" ||
     sources.some((source) => !feeds()[source] || feeds()[source]?.status === "loading");
-  const partial = () =>
-    sources.some((source) => {
-      const feed = feeds()[source];
-      return (
-        feed &&
-        (feed.next !== undefined ||
-          feed.rejected ||
-          ["failed", "unavailable"].includes(feed.status))
-      );
-    });
-  const area = (row: Receipt) => saved().bindings[row.token];
+  const partial = createMemo(
+    () =>
+      waiting() ||
+      (place() === "sms" &&
+        (study()?.next !== undefined ||
+          Boolean(study()?.rejected) ||
+          study()?.status === "failed")) ||
+      sources.some((source) => {
+        const feed = feeds()[source];
+        return (
+          feed &&
+          (feed.next !== undefined ||
+            feed.rejected ||
+            ["failed", "unavailable"].includes(feed.status))
+        );
+      }),
+  );
+  const count = (value: number) =>
+    String(value) + (partial() ? " · " + t("atlasPage.partial") : "");
+  const cardCount = createMemo(
+    () => feeds().cards?.entries.filter((row) => row.kind === "cards").length ?? 0,
+  );
   const matches = (row: Receipt, value?: Place) =>
     !value ||
     (value === "other" && !area(row)) ||
     (value === "research" && area(row) === "sms") ||
     area(row) === value;
   const section = createMemo(() => rows().filter((row) => matches(row, place())));
+  const resume = createMemo(() => section().find((row) => row.token === saved().last));
   const highlights = createMemo(() =>
     section()
       .filter((row) => row.notice)
@@ -94,6 +127,7 @@ function createAtlasView(scope: AtlasScope) {
           priorities.indexOf(a.notice ?? "review") - priorities.indexOf(b.notice ?? "review"),
       ),
   );
+  const personalSignals = createMemo(() => highlights().filter(personal));
   const changes = createMemo(() =>
     section().filter(
       (row) => saved().baseline && saved().baseline?.items[row.token] !== row.fingerprint,
@@ -102,7 +136,7 @@ function createAtlasView(scope: AtlasScope) {
   const visible = createMemo(() => {
     const group =
       filter() === "personal"
-        ? highlights().filter(personal)
+        ? personalSignals()
         : filter() === "highlights"
           ? highlights()
           : filter() === "changes"
@@ -112,6 +146,50 @@ function createAtlasView(scope: AtlasScope) {
     return group.filter(
       (row) => (!kind() || row.kind === kind()) && row.title.toLocaleLowerCase().includes(search),
     );
+  });
+  const previewRoot = createMemo(() => {
+    if (filter() === "all" && !query() && !kind()) {
+      return (
+        highlights().find((row) => row.edges.length) ??
+        section().find((row) => row.edges.length && row.state !== "archived")
+      );
+    }
+    return visible()[0];
+  });
+  const graph = createMemo(() => {
+    const current = selected() ?? previewRoot();
+    const context = current && area(current);
+    const research =
+      place() === "research" || place() === "sms" || context === "research" || context === "sms";
+    return connections(
+      [...index().values()].filter(
+        (row) =>
+          (area(row) === "private") === (context === "private") && !(research && row.messaging),
+      ),
+    );
+  });
+  const preview = createMemo(() => {
+    const root = previewRoot();
+    if (!root || selected()) {
+      return [];
+    }
+    const { around, byKey } = graph();
+    const edges = around.get(root.key) ?? [];
+    const incoming = edges.findLast((edge) => edge.to === root.key && byKey.has(edge.from));
+    const outgoing = edges.find(
+      (edge) => edge.from === root.key && byKey.has(edge.to) && edge.to !== incoming?.from,
+    );
+    const path: { row: Receipt; relation?: string }[] = [];
+    const from = incoming && index().get(incoming.from);
+    const to = outgoing && index().get(outgoing.to);
+    if (from) {
+      path.push({ row: from });
+    }
+    path.push({ row: root, relation: incoming?.relation });
+    if (to) {
+      path.push({ row: to, relation: outgoing?.relation });
+    }
+    return path.length > 1 ? path : [];
   });
   function stop() {
     clearTimeout(timer);
@@ -138,7 +216,7 @@ function createAtlasView(scope: AtlasScope) {
   function back() {
     stop();
     const parent = previous();
-    if (parent && index().has(parent)) {
+    if (parent && graph().byKey.has(parent)) {
       setTrail((path) => path.slice(0, -1));
       const row = index().get(parent);
       if (row) {
@@ -153,11 +231,30 @@ function createAtlasView(scope: AtlasScope) {
   function show(next: Filter, target = place()) {
     stop();
     setFilter(next);
-    setLimit(24);
+    setLimit(6);
     setKind(undefined);
     setQuery("");
     setPlace(target);
     setTrail([]);
+  }
+  function searchStudy(value: (typeof terms)[number], more = false) {
+    stop();
+    setTerm(value);
+    if (!more) {
+      setMatchLimit(6);
+      setTrail([]);
+    }
+    void atlas.searchStudy(value, more);
+  }
+  function choosePlace(item?: Place) {
+    if (!item || place() === item) {
+      reset();
+      return;
+    }
+    show("all", item);
+    if (item === "sms") {
+      searchStudy("SMS");
+    }
   }
   function reset() {
     show("all");
@@ -177,6 +274,7 @@ function createAtlasView(scope: AtlasScope) {
         stop();
         return;
       }
+      setFrameNumber(frame);
       setPlaying(true);
       setTrail([key]);
       timer = setTimeout(step, 2500);
@@ -187,6 +285,9 @@ function createAtlasView(scope: AtlasScope) {
     stop();
     for (const source of sources) {
       void atlas.load(source);
+    }
+    if (place() === "sms") {
+      searchStudy(term());
     }
   }
   onSettled(() => {
@@ -232,6 +333,71 @@ function createAtlasView(scope: AtlasScope) {
                 : t("atlasPage.fresh")}
         </span>
       </div>
+      <AtlasPlaces
+        place={place()}
+        scope={scope}
+        count={(item) => rows().filter((row) => matches(row, item)).length}
+        onChoose={choosePlace}
+      />
+      <Show when={place() === "sms"}>
+        <section class="atlas-panel atlas-search">
+          <div class="atlas-bar">
+            <h2>{t("atlasPage.findStudy")}</h2>
+            <div class="atlas-tools">
+              <For each={terms}>
+                {(value) => (
+                  <button
+                    type="button"
+                    disabled={!scope.allowed.includes("sessions")}
+                    aria-pressed={term() === value ? "true" : "false"}
+                    onClick={() => searchStudy(value)}
+                  >
+                    {value}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+          <small>{t("atlasPage.study")}</small>
+          <div class="atlas-tools">
+            <For each={candidates().slice(0, matchLimit())} keyed={keyOf}>
+              {(row) => (
+                <button type="button" onClick={(event) => choose(row(), event.currentTarget)}>
+                  ⌕ {name(row())} ›
+                </button>
+              )}
+            </For>
+            <span role="status">
+              {study()?.status === "loading"
+                ? t("atlasPage.working")
+                : study()?.status === "failed"
+                  ? t("atlasPage.failed")
+                  : study()?.status === "unavailable"
+                    ? t("atlasPage.unavailable")
+                    : !candidates().length
+                      ? t("atlasPage.noCandidates")
+                      : ""}
+            </span>
+            <Show when={study()?.rejected}>
+              <small>{t("atlasPage.rejected", { count: String(study()?.rejected) })}</small>
+            </Show>
+            <Show when={candidates().length > matchLimit()}>
+              <button type="button" onClick={() => setMatchLimit((n) => n + 6)}>
+                {t("atlasPage.more")}
+              </button>
+            </Show>
+            <Show when={study()?.next !== undefined && candidates().length <= matchLimit()}>
+              <button
+                type="button"
+                disabled={study()?.status === "loading"}
+                onClick={() => searchStudy(term(), true)}
+              >
+                {t("atlasPage.moreStudy")}
+              </button>
+            </Show>
+          </div>
+        </section>
+      </Show>
       <div class="atlas-overview">
         <section class="atlas-panel">
           <div class="atlas-bar">
@@ -241,7 +407,7 @@ function createAtlasView(scope: AtlasScope) {
                 onClick={() => show("personal")}
                 aria-pressed={filter() === "personal" ? "true" : "false"}
               >
-                {t("atlasPage.personal")} · {highlights().filter(personal).length}
+                {t("atlasPage.personal")} · {count(personalSignals().length)}
               </button>
             </h2>
             <button
@@ -249,12 +415,36 @@ function createAtlasView(scope: AtlasScope) {
               onClick={() => show("highlights")}
               aria-pressed={filter() === "highlights" ? "true" : "false"}
             >
-              {t("atlasPage.highlights")} · {highlights().length} ›
+              {t("atlasPage.highlights")} · {count(highlights().length)} ›
             </button>
           </div>
-          <small>{t("atlasPage.operator")}</small>
+          <div class="atlas-bar">
+            <small>{t("atlasPage.operator")}</small>
+            <Show
+              when={
+                feeds().cards?.status === "ready" &&
+                feeds().cards?.next === undefined &&
+                !feeds().cards?.rejected
+              }
+            >
+              <small>✓ {t("atlasPage.cardsRead", { count: String(cardCount()) })}</small>
+            </Show>
+            <Show when={feeds().cards?.next !== undefined}>
+              <button
+                type="button"
+                class="atlas-extend"
+                disabled={feeds().cards?.status === "loading"}
+                onClick={() => {
+                  stop();
+                  void atlas.extendCards();
+                }}
+              >
+                {t("atlasPage.extend", { count: String(cardCount()) })} →
+              </button>
+            </Show>
+          </div>
           <For
-            each={highlights().slice(0, 3)}
+            each={(filter() === "personal" ? personalSignals() : highlights()).slice(0, 3)}
             keyed={keyOf}
             fallback={<p>{waiting() ? t("atlasPage.working") : t("atlasPage.none")}</p>}
           >
@@ -267,7 +457,12 @@ function createAtlasView(scope: AtlasScope) {
                 onClick={(event) => choose(row(), event.currentTarget)}
               >
                 <b>◆ {t("atlasPage.notice." + row().notice)}</b>
-                <span>{name(row())}</span>
+                <span>
+                  {name(row())}
+                  <Show when={!place() && area(row())}>
+                    <small>{t("atlasPage.place." + area(row()))}</small>
+                  </Show>
+                </span>
                 <span>›</span>
               </button>
             )}
@@ -281,7 +476,7 @@ function createAtlasView(scope: AtlasScope) {
                 aria-pressed={filter() === "changes" ? "true" : "false"}
                 onClick={() => show("changes")}
               >
-                {t("atlasPage.changes")} · {changes().length}
+                {t("atlasPage.changes")} · {count(changes().length)}
               </button>
             </h2>
             <Show when={changes().length}>
@@ -297,10 +492,33 @@ function createAtlasView(scope: AtlasScope) {
                 })
               : t("atlasPage.baseline")}
           </p>
+          <Show when={changes().length}>
+            <div class="atlas-history">
+              <For each={changes().slice(0, 6)} keyed={keyOf}>
+                {(row, i) => (
+                  <button
+                    type="button"
+                    title={name(row())}
+                    aria-label={t("atlasPage.inspectChange", { title: name(row()) })}
+                    aria-pressed={selected()?.key === row().key ? "true" : "false"}
+                    onClick={(event) => choose(row(), event.currentTarget)}
+                  >
+                    {saved().baseline?.items[row().token] ? "↻" : "+"} {i() + 1}
+                  </button>
+                )}
+              </For>
+            </div>
+            <small>
+              ↻ {t("atlasPage.changed")} · + {t("atlasPage.appeared")}
+            </small>
+          </Show>
           <Show when={playing() && selected()}>
             {(row) => (
               <p aria-live="polite" class="atlas-frame">
-                {name(row())} · {row().state || t("atlasPage.unknown")}
+                <b>
+                  {frameNumber()} / {changes().length}
+                </b>{" "}
+                · {name(row())} · {row().state || t("atlasPage.unknown")}
               </p>
             )}
           </Show>
@@ -318,36 +536,6 @@ function createAtlasView(scope: AtlasScope) {
           <small>{snapshot().local ? t("atlasPage.stored") : t("atlasPage.sessionOnly")}</small>
         </section>
       </div>
-      <nav class="atlas-places" aria-label={t("atlasPage.places")}>
-        <For each={places}>
-          {(item, i) => (
-            <button
-              type="button"
-              aria-pressed={place() === item ? "true" : "false"}
-              onClick={() => (place() === item ? reset() : show("all", item))}
-            >
-              <span aria-hidden="true">{symbols[i()]}</span>
-              <b>{t("atlasPage.place." + item)}</b>
-              <strong>{rows().filter((row) => matches(row, item)).length}</strong>
-            </button>
-          )}
-        </For>
-      </nav>
-      <div class="atlas-bar">
-        <button
-          type="button"
-          aria-pressed={place() === "sms" ? "true" : "false"}
-          onClick={() => (place() === "sms" ? reset() : show("all", "sms"))}
-        >
-          {t("atlasPage.place.sms")} · {rows().filter((row) => area(row) === "sms").length}
-        </button>
-        <button type="button" onClick={reset}>
-          {t("atlasPage.reset")}
-        </button>
-      </div>
-      <Show when={place() === "sms"}>
-        <p>{t("atlasPage.study")}</p>
-      </Show>
       <Show when={place() && !section().length && !waiting()}>
         <button
           type="button"
@@ -359,6 +547,38 @@ function createAtlasView(scope: AtlasScope) {
         >
           {t("atlasPage.pick")}
         </button>
+      </Show>
+      <Show when={preview().length}>
+        <section class="atlas-panel atlas-graph">
+          <h2>{t("atlasPage.path")}</h2>
+          <div class="atlas-preview">
+            <For each={preview()} keyed={(item) => item.row.key}>
+              {(item) => (
+                <>
+                  <Show when={item().relation}>
+                    {(rel) => (
+                      <span>
+                        {t("atlasPage.relation." + rel())}
+                        <b aria-hidden="true">→</b>
+                      </span>
+                    )}
+                  </Show>
+                  <button
+                    type="button"
+                    class={{ "atlas-anchor": item().row.key === previewRoot()?.key }}
+                    onClick={(event) => choose(item().row, event.currentTarget)}
+                  >
+                    <small>
+                      {t("atlasPage.source." + item().row.kind)} ·{" "}
+                      {item().row.state || t("atlasPage.unknown")}
+                    </small>
+                    <b>{name(item().row)}</b>
+                  </button>
+                </>
+              )}
+            </For>
+          </div>
+        </section>
       </Show>
       <Show when={selected()}>
         {(row) => (
@@ -381,8 +601,10 @@ function createAtlasView(scope: AtlasScope) {
                   choose(target);
                 }
               }}
-              assignment={area(row())}
-              places={locations}
+              assignment={saved().bindings[row().token]}
+              places={locations.filter(
+                (v) => !row().messaging || (v !== "sms" && v !== "research"),
+              )}
               onAssign={(value) => atlas.assign(row().token, value)}
             />
           </section>
@@ -397,7 +619,8 @@ function createAtlasView(scope: AtlasScope) {
       >
         <div class="atlas-bar">
           <h2>
-            {t("atlasPage." + (filter() === "all" ? "explorer" : filter()))} · {visible().length}
+            {t("atlasPage." + (filter() === "all" ? "explorer" : filter()))} ·{" "}
+            {count(visible().length)}
           </h2>
           <div class="atlas-tools">
             <input
@@ -407,7 +630,7 @@ function createAtlasView(scope: AtlasScope) {
               value={query()}
               onInput={(event) => {
                 setQuery(event.currentTarget.value);
-                setLimit(24);
+                setLimit(6);
               }}
             />
             <select
@@ -415,7 +638,7 @@ function createAtlasView(scope: AtlasScope) {
               value={kind() ?? ""}
               onChange={(event) => {
                 setKind(kinds.find((value) => value === event.currentTarget.value));
-                setLimit(24);
+                setLimit(6);
               }}
             >
               <option value="">{t("atlasPage.all")}</option>
@@ -426,49 +649,48 @@ function createAtlasView(scope: AtlasScope) {
           </div>
         </div>
         <small>{t(filter() === "changes" ? "atlasPage.comparisons" : "atlasPage.choose")}</small>
-        <For
-          each={visible().slice(0, limit())}
-          keyed={keyOf}
-          fallback={
-            <p>
-              {waiting()
-                ? t("atlasPage.working")
-                : filter() === "changes" && !changes().length && saved().baseline
-                  ? t("atlasPage.noChanges")
-                  : t("atlasPage.empty")}
-            </p>
-          }
-        >
-          {(row) => (
-            <button
-              type="button"
-              class="atlas-result"
-              aria-pressed={selected()?.key === row().key ? "true" : "false"}
-              onClick={(event) => choose(row(), event.currentTarget)}
-            >
-              <span>{t("atlasPage.source." + row().kind)}</span>
-              <b>{name(row())}</b>
-              <span>
-                {row().mixed
-                  ? t("atlasPage.mixed")
-                  : area(row())
-                    ? t("atlasPage.place." + area(row()))
-                    : ""}
-              </span>
-              <span>
-                {filter() === "changes"
-                  ? t(
-                      saved().baseline?.items[row().token]
-                        ? "atlasPage.changed"
-                        : "atlasPage.appeared",
-                    )
-                  : row().notice
-                    ? t("atlasPage.notice." + row().notice)
-                    : row().state}
-              </span>
-            </button>
-          )}
-        </For>
+        <div class="atlas-catalog">
+          <For
+            each={visible().slice(0, limit())}
+            keyed={keyOf}
+            fallback={
+              <p>
+                {waiting()
+                  ? t("atlasPage.working")
+                  : filter() === "changes" && !changes().length && saved().baseline
+                    ? t("atlasPage.noChanges")
+                    : t("atlasPage.empty")}
+              </p>
+            }
+          >
+            {(row) => (
+              <button
+                type="button"
+                class="atlas-result"
+                aria-pressed={selected()?.key === row().key ? "true" : "false"}
+                onClick={(event) => choose(row(), event.currentTarget)}
+              >
+                <span>{t("atlasPage.source." + row().kind)}</span>
+                <b>{name(row())}</b>
+                <span>
+                  {area(row()) ? t("atlasPage.place." + area(row())) : ""}
+                  {row().mixed ? (area(row()) ? " · " : "") + t("atlasPage.mixed") : ""}
+                </span>
+                <span>
+                  {filter() === "changes"
+                    ? t(
+                        saved().baseline?.items[row().token]
+                          ? "atlasPage.changed"
+                          : "atlasPage.appeared",
+                      )
+                    : row().notice
+                      ? t("atlasPage.notice." + row().notice)
+                      : row().state}
+                </span>
+              </button>
+            )}
+          </For>
+        </div>
         <Show when={visible().length > limit()}>
           <button type="button" onClick={() => setLimit((n) => n + 24)}>
             {t("atlasPage.more")}

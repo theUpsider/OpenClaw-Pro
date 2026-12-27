@@ -160,3 +160,139 @@ it("rejects a repeated Workboard cursor even with a different wire field order",
     ),
   ).toThrow("Repeated cursor");
 });
+
+it("maps exact board IDs and structured labels without using titles or overriding privacy", () => {
+  const boards = [
+    "arbeit",
+    "work",
+    "ops",
+    "privat",
+    "private",
+    "experimente",
+    "experiments",
+    "default",
+    "other-work",
+  ];
+  const cards = [
+    ["default", "research"],
+    ["default", "Promotion"],
+    ["default", "misc"],
+    ["private", "research"],
+    ["arbeit", "private"],
+    ["ops", "promotion"],
+  ].map(([boardId, tag], i) => ({
+    id: String(i),
+    title: "Research SMS",
+    status: "todo",
+    labels: [tag],
+    metadata: { automation: { boardId } },
+  }));
+  const { entries } = readPage(
+    "cards",
+    { boards: boards.map((id) => ({ id, name: "Research" })), cards },
+    "",
+    "lab",
+  );
+  expect(entries.map((row) => row.preset?.place)).toEqual([
+    "work",
+    "work",
+    "operations",
+    "private",
+    "private",
+    "experiments",
+    "experiments",
+    undefined,
+    undefined,
+    "research",
+    "research",
+    undefined,
+    "private",
+    "private",
+    "operations",
+  ]);
+  expect(entries.at(-6)).toMatchObject({
+    mixed: true,
+    preset: { via: "label", value: "research" },
+  });
+});
+
+it("searches archived titles separately and excludes SMS channels even when the key is neutral", async () => {
+  const seen: Snapshot[] = [];
+  const owner = createAtlas(
+    {
+      base: "",
+      agent: "lab",
+      fallback: "lab",
+      allowed: ["sessions"],
+      admin: false,
+      request: async (method, params) => {
+        expect(method).toBe("sessions.list");
+        expect(params).toMatchObject({
+          agentId: "lab",
+          search: "SMS",
+          searchTitlesOnly: true,
+          archived: "all",
+          includeLastMessage: false,
+        });
+        return {
+          sessions: [
+            { channel: "sms" },
+            { lastChannel: "SMS" },
+            { origin: { surface: "sms" } },
+            { origin: { provider: "sms" } },
+            { deliveryContext: { channel: "sms" } },
+            { key: "agent:lab:sms:demo" },
+            { label: "SMS · Study" },
+          ].map((details, i) =>
+            Object.assign({ key: "agent:lab:dashboard:" + i, label: "SMS" }, details),
+          ),
+        };
+      },
+    },
+    (value) => seen.push(value),
+  );
+  await owner.searchStudy("SMS");
+  expect(seen.at(-1)?.feeds.study?.entries.map((row) => row.title)).toEqual(["SMS · Study"]);
+  expect(seen.at(-1)?.saved.bindings).toEqual({});
+  expect(seen.at(-1)?.feeds.sessions).toBeUndefined();
+  owner.stop();
+});
+
+it("bounds a scan per click, then continues beyond 600 cards", async () => {
+  let calls = 0;
+  const seen: Snapshot[] = [];
+  const owner = createAtlas(
+    {
+      base: "",
+      agent: null,
+      fallback: "lab",
+      allowed: ["cards"],
+      admin: false,
+      request: async () => {
+        const n = ++calls;
+        return {
+          boards: [],
+          cards: Array.from({ length: 100 }, (_, i) => ({
+            id: n + "-" + i,
+            title: "Example",
+            status: "blocked",
+            labels: ["decision"],
+            metadata: { archivedAt: n === 7 && i === 99 ? undefined : 1 },
+          })),
+          nextCursor: n < 7 ? { id: String(n), position: 100 * n, createdAt: 1 } : null,
+        };
+      },
+    },
+    (value) => seen.push(value),
+  );
+  await owner.load("cards");
+  expect(calls).toBe(1);
+  await owner.extendCards();
+  expect(calls).toBe(6);
+  expect(seen.at(-1)?.feeds.cards?.entries.filter((row) => row.notice)).toHaveLength(0);
+  await owner.extendCards();
+  expect(calls).toBe(7);
+  expect(seen.at(-1)?.feeds.cards?.entries.at(-1)?.notice).toBe("decision");
+  expect(seen.at(-1)?.feeds.cards?.next).toBeUndefined();
+  owner.stop();
+});

@@ -24,6 +24,7 @@ const savedView = z.object({
 });
 type Preferences = z.infer<typeof savedView>;
 export type Receipt = Entry & { token: string; fingerprint: string };
+type Slot = Source | "study";
 type Feed = Omit<Page, "entries"> & {
   entries: Receipt[];
   status: "loading" | "ready" | "failed" | "unavailable";
@@ -39,7 +40,7 @@ export type AtlasScope = {
   request: (method: string, params: object, signal: AbortSignal) => Promise<unknown>;
 };
 export type Snapshot = {
-  feeds: Partial<Record<Source, Feed>>;
+  feeds: Partial<Record<Slot, Feed>>;
   saved: Preferences;
   local: boolean;
 };
@@ -55,10 +56,12 @@ export function observeAtlas(
   const { gateway, agentSelection } = context;
   let identity = "";
   let current: typeof gateway.snapshot.client = null;
+  let handshake: typeof gateway.snapshot.hello = null;
   function sync() {
     const { client, phase, selfUser, hello } = gateway.snapshot;
     const agent = agentSelection.state.scopeId;
     const auth = hello?.auth;
+    const ready = client?.recoveryScopeReady;
     const allowed = sources.filter((source) =>
       canCallGatewayMethod(gateway.snapshot, methods[source], "operator.read"),
     );
@@ -73,13 +76,28 @@ export function observeAtlas(
       auth?.sessionCap,
       agent,
     ]);
-    const next = JSON.stringify([gatewayPresentationScope(gateway).key, phase, namespace, allowed]);
-    if (current === client && next === identity) {
+    const next = JSON.stringify([
+      gatewayPresentationScope(gateway).key,
+      phase,
+      namespace,
+      allowed,
+      auth?.recoveryScope,
+      ready,
+      client?.offlineRecoveryRetired,
+    ]);
+    if (current === client && handshake === hello && next === identity) {
       return;
     }
     current = client;
+    handshake = hello;
     identity = next;
-    if (!client || phase !== "connected" || !auth || client.offlineRecoveryRetired) {
+    if (
+      !client ||
+      phase !== "connected" ||
+      !auth ||
+      client.offlineRecoveryRetired ||
+      ready === false
+    ) {
       publish(null);
       return;
     }
@@ -130,7 +148,7 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
   let storageKey: string | undefined;
   let saved: Preferences = { bindings: {} };
   const feeds: Snapshot["feeds"] = {};
-  const requests = new Map<Source, AbortController>();
+  const requests = new Map<Slot, AbortController>();
   const emit = () => {
     if (!retired) {
       publish({ feeds: { ...feeds }, saved, local: Boolean(storageKey) });
@@ -150,31 +168,42 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
     }
     emit();
   }
-  async function load(source: Source, append = false) {
+  function clearSearch() {
+    requests.get("study")?.abort();
+    delete feeds.study;
+  }
+  async function load(slot: Slot, append = false, pages = 1, search?: string): Promise<void> {
+    const source = slot === "study" ? "sessions" : slot;
     if (retired) {
       return;
     }
-    const previous = feeds[source];
+    if (slot === "sessions" && !append) {
+      clearSearch();
+    }
+    const previous = feeds[slot];
     const after = append ? previous?.next : undefined;
     if (append && after === undefined) {
       return;
     }
-    requests.get(source)?.abort();
+    requests.get(slot)?.abort();
     const controller = new AbortController();
-    requests.set(source, controller);
+    requests.set(slot, controller);
     const { signal } = controller;
     const empty = { entries: [], rejected: 0 };
     if (!scope.allowed.includes(source)) {
-      feeds[source] = { ...empty, status: "unavailable" };
+      feeds[slot] = { ...empty, status: "unavailable" };
       emit();
       return;
     }
-    feeds[source] = { ...(previous ?? empty), status: "loading" };
+    feeds[slot] = {
+      ...(append || slot !== "study" ? (previous ?? empty) : empty),
+      status: "loading",
+    };
     emit();
     try {
       const response = await scope.request(
         methods[source],
-        parameters(source, after, scope.agent),
+        parameters(source, after, scope.agent, search),
         signal,
       );
       if (signal.aborted) {
@@ -182,37 +211,41 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
       }
       const page = readPage(source, response, scope.base, scope.fallback, after);
       const entries = await Promise.all(
-        page.entries.map(async (entry) => {
-          const token = storageKey
-            ? await digest(
-                JSON.stringify([
-                  storageKey,
-                  entry.key,
-                  entry.kind === "sessions" ? entry.revision : null,
-                ]),
-              )
-            : entry.key;
-          const version = JSON.stringify([
-            token,
-            entry.updated,
-            entry.state,
-            entry.revision,
-            entry.notice,
-            entry.proof,
-            entry.artifacts,
-            entry.edges,
-            entry.title,
-            entry.owner,
-          ]);
-          const fingerprint = storageKey ? await digest(version) : version;
-          return { ...entry, token, fingerprint };
-        }),
+        page.entries
+          .filter((row) => slot !== "study" || (!row.messaging && row.title))
+          .map(async (entry) => {
+            const token = storageKey
+              ? await digest(
+                  JSON.stringify([
+                    storageKey,
+                    entry.key,
+                    entry.kind === "sessions" ? entry.revision : null,
+                  ]),
+                )
+              : entry.key;
+            const version = JSON.stringify([
+              token,
+              entry.updated,
+              entry.state,
+              entry.revision,
+              entry.notice,
+              entry.proof,
+              entry.artifacts,
+              entry.edges,
+              entry.title,
+              entry.owner,
+              entry.preset,
+              entry.messaging,
+            ]);
+            const fingerprint = storageKey ? await digest(version) : version;
+            return Object.assign(entry, { token, fingerprint });
+          }),
       );
       if (signal.aborted) {
         return;
       }
       const combined = append && previous ? [...previous.entries, ...entries] : entries;
-      feeds[source] = {
+      feeds[slot] = {
         status: "ready",
         received: Date.now(),
         entries: [...new Map(combined.map((row) => [row.key, row])).values()],
@@ -223,7 +256,16 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
       if (signal.aborted) {
         return;
       }
-      feeds[source] = { ...empty, status: "failed" };
+      if (slot === "sessions") {
+        clearSearch();
+      } else if (slot === "study") {
+        requests.get("sessions")?.abort();
+        feeds.sessions = { ...empty, status: "failed" };
+      }
+      feeds[slot] = { ...empty, status: "failed" };
+    }
+    if (pages > 1 && feeds[slot]?.next !== undefined && !signal.aborted) {
+      return load(slot, true, pages - 1, search);
     }
     emit();
   }
@@ -249,7 +291,10 @@ export function createAtlas(scope: AtlasScope, publish: (snapshot: Snapshot) => 
   }
   return {
     start,
-    load,
+    load: (source: Source, append = false) => load(source, append),
+    extendCards: () => load("cards", true, 5),
+    searchStudy: (term: "SMS" | "Systematic Mapping Study", more = false) =>
+      load("study", more, 1, term),
     stop() {
       retired = true;
       requests.forEach((request) => request.abort());

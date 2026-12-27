@@ -58,19 +58,27 @@ export type Entry = {
   href?: string;
   edges: Edge[];
   mixed?: boolean;
+  preset?: { place: Place; via: "board" | "label"; value: string };
+  messaging?: boolean;
   proof?: string;
   artifacts?: number;
   board?: string;
   revision?: string;
 };
 const id = z.string().trim().min(1);
+const reference = id.refine((value) => Boolean(label(value)) && !/(?:^data:|\\)/i.test(value));
 const time = z.number().finite().nonnegative().nullish();
 const boardId = id.refine(isValidWorkboardBoardId);
 const cursor = z.object({ position: z.number(), createdAt: z.number(), id });
 type Cursor = number | z.infer<typeof cursor>;
 export type Page = { entries: Entry[]; next?: Cursor; rejected: number };
 
-export function parameters(source: Source, after?: Cursor, agentId?: string | null) {
+export function parameters(
+  source: Source,
+  after?: Cursor,
+  agentId?: string | null,
+  search?: string,
+) {
   switch (source) {
     case "cards":
       return after ? { after } : {};
@@ -79,7 +87,8 @@ export function parameters(source: Source, after?: Cursor, agentId?: string | nu
         rowMode: "compact",
         includeDerivedTitles: false,
         includeLastMessage: false,
-        source: "sessions-page",
+        source: search ? "sessions-search" : "sessions-page",
+        ...(search ? { search, searchTitlesOnly: true, archived: "all" } : {}),
         limit: 75,
         offset: after ?? 0,
         includeGlobal: false,
@@ -103,9 +112,34 @@ export function parameters(source: Source, after?: Cursor, agentId?: string | nu
 
 function label(value: string | undefined) {
   return value &&
-    !/(?:https?:|:\/\/|\bBearer\s|(?:password|token|secret|api[_-]?key)\s*[:=]|[\r\n])/i.test(value)
+    !/(?:https?:|\/\/|www\.|javascript:|data:text|mailto:|\bBearer\s|(?:password|passwort|kennwort|passphrase|token|secret|geheimnis|zugangsdaten|zugangscode|geheimcode|privat(?:er)?[ _-]?schl(?:ü|ue)ssel|api[ _-]?(?:key|schl(?:ü|ue)ssel)|sicherheitsschl(?:ü|ue)ssel)\s*[:=]|[\r\n])/i.test(
+      value,
+    )
     ? value.slice(0, 200)
     : "";
+}
+
+const boardPlaces = new Map<string, Place>([
+  ["arbeit", "work"],
+  ["work", "work"],
+  ["ops", "operations"],
+  ["experimente", "experiments"],
+  ["experiments", "experiments"],
+  ["privat", "private"],
+  ["private", "private"],
+]);
+function preset(board: string, labels: string[] = []): Entry["preset"] {
+  const place = boardPlaces.get(board);
+  const tags = labels.map((tag) => tag.trim().toLowerCase());
+  const privacy = tags.find((tag) => tag === "private" || tag === "privat");
+  if (privacy && place !== "private") {
+    return { place: "private", via: "label", value: privacy };
+  }
+  if (place) {
+    return { place, via: "board", value: board };
+  }
+  const study = tags.find((tag) => tag === "research" || tag === "promotion");
+  return study ? { place: "research", via: "label", value: study } : undefined;
 }
 
 const boardSchema = z.object({
@@ -117,12 +151,12 @@ const boardSchema = z.object({
   kind: id.optional(),
 });
 const card = z.object({
-  id,
+  id: reference,
   title: id,
   status: z.enum(WORKBOARD_STATUSES),
   updatedAt: time,
   agentId: id.optional(),
-  sessionKey: id.optional(),
+  sessionKey: reference.optional(),
   labels: z.array(z.string()).default([]),
   metadata: z
     .object({
@@ -153,8 +187,22 @@ const card = z.object({
     .optional(),
 });
 const session = z.object({
-  key: id,
-  agentId: id.optional(),
+  key: reference,
+  agentId: reference.optional(),
+  channel: z.string().nullish(),
+  lastChannel: z.string().nullish(),
+  lastTo: z.string().nullish(),
+  groupChannel: z.string().nullish(),
+  origin: z
+    .object({
+      provider: z.string().nullish(),
+      surface: z.string().nullish(),
+      from: z.string().nullish(),
+      to: z.string().nullish(),
+      channel: z.string().nullish(),
+    })
+    .nullish(),
+  deliveryContext: z.object({ channel: z.string().nullish(), to: z.string().nullish() }).nullish(),
   label: id.nullish(),
   displayName: id.nullish(),
   updatedAt: time,
@@ -165,7 +213,7 @@ const session = z.object({
   sessionId: id.nullish(),
 });
 const documentRow = z.object({
-  id,
+  id: reference,
   title: id,
   revisionId: id,
   createdAt: id,
@@ -173,7 +221,7 @@ const documentRow = z.object({
   origin: z.object({ agentId: id, cardId: id.optional(), fallback: z.boolean() }),
 });
 const job = z.object({
-  id,
+  id: reference,
   name: id,
   updatedAtMs: time,
   enabled: z.boolean(),
@@ -184,7 +232,7 @@ const job = z.object({
 const project = z.object({ id, displayName: id, agentId: id.optional() });
 
 function noticeFor(row: z.infer<typeof card>, proof?: string): Notice | undefined {
-  if (row.metadata?.archivedAt || row.status === "done") {
+  if (row.metadata?.archivedAt != null || row.status === "done") {
     return undefined;
   }
   if (row.status === "blocked" && row.labels.some((s) => s.trim().toLowerCase() === "decision")) {
@@ -254,7 +302,8 @@ function fromCard(row: z.infer<typeof card>, base: string): Entry {
     updated: row.updatedAt ?? undefined,
     owner: label(row.agentId),
     board,
-    state: meta?.archivedAt ? "archived" : row.status,
+    preset: preset(board, row.labels),
+    state: meta?.archivedAt != null ? "archived" : row.status,
     notice: noticeFor(row, proof),
     proof,
     artifacts: (meta?.artifacts?.length ?? 0) + (meta?.attachments?.length ?? 0),
@@ -314,8 +363,9 @@ export function readPage(
           key,
           kind: "boards",
           title: label(row.name ?? row.id),
-          state: row.archivedAt ? "archived" : (row.kind ?? "cards"),
+          state: row.archivedAt != null ? "archived" : label(row.kind ?? "cards"),
           mixed: row.id === "default",
+          preset: preset(row.id),
           updated: row.updatedAt ?? undefined,
           href: pathForWorkboardBoard(row.id, base),
           edges: row.automationJobId
@@ -349,6 +399,20 @@ export function readPage(
         return {
           key,
           kind: "sessions",
+          messaging: [
+            row.key,
+            row.channel,
+            row.lastChannel,
+            row.groupChannel,
+            row.origin?.provider,
+            row.origin?.surface,
+            row.origin?.channel,
+            row.deliveryContext?.channel,
+            row.deliveryContext?.to,
+            row.origin?.from,
+            row.origin?.to,
+            row.lastTo,
+          ].some((field) => field && /(?:^|:)sms(?:$|:)/i.test(field.trim())),
           title: label(row.label ?? row.displayName ?? undefined),
           state: label(row.status ?? undefined),
           updated: row.updatedAt ?? undefined,

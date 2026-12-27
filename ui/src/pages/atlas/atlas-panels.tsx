@@ -6,7 +6,14 @@ import {
 } from "../../app-navigation.ts";
 import { pathForRoute, type RouteId } from "../../app-route-paths.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { sources, type connections, type Entry, type Place, type Source } from "./atlas-data.ts";
+import {
+  places,
+  sources,
+  type connections,
+  type Entry,
+  type Place,
+  type Source,
+} from "./atlas-data.ts";
 import type { AtlasScope, Snapshot } from "./atlas-owner.ts";
 
 const actions = {
@@ -74,25 +81,32 @@ export function AtlasDetail(props: {
           <h2>
             {t("atlasPage.focus")} · {linked().length}
           </h2>
-          <div class="atlas-node" aria-live="polite">
-            <small>
-              {t("atlasPage.selected")} · {t("atlasPage.source." + props.row.kind)}
-            </small>
-            <b>{title()}</b>
-          </div>
+          <Show keyed when={props.row.key}>
+            <div class="atlas-node" aria-live="polite">
+              <small>
+                {t("atlasPage.selected")} · {t("atlasPage.source." + props.row.kind)}
+              </small>
+              <b>{title()}</b>
+            </div>
+          </Show>
           <ul class={["atlas-edges", { "atlas-linear": linear() }]}>
             <For
               each={linked().slice(0, all() ? undefined : 6)}
               fallback={<li>{t("atlasPage.isolated")}</li>}
             >
               {(item) => (
-                <li class={{ "atlas-path": item.target === props.previous }}>
+                <li
+                  class={{
+                    "atlas-path": item.target === props.previous,
+                    "atlas-incoming": item.incoming,
+                  }}
+                >
                   <span>
                     <Show
                       when={linear()}
                       fallback={
                         <>
-                          {item.incoming ? "← " : "→ "}
+                          <span class="atlas-direction">{item.incoming ? "← " : "→ "}</span>
                           {t("atlasPage.relation." + item.relation)}
                         </>
                       }
@@ -135,7 +149,11 @@ export function AtlasDetail(props: {
           </Show>
         </section>
         <aside class="atlas-panel atlas-inspector">
-          <h2>{t("atlasPage.inspector")}</h2>
+          <div class="atlas-bar">
+            <h2>{t("atlasPage.inspector")}</h2>
+            <small>{t("atlasPage.source." + props.row.kind)}</small>
+          </div>
+          <b class="atlas-current">{title()}</b>
           <Show when={props.row.mixed}>
             <strong>{t("atlasPage.mixed")}</strong>
           </Show>
@@ -186,14 +204,133 @@ export function AtlasDetail(props: {
                 props.onAssign(props.places.find((value) => value === event.currentTarget.value))
               }
             >
-              <option value="">{t("atlasPage.unassigned")}</option>
+              <option value="">
+                {props.row.preset
+                  ? t("atlasPage.auto", { place: t("atlasPage.place." + props.row.preset.place) })
+                  : t("atlasPage.unassigned")}
+              </option>
               <For each={props.places}>
-                {(place) => <option value={place}>{t("atlasPage.place." + place)}</option>}
+                {(place) => (
+                  <option value={place}>
+                    {place === "other" ? t("atlasPage.optOut") : t("atlasPage.place." + place)}
+                  </option>
+                )}
               </For>
             </select>
           </label>
+          <Show when={props.row.preset}>
+            {(rule) => (
+              <small>
+                {t(rule().via === "board" ? "atlasPage.byBoard" : "atlasPage.byLabel", {
+                  value: rule().value,
+                  place: t("atlasPage.place." + rule().place),
+                })}
+              </small>
+            )}
+          </Show>
           <small>{t("atlasPage.byHand")}</small>
         </aside>
+      </div>
+    </>
+  );
+}
+
+const icons = {
+  research: "M3 8l9-5 9 5-9 5z M6 10v6q6 5 12 0v-6 M21 8v9",
+  work: "M3 7h18v13H3z M9 7V4h6v3 M3 11q9 5 18 0 M12 13v3",
+  private: "M3 11l9-8 9 8 M5 10v11h5v-6h4v6h5V10",
+  operations: "M3 6h18v12H3z M6 10h1 M10 10h8 M6 14h1 M10 14h8",
+  experiments: "M8 3h8 M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3 M8 14h8",
+  other: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+};
+const gateways: Record<Place, RouteId> = {
+  work: "projects",
+  private: "sessions",
+  operations: "systems",
+  experiments: "workboard",
+  other: "dashboards",
+  research: "search",
+  sms: "sessions",
+};
+
+export function AtlasPlaces(props: {
+  scope: AtlasScope;
+  place?: Place;
+  count: (item: Place) => number;
+  onChoose: (item?: Place) => void;
+}) {
+  const targetRoute = () => gateways[props.place ?? "other"];
+  const canOpen = () => {
+    switch (targetRoute()) {
+      case "projects":
+        return props.scope.allowed.includes("projects");
+      case "workboard":
+        return props.scope.allowed.includes("cards");
+      case "sessions":
+        return props.scope.allowed.includes("sessions");
+      default:
+        return true;
+    }
+  };
+  return (
+    <>
+      {" "}
+      <nav class="atlas-places" aria-label={t("atlasPage.places")}>
+        <For each={places}>
+          {(item) => (
+            <button
+              type="button"
+              data-place={item}
+              aria-pressed={props.place === item ? "true" : "false"}
+              onClick={() => props.onChoose(item)}
+            >
+              <span aria-hidden="true">
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <path d={icons[item]} />
+                </svg>
+              </span>
+              <strong>{props.count(item)}</strong>
+              <b>{t("atlasPage.place." + item)}</b>
+            </button>
+          )}
+        </For>
+      </nav>
+      <div class="atlas-bar atlas-quick">
+        <button
+          type="button"
+          aria-pressed={props.place === "sms" ? "true" : "false"}
+          onClick={() => props.onChoose("sms")}
+        >
+          ⌕ {t("atlasPage.place.sms")} · {props.count("sms")}
+        </button>
+        <Show when={props.place} fallback={<small>{t("atlasPage.defaults")}</small>}>
+          {(item) => (
+            <div class="atlas-tools">
+              <small>{t("atlasPage.hints." + item())}</small>
+              <Show when={canOpen()} fallback={<small>{t("atlasPage.unavailable")}</small>}>
+                <a
+                  href={pathForRoute(targetRoute(), props.scope.base)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("atlasPage.gateway." + item())} ↗
+                </a>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <button type="button" onClick={() => props.onChoose()}>
+          {t("atlasPage.reset")}
+        </button>
       </div>
     </>
   );
