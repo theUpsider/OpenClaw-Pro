@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -588,6 +589,48 @@ export const cronHandlers: GatewayRequestHandlers = {
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {
+        // A channel owner has no gateway recovery snapshot. Refresh only requester
+        // provenance, never issue a new execution source for a tools-only no-op.
+        const authority = client?.internal?.operatorRunAuthority;
+        const sender = authority?.channelOwner;
+        const requester = resolveCronRequesterProvenanceForJob(
+          currentJob,
+          callerScope,
+        )?.channelRequester;
+        const refreshRequester = Boolean(
+          sender &&
+          requester &&
+          authority.grant.owner &&
+          !authority.openclawIdPrincipal &&
+          !authority.participationCeiling &&
+          sender.channelId === requester.channel &&
+          sender.accountId === requester.accountId &&
+          sender.senderId === requester.senderId &&
+          currentJob.owner?.sessionKey === creatorScope?.sessionKey &&
+          creatorScope?.sessionKey &&
+          currentJob.owner?.accountId === requester.accountId &&
+          currentJob.scheduledToolPolicy?.mode === "account" &&
+          !changingOwner &&
+          !currentJob.pendingOwnerProfileId &&
+          !currentJob.ownerTransferPending &&
+          !currentJob.requiresOperatorSource &&
+          !requiresStreamExec &&
+          !currentJob.streamOperatorSource &&
+          sealed?.source.kind === "gateway" &&
+          !sealed.source.snapshot.openclawIdPrincipal &&
+          !sealed.source.snapshot.participationCeiling &&
+          sealed.source.snapshot.profileId === authority.profileId &&
+          authority.profileId === currentJob.ownerProfileId &&
+          sealed.executionRevision === operatorSourceExecutionRevision &&
+          sealed.executionRevision === resolveCronOperatorExecutionRevision(currentJob) &&
+          singleField &&
+          patch.payload &&
+          Object.keys(patch.payload).every((key) => key === "kind" || key === "toolsAllow") &&
+          currentJob.payload.kind === "agentTurn" &&
+          toolsAllow &&
+          isDeepStrictEqual(toolsAllow, currentJob.payload.toolsAllow),
+        );
+        if (refreshRequester) expectedRevision ??= resolveCronJobConfigRevision(currentJob);
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -597,7 +640,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             signal,
             hasCurrentClientAuthority,
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
-            retainExecutionSource: keepExecutionSource ? true : undefined,
+            retainExecutionSource: keepExecutionSource || refreshRequester ? true : undefined,
             scriptExecutionUnchanged:
               currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
                 ? true
