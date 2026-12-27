@@ -152,9 +152,9 @@ export function createWorkboardSessionResolver(host: ControlUiHost, notify: () =
  * newest row of the roster, so this window covers it; a conversation that fell out of
  * the window degrades to nothing rather than to a wrong live state.
  */
-export const WORKBOARD_INTERACTION_WINDOW = 25;
+const WORKBOARD_INTERACTION_WINDOW = 25;
 
-export type WorkboardDockSessionsSnapshot = {
+type WorkboardDockSessionsSnapshot = {
   readonly sessions: readonly GatewaySessionRow[];
 };
 

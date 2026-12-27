@@ -10,12 +10,12 @@ export type WorkboardHost = object;
 export type WorkboardClientContext = {
   host: WorkboardHost;
   client: GatewayBrowserClient | null;
-  requestUpdate?: () => void;
+  requestRender?: () => void;
 };
 
 type WorkboardLiveRefreshEntry = {
   client: GatewayBrowserClient | null;
-  requestUpdate?: () => void;
+  requestRender?: () => void;
   refresh?: () => Promise<boolean>;
   readRefused?: () => boolean;
   shouldDefer?: () => boolean;

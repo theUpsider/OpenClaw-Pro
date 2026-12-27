@@ -62,7 +62,7 @@ function normalizePluginSubagentRunRuntime(
 
 export const SESSION_FORK_NO_ANSWER_CODE = "SESSION_FORK_NO_ANSWER";
 
-export type SessionForkNoAnswerDiagnostics =
+type SessionForkNoAnswerDiagnostics =
   | ({ outcome: "empty" } & SessionForkSettlementDiagnostics)
   | { outcome: "refused"; refusedReason: string };
 

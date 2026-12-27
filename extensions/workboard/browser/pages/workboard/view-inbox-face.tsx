@@ -1,5 +1,5 @@
 /** @jsxImportSource @solidjs/web */
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
 import {
@@ -83,7 +83,7 @@ function workboardPreambleLine(card: WorkboardCard): string | undefined {
 }
 
 /** The first line of a text, trimmed and length-capped so the face stays skimmable. */
-export function workboardFirstLine(text: string | undefined, maxLength = 280): string {
+function workboardFirstLine(text: string | undefined, maxLength = 280): string {
   const trimmed = (text ?? "").trim();
   if (!trimmed) {
     return "";
@@ -99,7 +99,7 @@ export function workboardFirstLine(text: string | undefined, maxLength = 280): s
  * explicit `ask` when set, then the leading operator line the convention already carries
  * (`Braucht von the operator:` / `Wartet auf:`), then the agent's next action, then the note's opening.
  */
-export function workboardDecisionQuestion(card: WorkboardCard): string {
+function workboardDecisionQuestion(card: WorkboardCard): string {
   const ask = card.metadata?.automation?.ask?.trim();
   if (ask) {
     return ask;
@@ -118,7 +118,7 @@ export function workboardDecisionQuestion(card: WorkboardCard): string {
  * is cut at its first LINE, not at its first sentence: covered separately, a sentence splitter
  * truncates German mid-abbreviation ("bis 14. November" -> "bis 14.").
  */
-export function workboardReviewLine(card: WorkboardCard): string {
+function workboardReviewLine(card: WorkboardCard): string {
   return (
     workboardFirstLine(workboardNoteSection(card, "stand") ?? card.notes) ||
     t("workboard.face.reviewLineFallback")
@@ -132,7 +132,7 @@ export type WorkboardFaceEvidence = {
 };
 
 /** Proof and files the review face offers: a count, plus a link per entry that carries a URL. */
-export function workboardFaceEvidence(card: WorkboardCard): WorkboardFaceEvidence {
+function workboardFaceEvidence(card: WorkboardCard): WorkboardFaceEvidence {
   const proof = card.metadata?.proof ?? [];
   const files = [...(card.metadata?.artifacts ?? []), ...(card.metadata?.attachments ?? [])];
   const links: WorkboardFaceEvidence["links"] = [];
@@ -181,7 +181,7 @@ export type OrderedDecisionOption = {
  * button plus the existing text marker), never by moving the option.
  * `resolveWorkboardDecisionOptions` owns which options exist and which one is recommended.
  */
-export function orderWorkboardDecisionOptions(
+function orderWorkboardDecisionOptions(
   options: readonly WorkboardDecisionOption[],
 ): OrderedDecisionOption[] {
   return options.map((option, index) => {
@@ -314,7 +314,7 @@ export function WorkboardInboxFace(props: {
   // cleared, but a decision the operator already made is not thrown away with the face: when
   // the card still carries the revision the click captured, the write runs (deferred out of
   // the disposal scope), so leaving the lens neither loses the decision nor hides its outcome.
-  onCleanup(() => {
+  onSettled(() => () => {
     clearTimeout(timer);
     timer = undefined;
     const queued = pendingWrite;
@@ -334,7 +334,7 @@ export function WorkboardInboxFace(props: {
   const settleTarget = (): WorkboardSettleTarget => ({
     host: props.workboard.host,
     client: props.workboard.client,
-    requestUpdate: props.workboard.onRequestUpdate,
+    requestRender: props.workboard.onRequestUpdate,
     connected: props.workboard.connected,
     canWrite: writable(),
   });
@@ -443,9 +443,9 @@ export function WorkboardInboxFace(props: {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
       return;
     }
-    const buttons = [
-      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("button"),
-    ];
+    const buttons = Array.from((event.currentTarget as HTMLElement).children).filter(
+      (child): child is HTMLButtonElement => child instanceof HTMLButtonElement,
+    );
     const index = buttons.indexOf(event.target as HTMLButtonElement);
     if (index < 0) {
       return;

@@ -20,7 +20,11 @@ import type {
 import { measureGatewayCloseStep } from "../restart-trace.js";
 import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
-import type { NodeWorkerWorkspaceBinding } from "./node-worker-tunnel.types.js";
+import type {
+  NodeEnvironmentOwner,
+  NodeWorkerTunnelManagerOptions,
+  NodeWorkerWorkspaceBinding,
+} from "./node-worker-tunnel.types.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 import {
   joinWorkerTunnelStops,
@@ -225,4 +229,27 @@ export async function restoreNodeWorkerWorkspaceDrainOwner(
         ? ("remote-exec" as const)
         : ("worker-turn" as const),
   };
+}
+
+export function cleanupTerminalOwnerLocal(
+  entry: NodeEnvironmentOwner,
+  workspaceTransfer: NodeWorkerTunnelManagerOptions["workspaceTransfer"],
+): Promise<void> {
+  // The remote stop is terminal, but local custody still drains once (lossless cleanup)
+  // without re-emitting the bounded remote stop/drain steps on later passes.
+  entry.stopTerminal = true;
+  entry.stopPromise = (async () => {
+    try {
+      await entry.drainLocalWork?.();
+    } finally {
+      await measureGatewayCloseStep("shutdown.worker-environment.node-transfers", () =>
+        workspaceTransfer.close(entry.environmentId),
+      );
+    }
+  })().finally(() => {
+    if (entry.stopTerminal) {
+      entry.stopPromise = undefined;
+    }
+  });
+  return entry.stopPromise;
 }

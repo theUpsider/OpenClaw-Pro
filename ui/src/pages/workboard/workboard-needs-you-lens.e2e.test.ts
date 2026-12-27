@@ -15,10 +15,10 @@ import {
 } from "../../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiE2eWaitTimeoutMs,
-  installMockGateway,
   type MockGatewayControls,
   type MockGatewayRequest,
 } from "../../test-helpers/control-ui-e2e.ts";
+import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 
 /**
@@ -172,7 +172,7 @@ suite.define(() => {
     const page = await context.newPage();
     page.setDefaultTimeout(controlUiE2eWaitTimeoutMs);
     try {
-      const gateway = await installMockGateway(page, {
+      const gateway = await installNativePluginMockGateway(page, {
         ...workboardUi,
         methodResponses: {
           "config.get": workboardConfigSnapshot(),

@@ -442,8 +442,7 @@ function hasThinkingCompat(
 ): compat is NonNullable<ThinkingCatalogEntry["compat"]> {
   return (
     compat != null &&
-    (THINKING_COMPAT_FIELDS.some((field) => field in compat) ||
-      "numericReasoningEfforts" in compat)
+    (THINKING_COMPAT_FIELDS.some((field) => field in compat) || "numericReasoningEfforts" in compat)
   );
 }
 

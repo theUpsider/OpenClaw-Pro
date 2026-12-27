@@ -82,6 +82,7 @@ export class DraftGatewayState {
   #gatewayNameArgs: readonly unknown[] = [];
   #gatewayNameRequest: AbortController | undefined;
   #cloudProfileArgs: readonly unknown[] = [];
+  #cloudProfileReadArgs: readonly unknown[] = [];
   #cloudProfileStatus: "initial" | "pending" | "complete" | "error" = "initial";
   #cloudProfileRequest: object | undefined;
   #cloudProfileComplete: Promise<void> = Promise.resolve();
@@ -162,16 +163,34 @@ export class DraftGatewayState {
     ] as const;
   }
 
+  #profileReadArgs(args = this.#cloudProfileInput()) {
+    const [client, connectionEpoch, canWrite, isAdmin, recoveryScope, _runtimeId, policy] = args;
+    return [client, connectionEpoch, canWrite, isAdmin, recoveryScope, policy] as const;
+  }
+
   #synchronizeCloudProfiles() {
     const args = this.#cloudProfileInput();
-    if (!args.every((arg, index) => Object.is(arg, this.#cloudProfileArgs[index]))) {
-      void this.#readCloudProfiles(args);
-      void this.inventory.start();
+    const readArgs = this.#profileReadArgs(args);
+    const inventoryChanged = !args.every((arg, index) =>
+      Object.is(arg, this.#cloudProfileArgs[index]),
+    );
+    const profilesChanged = !readArgs.every((arg, index) =>
+      Object.is(arg, this.#cloudProfileReadArgs[index]),
+    );
+    if (!inventoryChanged && !profilesChanged) {
+      return;
     }
+    this.#cloudProfileArgs = args;
+    this.#cloudProfileReadArgs = readArgs;
+    if (profilesChanged) {
+      void this.#readCloudProfiles(args);
+    }
+    void this.inventory.start();
   }
 
   #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
     this.#cloudProfileArgs = args;
+    this.#cloudProfileReadArgs = this.#profileReadArgs(args);
     const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
     const request = {};
     this.#cloudProfileRequest = request;
@@ -226,6 +245,7 @@ export class DraftGatewayState {
   #retireCloudProfiles() {
     this.#cloudProfileRequest = undefined;
     this.#cloudProfileArgs = [];
+    this.#cloudProfileReadArgs = [];
     this.#cloudProfileStatus = "initial";
   }
 

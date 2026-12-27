@@ -55,7 +55,7 @@ export function cardReadingPosition(
       if (top !== undefined) {
         body.scrollTop = top;
         clamped = body.scrollTop;
-        if (tab !== "session" || clamped >= top - 1) {
+        if (clamped >= top - 1) {
           top = undefined;
         }
       }

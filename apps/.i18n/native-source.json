@@ -1593,6 +1593,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.5b7f9e6783679ef9","source":"Video Generation"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.ec2002adf80a86cb","source":"View Image"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.d27fdb292f6a2eb3","source":"Wait for Agents"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.7a11b2ff834e02af","source":"Wait for Goal"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.5a4c93d56ea9f1c6","source":"Web Fetch"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.bca4199565a20687","source":"Web Search"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json","kind":"tool-display","surface":"android","id":"native.android.6ce962c974615f9c","source":"Write"},

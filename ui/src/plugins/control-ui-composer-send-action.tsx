@@ -1,7 +1,7 @@
 import { createMemo, createSignal } from "solid-js";
 import type { ControlUiComposerSendActionProps } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
-import { defineSolidBridge, type SolidBridgeElement } from "../lit/solid-bridge.ts";
+import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { resolveChatPaneFollowUpMode } from "../pages/chat/chat-pane-state.ts";
 import { getPendingChatPickerPatch } from "../pages/chat/chat-settings-patches.ts";
 import { ChatSendAction } from "../pages/chat/components/chat-send-action.tsx";

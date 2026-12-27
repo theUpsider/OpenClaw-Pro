@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
-  attachCallerErrorDiagnostic,
+  attachErrorDiagnostic,
   extractErrorCode,
   toErrorObject as toLintErrorObject,
 } from "openclaw/plugin-sdk/error-runtime";
@@ -185,7 +185,7 @@ function normalizeEnvelope(
     // same text is the caller-visible diagnostic, which the gateway appends to its generic
     // message; that channel masks and truncates it.
     const diagnostic = rejectionDiagnostic(decisionRejection);
-    throw attachCallerErrorDiagnostic(new Error(`${baseMessage}\n${diagnostic}`), diagnostic);
+    throw attachErrorDiagnostic(new Error(`${baseMessage}\n${diagnostic}`), diagnostic, "caller");
   }
   // A bridge rejection is terminal: inside a workflow file a halted stage makes the engine
   // throw, but on the inline-pipeline path the engine reports a non-approval halt as `ok` with
@@ -202,11 +202,11 @@ function normalizeEnvelope(
     const reason = typeof rejection.reason === "string" ? rejection.reason : "";
     // The gateway replaces a thrown tool error with a generic message, so an unreported reason
     // makes a rejected decision indistinguishable from a crash. The diagnostic carries the stage
-    // and the reason the bridge already bounded; `attachCallerErrorDiagnostic` redacts and
-    // truncates it.
-    throw attachCallerErrorDiagnostic(
+    // and the reason the bridge already bounded; the caller channel redacts and truncates it.
+    throw attachErrorDiagnostic(
       new Error(`decision.evaluate rejected the decision: ${reason}`),
       rejectionDiagnostic({ stage: "decision.evaluate", reason }),
+      "caller",
     );
   }
   if (envelope.status === "needs_input" && !envelope.requiresInput?.resumeToken) {
@@ -261,11 +261,8 @@ async function detectWorkflowFile(candidate: string, cwd: string) {
 async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime> {
   const { getRuntimeExecutionProfile } = await import("openclaw/plugin-sdk/runtime-profile");
   const profile = getRuntimeExecutionProfile();
-  // Joined specifier keeps bundlers from statically resolving
-  // @clawdbot/lobster/core; the plugin's declared @clawdbot/lobster dependency
-  // provides it at runtime, so it is a used direct dependency.
-  const coreSpecifier = ["@clawdbot", "lobster", "core"].join("/");
-  const runtime = (await import(coreSpecifier)) as EmbeddedToolPackage;
+  // @ts-expect-error @clawdbot/lobster publishes no types.
+  const runtime: EmbeddedToolPackage = await import("@clawdbot/lobster/core");
   loadedCoreModule = runtime;
   if (profile !== "embedded-aot") {
     return runtime;

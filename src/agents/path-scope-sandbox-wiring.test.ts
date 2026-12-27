@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import type { ResolvedPathScopePolicy } from "./path-scope-policy.js";
-import type { SandboxContext } from "./sandbox.js";
+import type { SandboxContext } from "./sandbox/types.js";
 
 /**
  * Wiring test, not a unit test.

@@ -16,7 +16,7 @@ export function isTimeoutReason(reason: TerminationReason) {
  * 6161 ms, so this slack is ~25x below the real signal while staying far above
  * timer drift.
  */
-export const STALL_TOLERANT_MIN_OVERSHOOT_MS = 250;
+const STALL_TOLERANT_MIN_OVERSHOOT_MS = 250;
 
 /**
  * Hard ceiling on the *extra* wall clock the stall tolerance may grant on top
@@ -32,11 +32,7 @@ export const STALL_TOLERANT_MIN_OVERSHOOT_MS = 250;
  * reaches this budget the deadline stops moving and the grace runs out
  * normally.
  */
-export const STALL_TOLERANT_MAX_CREDITED_WINDOWS = 3;
-
-/** Default credit budget for the default window, in milliseconds. */
-export const STALL_TOLERANT_MAX_CREDITED_MS =
-  STALL_TOLERANT_MAX_CREDITED_WINDOWS * GRACEFUL_CANCEL_TIMEOUT_MS;
+const STALL_TOLERANT_MAX_CREDITED_WINDOWS = 3;
 
 /**
  * The graceful window is a **stall tolerance, not a latency budget**. It exists

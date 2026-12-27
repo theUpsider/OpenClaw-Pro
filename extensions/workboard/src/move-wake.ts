@@ -55,7 +55,7 @@ export function planWorkboardCardMove(
   };
 }
 
-export function formatWorkboardMoveWake(move: WorkboardCardMove): string {
+function formatWorkboardMoveWake(move: WorkboardCardMove): string {
   const actor =
     move.mover.kind === "agent" && move.mover.agentId
       ? { kind: "agent", agentId: move.mover.agentId }

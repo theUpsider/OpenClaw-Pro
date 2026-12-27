@@ -1576,7 +1576,6 @@
 ["src/agents/openclaw-tools.session-status.test.ts","../sessions/session-state-events.js","061e61859b3eb1d621480a718c0eda60e16f028b158e6bcf7e70bb697a93d590",1]
 ["src/agents/openclaw-tools.session-status.test.ts","./tools/in-process-gateway.js","0c4c3ed01cf25850e3c8627b304fa45b9e399e69705faffc4c9d943117b24e99",1]
 ["src/agents/openclaw-tools.sessions.mocks.test-support.ts","../commands/agent.js","f3ec87a9117a88c994dfbf4651c353c2f5746343166fd3a7c2f7bafd9386261f",1]
-["src/agents/openclaw-tools.sessions.mocks.test-support.ts","../config/config.js","d51d2534de86980cfe11f380f09a62677b5b82685813687647e5c817a6ad22aa",1]
 ["src/agents/openclaw-tools.sessions.mocks.test-support.ts","../gateway/call.js","4f6275dc1b0a05577c201168cdf322d6655e59b21d99250393d1387d9eb49e37",1]
 ["src/agents/openclaw-tools.subagents.sessions-spawn.plan.test.ts","./subagents/spawn/subagent-spawn.runtime.js","edcd6aeee2c2ab20acdbfb25b3dcc3a07c4c266dbd9e9d1b1113d6422e530dbe",1]
 ["src/agents/openclaw-tools.subagents.sessions-spawn.test-harness.ts","../browser-lifecycle-cleanup.js","a15f6b686117caa464a53ef59fb9b0055b2c9f3ae40ed4c2bc6a0070c8fe360a",1]

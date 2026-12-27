@@ -25,7 +25,7 @@ type EffectiveContextEngineRef = Readonly<{
   reason?: string;
 }>;
 
-export type ContextEngineLogicalTurnCandidate = Readonly<{
+type ContextEngineLogicalTurnCandidate = Readonly<{
   provider: string;
   model: string;
   stage?: "initial" | "fallback";

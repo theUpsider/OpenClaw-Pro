@@ -342,8 +342,9 @@ suite.define(() => {
         const overview = page.getByRole("tabpanel", { name: "Overview" });
         await button(overview, "Stop session").click({ trial: true });
         await button(overview, "Open session").click({ trial: true });
+        const sessionRow = overview.locator(".workboard-detail__session-row");
         for (const text of [sessionName, "Active run in progress"]) {
-          const lines = await overview.getByText(text, { exact: true }).evaluate((element) => {
+          const lines = await sessionRow.getByText(text, { exact: true }).evaluate((element) => {
             const range = document.createRange();
             range.selectNodeContents(element);
             return new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size;

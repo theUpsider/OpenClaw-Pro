@@ -26,7 +26,7 @@ function sameChar(left: string, right: string): boolean {
 }
 
 /** True when `run` occurs in `text` at `at`, counting the hyphen variants as equal. */
-export function matchAt(text: string, run: string, at: number): boolean {
+function matchAt(text: string, run: string, at: number): boolean {
   if (at + run.length > text.length) {
     return false;
   }
@@ -67,7 +67,7 @@ let worker: Promise<void> | undefined;
  * text layer. Importing the worker module here makes the bundler ship it and hands it to
  * pdf.js through the global it checks first.
  */
-export function ensurePdfWorker(): Promise<void> {
+function ensurePdfWorker(): Promise<void> {
   worker ??= import("pdfjs-dist/legacy/build/pdf.worker.mjs").then((module) => {
     const scope = globalThis as { pdfjsWorker?: unknown };
     scope.pdfjsWorker ??= module;

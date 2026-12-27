@@ -5,7 +5,7 @@ import { hasErrnoCode } from "../../../infra/errors.js";
 import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 
 /** A directory listing at or beyond this size skips suggestion scoring entirely. */
-export const READ_SUGGESTION_ENTRY_LIMIT = 1024;
+const READ_SUGGESTION_ENTRY_LIMIT = 1024;
 
 /**
  * Build the "Did you mean" suffix for a read target that was not found.

@@ -53,8 +53,8 @@ import {
 } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
-import type { WorkboardReviewRequestMutationResult } from "./store-inputs.js";
 import { WorkboardBoardNotEmptyError } from "./store-boards.js";
+import type { WorkboardReviewRequestMutationResult } from "./store-inputs.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
 import { assertSupportedMetadataKeys } from "./store-metadata-keys.js";
 import { WorkboardCardConflictError, WorkboardStore } from "./store.js";

@@ -28,8 +28,6 @@ import {
 /** Tools whose remark is the annotation: an empty body loses the review. */
 const TOOLS_REQUIRING_BODY = new Set<AnnotationTool>(["note", "text-box", "comment", "stamp"]);
 
-export type AuthorIdentity = { author: string; origin: AnnotationOrigin };
-
 export type CreateAnnotationInput = {
   documentId: string;
   revisionId: string;
@@ -48,7 +46,7 @@ export type CreateAnnotationInput = {
   proposal?: AnnotationProposal;
 };
 
-export function parseTool(value: unknown): AnnotationTool {
+function parseTool(value: unknown): AnnotationTool {
   const tool = typeof value === "string" ? (value as AnnotationTool) : undefined;
   if (!tool || !ANNOTATION_TOOLS.includes(tool)) {
     throw new DocReviewError(
@@ -59,7 +57,7 @@ export function parseTool(value: unknown): AnnotationTool {
   return tool;
 }
 
-export function parseTriageState(value: unknown): TriageState {
+function parseTriageState(value: unknown): TriageState {
   const state = typeof value === "string" ? (value as TriageState) : undefined;
   if (!state || !TRIAGE_STATES.includes(state)) {
     throw new DocReviewError(
@@ -135,7 +133,7 @@ function requireOffsetMs(value: unknown): number {
   return value as number;
 }
 
-export function validateAnchor(anchor: AnnotationAnchor): AnnotationAnchor {
+function validateAnchor(anchor: AnnotationAnchor): AnnotationAnchor {
   switch (anchor.kind) {
     case "pdf-rect":
       assertPdfRectAnchor(anchor);
@@ -217,7 +215,7 @@ function parseProposal(proposal: unknown): AnnotationProposal {
   return note === undefined ? { replacement } : { replacement, note };
 }
 
-export function historyEntry(entry: {
+function historyEntry(entry: {
   at: string;
   by: string;
   origin: AnnotationOrigin;
@@ -364,26 +362,6 @@ export function dictateIntoAnnotation(
       before: { body: annotation.body, tool: annotation.tool },
       after: { body, tool },
       segment: change.segment,
-    }),
-  );
-}
-
-export function attachProposal(
-  annotation: Annotation,
-  change: { proposal: AnnotationProposal; by: string; origin: AnnotationOrigin; at?: string },
-): Annotation {
-  const by = requireNonEmpty(change.by, "author");
-  const origin = parseOrigin(change.origin);
-  const proposal = parseProposal(change.proposal);
-  return withHistory(
-    { ...annotation, proposal },
-    historyEntry({
-      at: change.at ?? new Date().toISOString(),
-      by,
-      origin,
-      action: "proposal-updated",
-      before: { proposal: annotation.proposal ?? null },
-      after: { proposal },
     }),
   );
 }

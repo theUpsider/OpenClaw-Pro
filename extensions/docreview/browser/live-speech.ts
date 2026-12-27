@@ -22,8 +22,8 @@ const MAX_SESSIONS = 2;
 const CLOSE_WAIT_MS = 20_000;
 const SLOW_CLOSE_WAIT_MS = 120_000;
 
-export type LiveSpeechPhase = "idle" | "starting" | "listening" | "saving";
-export type LiveSpeechSegment = { id: string; capturedAt: string };
+type LiveSpeechPhase = "idle" | "starting" | "listening" | "saving";
+type LiveSpeechSegment = { id: string; capturedAt: string };
 
 export type LiveSpeechCallbacks<T> = {
   /** The live text of one segment, while the provider is still working on it. */

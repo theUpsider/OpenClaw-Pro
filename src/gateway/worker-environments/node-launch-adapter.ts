@@ -50,7 +50,14 @@ export function nodeWorkerSpawnResultFromReceipt(
   receipt: TerminalNodeWorkerSupervisorReceipt,
 ): WorkerTurnProcessResult {
   return {
-    ...(receipt.state === "interrupted" ? { nodeLoss: new WorkerNodeLostError() } : {}),
+    ...(receipt.state === "interrupted"
+      ? {
+          nodeLoss: new WorkerNodeLostError({
+            path: "node-receipt-interrupted",
+            detail: boundedWorkerError(receipt.errorText),
+          }),
+        }
+      : {}),
     stdout: receipt.state === "completed" ? receipt.resultJson : "",
     stderr: receipt.state === "completed" ? "" : receipt.errorText,
     code: receipt.state === "completed" ? 0 : 1,
@@ -648,7 +655,13 @@ export function createNodeWorkerLaunchAdapter(options: NodeWorkerLaunchAdapterOp
         throw error instanceof NodeWorkerLaunchTransportError &&
           (error.code === "DISCONNECTED" || error.code === "NOT_CONNECTED") &&
           !request.signal?.aborted
-          ? new WorkerNodeLostError({ cause: failure })
+          ? new WorkerNodeLostError({
+              path: "node-transport-disconnected",
+              cause: failure,
+              detail: boundedWorkerError(
+                `${error.message}; cancel: ${boundedWorkerError(cancelError)}`,
+              ),
+            })
           : failure;
       }
       if (deadline.signal.aborted || !stableRequest.isDispatchAuthorized()) {

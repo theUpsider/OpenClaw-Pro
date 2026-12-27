@@ -252,6 +252,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
+      assertRemoteExecRuntime(placement.executionMode, provider, model, policy.runtime);
       return policy.runtime;
     }
     if (
@@ -724,6 +725,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             let meteredWorkStarted = false;
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
+            // Planning can wait on a catalog load; re-read the placement with nothing
+            // awaited between this check and the dispatch.
+            assertRemoteExecRuntime(
+              await resolveSessionPlacementExecutionMode(params.identity),
+              provider,
+              model,
+              agentHarnessRuntimeOverride,
+            );
             const result = await params
               .runCandidate(provider, model, {
                 previousAttempts: options.previousAttempts,

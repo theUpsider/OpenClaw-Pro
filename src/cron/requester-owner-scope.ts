@@ -15,10 +15,10 @@ import type { CronJobCreate, CronStoredJob } from "./types.js";
  * definition that is actually stored.
  */
 
-export type CronRequesterOwnerScope = Pick<CronJobCreate, "owner" | "agentId" | "sessionKey"> &
+type CronRequesterOwnerScope = Pick<CronJobCreate, "owner" | "agentId" | "sessionKey"> &
   Partial<Pick<CronStoredJob, "scheduledToolPolicy">>;
 
-export type CronRequesterOwnerScopeMismatch = {
+type CronRequesterOwnerScopeMismatch = {
   requesterAgentId: string;
   effectiveAgentId: string;
 };

@@ -43,6 +43,7 @@ import {
 } from "./worker-connection-admission.js";
 import {
   WORKER_ADMISSION_DEADLINE_MS,
+  WORKER_READMISSION_DEADLINE_MS,
   WorkerAdmissionDeadlineExceededError,
   WorkerAdmissionError,
   WorkerConnectionInterruptedError,
@@ -94,7 +95,7 @@ export class WorkerConnection {
   private readonly heartbeatWork = new Set<Promise<void>>();
   private readonly trackHeartbeat = createPendingPromiseTracker(this.heartbeatWork);
   private readonly admissionTimeoutMs: number;
-  private readonly admissionDeadlineMs: number;
+  private admissionDeadlineMs: number;
   private readonly requestTimeoutMs: number;
 
   constructor(private readonly options: WorkerConnectionOptions) {
@@ -404,6 +405,10 @@ export class WorkerConnection {
         this.transition({ kind: "admitting", attempt });
       },
       onReady: (hello) => {
+        this.admissionDeadlineMs = resolvePositiveTimeout(
+          this.options.admissionDeadlineMs,
+          WORKER_READMISSION_DEADLINE_MS,
+        );
         this.startHeartbeat(hello.policy.heartbeatIntervalMs);
         this.transition({ kind: "ready", hello });
         this.readiness?.resolve(hello);

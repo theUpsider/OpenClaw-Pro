@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { formatErrorMessageForCaller } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,13 +74,13 @@ describe("lobster decision rejection reaches the caller", () => {
     expect(error.message).toContain(REJECTION);
     // The gateway renders exactly this: its generic message plus the owner's caller-visible
     // diagnostic. Before the fix the file path produced the generic message alone.
-    expect(formatErrorMessageForCaller(error, "tool execution failed")).toBe(EXPECTED);
+    expect(formatErrorMessageForDisplay(error, "tool execution failed", "caller")).toBe(EXPECTED);
   });
 
   it("carries the rejection reason out of the inline-pipeline path", async () => {
     const error = await runRejection(PIPELINE);
 
     expect(error.message).toContain(REJECTION);
-    expect(formatErrorMessageForCaller(error, "tool execution failed")).toBe(EXPECTED);
+    expect(formatErrorMessageForDisplay(error, "tool execution failed", "caller")).toBe(EXPECTED);
   });
 });

@@ -15,6 +15,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   isValidPortalIngressDomain,
+  isValidPortalServeHostname,
   portalIngressConflictsWithOrigin,
 } from "../../config/gateway-portal-ingress.js";
 import type {
@@ -25,7 +26,11 @@ import { resolveAdvertisedLanHostCore } from "../../infra/advertised-lan-host.js
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { closeHttpServers } from "../../infra/http-server-lifecycle.js";
-import { claimTailscaleServePort, type TailscaleRouteClaim } from "../../infra/tailscale.js";
+import {
+  claimTailscaleServePort,
+  getTailnetHostnameAfterServe,
+  type TailscaleRouteClaim,
+} from "../../infra/tailscale.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import { isLoopbackHost } from "../net.js";
@@ -295,6 +300,13 @@ function createPortalProxyHandlers(
   };
 }
 
+async function assertPortalServeHostname(pin: string) {
+  const localHostname = await getTailnetHostnameAfterServe();
+  if (localHostname.toLowerCase() !== pin.toLowerCase()) {
+    throw new Error("Local MagicDNS name does not match gateway.portals.tailscaleServeHostname");
+  }
+}
+
 export function createGatewayPortalService(params: {
   httpBindHosts: readonly string[];
   tlsOptions?: TlsOptions;
@@ -302,6 +314,7 @@ export function createGatewayPortalService(params: {
   getGatewayIdentityHeaders?: () => readonly string[];
   ingress?: GatewayPortalIngressConfig;
   managedTailscale?: boolean;
+  tailscaleServeHostname?: string;
   gatewayOrigins?: readonly string[];
   permanent?: GatewayPortalPermanentConfig;
 }) {
@@ -330,6 +343,16 @@ export function createGatewayPortalService(params: {
     !runtime.revoked &&
     !runtime.ingressSignal?.aborted &&
     (!runtime.claim || runtime.claim.isActive());
+  const pin = params.tailscaleServeHostname;
+  if (
+    pin !== undefined &&
+    (!isValidPortalServeHostname(pin) || params.ingress || params.managedTailscale)
+  ) {
+    throw new Error(
+      "Portal-only Serve requires a MagicDNS hostname, no wildcard ingress and Gateway Tailscale mode off",
+    );
+  }
+  const usesServe = !params.ingress && (params.managedTailscale || pin !== undefined);
   const ingressDomain = params.ingress?.domain.toLowerCase();
   if (
     ingressDomain &&
@@ -382,7 +405,7 @@ export function createGatewayPortalService(params: {
       exposure: {
         kind:
           isLoopbackHost(openableUrl.hostname) ||
-          (!ingress && !params.managedTailscale && params.httpBindHosts.every(isLoopbackHost))
+          (!ingress && !usesServe && params.httpBindHosts.every(isLoopbackHost))
             ? "loopback-only"
             : "non-loopback",
         browserReachability: "unverified",
@@ -556,8 +579,9 @@ export function createGatewayPortalService(params: {
           ) {
             throw new Error("Portal ingress domain conflicts with the managed Gateway hostname");
           }
-          const bindHosts = managed ? ["127.0.0.1"] : params.httpBindHosts;
-          const tlsOptions = managed ? undefined : params.tlsOptions;
+          const serveOrigin = managed?.origin ?? (pin ? `https://${pin}` : undefined);
+          const bindHosts = serveOrigin ? ["127.0.0.1"] : params.httpBindHosts;
+          const tlsOptions = serveOrigin ? undefined : params.tlsOptions;
           const portal: PortalEntry = {
             id,
             ...(input.resourceOwnerKey !== undefined
@@ -584,7 +608,7 @@ export function createGatewayPortalService(params: {
             listenPort: 0,
             createdAtMs: Date.now(),
             publicOrigin: "",
-            partitionedCookies: Boolean(ingress || managed || tlsOptions),
+            partitionedCookies: Boolean(ingress || serveOrigin || tlsOptions),
           };
           const upgradedSockets = new Set<Duplex>();
           const responses = new Set<ServerResponse>();
@@ -593,7 +617,7 @@ export function createGatewayPortalService(params: {
               const runtime = entries.get(id);
               return runtime?.portal === portal && isAvailable(runtime) ? runtime : undefined;
             },
-            Boolean(managed || tlsOptions),
+            Boolean(serveOrigin || tlsOptions),
             params.getGatewayIdentityHeaders,
           );
           const servers = ingress
@@ -652,30 +676,37 @@ export function createGatewayPortalService(params: {
                   endpointScheme: tlsOptions ? "https" : "http",
                 });
               }
-              if (managed) {
+              if (serveOrigin) {
                 const httpsPort = portal.listenPort;
-                const gatewayUrl = new URL(managed.origin);
+                const gatewayUrl = new URL(serveOrigin);
                 if (httpsPort === Number(gatewayUrl.port || 443)) {
                   throw new Error("Portal HTTPS port conflicts with the Gateway origin");
                 }
                 const assertServeCurrent = () => {
                   input.assertCurrent?.();
-                  if (closed || managed.signal.aborted) {
+                  input.ownerSignal?.throwIfAborted();
+                  if (closed || managed?.signal.aborted) {
                     throw new Error("Private portal ingress closed during startup");
                   }
                 };
+                gatewayUrl.port = String(httpsPort);
+                if (params.gatewayOrigins?.includes(gatewayUrl.origin)) {
+                  throw new Error("Portal HTTPS origin conflicts with the web app");
+                }
+                if (pin) {
+                  await assertPortalServeHostname(pin);
+                }
                 assertServeCurrent();
                 claim = await claimTailscaleServePort(
                   portal.listenPort,
                   httpsPort,
                   assertServeCurrent,
                 );
-                if (!claim.isActive() || managed.signal.aborted) {
-                  throw new Error("Private portal ingress lost during startup");
+                if (pin) {
+                  await assertPortalServeHostname(pin);
                 }
-                gatewayUrl.port = String(httpsPort);
-                if (params.gatewayOrigins?.includes(gatewayUrl.origin)) {
-                  throw new Error("Portal HTTPS origin conflicts with the web app");
+                if (!claim.isActive() || managed?.signal.aborted) {
+                  throw new Error("Private portal ingress lost during startup");
                 }
                 portal.publicOrigin = gatewayUrl.origin;
               } else {
@@ -691,7 +722,7 @@ export function createGatewayPortalService(params: {
             }
             input.assertCurrent?.();
             input.ownerSignal?.throwIfAborted();
-            if (managed && (managed.signal.aborted || !claim?.isActive())) {
+            if (serveOrigin && (managed?.signal.aborted || !claim?.isActive())) {
               throw new Error("Private portal ingress lost before publication");
             }
           } catch (error) {

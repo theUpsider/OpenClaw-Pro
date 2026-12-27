@@ -156,8 +156,8 @@ To help group policies resolve context, you can optionally set:
 | `503`  | Tool policies are starting, or the tool's plugin was reloaded before the tool started. The tool did not run; retry after the `Retry-After` delay. A failure after the tool started stays `500` and carries no retry guarantee. |
 
 A `500` keeps the generic `tool execution failed` message. When the failing tool's owner explicitly
-opted a diagnostic into the caller-visible channel (`attachCallerErrorDiagnostic`), the response
-appends it after a newline. That lets a deliberate halt, such as a rejected Lobster
+opted a diagnostic into the caller-visible channel (`attachErrorDiagnostic(error, text, "caller")`),
+the response appends it after a newline. That lets a deliberate halt, such as a rejected Lobster
 `decision.evaluate`, read differently from an unexpected crash. The diagnostics owner masks only
 credential shapes — `key=value` pairs, environment assignments, JSON secret keys, auth/cookie
 headers, and token/PEM patterns — and truncates to 2,048 characters. It does **not** redact paths,
