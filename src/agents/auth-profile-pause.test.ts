@@ -37,6 +37,12 @@ it("overrides order, preferences and re-pins without changing cooldowns", async 
       });
     const until = Date.now() + 60000;
     await pauseProfile({ profileId, until });
+    const { resolveApiKeyFromProfiles } =
+      await import("./models-config.providers.secret-helpers.js");
+    expect(resolveApiKeyFromProfiles({ provider: "anthropic", store })?.profileId).toBe(other);
+    expect(
+      resolveApiKeyFromProfiles({ provider: "anthropic", store, profileIds: [profileId] }),
+    ).toBeUndefined();
     const { resolveApiKeyForProfile } = await import("./auth-profiles/oauth.js");
     expect(await resolveApiKeyForProfile({ store, profileId })).toBeNull();
     expect(

@@ -663,7 +663,10 @@ export function throwFallbackFailureSummary(params: {
       ? (coerceToFailoverError(error, { rateLimitAccounts: params.rateLimitAccounts }) ?? error)
       : toErrorObject(error, "Non-Error thrown");
   }
-  if (params.attribution?.sessionId) {
+  if (
+    params.attribution?.sessionId &&
+    params.attempts.some((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE)
+  ) {
     void suspendSession({
       cfg: params.cfg,
       agentId: params.agentId,

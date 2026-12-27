@@ -25,6 +25,7 @@ import {
   resolveAmbientOwnerAgentId,
   resolveDefaultAgentDir,
 } from "./agent-scope.js";
+import { ensureProfilePausesLoaded } from "./auth-profile-pause.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { MODELS_JSON_STATE, publishModelsJsonCostSource } from "./models-config-state.js";
@@ -242,6 +243,7 @@ export async function ensureOpenClawModelsJsonWithInput(
   agentDirOverride?: string,
   options: EnsureOpenClawModelsJsonOptions = {},
 ): Promise<{ publishedSource?: Omit<PlannedOpenClawModelsJsonSource, "agentDir"> }> {
+  await ensureProfilePausesLoaded();
   const context = await prepareModelsConfigContext(config, agentDirOverride, options);
   const { agentDir } = context;
   const targetPath = path.join(agentDir, "models.json");

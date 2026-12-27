@@ -6,7 +6,7 @@ import {
   assertAdmittedRunOperatorAuthority,
   assertOperatorModelAllowed,
 } from "./admitted-run-context.js";
-import { isProfilePaused } from "./auth-profile-pause.js";
+import { ensureProfilePausesLoaded, isProfilePaused } from "./auth-profile-pause.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
@@ -28,6 +28,7 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { resolveEnvApiKey } from "./model-auth-env.js";
 import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
@@ -108,6 +109,7 @@ function flushDeferredSessionSuspension(state: DeferredSessionSuspensionState): 
 export async function runWithModelFallback<T>(
   params: RunWithModelFallbackParams<T>,
 ): Promise<ModelFallbackRunResult<T>> {
+  await ensureProfilePausesLoaded();
   const deferredSuspension: DeferredSessionSuspensionState = {};
   try {
     const result = await runWithModelFallbackInternal(params, deferredSuspension);
@@ -345,7 +347,11 @@ async function runWithModelFallbackInternal<T>(
       // one with no stored accounts (which may still use environment auth).
       if (!usesExplicitApiKey && !profileIds.length) {
         const stored = listProfilesForProvider(authStore, candidate.provider);
-        if (stored.length && stored.every(isProfilePaused)) {
+        if (
+          stored.length &&
+          stored.every(isProfilePaused) &&
+          !resolveEnvApiKey(candidate.provider, process.env, { config: params.cfg })
+        ) {
           await skipPaused();
           continue;
         }

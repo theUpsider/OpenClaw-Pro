@@ -1,5 +1,6 @@
 import { it, expect } from "vitest";
 import { isProfilePaused } from "../../agents/auth-profile-pause.js";
+import { resetGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   createModelsTestState,
   startModelsGateway,
@@ -19,6 +20,8 @@ it("restricts pauses to admins, hides scripts and restores exclusions at restart
     await first.client.request("models.auth.pause", input);
     expect(isProfilePaused(profileId)).toBe(true);
   }
+  await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.authProfilePauses"));
+  expect(isProfilePaused(profileId)).toBe(false);
   await using second = await startModelsGateway(state, cfg, token);
   expect(isProfilePaused(profileId)).toBe(true);
   expect(await second.client.request("models.auth.pauses", {})).toEqual({

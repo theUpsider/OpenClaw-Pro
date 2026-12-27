@@ -51,10 +51,12 @@ const owner = resolveGlobalSingleton(
   () => ({
     rows: Array<ProfilePause>(),
     tail: Promise.resolve(),
+    initialized: false,
   }),
   async (state) => {
     await state.tail;
     state.rows = [];
+    state.initialized = false;
   },
 );
 
@@ -64,11 +66,24 @@ function serialize(operation: () => Promise<void>) {
   return result;
 }
 
+// Local callers have no gateway bootstrap. Serialize concurrent first use with writes.
+export function ensureProfilePausesLoaded() {
+  return owner.initialized ? Promise.resolve() : readPauses(false);
+}
+
 export function loadProfilePauses() {
+  return readPauses(true);
+}
+
+function readPauses(force: boolean) {
   return serialize(async () => {
+    if (!force && owner.initialized) {
+      return;
+    }
     const { readConfigMachineStateAsync } = await import("../state/config-machine-state-async.js");
     const value = await readConfigMachineStateAsync<unknown>(key);
     owner.rows = value === undefined ? [] : z.array(pauseSchema).parse(value).filter(active);
+    owner.initialized = true;
   });
 }
 function active(row: ProfilePause) {
