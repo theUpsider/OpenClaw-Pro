@@ -243,8 +243,8 @@ export async function ensureOpenClawModelsJsonWithInput(
   agentDirOverride?: string,
   options: EnsureOpenClawModelsJsonOptions = {},
 ): Promise<{ publishedSource?: Omit<PlannedOpenClawModelsJsonSource, "agentDir"> }> {
-  await ensureProfilePausesLoaded();
   const context = await prepareModelsConfigContext(config, agentDirOverride, options);
+  await ensureProfilePausesLoaded();
   const { agentDir } = context;
   const targetPath = path.join(agentDir, "models.json");
   const readyCache = MODELS_JSON_STATE.readyCache;
