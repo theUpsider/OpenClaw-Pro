@@ -60,6 +60,27 @@ function runEntry({
 }
 
 type CandidateResult = Awaited<ReturnType<FallbackRunnerParams["run"]>>;
+function checkHarnessPlanning() {
+  const fallback = state.runWithModelFallback.getMockImplementation();
+  if (!fallback) {
+    throw new Error("Missing fallback fixture");
+  }
+  state.runWithModelFallback.mockImplementationOnce((params: FallbackRunnerParams) =>
+    fallback({
+      ...params,
+      run: (...args: Parameters<FallbackRunnerParams["run"]>) => {
+        // Preparation must not select a harness for the upcoming candidate.
+        if (args[0] === primaryRoute.provider) {
+          expect(state.selectAgentHarness).not.toHaveBeenCalled();
+        } else {
+          expect(state.selectAgentHarness).toHaveBeenCalledTimes(1);
+        }
+        return params.run(...args);
+      },
+    }),
+  );
+}
+
 function usePrimaryFallback(
   inspect?: (params: FallbackRunnerParams, result: CandidateResult) => void | Promise<void>,
   outcome: "completed" | "exhausted" = "completed",
@@ -227,12 +248,14 @@ describe("runEmbeddedAgentEntry", () => {
   });
 
   it("routes CLI candidates once and defers harness preflight to candidate execution", async () => {
+    checkHarnessPlanning();
     state.cliBackends.add("fallback-provider");
     const routes: unknown[] = [];
 
     await runEntry({
       runId: "cli-host-preflight",
       runCandidate: async (provider, model, options) => {
+        expect(state.selectAgentHarness).toHaveBeenCalledOnce();
         routes.push(options.route);
         return makeResult({
           provider,
@@ -243,9 +266,10 @@ describe("runEmbeddedAgentEntry", () => {
     });
 
     expect(routes).toEqual([{ kind: "embedded" }, { kind: "cli", backend: "fallback-provider" }]);
-    // Host validation moved to candidate execution (2043ea21176); planning
-    // the chain must not select a harness for any candidate.
-    expect(state.selectAgentHarness).not.toHaveBeenCalled();
+    expect(state.selectAgentHarness).toHaveBeenCalledOnce();
+    expect(state.selectAgentHarness).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: primaryRoute.provider, modelId: primaryRoute.model }),
+    );
   });
 
   it("returns a switch from a worker backup to its starting model to the retry owner", async () => {
@@ -300,6 +324,7 @@ describe("runEmbeddedAgentEntry", () => {
   });
 
   it("registers lazy harness plugins before each candidate runs", async () => {
+    checkHarnessPlanning();
     const events: string[] = [];
     const ensureAtRun: string[][] = [];
     state.ensureSelectedAgentHarnessPlugin.mockImplementation(async (params: unknown) => {
@@ -313,6 +338,14 @@ describe("runEmbeddedAgentEntry", () => {
         resolveRuntimeOverride: (provider) => `${provider}-harness`,
       },
       runCandidate: async (provider, model, options) => {
+        expect(state.selectAgentHarness).toHaveBeenCalledTimes(events.length);
+        expect(state.selectAgentHarness).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            provider,
+            modelId: model,
+            agentHarnessRuntimeOverride: `${provider}-harness`,
+          }),
+        );
         ensureAtRun.push([...events]);
         return makeResult({
           provider,
@@ -327,8 +360,7 @@ describe("runEmbeddedAgentEntry", () => {
       ["ensure:primary-provider", "ensure:fallback-provider"],
     ]);
     expect(events).toEqual(["ensure:primary-provider", "ensure:fallback-provider"]);
-    // Harness selection happens inside the running candidate, never during chain planning.
-    expect(state.selectAgentHarness).not.toHaveBeenCalled();
+    expect(state.selectAgentHarness).toHaveBeenCalledTimes(2);
   });
 
   it("leaves maintenance fallback classification to thrown candidate errors", async () => {
