@@ -180,6 +180,7 @@ export function createSessionsYieldTool(opts?: {
         (toolCall) => normalizeToolPolicyName(toolCall.name) === "sessions_spawn",
         signal,
       );
+      signal?.throwIfAborted();
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
       );

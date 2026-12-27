@@ -380,6 +380,7 @@ type ParallelToolCallLaunches = {
 export async function launchParallelToolCalls(
   entries: FinalizedToolCallEntry[],
   toolPlan: ToolPlanState,
+  onStarted?: (started: StartedToolCall) => void,
 ): Promise<ParallelToolCallLaunches> {
   const ready = entries.flatMap((entry, index) => ("kind" in entry ? [{ entry, index }] : []));
   const result: ParallelToolCallLaunches = { started: [], completed: [] };
@@ -395,6 +396,10 @@ export async function launchParallelToolCalls(
   const done = new Promise<void>((resolve) => {
     finish = resolve;
   });
+  const recordStarted = (started: StartedToolCall) => {
+    result.started.push(started);
+    onStarted?.(started);
+  };
   const launchNext = () => {
     const current = ready[cursor++];
     if (!current || result.rejected) {
@@ -415,7 +420,7 @@ export async function launchParallelToolCalls(
       resolvePreparation();
       toolPlan.executionStarted = true;
       if (launchState.outcome) {
-        result.started.push({ ...current, outcome: launchState.outcome });
+        recordStarted({ ...current, outcome: launchState.outcome });
       }
       // Advance only from the source-start callback so started bodies overlap in order;
       // pre-source completion advances below.
@@ -424,7 +429,7 @@ export async function launchParallelToolCalls(
     const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
     if (started) {
-      result.started.push({ ...current, outcome });
+      recordStarted({ ...current, outcome });
     }
     void outcome.then(
       (completed) => {

@@ -643,18 +643,28 @@ async function executeToolCallGroups(
     let started: StartedToolCall[] = [];
     let thrown: ExecutedToolCallBatch["fatal"];
     const ordered: Array<FinalizedToolCallOutcome | undefined> = [];
-    const settle = async (
+    const settlements = new Map<number, Promise<FinalizedToolCallOutcome>>();
+    const settle = (
       index: number,
       entry: ReadyPreparedToolCall,
-      outcome: ExecutedToolCallOutcome,
-    ) => {
-      try {
-        const finalized = await completeStartedToolCall(batch, entry, outcome, sequential);
-        ordered[index] = finalized;
-        return finalized;
-      } finally {
-        batch.toolBatch?.settle(entry.toolCall);
+      outcome: ExecutedToolCallOutcome | Promise<ExecutedToolCallOutcome>,
+    ): Promise<FinalizedToolCallOutcome> => {
+      const existing = settlements.get(index);
+      if (existing) {
+        return existing;
       }
+      const pending = (async () => {
+        try {
+          const finalized = await completeStartedToolCall(batch, entry, await outcome, sequential);
+          ordered[index] = finalized;
+          return finalized;
+        } finally {
+          batch.toolBatch?.settle(entry.toolCall);
+        }
+      })();
+      settlements.set(index, pending);
+      void pending.catch(() => undefined);
+      return pending;
     };
     try {
       // Sequential groups commit before preparing the next call. Parallel groups
@@ -692,7 +702,9 @@ async function executeToolCallGroups(
       const launched =
         steeringMessages.length > 0
           ? undefined
-          : await launchParallelToolCalls(entries, batch.toolPlan);
+          : await launchParallelToolCalls(entries, batch.toolPlan, (call) => {
+              void settle(call.index, call.entry, call.outcome);
+            });
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
       started = launched?.started ?? [];
       const startedIndices = new Set(started.map(({ index }) => index));
@@ -737,7 +749,7 @@ async function executeToolCallGroups(
       if (launched) {
         // A later admission rejection cannot settle the batch before its active prefix.
         const settled = await Promise.allSettled(
-          started.map(async ({ index, entry, outcome }) => settle(index, entry, await outcome)),
+          started.map(({ index, entry, outcome }) => settle(index, entry, outcome)),
         );
         started = [];
         fatal = mergeRejectedToolOutcomes(fatal, settled);
