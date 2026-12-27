@@ -670,4 +670,4 @@ export type CronRemoveOptions = CronCommitGuardOptions & {
   systemOwned?: boolean;
   expectedConfigRevision?: string;
 };
-export type CronUpdatePrecondition = (job: CronJob, nowMs: number) => void | Promise<void>;
+export type CronUpdatePrecondition = (job: CronStoredJob, nowMs: number) => void | Promise<void>;
