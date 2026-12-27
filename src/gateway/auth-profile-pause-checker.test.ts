@@ -8,19 +8,23 @@ const { list, record, usage, headless } = vi.hoisted(() => ({
   usage: vi.fn(),
   headless: vi.fn(),
 }));
+// mock-isolation: Keep pause reads and writes in the test fixture, away from persistent state.
 vi.mock("../agents/auth-profile-pause.js", () => ({
   listProfilePauses: list,
   recordPauseCheck: record,
 }));
+// mock-isolation: Resolve only the fixture agent, never the local agent directories.
 vi.mock("../agents/agent-scope-config.js", () => ({
   listAgentIds: () => ["main"],
   resolveAgentDir: (_cfg: unknown, id: string) => id,
 }));
+// mock-isolation: Never open a real credential store in checker tests.
 vi.mock("../agents/auth-profiles.js", () => ({
   ensureAuthProfileStoreAsync: async () => ({
     profiles: { "openai:second": { provider: "openai", type: "oauth" } },
   }),
 }));
+// mock-isolation: Use controlled quota snapshots without contacting providers.
 vi.mock("../infra/provider-usage.load.js", () => ({ loadProviderUsageSummary: usage }));
 const base = { profileId: "openai:second", id: "pause" };
 const run = (signal = new AbortController().signal) => checkProfilePauses(() => ({}), signal);
@@ -34,12 +38,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// mock-isolation: Simulate runner results without executing trigger code.
 vi.mock("../agents/code-mode-headless.js", () => ({ runCodeModeScriptHeadless: headless }));
+// mock-isolation: Keep headless catalog registration out of the global registry.
 vi.mock("../agents/tool-search-catalog.js", () => ({
   createToolSearchCatalogRef: () => ({}),
   registerHeadlessToolSearchCatalog: vi.fn(),
   clearToolSearchCatalog: vi.fn(),
 }));
+// mock-isolation: Keep trigger state disconnected from the persistent cron namespace.
 vi.mock("../cron/trigger-script-headless.js", () => ({ triggerStateNamespace: vi.fn() }));
 
 it("requires a boolean fire from the automation condition and fails closed on runner errors", async () => {

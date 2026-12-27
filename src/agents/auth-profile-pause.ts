@@ -49,7 +49,7 @@ const key = "authProfiles.pauses";
 const owner = resolveGlobalSingleton(
   Symbol.for("openclaw.authProfilePauses"),
   () => ({
-    rows: [] as ProfilePause[],
+    rows: Array<ProfilePause>(),
     tail: Promise.resolve(),
   }),
   async (state) => {

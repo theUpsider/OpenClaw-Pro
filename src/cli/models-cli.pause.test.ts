@@ -72,7 +72,7 @@ describe("models auth pause", () => {
     expect(defaultRuntime.log).toHaveBeenCalledWith(
       expect.stringMatching(/last check: \d+.*failed/),
     );
-    expect(json.mock.calls[0][0]).toMatchObject({
+    expect(json.mock.calls[0]?.[0]).toMatchObject({
       pauses: [{ profileId: id, lastCheck: expect.any(Number), failed: true, hasTrigger: true }],
     });
     expect(

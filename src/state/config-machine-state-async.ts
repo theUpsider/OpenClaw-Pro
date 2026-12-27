@@ -41,16 +41,28 @@ export async function writeConfigMachineStateAsync(
   key: string,
   value: unknown,
   options: OpenClawStateDatabaseOptions = {},
+  assertPauseCurrent?: (stage?: "transaction" | "commit") => void,
 ): Promise<number> {
   const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
   const stateKey = normalizeConfigMachineStateKey(key);
   const context = captureOpenClawStateWorkerContext(options);
+  let pauseAdmission;
+  if (stateKey === "authProfiles.pauses" && assertPauseCurrent) {
+    const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
+    pauseAdmission = {
+      assertCurrent: () => assertPauseCurrent(),
+      createAdmission: createSqliteWorkerWriteAdmission(
+        ({ stage }) => assertPauseCurrent(stage === "commit" ? "commit" : "transaction"),
+        [context.admission.databasePath],
+      ),
+    };
+  }
   return runOpenClawStateWorkerOperation(
     context,
     (scope) => scope.execute({ type: "machineState.write", input: { key: stateKey, value } }),
     stateKey === "authProfiles.store"
       ? { createAdmission: createAuthProfileCredentialWriteAdmission(context) }
-      : undefined,
+      : pauseAdmission,
   );
 }
 
@@ -59,19 +71,5 @@ export async function writeProfilePausesAsync(
   value: unknown,
   assertCurrent: (stage?: "transaction" | "commit") => void,
 ) {
-  const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
-  const { createSqliteWorkerWriteAdmission } = await import("../infra/sqlite-worker-store.js");
-  const context = captureOpenClawStateWorkerContext({});
-  return runOpenClawStateWorkerOperation(
-    context,
-    (scope) =>
-      scope.execute({ type: "machineState.write", input: { key: "authProfiles.pauses", value } }),
-    {
-      assertCurrent: () => assertCurrent(),
-      createAdmission: createSqliteWorkerWriteAdmission(
-        ({ stage }) => assertCurrent(stage === "commit" ? "commit" : "transaction"),
-        [context.admission.databasePath],
-      ),
-    },
-  );
+  return writeConfigMachineStateAsync("authProfiles.pauses", value, {}, assertCurrent);
 }
