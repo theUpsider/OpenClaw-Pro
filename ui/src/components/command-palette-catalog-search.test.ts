@@ -1,10 +1,41 @@
 import { expect, it } from "vitest";
 import {
+  commandPaletteCatalogReads,
   type CommandPaletteItem,
   filterCommandPaletteItems,
   getStaticCommandPaletteCatalogItems,
   mergeCommandPaletteItems,
 } from "./command-palette-catalog-search.ts";
+
+it("excludes picker-hidden agents from palette agent results", async () => {
+  const reads = commandPaletteCatalogReads({
+    client: {} as never,
+    agentId: "main",
+    methodAvailable: () => true,
+    agents: async () => ({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [
+        { id: "main", name: "Main" },
+        { id: "worker", name: "Hidden worker", pickerHidden: true },
+        { id: "system", name: "System", kind: "system" },
+      ],
+    }),
+  });
+  const items = await reads.agents();
+  expect(items.map((item) => item.agentId)).toEqual(["main", "system"]);
+  const hiddenSearch = filterCommandPaletteItems({
+    query: "worker",
+    includeSlashCommands: true,
+    catalogItems: items,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  expect(mergeCommandPaletteItems(hiddenSearch, []).map((item) => item.id)).not.toContain(
+    "agent-worker",
+  );
+});
 
 function expectItem(items: CommandPaletteItem[], expected: Partial<CommandPaletteItem>) {
   expect(items).toContainEqual(expect.objectContaining(expected));

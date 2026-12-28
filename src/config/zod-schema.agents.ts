@@ -11,6 +11,16 @@ export const AgentIdKeySchema = z
   .string()
   .regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id");
 
+export const AgentTeamIdSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, "Invalid team id");
+
+export const AgentTeamSchema = z.strictObject({
+  id: AgentTeamIdSchema,
+  label: z.string().trim().min(1).max(80),
+  icon: z.string().trim().min(1).max(64).optional(),
+  order: z.number().int().min(0).max(1_000_000).optional(),
+  parent: AgentTeamIdSchema.optional(),
+});
+
 export function addDuplicateAgentIdKeyIssues(
   keys: readonly string[],
   ctx: z.RefinementCtx,
@@ -56,9 +66,70 @@ export const AgentsSchema = z
   .strictObject({
     ownership: z.literal("explicit").optional(),
     defaults: z.lazy(() => AgentDefaultsSchema).optional(),
+    teams: z.array(AgentTeamSchema).optional(),
     entries: z.record(AgentIdKeySchema, AgentEntryConfigSchema).optional(),
   })
   .superRefine((value, ctx) => {
+    const teams = value.teams ?? [];
+    const teamIds = new Set<string>();
+    for (const [index, team] of teams.entries()) {
+      if (teamIds.has(team.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["teams", index, "id"],
+          message: `duplicate team id "${team.id}"`,
+        });
+      }
+      teamIds.add(team.id);
+    }
+    for (const [index, team] of teams.entries()) {
+      if (!team.parent) {
+        continue;
+      }
+      if (team.parent === team.id) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["teams", index, "parent"],
+          message: `team "${team.id}" cannot be its own parent`,
+        });
+        continue;
+      }
+      const parent = teams.find((candidate) => candidate.id === team.parent);
+      if (!parent) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["teams", index, "parent"],
+          message: `team "${team.id}" references unknown parent team "${team.parent}"`,
+        });
+        continue;
+      }
+      const seen = new Set([team.id]);
+      let ancestor: string | undefined = team.parent;
+      let cyclic = false;
+      while (ancestor) {
+        if (seen.has(ancestor)) {
+          cyclic = true;
+          break;
+        }
+        seen.add(ancestor);
+        ancestor = teams.find((candidate) => candidate.id === ancestor)?.parent;
+      }
+      if (cyclic) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["teams", index, "parent"],
+          message: `team "${team.id}" has a cyclic parent reference`,
+        });
+        continue;
+      }
+      if (parent.parent) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["teams", index, "parent"],
+          message: `team "${team.id}" exceeds the maximum of two levels (parent "${team.parent}" is not a top-level team)`,
+        });
+      }
+    }
     const entries = Object.entries(value.entries ?? {});
     if (entries.length === 0) {
       ctx.addIssue({
@@ -94,6 +165,15 @@ export const AgentsSchema = z
         message:
           'multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run openclaw doctor',
       });
+    }
+    for (const [key, entry] of entries) {
+      if (entry.team !== undefined && !teamIds.has(entry.team)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["entries", key, "team"],
+          message: `agent "${key}" references unknown team "${entry.team}"`,
+        });
+      }
     }
   })
   .optional();

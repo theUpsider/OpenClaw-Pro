@@ -18,6 +18,7 @@ import { t } from "../i18n/index.ts";
 import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
+import { isPickerHidden } from "../lib/agents/display.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
@@ -294,17 +295,19 @@ export function commandPaletteCatalogReads(params: {
     params.methodAvailable(method) ? params.client.request<T>(method, requestParams) : null;
   return {
     agents: async () =>
-      (await params.agents().catch(() => null))?.agents.map((agent) => ({
-        id: `agent-${agent.id}`,
-        label: agent.identity?.name ?? agent.name ?? agent.id,
-        icon: "bot" as const,
-        category: "agents" as const,
-        action: "nav:agents",
-        agentId: agent.id,
-        description: agent.id,
-        searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
-        primaryModel: agent.model?.primary,
-      })) ?? [],
+      ((await params.agents().catch(() => null))?.agents ?? [])
+        .filter((agent) => !isPickerHidden(agent))
+        .map((agent) => ({
+          id: `agent-${agent.id}`,
+          label: agent.identity?.name ?? agent.name ?? agent.id,
+          icon: "bot" as const,
+          category: "agents" as const,
+          action: "nav:agents",
+          agentId: agent.id,
+          description: agent.id,
+          searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
+          primaryModel: agent.model?.primary,
+        })),
     automations: async () => {
       if (!params.methodAvailable("cron.list")) {
         return [];

@@ -272,6 +272,40 @@ test.each(["hidden", "revoked"] as const)(
   },
 );
 
+test("agents.list limits team metadata and picker flags to role-visible agents", async () => {
+  const config: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      teams: [
+        { id: "haus", label: "Haus", order: 0 },
+        { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+      ],
+      entries: {
+        ops: { team: "haus" },
+        research: { team: "entwicklung", picker: { hidden: true } },
+      },
+    },
+    gateway: {
+      roles: {
+        default: "reader",
+        definitions: {
+          reader: { agents: ["ops"], scopes: ["operator.read"], sessions: { others: "none" } },
+        },
+      },
+    },
+  };
+  const result = await listAgentsViaRpc(
+    false,
+    { getRuntimeConfig: () => config },
+    avatarRosterClient(),
+  );
+  expect(result.agents).toMatchObject([{ id: "ops", team: "haus" }]);
+  expect(result.teams).toEqual([{ id: "haus", label: "Haus", order: 0 }]);
+  expect(JSON.stringify(result)).not.toContain("research");
+  expect(JSON.stringify(result)).not.toContain("entwicklung");
+  expect(JSON.stringify(result)).not.toContain("pickerHidden");
+});
+
 test("agents.list starts scalar reads together and tolerates unavailable model facts", async () => {
   await setAgentsConfig({ ownership: "explicit", entries: { ops: {}, research: {} } });
   const firstStarted = createDeferred();

@@ -350,6 +350,49 @@ describe("spawnSubagentDirect seam flow", () => {
     expect(gatewayRequestRecords().some((request) => request.method === "agent")).toBe(false);
   });
 
+  const displayMetadataConfig = (allowAgents: string[]) =>
+    createConfigOverride({
+      agents: {
+        ownership: "explicit",
+        teams: [
+          { id: "ops", label: "Ops", order: 0 },
+          { id: "dev", label: "Dev", order: 1, parent: "ops" },
+        ],
+        defaults: { workspace: os.tmpdir() },
+        entries: {
+          main: {
+            workspace: "/tmp/workspace-main",
+            team: "ops",
+            subagents: { allowAgents },
+          },
+          worker: {
+            workspace: "/tmp/workspace-worker",
+            team: "dev",
+            picker: { hidden: true },
+          },
+          planner: { workspace: "/tmp/workspace-planner" },
+        },
+      },
+    });
+
+  it("keeps picker-hidden workers spawnable when allowAgents permits them", async () => {
+    configOverride = displayMetadataConfig(["worker"]);
+    const result = await spawn({ task: "spawn display-hidden worker", agentId: "worker" });
+    expect(result.status).toBe("accepted");
+    expect(result.childSessionKey).toMatch(/^agent:worker:subagent:/);
+  });
+
+  it("keeps picker-hidden workers forbidden when allowAgents excludes them", async () => {
+    configOverride = displayMetadataConfig(["planner"]);
+    const result = await spawn(
+      { task: "must stay forbidden", agentId: "worker" },
+      { agentSessionKey: "agent:main:main" },
+    );
+    expect(result.status).toBe("forbidden");
+    expect(result.error).toBe("agentId is not allowed for sessions_spawn (allowed: planner)");
+    expect(gatewayRequestRecords().some((request) => request.method === "agent")).toBe(false);
+  });
+
   it("defaults collector group id from requester session and requesting run", async () => {
     configureSwarm();
     const readStore = captureStore();

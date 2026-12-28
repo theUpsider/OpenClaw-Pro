@@ -143,6 +143,7 @@ const sidebarSnapshotSchema = json.object({
       id: text,
       name: text,
       mainKey: text,
+      team: optionalText,
       avatar: optionalNullableText,
       textAvatar: optionalNullableText,
       role: optionalText,

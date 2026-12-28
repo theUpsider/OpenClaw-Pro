@@ -60,6 +60,8 @@ export type {
 
 export const AgentSummarySchema = closedObject({
   id: NonEmptyString,
+  team: Type.Optional(NonEmptyString),
+  pickerHidden: Type.Optional(Type.Boolean()),
   utilityModel: Type.Optional(NonEmptyString),
   status: Type.Optional(Type.Literal("degraded")),
   admissionRefusal: Type.Optional(AgentDatabaseAdmissionRefusalSchema),
@@ -96,6 +98,14 @@ export const AgentSummarySchema = closedObject({
   newSessionPermissionMode: Type.Optional(SessionPermissionModeSchema),
 });
 
+export const AgentTeamSummarySchema = closedObject({
+  id: NonEmptyString,
+  label: NonEmptyString,
+  icon: Type.Optional(NonEmptyString),
+  order: Type.Integer({ minimum: 0 }),
+  parent: Type.Optional(NonEmptyString),
+});
+
 export const AgentsListResultSchema = closedObject({
   ...AgentsListPlacementProperties,
   defaultId: NonEmptyString,
@@ -103,6 +113,7 @@ export const AgentsListResultSchema = closedObject({
   selectionRequired: Type.Optional(Type.Boolean()),
   mainKey: NonEmptyString,
   scope: Type.Union([Type.Literal("per-sender"), Type.Literal("global")]),
+  teams: Type.Optional(Type.Array(AgentTeamSummarySchema)),
   agents: Type.Array(AgentSummarySchema),
 });
 

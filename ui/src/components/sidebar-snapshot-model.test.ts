@@ -214,7 +214,7 @@ it("admits the sidebar after the live roster grows beyond the boot window", () =
 
 it("keeps display data without persisting authority, executable plugins, or watched sessions", () => {
   const plugin = { key: "reports/main", pluginId: "reports", id: "main", label: "Reports" };
-  const card = { id: "main", name: "Harbor", mainKey: "agent:main:main" };
+  const card = { id: "main", name: "Harbor", mainKey: "agent:main:main", team: "haus" };
   const admitted = parseSidebarSnapshot({
     ...model,
     token: "synthetic-secret",

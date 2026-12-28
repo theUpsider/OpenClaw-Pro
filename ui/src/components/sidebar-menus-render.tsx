@@ -7,6 +7,7 @@ import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { patchSettings } from "../app/settings.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
+import { toggleExpandedTeam } from "../lib/agents/teams.ts";
 import { openEditor } from "../lib/editor-links.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
@@ -214,6 +215,13 @@ function renderSidebarMenus(
                 agents: chipAgent().agents,
                 identities: chipAgent().identities,
                 pendingAgent: agents()?.read().pendingAgent,
+                teams: agents()?.read().agentsList?.teams,
+                expandedTeamIds: preferences()?.read().sidebarExpandedTeamIds ?? [],
+                onToggleTeam: (key) => {
+                  const expanded = preferences()?.read().sidebarExpandedTeamIds ?? [];
+                  patchSettings({ sidebarExpandedTeamIds: toggleExpandedTeam(expanded, key) });
+                },
+                onCollapseAllTeams: () => patchSettings({ sidebarExpandedTeamIds: [] }),
                 recentlyCreatedAgentId:
                   agents()?.read().recentlyCreatedAgentId ??
                   preferences()?.read().sidebarRecentlyCreatedAgentId,

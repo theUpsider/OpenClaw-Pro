@@ -77,6 +77,22 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Plugin-defined configuration payload interpreted by that plugin's own schema and validation rules. Use only documented fields from the plugin to prevent ignored or invalid settings.",
   "agents.entries.*.description":
     "Optional agent purpose shown on the Control UI chat welcome screen.",
+  "agents.teams":
+    "Optional display-only companies and departments for Control UI agent pickers. Teams never change routing, spawn, visibility, sandbox, or auth rules.",
+  "agents.teams.*.id":
+    "Unique team id referenced by agents.entries.*.team or agents.teams.*.parent.",
+  "agents.teams.*.label": "Display label for the company or department.",
+  "agents.teams.*.icon": "Optional display icon for the company or department.",
+  "agents.teams.*.order":
+    "Optional non-negative display order among sibling teams; ties sort by label.",
+  "agents.teams.*.parent":
+    "Optional top-level team id. Teams support at most two levels: company then department.",
+  "agents.entries.*.team":
+    "Optional display team id from agents.teams. This only groups the agent in Control UI pickers and never grants or removes access.",
+  "agents.entries.*.picker":
+    "Optional Control UI picker presentation settings for this agent. Does not affect spawning or session access.",
+  "agents.entries.*.picker.hidden":
+    "When true, hide this agent from the agent switcher, New Session picker, and Team mode. It stays visible in admin diagnostics and remains spawnable under the existing allowAgents rules.",
   "agents.entries.*.recommendedPrompts":
     "Optional plain-text prompts on the agent chat welcome when no recent chats are available. Up to three entries, each at most 128 Unicode code points after whitespace normalization. Clicking a prompt submits it; omitted or empty uses defaults.",
   "agents.entries.*.publicCard":

@@ -882,6 +882,52 @@
   padding: 6px 8px;
 }
 
+.sidebar-agent-menu__team {
+  flex: none;
+  min-height: 30px;
+  min-width: 0;
+  padding: 0 !important;
+  color: var(--muted) !important;
+}
+
+.sidebar-agent-menu__team-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 8px;
+}
+
+.sidebar-agent-menu__team-chevron {
+  display: inline-flex;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-agent-menu__team-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-agent-menu__team-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-agent-menu__team-icon {
+  flex: 0 0 auto;
+}
+
 .sidebar-agent-menu__agent-avatar {
   --agent-avatar-opacity: 0.65;
   --agent-avatar-filter: saturate(0.6);

@@ -713,6 +713,19 @@ describe("Settings agent selector", () => {
     },
   );
 
+  it("keeps picker-hidden agents available in the admin agent selector", async () => {
+    renderSidebar({
+      agents: [
+        { id: "main", name: "Main" },
+        { id: "worker", name: "Worker", pickerHidden: true },
+        { id: "system", name: "System", kind: "system" },
+      ],
+    });
+    const selector = container.querySelector<AgentSelectElement>("openclaw-agent-select")!;
+    await selector.updateComplete;
+    expect(selector.options.map((option) => option.value)).toEqual(["main", "worker"]);
+  });
+
   it("preserves creator grouping without hiding dangling or cyclic agents", async () => {
     renderSidebar({
       agents: [

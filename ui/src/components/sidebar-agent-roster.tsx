@@ -1,14 +1,24 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { isSessionRouteId, pathForAgentPanel } from "../app-route-paths.ts";
 import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
+import { patchSettings } from "../app/settings.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
 import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
+import { filterPickerAgentCards } from "../lib/agents/display.ts";
+import {
+  buildAgentTeamTree,
+  teamExpansionKey,
+  toggleExpandedTeam,
+  UNGROUPED_TEAM_KEY,
+  type AgentTeamNode,
+} from "../lib/agents/teams.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
+import { projectTheme } from "../lib/reactive/theme.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { templateCreatorAction } from "../pages/templates/creator-owner.ts";
@@ -42,10 +52,11 @@ function cachedRosterCards(host: RosterHost) {
     ...card,
     avatar: card.avatar ?? null,
     textAvatar: card.textAvatar ?? null,
+    team: card.team,
     activeNow: false,
     lastActiveAt: 0,
-    preview: undefined,
-    assistantPreview: undefined,
+    preview: undefined as string | undefined,
+    assistantPreview: undefined as string | undefined,
     target: sessionNavigationTarget({
       face: "chat",
       sessionKey: card.mainKey,
@@ -65,24 +76,41 @@ export function SidebarAgentRoster(props: {
   const presented = () => props.active;
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const agents = projectOwner(context.agents, (owner) => owner);
+  const themeSource = createMemo(() => projectTheme(context.theme).preferences);
+  const expandedTeamIds = () => themeSource()?.read().sidebarExpandedTeamIds ?? [];
+  const rosterAgents = createMemo(() => agents.read().state.agentsList?.agents);
+  const teams = () => agents.read().state.agentsList?.teams;
+  const hasTeams = () => (teams()?.length ?? 0) > 0;
+  const toggleTeam = (key: string) =>
+    patchSettings({
+      sidebarExpandedTeamIds: toggleExpandedTeam(expandedTeamIds(), key),
+    });
+  const collapseAllTeams = () => {
+    if (expandedTeamIds().length > 0) {
+      patchSettings({ sidebarExpandedTeamIds: [] });
+    }
+  };
   const isDeleting = (id: string) => agents.read().isDeleting(id);
   const snapshot = createParkedProjection(() => host().sessionData.rosterSnapshot, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
-    if (cached()) {
-      return cached()!;
-    }
-    return (snapshot()?.cards ?? []).map((card) =>
-      Object.assign({}, card, {
-        target: sessionNavigationTarget({
-          context,
-          face: "chat",
-          sessionKey: card.mainKey,
-          agentId: card.id,
+    const initial =
+      cached() ??
+      (snapshot()?.cards ?? []).map((card) =>
+        Object.assign({}, card, {
+          target: sessionNavigationTarget({
+            context,
+            face: "chat",
+            sessionKey: card.mainKey,
+            agentId: card.id,
+          }),
         }),
-      }),
-    );
+      );
+    return filterPickerAgentCards(initial, rosterAgents());
   }, presented);
+  const teamTree = createMemo(() => buildAgentTeamTree(teams(), cards()));
+  const showTeams = () =>
+    hasTeams() && (teamTree().roots.length > 0 || teamTree().ungrouped.length > 0);
   const agentLinks = new Map<string, HTMLAnchorElement>();
   let focusAfterPin: string | undefined;
   const createAgentLinkRef = (card: () => { id: string }) => {
@@ -255,6 +283,48 @@ export function SidebarAgentRoster(props: {
   };
   const error = () =>
     host().sessionData.rosterLoadFailed || snapshot()?.error || snapshot()?.subscriptionError;
+  const countNodeAgents = (node: AgentTeamNode<ReturnType<typeof cards>[number]>): number =>
+    node.agents.length + node.children.reduce((total, child) => total + countNodeAgents(child), 0);
+  const TeamBlock = (teamProps: { node: AgentTeamNode<ReturnType<typeof cards>[number]> }) => {
+    const key = () => teamExpansionKey(teamProps.node.team.id);
+    const open = () => expandedTeamIds().includes(key());
+    return (
+      <section
+        class="sidebar-agent-roster__team"
+        data-team-id={teamProps.node.team.id}
+        aria-label={teamProps.node.team.label}
+      >
+        <button
+          type="button"
+          class="sidebar-agent-roster__team-header"
+          aria-expanded={open() ? "true" : "false"}
+          data-team-key={key()}
+          onClick={() => toggleTeam(key())}
+        >
+          <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+            <Icon name={open() ? "chevronDown" : "chevronRight"} />
+          </span>
+          <Show when={teamProps.node.team.icon}>
+            <span class="sidebar-agent-roster__team-icon" aria-hidden="true">
+              {teamProps.node.team.icon}
+            </span>
+          </Show>
+          <span class="sidebar-agent-roster__team-name">{teamProps.node.team.label}</span>
+          <span class="sidebar-agent-roster__team-count">{countNodeAgents(teamProps.node)}</span>
+        </button>
+        <Show when={open()}>
+          <div class="sidebar-agent-roster__team-body">
+            <For each={teamProps.node.children} keyed={(node) => node.team.id}>
+              {(node) => <TeamBlock node={node()} />}
+            </For>
+            <For each={teamProps.node.agents} keyed={(card) => card.id}>
+              {(card) => <AgentGroup card={card()} />}
+            </For>
+          </div>
+        </Show>
+      </section>
+    );
+  };
   return (
     <openclaw-sidebar-agent-roster>
       {renderSessionListFrame(
@@ -270,6 +340,20 @@ export function SidebarAgentRoster(props: {
           </Show>
           <Show when={snapshot()?.loading && cards().length === 0}>
             <span role="status" aria-label={t("common.loading")} class="skeleton skeleton-line" />
+          </Show>
+          <Show when={showTeams()}>
+            <div class="sidebar-agent-roster__teams-toolbar">
+              <button
+                type="button"
+                class="sidebar-agent-roster__collapse-all"
+                aria-label={t("agentChip.collapseAll")}
+                disabled={expandedTeamIds().length === 0}
+                onClick={collapseAllTeams}
+              >
+                <Icon name="foldVertical" />
+                <span>{t("agentChip.collapseAll")}</span>
+              </button>
+            </div>
           </Show>
           <Show when={pinnedCards().length > 0}>
             <section class="sidebar-pinned-agents" aria-label={t("agentsHome.pinnedAgents")}>
@@ -334,23 +418,73 @@ export function SidebarAgentRoster(props: {
               </For>
             </section>
           </Show>
-          <For each={sessionCards()} keyed={(card) => card.id}>
-            {(card) => <AgentGroup card={card()} />}
-          </For>
+          <Show
+            when={showTeams()}
+            fallback={
+              <>
+                <For each={sessionCards()} keyed={(card) => card.id}>
+                  {(card) => <AgentGroup card={card()} />}
+                </For>
+                <div
+                  ref={rosterWindow.bind}
+                  class="sidebar-agent-roster__window"
+                  style={{ position: "relative", height: rosterWindow.height() }}
+                >
+                  <For each={rosterWindow.cards()} keyed={(card) => card.id}>
+                    {(card) => <AgentGroup card={card()} />}
+                  </For>
+                </div>
+              </>
+            }
+          >
+            <div class="sidebar-agent-roster__teams">
+              <For each={teamTree().roots} keyed={(node) => node.team.id}>
+                {(node) => <TeamBlock node={node()} />}
+              </For>
+              <Show when={teamTree().ungrouped.length > 0}>
+                <section
+                  class="sidebar-agent-roster__team sidebar-agent-roster__team--ungrouped"
+                  aria-label={t("agentChip.ungrouped")}
+                >
+                  <button
+                    type="button"
+                    class="sidebar-agent-roster__team-header"
+                    aria-expanded={
+                      expandedTeamIds().includes(UNGROUPED_TEAM_KEY) ? "true" : "false"
+                    }
+                    data-team-key={UNGROUPED_TEAM_KEY}
+                    onClick={() => toggleTeam(UNGROUPED_TEAM_KEY)}
+                  >
+                    <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+                      <Icon
+                        name={
+                          expandedTeamIds().includes(UNGROUPED_TEAM_KEY)
+                            ? "chevronDown"
+                            : "chevronRight"
+                        }
+                      />
+                    </span>
+                    <span class="sidebar-agent-roster__team-name">{t("agentChip.ungrouped")}</span>
+                    <span class="sidebar-agent-roster__team-count">
+                      {teamTree().ungrouped.length}
+                    </span>
+                  </button>
+                  <Show when={expandedTeamIds().includes(UNGROUPED_TEAM_KEY)}>
+                    <div class="sidebar-agent-roster__team-body">
+                      <For each={teamTree().ungrouped} keyed={(card) => card.id}>
+                        {(card) => <AgentGroup card={card()} />}
+                      </For>
+                    </div>
+                  </Show>
+                </section>
+              </Show>
+            </div>
+          </Show>
           <Show when={sectionsById().get("agent:multi")}>
             {(section) => (
               <SessionSection host={host()} section={section()} personHeaders={undefined} />
             )}
           </Show>
-          <div
-            ref={rosterWindow.bind}
-            class="sidebar-agent-roster__window"
-            style={{ position: "relative", height: rosterWindow.height() }}
-          >
-            <For each={rosterWindow.cards()} keyed={(card) => card.id}>
-              {(card) => <AgentGroup card={card()} />}
-            </For>
-          </div>
           <Show when={presented() && contextMenu()} keyed>
             {(menu) => (
               <Show when={cards().find((card) => card.id === menu.id)}>

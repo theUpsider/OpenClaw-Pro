@@ -23,6 +23,8 @@ export type SessionBoardFace = "chat" | "dashboard";
 export type GatewayAgentRow = Pick<
   AgentSummary,
   | "id"
+  | "team"
+  | "pickerHidden"
   | "status"
   | "admissionRefusal"
   | "kind"

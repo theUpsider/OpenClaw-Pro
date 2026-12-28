@@ -2,6 +2,8 @@ export const agentChip = {
   menuLabel: "Agent menu",
   agents: "Agents",
   showAll: "Show all",
+  collapseAll: "Collapse all",
+  ungrouped: "Ungrouped",
   createAgent: "New agent",
   newAgent: "New agent",
   creatingAgent: "Creating new agent",

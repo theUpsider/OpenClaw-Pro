@@ -459,6 +459,7 @@ export function loadUiPreferences(
       sidebarAgentsMode: parsed.sidebarAgentsMode === "roster" ? "roster" : "chip",
       sidebarPreTeamScope: normalizeSidebarPreTeamScope(parsed.sidebarPreTeamScope),
       sidebarCollapsedAgentIds: normalizeUniqueTrimmedStringList(parsed.sidebarCollapsedAgentIds),
+      sidebarExpandedTeamIds: normalizeUniqueTrimmedStringList(parsed.sidebarExpandedTeamIds),
       sidebarRecentlyCreatedAgentId: normalizeOptionalString(parsed.sidebarRecentlyCreatedAgentId),
       sidebarEntries: profileId
         ? (personalNavigation?.railShortcuts ?? defaults.sidebarEntries)
@@ -621,6 +622,9 @@ export function saveSettings(
     sidebarPreTeamScope: normalizeSidebarPreTeamScope(next.sidebarPreTeamScope),
     sidebarCollapsedAgentIds: next.sidebarCollapsedAgentIds?.length
       ? normalizeUniqueTrimmedStringList(next.sidebarCollapsedAgentIds)
+      : undefined,
+    sidebarExpandedTeamIds: next.sidebarExpandedTeamIds?.length
+      ? normalizeUniqueTrimmedStringList(next.sidebarExpandedTeamIds)
       : undefined,
     railShortcuts:
       !profileId && writesShortcuts ? next.sidebarEntries : source?.parsed.railShortcuts,

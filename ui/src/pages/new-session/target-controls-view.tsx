@@ -44,6 +44,12 @@ export function AgentSelect(props: {
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
   interactionRef?: AgentSelectElement["interactionRef"];
 }) {
+  const selectedAgentId = () => {
+    const agentId = normalizeAgentId(props.params.agentId);
+    return props.params.agents.some((agent) => normalizeAgentId(agent.id) === agentId)
+      ? agentId
+      : "";
+  };
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
@@ -65,7 +71,7 @@ export function AgentSelect(props: {
             return identity ? [[agent.id, identity]] : [];
           }),
         )}
-        prop:value={normalizeAgentId(props.params.agentId)}
+        prop:value={selectedAgentId()}
         prop:accessibleLabel={t("newSession.agent")}
         prop:menuLabel={t("newSession.agents")}
         prop:disabled={props.params.disabled}

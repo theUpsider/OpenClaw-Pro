@@ -25,6 +25,18 @@ const resolve = (input: Partial<Input>) =>
   });
 
 describe("sidebar agent chip while an agent is created", () => {
+  it("keeps the active agent visible but removes picker-hidden agents from switcher options", () => {
+    const hidden = { id: "worker", name: "Worker", pickerHidden: true };
+    const visible = { id: "builder", name: "Builder" };
+    const result = resolve({
+      roster: [main, hidden, visible],
+      activeId: "worker",
+      sessionKey: "agent:worker:main",
+    });
+    expect(result.agent).toBe(hidden);
+    expect(result.agents).toEqual([main, visible]);
+  });
+
   it("shows the agent being created as soon as its chat opens", () => {
     const pending = { id: "cooking-companion", name: "Cooking Companion" };
     expect(resolve({ pending }).agent).toBe(pending);

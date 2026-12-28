@@ -380,3 +380,91 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__pin--pinned svg {
   fill: currentColor;
 }
+
+.sidebar-agent-roster__teams-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 4px 4px;
+}
+
+.sidebar-agent-roster__collapse-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sidebar-agent-roster__collapse-all:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar-agent-roster__collapse-all:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sidebar-agent-roster__team {
+  min-width: 0;
+}
+
+.sidebar-agent-roster__team-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sidebar-agent-roster__team-header:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sidebar-agent-roster__team-chevron {
+  display: inline-flex;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-agent-roster__team-chevron svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-agent-roster__team-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-agent-roster__team-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+.sidebar-agent-roster__team-body {
+  padding-inline-start: 10px;
+}

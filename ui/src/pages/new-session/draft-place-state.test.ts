@@ -127,6 +127,43 @@ const cloudProfile: DraftCloudProfile = {
 };
 
 describe("DraftPlaceState agent selection", () => {
+  it("excludes picker-hidden agents from New Session options and default fallback", () => {
+    const { state, context } = createRepositoryFixture();
+    const hidden: GatewayAgentRow = {
+      id: "worker",
+      name: "Hidden worker",
+      workspace: "/hidden",
+      pickerHidden: true,
+    };
+    const visible: GatewayAgentRow = { id: "main", name: "Main", workspace: "/main" };
+    const roster = context.agents.state.agentsList!;
+    roster.defaultId = "worker";
+    roster.agents = [hidden, visible];
+
+    state.adoptAgentDefaults();
+    expect(state.agents()).toEqual([visible]);
+    expect(state.agentId).toBe("main");
+    expect(state.selectedAgent()).toBe(visible);
+
+    state.applyPendingPlacement({ agentId: " worker ", profileId: "" });
+    expect(state.selectedAgent()).toBeUndefined();
+    expect(state.workspacePath()).toBe("");
+  });
+
+  it("leaves New Session agent selection empty when every roster agent is picker-hidden", () => {
+    const { state, context } = createRepositoryFixture();
+    const roster = context.agents.state.agentsList!;
+    roster.defaultId = "worker";
+    roster.agents = [
+      { id: "worker", name: "Hidden worker", workspace: "/hidden", pickerHidden: true },
+    ];
+    state.adoptAgentDefaults();
+    expect(state.agents()).toEqual([]);
+    expect(state.agentId).toBe("");
+    expect(state.selectedAgent()).toBeUndefined();
+    expect(state.workspacePath()).toBe("");
+  });
+
   it("resolves the normalized selected workspace from the current non-system roster", () => {
     const { state, context } = createRepositoryFixture();
     const system: GatewayAgentRow = { id: "research", kind: "system", workspace: "/system" };

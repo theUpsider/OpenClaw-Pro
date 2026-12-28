@@ -5,6 +5,13 @@ import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForAgentPanel } from "../app-route-paths.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
+import {
+  buildAgentTeamTree,
+  teamExpansionKey,
+  UNGROUPED_TEAM_KEY,
+  type AgentTeamSummary,
+  type AgentTeamNode,
+} from "../lib/agents/teams.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -22,6 +29,8 @@ import {
 } from "./solid/menu.tsx";
 
 const AGENT_VALUE_PREFIX = "agent:";
+const TEAM_TOGGLE_PREFIX = "team-toggle:";
+const COLLAPSE_ALL_TEAMS_ID = "team-collapse-all";
 
 type SidebarAgentMenuSwitcherParams = {
   activeId: string;
@@ -34,6 +43,10 @@ type SidebarAgentMenuSwitcherParams = {
   resolveAvatarUrl: (url: string) => string | null;
   avatarErrorHandler: (url: string) => () => void;
   agentUnreadCount: (agentId: string) => number;
+  teams?: readonly AgentTeamSummary[];
+  expandedTeamIds?: readonly string[];
+  onToggleTeam?: (key: string) => void;
+  onCollapseAllTeams?: () => void;
   onAgentShare?: (agentId: string) => void;
   onAgentSettings: (agentId: string) => void;
 };
@@ -222,6 +235,56 @@ function renderSidebarAgentMenuSwitcher(
       ? (agents().find((agent) => normalizeAgentId(agent.id) === params.activeId) ?? agents()[0])
       : undefined,
   );
+  const expanded = createMemo(() => new Set(params.expandedTeamIds ?? []));
+  const teamTree = createMemo(() => buildAgentTeamTree(params.teams, agents()));
+  const teamHeader = (key: string, label: string, icon?: string): MenuItem => {
+    const isExpanded = () => expanded().has(key);
+    return {
+      id: `${TEAM_TOGGLE_PREFIX}${encodeURIComponent(key)}`,
+      label,
+      closeOnSelect: false,
+      class: ["sidebar-customize-menu__item", "sidebar-agent-menu__team"],
+      attributes: {
+        "aria-expanded": isExpanded() ? "true" : "false",
+        "data-team-key": key,
+      },
+      content: (
+        <span class="sidebar-agent-menu__team-row">
+          <span class="sidebar-agent-menu__team-chevron" aria-hidden="true">
+            <Icon name={isExpanded() ? "chevronDown" : "chevronRight"} />
+          </span>
+          <span class="sidebar-agent-menu__team-label">
+            {icon ? (
+              <span class="sidebar-agent-menu__team-icon" aria-hidden="true">
+                {icon}
+              </span>
+            ) : undefined}
+            {label}
+          </span>
+        </span>
+      ),
+    };
+  };
+  const teamRows = (node: AgentTeamNode<GatewayAgentRow>): MenuEntry[] => {
+    const key = teamExpansionKey(node.team.id);
+    const entries: MenuEntry[] = [teamHeader(key, node.team.label, node.team.icon)];
+    if (expanded().has(key)) {
+      for (const child of node.children) {
+        entries.push(...teamRows(child));
+      }
+      for (const agent of node.agents) {
+        entries.push(
+          renderAgentRow(
+            () => agent,
+            params,
+            () => agent.id === autofocusAgent()?.id,
+            controls,
+          ),
+        );
+      }
+    }
+    return entries;
+  };
   const allAgents: MenuItem = {
     id: "scope:all",
     get label() {
@@ -253,7 +316,32 @@ function renderSidebarAgentMenuSwitcher(
     (agent) => renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls),
     { keyed: (agent) => agent.id },
   );
-  return () => [...(agents().length > 1 ? [allAgents] : []), ...rows()];
+  return () => {
+    if (!params.teams || params.teams.length === 0) {
+      return [...(agents().length > 1 ? [allAgents] : []), ...rows()];
+    }
+    const tree = teamTree();
+    const grouped: MenuEntry[] = [];
+    for (const root of tree.roots) {
+      grouped.push(...teamRows(root));
+    }
+    if (tree.ungrouped.length > 0) {
+      grouped.push(teamHeader(UNGROUPED_TEAM_KEY, t("agentChip.ungrouped")));
+      if (expanded().has(UNGROUPED_TEAM_KEY)) {
+        for (const agent of tree.ungrouped) {
+          grouped.push(
+            renderAgentRow(
+              () => agent,
+              params,
+              () => agent.id === autofocusAgent()?.id,
+              controls,
+            ),
+          );
+        }
+      }
+    }
+    return [...(agents().length > 1 ? [allAgents] : []), ...grouped];
+  };
 }
 
 export function renderSidebarAgentMenu(
@@ -292,6 +380,23 @@ export function renderSidebarAgentMenu(
     t(params.rosterMode ? "agentChip.workspaceMenuLabel" : "agentChip.menuLabel"),
   );
   const agentsTitle = <MenuHeading label={t("agentChip.agents")} />;
+  const hasTeams = () => (params.teams?.length ?? 0) > 0 && params.agents.length > 0;
+  const collapseAllItem: MenuItem = {
+    id: COLLAPSE_ALL_TEAMS_ID,
+    label: t("agentChip.collapseAll"),
+    closeOnSelect: false,
+    class: ["sidebar-customize-menu__item", "sidebar-agent-menu__collapse-all"],
+    content: (
+      <span class="sidebar-agent-menu__agent-row">
+        <span class="sidebar-agent-menu__create-icon" aria-hidden="true">
+          <Icon name="foldVertical" />
+        </span>
+        <span class="agent-select__option-copy">
+          <span class="agent-select__option-label">{t("agentChip.collapseAll")}</span>
+        </span>
+      </span>
+    ),
+  };
   const createAgentItem: MenuItem = {
     id: `${COMMAND_VALUE_PREFIX}new-agent`,
     get label() {
@@ -361,6 +466,7 @@ export function renderSidebarAgentMenu(
           },
         ]
       : []),
+    ...(hasTeams() ? [collapseAllItem] : []),
     createAgentItem,
     {
       kind: "group",
@@ -387,6 +493,14 @@ export function renderSidebarAgentMenu(
       onSelect={(value) => {
         if (value === `${COMMAND_VALUE_PREFIX}new-agent`) {
           params.onCreateAgent();
+          return;
+        }
+        if (value === COLLAPSE_ALL_TEAMS_ID) {
+          params.onCollapseAllTeams?.();
+          return;
+        }
+        if (value.startsWith(TEAM_TOGGLE_PREFIX)) {
+          params.onToggleTeam?.(decodeURIComponent(value.slice(TEAM_TOGGLE_PREFIX.length)));
           return;
         }
         params.onClose(value === "scope:all" && params.rosterMode);
