@@ -375,4 +375,185 @@ describe("workboard atlas service contract", () => {
       metadata: expect.objectContaining({ archivedAt: expect.any(Number) }),
     });
   });
+
+  it("preserves notice semantics and serves question, last proof and artifact count through overview and detail", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const decision = await store.create({
+      title: "Decision with incident",
+      boardId: "ops",
+      status: "blocked",
+      labels: ["decision"],
+      ask: "Welche Variante?",
+      askKind: "input",
+      decisionOptions: DECISION_OPTIONS,
+    });
+    await store.addProof(decision.id, { status: "passed", label: "Erster Lauf" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await store.addArtifact(decision.id, {
+      label: "Bericht",
+      path: "/secret/artifacts/report.pdf",
+    });
+    await store.addArtifact(decision.id, {
+      label: "Protokoll",
+      url: "https://example.test/artifact",
+    });
+    await store.addAttachment(decision.id, {
+      fileName: "anlage.txt",
+      contentBase64: Buffer.from("synthetic attachment").toString("base64"),
+    });
+    const proofCard = await store.addProof(decision.id, {
+      status: "failed",
+      label: "Letzte Prüfung",
+      command: "/secret/bin/check --token TOKEN",
+      note: "RAW_PROTOCOL_SHOULD_NOT_LEAK",
+    });
+    const lastProof = proofCard.metadata?.proof?.at(-1);
+    expect(lastProof?.label).toBe("Letzte Prüfung");
+
+    const inputCard = await store.create({
+      title: "Open question",
+      status: "blocked",
+      ask: "Welche Umgebung?",
+      askKind: "input",
+    });
+    const externalCard = await store.create({
+      title: "External wait",
+      status: "todo",
+      ask: "Wartet auf Dritte",
+      askKind: "external",
+    });
+    const incidentCard = await store.create({ title: "Failed proof", status: "review" });
+    await store.addProof(incidentCard.id, { status: "failed", label: "CI" });
+    const reviewCard = await store.create({ title: "Plain review", status: "review" });
+    const blockedCard = await store.create({ title: "Plain blocked", status: "blocked" });
+    const archivedDecision = await store.create({
+      title: "Archived decision",
+      status: "blocked",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    await store.archive(archivedDecision.id, true);
+    const doneCard = await store.create({ title: "Done with failed proof", status: "done" });
+    await store.addProof(doneCard.id, { status: "failed", label: "Später Lauf" });
+
+    const overview = await invoke("cards.overview", { limit: 50 });
+    expect(overview.ok).toBe(true);
+    const page = overview.data as WorkboardCardSummaryPage;
+    const byId = new Map(page.cards.map((card) => [card.id, card]));
+    expect(byId.get(decision.id)).toMatchObject({
+      notice: "decision",
+      askKind: "input",
+      lastProofStatus: "failed",
+      links: [],
+      linksTruncated: false,
+    });
+    expect(byId.get(decision.id)).not.toHaveProperty("ask");
+    expect(byId.get(inputCard.id)?.notice).toBe("input");
+    expect(byId.get(externalCard.id)?.notice).toBe("external");
+    expect(byId.get(incidentCard.id)).toMatchObject({
+      notice: "incident",
+      lastProofStatus: "failed",
+    });
+    expect(byId.get(reviewCard.id)?.notice).toBe("review");
+    expect(byId.get(blockedCard.id)?.notice).toBe("blocked");
+    expect(byId.get(archivedDecision.id)).not.toHaveProperty("notice");
+    expect(byId.get(doneCard.id)).toMatchObject({ lastProofStatus: "failed" });
+    expect(byId.get(doneCard.id)).not.toHaveProperty("notice");
+
+    const detailResult = await invoke("cards.detail", { id: decision.id });
+    expect(detailResult.ok).toBe(true);
+    const detail = (detailResult.data as WorkboardCardDetailResult).card;
+    expect(detail).toMatchObject({
+      ask: "Welche Variante?",
+      askKind: "input",
+      notice: "decision",
+      lastProofStatus: "failed",
+      lastProof: {
+        status: "failed",
+        createdAt: lastProof?.createdAt,
+        label: "Letzte Prüfung",
+      },
+      artifactCount: 3,
+    });
+    const serializedDetail = JSON.stringify(detail);
+    expect(serializedDetail).not.toContain("/secret/artifacts/report.pdf");
+    expect(serializedDetail).not.toContain("https://example.test/artifact");
+    expect(serializedDetail).not.toContain("/secret/bin/check");
+    expect(serializedDetail).not.toContain("TOKEN");
+    expect(serializedDetail).not.toContain("RAW_PROTOCOL_SHOULD_NOT_LEAK");
+
+    const questionDetail = await invoke("cards.detail", { id: inputCard.id });
+    expect((questionDetail.data as WorkboardCardDetailResult).card).toMatchObject({
+      ask: "Welche Umgebung?",
+      askKind: "input",
+      notice: "input",
+      artifactCount: 0,
+    });
+    expect((questionDetail.data as WorkboardCardDetailResult).card).not.toHaveProperty("lastProof");
+
+    const decisions = await invoke("cards.decisions", {});
+    const offers = (decisions.data as WorkboardDecisionListResult).cards;
+    expect(offers.find((card) => card.id === decision.id)).toMatchObject({
+      notice: "decision",
+      askKind: "input",
+      lastProofStatus: "failed",
+    });
+  });
+
+  it("returns bounded card-target relations in overview with per-row truncation and keeps full detail links", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const target = await store.create({ title: "Relation target" });
+    const hub = await store.create({ title: "Relation hub", boardId: "ops" });
+    for (let index = 0; index < 10; index += 1) {
+      await store.addLink(hub.id, {
+        type: "relates_to",
+        targetCardId: target.id,
+        title: `Link ${index}`,
+      });
+    }
+    await store.addLink(hub.id, {
+      type: "relates_to",
+      url: "https://example.test/url-only",
+    });
+    const child = await store.create({
+      title: "Created from hub",
+      createdByCardId: hub.id,
+    });
+
+    const overview = await invoke("cards.overview", { limit: 50 });
+    expect(overview.ok).toBe(true);
+    const page = overview.data as WorkboardCardSummaryPage;
+    const hubOverview = page.cards.find((card) => card.id === hub.id);
+    expect(hubOverview).toMatchObject({
+      boardId: "ops",
+      linksTruncated: true,
+    });
+    expect(hubOverview?.links).toHaveLength(8);
+    expect(hubOverview?.links[0]).toEqual({
+      type: "relates_to",
+      targetCardId: target.id,
+    });
+    for (const link of hubOverview?.links ?? []) {
+      expect(Object.keys(link).toSorted()).toEqual(["targetCardId", "type"]);
+    }
+    expect(page.cards.find((card) => card.id === target.id)).toMatchObject({
+      links: [],
+      linksTruncated: false,
+    });
+    expect(page.cards.find((card) => card.id === child.id)?.createdByCardId).toBe(hub.id);
+
+    const detailResult = await invoke("cards.detail", { id: hub.id });
+    expect(detailResult.ok).toBe(true);
+    const detail = (detailResult.data as WorkboardCardDetailResult).card;
+    expect(detail.links).toHaveLength(11);
+    expect(detail.linksTruncated).toBe(false);
+    expect(detail.links[0]).toEqual({
+      type: "relates_to",
+      targetCardId: target.id,
+      title: "Link 0",
+    });
+    expect(detail.links.at(-1)).toEqual({
+      type: "relates_to",
+    });
+  });
 });

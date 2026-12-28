@@ -16,6 +16,7 @@ import type {
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
 import {
+  resolveWorkboardCardNotice,
   resolveWorkboardDecisionChoices,
   WORKBOARD_DECISION_LABEL,
   WORKBOARD_STATUSES,
@@ -59,6 +60,7 @@ function summaryHasDecision(
 }
 
 function presentCardSummary(record: WorkboardCardSummaryRecord): WorkboardCardSummary {
+  const notice = resolveWorkboardCardNotice(record);
   return {
     id: record.id,
     title: record.title,
@@ -72,6 +74,9 @@ function presentCardSummary(record: WorkboardCardSummaryRecord): WorkboardCardSu
     updatedAt: record.updatedAt,
     archived: record.archived,
     decision: summaryHasDecision(record),
+    ...(record.askKind === undefined ? {} : { askKind: record.askKind }),
+    ...(record.lastProofStatus === undefined ? {} : { lastProofStatus: record.lastProofStatus }),
+    ...(notice === undefined ? {} : { notice }),
   };
 }
 
@@ -238,7 +243,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       });
       const last = record.items.at(-1);
       return {
-        cards: record.items.map(presentCardSummary),
+        cards: record.items.map((item) => ({
+          ...presentCardSummary(item),
+          ...(item.createdByCardId === undefined ? {} : { createdByCardId: item.createdByCardId }),
+          links: item.links,
+          linksTruncated: item.linksTruncated,
+        })),
         ...(record.hasMore && last
           ? {
               nextCursor: {
@@ -281,10 +291,13 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         card: {
           ...presentCardSummary(record),
           ...(record.notes === undefined ? {} : { notes: record.notes }),
+          ...(record.ask === undefined ? {} : { ask: record.ask }),
           ...(record.sessionKey === undefined ? {} : { sessionKey: record.sessionKey }),
           claimed: record.claimed,
           links: record.links,
           linksTruncated: record.linksTruncated,
+          ...(record.lastProof === undefined ? {} : { lastProof: record.lastProof }),
+          artifactCount: record.artifactCount,
           ...(record.createdByCardId === undefined
             ? {}
             : { createdByCardId: record.createdByCardId }),

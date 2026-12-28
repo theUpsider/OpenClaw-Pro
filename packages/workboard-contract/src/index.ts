@@ -754,10 +754,13 @@ export type WorkboardListResult = {
 export const WORKBOARD_ATLAS_LIMITS = {
   overviewDefault: 50,
   overviewMax: 200,
+  overviewLinksMax: 8,
   decisionsDefault: 50,
   decisionsMax: 100,
   detailLinksMax: 50,
   detailReviewRequestMax: 50,
+  detailAskMax: 120,
+  detailProofLabelMax: 160,
 } as const;
 
 export type WorkboardDecisionChoices = {
@@ -802,6 +805,52 @@ export function resolveWorkboardDecisionChoices(
   };
 }
 
+export type WorkboardCardNotice =
+  | "decision"
+  | "input"
+  | "external"
+  | "incident"
+  | "blocked"
+  | "review";
+
+/**
+ * Derived card notice, matching the Atlas projection precedence: archive/done first,
+ * then decision, live operator ask, failed proof incident, and blocked/review.
+ */
+export function resolveWorkboardCardNotice(card: {
+  archived: boolean;
+  status: WorkboardStatus;
+  labels: readonly string[];
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
+}): WorkboardCardNotice | undefined {
+  if (card.archived || card.status === "done") {
+    return undefined;
+  }
+  if (
+    card.status === "blocked" &&
+    card.labels.some((label) => label.trim().toLowerCase() === WORKBOARD_DECISION_LABEL)
+  ) {
+    return "decision";
+  }
+  if (
+    card.askKind &&
+    (card.status === "triage" ||
+      card.status === "backlog" ||
+      card.status === "todo" ||
+      card.status === "blocked")
+  ) {
+    return card.askKind;
+  }
+  if (card.lastProofStatus === "failed") {
+    return "incident";
+  }
+  if (card.status === "blocked" || card.status === "review") {
+    return card.status;
+  }
+  return undefined;
+}
+
 export type WorkboardCardSummary = {
   id: string;
   title: string;
@@ -815,10 +864,24 @@ export type WorkboardCardSummary = {
   updatedAt: number;
   archived: boolean;
   decision: boolean;
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
+  notice?: WorkboardCardNotice;
+};
+
+export type WorkboardCardOverviewLink = {
+  type: WorkboardLinkType;
+  targetCardId: string;
+};
+
+export type WorkboardCardOverview = WorkboardCardSummary & {
+  createdByCardId?: string;
+  links: WorkboardCardOverviewLink[];
+  linksTruncated: boolean;
 };
 
 export type WorkboardCardSummaryPage = {
-  cards: WorkboardCardSummary[];
+  cards: WorkboardCardOverview[];
   nextCursor?: WorkboardCardCursor;
   total: number;
   revision: WorkboardChange & { boardId?: string };
@@ -841,12 +904,21 @@ export type WorkboardCardDetailLink = {
   title?: string;
 };
 
+export type WorkboardCardLastProof = {
+  status: WorkboardProofStatus;
+  createdAt: number;
+  label?: string;
+};
+
 export type WorkboardCardDetail = WorkboardCardSummary & {
   notes?: string;
+  ask?: string;
   sessionKey?: string;
   claimed: boolean;
   links: WorkboardCardDetailLink[];
   linksTruncated: boolean;
+  lastProof?: WorkboardCardLastProof;
+  artifactCount: number;
   createdByCardId?: string;
   interactionSessionKey?: string;
   openReviewDocumentIds: string[];

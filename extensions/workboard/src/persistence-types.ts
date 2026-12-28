@@ -6,6 +6,8 @@ import type {
   WorkboardDecisionOption,
   WorkboardLinkType,
   WorkboardNotificationSubscription,
+  WorkboardOperatorAskKind,
+  WorkboardProofStatus,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
@@ -138,6 +140,8 @@ export type WorkboardCardSummaryRecord = {
   createdAt: number;
   updatedAt: number;
   archived: boolean;
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
 };
 
 export type WorkboardCardSummaryQuery = {
@@ -147,8 +151,19 @@ export type WorkboardCardSummaryQuery = {
   limit: number;
 };
 
+export type WorkboardCardOverviewLinkRecord = {
+  type: WorkboardLinkType;
+  targetCardId: string;
+};
+
+export type WorkboardCardOverviewRecord = WorkboardCardSummaryRecord & {
+  createdByCardId?: string;
+  links: WorkboardCardOverviewLinkRecord[];
+  linksTruncated: boolean;
+};
+
 export type WorkboardCardSummaryPageRecord = {
-  items: WorkboardCardSummaryRecord[];
+  items: WorkboardCardOverviewRecord[];
   total: number;
   hasMore: boolean;
 };
@@ -160,10 +175,17 @@ export type WorkboardDecisionCandidateRecord = WorkboardCardSummaryRecord & {
 
 export type WorkboardCardDetailRecord = WorkboardCardSummaryRecord & {
   notes?: string;
+  ask?: string;
   sessionKey?: string;
   claimed: boolean;
   links: Array<{ type: WorkboardLinkType; targetCardId?: string; title?: string }>;
   linksTruncated: boolean;
+  lastProof?: {
+    status: WorkboardProofStatus;
+    createdAt: number;
+    label?: string;
+  };
+  artifactCount: number;
   decisionOptions?: WorkboardDecisionOption[];
   createdByCardId?: string;
   interactionSessionKey?: string;
