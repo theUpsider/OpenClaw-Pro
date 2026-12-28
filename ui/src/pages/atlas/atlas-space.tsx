@@ -735,7 +735,15 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     if (!card) {
       return;
     }
-    if (trail().length === 0) {
+    const current = trail();
+    if (current.at(-1)?.id === id) {
+      // Repeated selection keeps trail, pose history and open inputs untouched.
+      if (options.focus !== false) {
+        focusNode(id);
+      }
+      return;
+    }
+    if (current.length === 0) {
       entryPose = capturePose();
       poseStack = [];
     } else {
