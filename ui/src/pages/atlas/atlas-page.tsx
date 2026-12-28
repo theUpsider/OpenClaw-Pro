@@ -13,6 +13,7 @@ import {
   type Snapshot,
 } from "./atlas-owner.ts";
 import { AtlasDetail, AtlasPlaces, AtlasSources } from "./atlas-panels.tsx";
+import { AtlasSpace } from "./atlas-space.tsx";
 import "./atlas.css";
 
 registerEnglishCatalog(registerAtlasEnglish);
@@ -28,7 +29,7 @@ function name(row: Receipt) {
   return row.title || t("atlasPage.unnamed");
 }
 
-export function AtlasPage() {
+function AtlasClassicPage() {
   const context = useApplication();
   const [scope, setScope] = createSignal<AtlasScope | null>(null);
   onSettled(() => observeAtlas(context, setScope));
@@ -736,5 +737,43 @@ function createAtlasView(scope: AtlasScope) {
         </Show>
       </div>
     </section>
+  );
+}
+
+function AtlasSpacePage() {
+  const context = useApplication();
+  const [scope, setScope] = createSignal<AtlasScope | null>(null);
+  onSettled(() => observeAtlas(context, setScope));
+  return (
+    <Show keyed when={scope()} fallback={<p role="status">{t("atlasPage.offline")}</p>}>
+      {(value) => <AtlasSpace scope={value} />}
+    </Show>
+  );
+}
+
+export function AtlasPage() {
+  const [view, setView] = createSignal<"space" | "classic">("space");
+  return (
+    <div class="atlas-views" data-view={view()}>
+      <nav class="atlas-viewnav" aria-label={t("atlasPage.space.views")}>
+        <button
+          type="button"
+          aria-pressed={view() === "space" ? "true" : "false"}
+          onClick={() => setView("space")}
+        >
+          {t("atlasPage.space.viewSpace")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={view() === "classic" ? "true" : "false"}
+          onClick={() => setView("classic")}
+        >
+          {t("atlasPage.space.viewClassic")}
+        </button>
+      </nav>
+      <Show when={view() === "space"} fallback={<AtlasClassicPage />}>
+        <AtlasSpacePage />
+      </Show>
+    </div>
   );
 }
