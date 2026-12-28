@@ -3,6 +3,8 @@ import type {
   WorkboardBoardMetadata,
   WorkboardCard,
   WorkboardCardCursor,
+  WorkboardDecisionOption,
+  WorkboardLinkType,
   WorkboardNotificationSubscription,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
@@ -124,6 +126,50 @@ export type WorkboardCardReadScope =
       parentIds: readonly string[];
     };
 
+export type WorkboardCardSummaryRecord = {
+  id: string;
+  title: string;
+  status: WorkboardCard["status"];
+  priority: WorkboardCard["priority"];
+  labels: string[];
+  boardId: string;
+  agentId?: string;
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+  archived: boolean;
+};
+
+export type WorkboardCardSummaryQuery = {
+  boardId?: string;
+  query?: string;
+  after?: WorkboardCardCursor;
+  limit: number;
+};
+
+export type WorkboardCardSummaryPageRecord = {
+  items: WorkboardCardSummaryRecord[];
+  total: number;
+  hasMore: boolean;
+};
+
+export type WorkboardDecisionCandidateRecord = WorkboardCardSummaryRecord & {
+  notes?: string;
+  decisionOptions?: WorkboardDecisionOption[];
+};
+
+export type WorkboardCardDetailRecord = WorkboardCardSummaryRecord & {
+  notes?: string;
+  sessionKey?: string;
+  claimed: boolean;
+  links: Array<{ type: WorkboardLinkType; targetCardId?: string; title?: string }>;
+  linksTruncated: boolean;
+  decisionOptions?: WorkboardDecisionOption[];
+  createdByCardId?: string;
+  interactionSessionKey?: string;
+  openReviewDocumentIds: string[];
+};
+
 export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
   entries(
     scope?: WorkboardCardReadScope,
@@ -146,6 +192,11 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
   listBoardAggregates(): Promise<WorkboardBoardCardAggregate[]>;
   listStatsAggregates(boardId?: string): Promise<WorkboardCardStatsAggregate[]>;
   hasCards(boardId: string): Promise<boolean>;
+  listCardSummaries(scope: WorkboardCardSummaryQuery): Promise<WorkboardCardSummaryPageRecord>;
+  listDecisionCandidates(
+    limit: number,
+  ): Promise<{ items: WorkboardDecisionCandidateRecord[]; total: number }>;
+  getCardDetail(id: string): Promise<WorkboardCardDetailRecord | undefined>;
 };
 
 export type WorkboardPersistence = {

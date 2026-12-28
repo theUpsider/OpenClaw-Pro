@@ -110,6 +110,9 @@ function createPausedCardStore(delegate: WorkboardCardStore) {
       listBoardAggregates: () => delegate.listBoardAggregates(),
       listStatsAggregates: (boardId) => delegate.listStatsAggregates(boardId),
       hasCards: (boardId) => delegate.hasCards(boardId),
+      listCardSummaries: (scope) => delegate.listCardSummaries(scope),
+      listDecisionCandidates: (limit) => delegate.listDecisionCandidates(limit),
+      getCardDetail: (id) => delegate.getCardDetail(id),
     } satisfies WorkboardCardStore,
     pauseNextWrite() {
       const reached = createDeferred<void>();

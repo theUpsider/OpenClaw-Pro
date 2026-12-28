@@ -1,8 +1,12 @@
 import {
+  WORKBOARD_ATLAS_LIMITS,
+  WORKBOARD_DECISION_LABEL,
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardCard,
   type WorkboardMetadata,
   type WorkboardExecution,
+  type WorkboardDecisionOption,
+  type WorkboardLinkType,
 } from "@openclaw/workboard-contract";
 import {
   runEngineStoreReadSnapshot,
@@ -25,9 +29,14 @@ import type {
   PersistedWorkboardBoard,
   PersistedWorkboardCard,
   PersistedWorkboardNotificationSubscription,
+  WorkboardCardDetailRecord,
   WorkboardCardStore,
   WorkboardCardReadScope,
+  WorkboardCardSummaryPageRecord,
+  WorkboardCardSummaryQuery,
+  WorkboardCardSummaryRecord,
   WorkboardCardStatsAggregate,
+  WorkboardDecisionCandidateRecord,
   WorkboardKeyedStore,
   WorkboardOwnerClaimResult,
   WorkboardOwnerSlot,
@@ -431,6 +440,268 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
 
   findCardIdsByPrefix(prefix: string): string[] {
     return findCardIdsByPrefix(this.db, prefix);
+  }
+
+  private labelsForCards(ids: readonly string[]): Map<string, string[]> {
+    const labels = new Map<string, string[]>();
+    if (ids.length === 0) {
+      return labels;
+    }
+    const rows = iterateSqliteQuerySync(
+      this.db,
+      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+        .selectFrom("workboard_card_labels")
+        .select(["card_id", "label"])
+        .where("card_id", "in", sqliteStringSet(ids))
+        .orderBy("card_id", "asc")
+        .orderBy("ordinal", "asc"),
+    );
+    for (const row of rows) {
+      const cardId = requiredString(row, "card_id");
+      const list = labels.get(cardId);
+      if (list) {
+        list.push(requiredString(row, "label"));
+      } else {
+        labels.set(cardId, [requiredString(row, "label")]);
+      }
+    }
+    return labels;
+  }
+
+  private summaryFromRow(row: Row, labels: string[]): WorkboardCardSummaryRecord {
+    const archivedAt = numberValue(row, "archived_at");
+    const agentId = stringValue(row, "agent_id");
+    return {
+      id: requiredString(row, "id"),
+      title: requiredString(row, "title"),
+      status: requiredString(row, "status") as WorkboardCard["status"],
+      priority: requiredString(row, "priority") as WorkboardCard["priority"],
+      labels,
+      boardId: requiredString(row, "board_id"),
+      ...(agentId === undefined ? {} : { agentId }),
+      position: requiredNumber(row, "position"),
+      createdAt: requiredNumber(row, "created_at"),
+      updatedAt: requiredNumber(row, "updated_at"),
+      archived: archivedAt !== undefined && archivedAt !== 0,
+    };
+  }
+
+  listCardSummaries(scope: WorkboardCardSummaryQuery): WorkboardCardSummaryPageRecord {
+    const summaryColumns = [
+      "id",
+      "board_id",
+      "title",
+      "status",
+      "priority",
+      "agent_id",
+      "position",
+      "created_at",
+      "updated_at",
+      "archived_at",
+    ] as const;
+    const filtered = () => {
+      let query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db).selectFrom("workboard_cards");
+      if (scope.boardId !== undefined) {
+        query = query.where("board_id", "=", scope.boardId);
+      }
+      if (scope.query) {
+        query = query.where("title", "like", `%${scope.query}%`);
+      }
+      return query;
+    };
+    const totalRow = executeSqliteQueryTakeFirstSync(
+      this.db,
+      filtered().select((eb) => eb.fn.countAll<number>().as("total")),
+    );
+    const total = totalRow ? (numberValue(totalRow, "total") ?? 0) : 0;
+    let query = filtered()
+      .select(summaryColumns)
+      .clearOrderBy()
+      .orderBy("position", "asc")
+      .orderBy("created_at", "asc")
+      .orderBy("id", "asc")
+      .limit(scope.limit + 1);
+    const after = scope.after;
+    if (after) {
+      query = query.where((eb) =>
+        eb.or([
+          eb("position", ">", after.position),
+          eb.and([eb("position", "=", after.position), eb("created_at", ">", after.createdAt)]),
+          eb.and([
+            eb("position", "=", after.position),
+            eb("created_at", "=", after.createdAt),
+            eb("id", ">", after.id),
+          ]),
+        ]),
+      );
+    }
+    const rows = Array.from(iterateSqliteQuerySync(this.db, query));
+    const pageRows = rows.slice(0, scope.limit);
+    const labels = this.labelsForCards(pageRows.map((row) => requiredString(row, "id")));
+    return {
+      items: pageRows.map((row) => {
+        const id = requiredString(row, "id");
+        return this.summaryFromRow(row, labels.get(id) ?? []);
+      }),
+      total,
+      hasMore: rows.length > scope.limit,
+    };
+  }
+
+  listDecisionCandidates(limit: number): {
+    items: WorkboardDecisionCandidateRecord[];
+    total: number;
+  } {
+    const rows = Array.from(
+      iterateSqliteQuerySync(
+        this.db,
+        getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+          .selectFrom("workboard_cards")
+          .select([
+            "id",
+            "board_id",
+            "title",
+            "status",
+            "priority",
+            "agent_id",
+            "position",
+            "created_at",
+            "updated_at",
+            "archived_at",
+          ])
+          .where("status", "=", "blocked")
+          .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
+          .orderBy("updated_at", "asc")
+          .orderBy("id", "asc"),
+      ),
+    );
+    const labels = this.labelsForCards(rows.map((row) => requiredString(row, "id")));
+    const priorityRank: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+    const candidates = rows
+      .map((row) => {
+        const id = requiredString(row, "id");
+        return this.summaryFromRow(row, labels.get(id) ?? []);
+      })
+      .filter((summary) =>
+        summary.labels.some((label) => label.trim().toLowerCase() === WORKBOARD_DECISION_LABEL),
+      )
+      .toSorted(
+        (left, right) =>
+          (priorityRank[left.priority] ?? 9) - (priorityRank[right.priority] ?? 9) ||
+          left.updatedAt - right.updatedAt ||
+          left.id.localeCompare(right.id),
+      );
+    const top = candidates.slice(0, limit);
+    const extras = new Map<
+      string,
+      { notes?: string; decisionOptions?: WorkboardDecisionOption[] }
+    >();
+    if (top.length > 0) {
+      const extraRows = iterateSqliteQuerySync(
+        this.db,
+        getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+          .selectFrom("workboard_cards")
+          .select(["id", "notes", "automation_json"])
+          .where("id", "in", sqliteStringSet(top.map((entry) => entry.id))),
+      );
+      for (const row of extraRows) {
+        const automation = parseJson(row.automation_json) as
+          | WorkboardMetadata["automation"]
+          | undefined;
+        extras.set(requiredString(row, "id"), {
+          ...(stringValue(row, "notes") === undefined ? {} : { notes: stringValue(row, "notes") }),
+          ...(automation?.decisionOptions === undefined
+            ? {}
+            : { decisionOptions: automation.decisionOptions }),
+        });
+      }
+    }
+    return {
+      items: top.map((summary) => ({ ...summary, ...(extras.get(summary.id) ?? {}) })),
+      total: candidates.length,
+    };
+  }
+
+  getCardDetail(id: string): WorkboardCardDetailRecord | undefined {
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+        .selectFrom("workboard_cards")
+        .select([
+          "id",
+          "board_id",
+          "title",
+          "notes",
+          "status",
+          "priority",
+          "agent_id",
+          "session_key",
+          "position",
+          "created_at",
+          "updated_at",
+          "archived_at",
+          "claim_json",
+          "automation_json",
+          "interaction_json",
+          "review_requests_json",
+        ])
+        .where("id", "=", id),
+    );
+    if (!row) {
+      return undefined;
+    }
+    const labels = this.labelsForCards([id]).get(id) ?? [];
+    const linkRows = Array.from(
+      iterateSqliteQuerySync(
+        this.db,
+        getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+          .selectFrom("workboard_card_links")
+          .select(["type", "target_card_id", "title"])
+          .where("card_id", "=", id)
+          .orderBy("ordinal", "asc")
+          .limit(WORKBOARD_ATLAS_LIMITS.detailLinksMax + 1),
+      ),
+    );
+    const automation = parseJson(row.automation_json) as
+      | WorkboardMetadata["automation"]
+      | undefined;
+    const interaction = parseJson(row.interaction_json) as
+      | WorkboardMetadata["interaction"]
+      | undefined;
+    const reviewRequests = parseJson(row.review_requests_json) as
+      | WorkboardMetadata["reviewRequests"]
+      | undefined;
+    const openReviewDocumentIds = (reviewRequests ?? [])
+      .filter((entry) => entry?.status === "open" && typeof entry.documentId === "string")
+      .map((entry) => entry.documentId)
+      .slice(0, WORKBOARD_ATLAS_LIMITS.detailReviewRequestMax);
+    const notes = stringValue(row, "notes");
+    const sessionKey = stringValue(row, "session_key");
+    const links = linkRows.slice(0, WORKBOARD_ATLAS_LIMITS.detailLinksMax).map((link) => ({
+      type: requiredString(link, "type") as WorkboardLinkType,
+      ...(stringValue(link, "target_card_id") === undefined
+        ? {}
+        : { targetCardId: stringValue(link, "target_card_id") }),
+      ...(stringValue(link, "title") === undefined ? {} : { title: stringValue(link, "title") }),
+    }));
+    return {
+      ...this.summaryFromRow(row, labels),
+      ...(notes === undefined ? {} : { notes }),
+      ...(sessionKey === undefined ? {} : { sessionKey }),
+      claimed: parseJson(row.claim_json) !== undefined,
+      links,
+      linksTruncated: linkRows.length > WORKBOARD_ATLAS_LIMITS.detailLinksMax,
+      ...(automation?.decisionOptions === undefined
+        ? {}
+        : { decisionOptions: automation.decisionOptions }),
+      ...(automation?.createdByCardId === undefined
+        ? {}
+        : { createdByCardId: automation.createdByCardId }),
+      ...(interaction?.sessionKey === undefined
+        ? {}
+        : { interactionSessionKey: interaction.sessionKey }),
+      openReviewDocumentIds,
+    };
   }
 
   listCardStatuses(ids: readonly string[]): Array<{ id: string; status: string }> {

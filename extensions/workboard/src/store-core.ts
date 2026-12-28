@@ -897,7 +897,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     input: WorkboardCommentInput,
     scope?: WorkboardMutationScope,
     /** In-process callers that replay a delivery name the comment so a retry finds it. */
-    options: { commentId?: string } = {},
+    options: { commentId?: string; expectedUpdatedAt?: number } = {},
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const body = normalizeBoundedString(input.body, undefined, 2000, "comment body");
@@ -920,7 +920,13 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           comments: [...(existing.metadata?.comments ?? []), comment].slice(-MAX_CARD_COMMENTS),
         };
       },
-      { agentId: scope?.agentId, interaction: scope?.interaction },
+      {
+        agentId: scope?.agentId,
+        interaction: scope?.interaction,
+        ...(options.expectedUpdatedAt === undefined
+          ? {}
+          : { expectedUpdatedAt: options.expectedUpdatedAt }),
+      },
     );
   }
 

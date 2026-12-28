@@ -1,0 +1,378 @@
+import type {
+  WorkboardCardDetailResult,
+  WorkboardCardSummaryPage,
+  WorkboardDecisionListResult,
+} from "@openclaw/workboard-contract";
+import { describe, expect, it } from "vitest";
+import { createAtlasServiceAdapter } from "./test/atlas-service-adapter.js";
+
+const DECISION_OPTIONS = [
+  { label: "SQLite", description: "One file.", recommended: true },
+  { label: "Postgres", description: "Separate host.", recommended: true },
+  { label: "JSON files" },
+];
+
+describe("workboard atlas service contract", () => {
+  it("registers the compact reads under operator.read and writes under operator.write", () => {
+    const { methods } = createAtlasServiceAdapter();
+    for (const method of ["overview", "decisions", "detail"]) {
+      expect(methods.get(`workboard.cards.${method}`)?.opts?.scope).toBe("operator.read");
+    }
+    for (const method of ["comment", "move"]) {
+      expect(methods.get(`workboard.cards.${method}`)?.opts?.scope).toBe("operator.write");
+    }
+  });
+
+  it("serves a bounded compact overview with cursor, labels and assignment but no details", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const created = [];
+    for (let index = 0; index < 5; index += 1) {
+      created.push(
+        await store.create({
+          title: `Card ${index}`,
+          boardId: "ops",
+          status: "todo",
+          labels: ["alpha"],
+          agentId: "main",
+          notes: `detail-only findme ${index}`,
+        }),
+      );
+    }
+    await store.addComment(created[0]!.id, { body: "long comment ".repeat(100) });
+
+    const first = await invoke("cards.overview", { limit: 2 });
+    expect(first.ok).toBe(true);
+    const page = first.data as WorkboardCardSummaryPage;
+    expect(page.cards.map((card) => card.title)).toEqual(["Card 0", "Card 1"]);
+    expect(page.total).toBe(5);
+    expect(page.nextCursor).toEqual({
+      position: created[1]!.position,
+      createdAt: created[1]!.createdAt,
+      id: created[1]!.id,
+    });
+    expect(page.cards[0]).toMatchObject({
+      boardId: "ops",
+      agentId: "main",
+      labels: ["alpha"],
+      status: "todo",
+      archived: false,
+      decision: false,
+    });
+    expect(page.cards[0]).not.toHaveProperty("notes");
+    expect(page.cards[0]).not.toHaveProperty("metadata");
+    expect(page.cards[0]).not.toHaveProperty("events");
+
+    const seen = new Set(page.cards.map((card) => card.id));
+    let after = page.nextCursor;
+    while (after) {
+      const next = await invoke("cards.overview", { limit: 2, after });
+      expect(next.ok).toBe(true);
+      const nextPage = next.data as WorkboardCardSummaryPage;
+      for (const card of nextPage.cards) {
+        expect(seen.has(card.id)).toBe(false);
+        seen.add(card.id);
+      }
+      after = nextPage.nextCursor;
+    }
+    expect(seen.size).toBe(5);
+
+    const search = await invoke("cards.overview", { q: "Card 3" });
+    expect((search.data as WorkboardCardSummaryPage).cards.map((card) => card.title)).toEqual([
+      "Card 3",
+    ]);
+    // Search is title-only; notes stay detail data.
+    expect((await invoke("cards.overview", { q: "findme" })).data).toMatchObject({
+      cards: [],
+      total: 0,
+    });
+    const boardFiltered = await invoke("cards.overview", { boardId: "other" });
+    expect((boardFiltered.data as WorkboardCardSummaryPage).total).toBe(0);
+
+    expect((await invoke("cards.overview", { limit: 201 })).ok).toBe(false);
+    expect((await invoke("cards.overview", { limit: 0 })).ok).toBe(false);
+  });
+
+  it("returns open decisions prioritized, independent of page position and excluding archived/review", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    for (let index = 0; index < 30; index += 1) {
+      await store.create({ title: `Filler ${index}`, status: "todo", priority: "low" });
+    }
+    const structured = await store.create({
+      title: "Later structured decision",
+      boardId: "ops",
+      status: "blocked",
+      priority: "normal",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    const markdown = await store.create({
+      title: "Urgent markdown decision",
+      boardId: "ops",
+      status: "blocked",
+      priority: "urgent",
+      labels: ["Decision"],
+      notes: "Pick one:\n- [ ] Alpha\n- [ ] Beta\n",
+    });
+    const archived = await store.create({
+      title: "Archived decision",
+      status: "blocked",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    await store.archive(archived.id, true);
+    await store.create({
+      title: "Review is not an offer",
+      status: "review",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+
+    const result = await invoke("cards.decisions", {});
+    expect(result.ok).toBe(true);
+    const data = result.data as WorkboardDecisionListResult;
+    expect(data.cards.map((card) => card.title)).toEqual([
+      "Urgent markdown decision",
+      "Later structured decision",
+    ]);
+    expect(data.cards.map((card) => card.id)).toEqual([markdown.id, structured.id]);
+    expect(data.total).toBe(2);
+    expect(data.truncated).toBe(false);
+    expect(data.cards[0]?.choices).toEqual({
+      structured: false,
+      options: [{ label: "Alpha" }, { label: "Beta" }],
+    });
+    expect(data.cards[1]?.choices).toEqual({
+      structured: true,
+      options: [
+        { label: "SQLite", description: "One file.", recommended: true },
+        { label: "Postgres", description: "Separate host." },
+        { label: "JSON files" },
+      ],
+    });
+
+    const limited = await invoke("cards.decisions", { limit: 1 });
+    expect((limited.data as WorkboardDecisionListResult).cards.map((card) => card.id)).toEqual([
+      markdown.id,
+    ]);
+    expect((limited.data as WorkboardDecisionListResult).truncated).toBe(true);
+    expect((await invoke("cards.decisions", { limit: 101 })).ok).toBe(false);
+  });
+
+  it("serves one bounded card detail with relations, choices and the current revision but no claim token", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const related = await store.create({ title: "Related card" });
+    const target = await store.create({
+      title: "Choose a store",
+      boardId: "ops",
+      status: "blocked",
+      labels: ["decision", "backend"],
+      agentId: "main",
+      notes: "Context for the decision.",
+      decisionOptions: DECISION_OPTIONS,
+    });
+    await store.addLink(target.id, {
+      type: "relates_to",
+      targetCardId: related.id,
+      title: "Related",
+    });
+    await store.addLink(target.id, { type: "blocks", targetCardId: related.id });
+    const targetBeforeDetail = await store.get(target.id);
+    const claimed = await store.create({ title: "Claimed card" });
+    const claim = await store.claim(claimed.id, { ownerId: "worker-a" });
+
+    const detail = await invoke("cards.detail", { id: target.id });
+    expect(detail.ok).toBe(true);
+    const card = (detail.data as WorkboardCardDetailResult).card;
+    expect(card).toMatchObject({
+      id: target.id,
+      title: "Choose a store",
+      boardId: "ops",
+      agentId: "main",
+      labels: ["decision", "backend"],
+      status: "blocked",
+      archived: false,
+      decision: true,
+      claimed: false,
+      notes: "Context for the decision.",
+      updatedAt: targetBeforeDetail!.updatedAt,
+    });
+    expect(card.links).toEqual([
+      { type: "relates_to", targetCardId: related.id, title: "Related" },
+      { type: "blocks", targetCardId: related.id },
+    ]);
+    expect(card.linksTruncated).toBe(false);
+    expect(card.choices).toEqual({
+      structured: true,
+      options: [
+        { label: "SQLite", description: "One file.", recommended: true },
+        { label: "Postgres", description: "Separate host." },
+        { label: "JSON files" },
+      ],
+    });
+    expect(card).not.toHaveProperty("metadata");
+    expect(card).not.toHaveProperty("events");
+    expect(card).not.toHaveProperty("execution");
+    expect(card).not.toHaveProperty("claim");
+
+    const claimedDetail = await invoke("cards.detail", { id: claimed.id });
+    expect(claimedDetail.ok).toBe(true);
+    expect((claimedDetail.data as WorkboardCardDetailResult).card.claimed).toBe(true);
+    expect(JSON.stringify(claimedDetail.data)).not.toContain(claim.token);
+    await expect(
+      store.move(claimed.id, "review", undefined, { ownerId: "worker-b" }),
+    ).rejects.toThrow("card is claimed by worker-a");
+
+    const missing = await invoke("cards.detail", { id: "does-not-exist" });
+    expect(missing.ok).toBe(false);
+  });
+
+  it("records a decision only through the regular comment and conditional ready move, including conflicts and partial effects", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const card = await store.create({
+      title: "Decide me",
+      status: "blocked",
+      labels: ["decision", "backend"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+
+    // Stale revision refuses the comment before anything is written.
+    const staleComment = await invoke("cards.comment", {
+      id: card.id,
+      body: "Entscheidung: SQLite",
+      expectedUpdatedAt: card.updatedAt - 1,
+    });
+    expect(staleComment.ok).toBe(false);
+    expect(staleComment.error?.code).toBe("workboard_conflict");
+    expect((await store.get(card.id))?.metadata?.comments ?? []).toHaveLength(0);
+
+    // Comment pinned to the rendered revision, then move pinned to the comment revision.
+    const commented = await invoke("cards.comment", {
+      id: card.id,
+      body: "Entscheidung: SQLite",
+      expectedUpdatedAt: card.updatedAt,
+    });
+    expect(commented.ok).toBe(true);
+    const afterComment = (commented.data as { card: { updatedAt: number } }).card;
+    expect(afterComment.updatedAt).toBeGreaterThan(card.updatedAt);
+
+    const moved = await invoke("cards.move", {
+      id: card.id,
+      status: "ready",
+      position: 1000,
+      expectedUpdatedAt: afterComment.updatedAt,
+      labelsRemove: ["decision"],
+    });
+    expect(moved.ok).toBe(true);
+    expect((moved.data as { card: { status: string; labels: string[] } }).card).toMatchObject({
+      status: "ready",
+      labels: ["backend"],
+    });
+    expect((await store.get(card.id))?.metadata?.comments?.map((entry) => entry.body)).toEqual([
+      "Entscheidung: SQLite",
+    ]);
+    expect((await invoke("cards.decisions", {})).data).toMatchObject({ total: 0 });
+
+    // Partial effect: the comment stands, a concurrent edit wins, the move refuses and
+    // the card remains an open decision. The failure is visible, never a silent success.
+    const partialCard = await store.create({
+      title: "Partial decision",
+      status: "blocked",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    const partialComment = await invoke("cards.comment", {
+      id: partialCard.id,
+      body: "Entscheidung: Postgres",
+      expectedUpdatedAt: partialCard.updatedAt,
+    });
+    expect(partialComment.ok).toBe(true);
+    const partialRevision = (partialComment.data as { card: { updatedAt: number } }).card.updatedAt;
+    await store.update(partialCard.id, { title: "Edited meanwhile" });
+    const refusedMove = await invoke("cards.move", {
+      id: partialCard.id,
+      status: "ready",
+      position: 1000,
+      expectedUpdatedAt: partialRevision,
+      labelsRemove: ["decision"],
+    });
+    expect(refusedMove.ok).toBe(false);
+    expect(refusedMove.error?.code).toBe("workboard_conflict");
+    const afterPartial = await store.get(partialCard.id);
+    expect(afterPartial).toMatchObject({ title: "Edited meanwhile", status: "blocked" });
+    expect(afterPartial?.labels).toContain("decision");
+    expect(afterPartial?.metadata?.comments?.map((entry) => entry.body)).toEqual([
+      "Entscheidung: Postgres",
+    ]);
+    expect((await invoke("cards.decisions", {})).data).toMatchObject({
+      total: 1,
+      cards: [expect.objectContaining({ id: partialCard.id })],
+    });
+  });
+
+  it("keeps parallel clicks single-shot via revision conflicts and refuses moves on archived cards", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const card = await store.create({
+      title: "Double click",
+      status: "blocked",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    const [firstComment, secondComment] = await Promise.all([
+      invoke("cards.comment", {
+        id: card.id,
+        body: "Entscheidung: SQLite",
+        expectedUpdatedAt: card.updatedAt,
+      }),
+      invoke("cards.comment", {
+        id: card.id,
+        body: "Entscheidung: SQLite",
+        expectedUpdatedAt: card.updatedAt,
+      }),
+    ]);
+    expect([firstComment.ok, secondComment.ok].toSorted()).toEqual([false, true]);
+    const conflict = firstComment.ok ? secondComment : firstComment;
+    expect(conflict.error?.code).toBe("workboard_conflict");
+    const afterComment = await store.get(card.id);
+    expect(afterComment?.metadata?.comments?.map((entry) => entry.body)).toEqual([
+      "Entscheidung: SQLite",
+    ]);
+
+    const moveParams = {
+      id: card.id,
+      status: "ready",
+      position: 1000,
+      expectedUpdatedAt: afterComment!.updatedAt,
+      labelsRemove: ["decision"],
+    };
+    const [firstMove, secondMove] = await Promise.all([
+      invoke("cards.move", moveParams),
+      invoke("cards.move", moveParams),
+    ]);
+    expect([firstMove.ok, secondMove.ok].toSorted()).toEqual([false, true]);
+    const afterMove = await store.get(card.id);
+    expect(afterMove).toMatchObject({ status: "ready" });
+    expect(afterMove?.labels).not.toContain("decision");
+
+    const archived = await store.create({
+      title: "Archived card",
+      status: "blocked",
+      labels: ["decision"],
+      decisionOptions: DECISION_OPTIONS,
+    });
+    await store.archive(archived.id, true);
+    const archivedNow = await store.get(archived.id);
+    const archivedMove = await invoke("cards.move", {
+      id: archived.id,
+      status: "ready",
+      position: 1000,
+      expectedUpdatedAt: archivedNow!.updatedAt,
+      labelsRemove: ["decision"],
+    });
+    expect(archivedMove.ok).toBe(false);
+    expect(archivedMove.error?.message).toContain("card is archived");
+    expect(await store.get(archived.id)).toMatchObject({
+      status: "blocked",
+      metadata: expect.objectContaining({ archivedAt: expect.any(Number) }),
+    });
+  });
+});
