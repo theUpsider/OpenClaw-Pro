@@ -887,7 +887,12 @@
   min-height: 30px;
   min-width: 0;
   padding: 0 !important;
-  color: var(--muted) !important;
+  color: var(--text) !important;
+}
+
+.sidebar-agent-menu__team:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 
 .sidebar-agent-menu__team-row {

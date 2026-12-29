@@ -1,6 +1,7 @@
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayAgentRow } from "../api/types.ts";
+import { toggleExpandedTeam } from "../lib/agents/teams.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import "../test-helpers/load-styles.ts";
 import "../styles/sidebar-menus.css";
@@ -25,26 +26,37 @@ async function frame() {
   });
 }
 
-async function mountMenu(expandedTeamIds: string[], menuAgents: GatewayAgentRow[] = agents) {
+async function mountMenu(
+  expandedTeamIds: string[],
+  menuAgents: GatewayAgentRow[] = agents,
+  openMode: "hover" | "click" = "hover",
+) {
   const { renderSidebarAgentMenu } = await import("./app-sidebar-agent-menu.tsx");
   const root = document.createElement("div");
   root.className = "sidebar-agent-menu";
   root.style.width = "320px";
   document.body.append(root);
-  const onToggleTeam = vi.fn();
-  const onCollapseAllTeams = vi.fn();
+  const [expanded, setExpanded] = createSignal(expandedTeamIds);
+  const onToggleTeam = vi.fn((key: string) => {
+    setExpanded((prev) => toggleExpandedTeam(prev, key));
+  });
+  const onCollapseAllTeams = vi.fn(() => {
+    setExpanded([]);
+  });
   const mounted = mountSolid(
     () =>
       renderSidebarAgentMenu({
         activeId: "main",
-        openMode: "hover",
+        openMode,
         agents: menuAgents,
         identities: new Map(),
         resolveAvatarUrl: (url) => url,
         avatarErrorHandler: () => () => {},
         agentUnreadCount: () => 0,
         teams,
-        expandedTeamIds,
+        get expandedTeamIds() {
+          return expanded();
+        },
         onToggleTeam,
         onCollapseAllTeams,
         position: { x: 0, top: 0 },
@@ -110,5 +122,28 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu teams", (
     expect(empty.root.querySelector("[data-team-key]")).toBeNull();
     expect(empty.root.querySelector('[data-value="team-collapse-all"]')).toBeNull();
     empty.unmount();
+  });
+  it("keeps keyboard focus on a team while opening and closing it", async () => {
+    const { userEvent } = await import("vitest/browser");
+    const { root, unmount } = await mountMenu([], agents, "click");
+    try {
+      const company = () => root.querySelector<HTMLElement>('[data-team-key="team:haus"]')!;
+      await expect.poll(() => root.contains(document.activeElement)).toBe(true);
+      await userEvent.keyboard("{End}{ArrowUp}");
+      await expect.poll(() => document.activeElement).toBe(company());
+      expect(getComputedStyle(company()).outlineStyle).not.toBe("none");
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => company().getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(company());
+      await userEvent.keyboard("{ArrowDown}");
+      await expect
+        .poll(() => document.activeElement?.getAttribute("data-team-key"))
+        .toBe("team:entwicklung");
+      await userEvent.keyboard("{ArrowUp}{Enter}");
+      await expect.poll(() => company().getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(company());
+    } finally {
+      unmount();
+    }
   });
 });

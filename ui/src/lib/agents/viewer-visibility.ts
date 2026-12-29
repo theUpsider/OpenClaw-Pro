@@ -141,7 +141,12 @@ function saveViewerAgentVisibility(
 ): boolean {
   const key = viewerVisibilityStorageKey(gatewayUrl, profileId);
   const storage = getSafeLocalStorage();
-  if (!key || !storage) {
+  if (
+    !key ||
+    !storage ||
+    visibility.hiddenAgentIds.length > MAX_STORED_IDS ||
+    visibility.hiddenTeamIds.length > MAX_STORED_IDS
+  ) {
     return false;
   }
   try {
@@ -177,7 +182,11 @@ export function viewerVisibilityStateForGateway(
   gateway: ViewerVisibilityGateway | undefined,
 ): ViewerVisibilitySnapshot {
   const scope = resolveViewerVisibilityScope(gateway);
-  if (!scope) {
+  if (
+    !scope ||
+    !viewerVisibilityStorageKey(scope.gatewayUrl, scope.profileId) ||
+    !getSafeLocalStorage()
+  ) {
     return { visibility: EMPTY_VISIBILITY, canManage: false };
   }
   return {
@@ -196,12 +205,24 @@ export function createViewerAgentVisibility(
       if (!current) {
         return;
       }
+      let scope = resolveViewerVisibilityScope(current);
       const onStorage = (event: StorageEvent) => {
-        if (event.key?.startsWith(STORAGE_PREFIX)) {
+        if (
+          scope &&
+          (event.key === null ||
+            event.key === viewerVisibilityStorageKey(scope.gatewayUrl, scope.profileId))
+        ) {
           setRevision((value) => value + 1);
         }
       };
-      const stop = current.subscribe(() => setRevision((value) => value + 1));
+      // Gateway notifications also include session traffic, which cannot change these settings.
+      const stop = current.subscribe(() => {
+        const next = resolveViewerVisibilityScope(current);
+        if (scope?.profileId !== next?.profileId || scope?.gatewayUrl !== next?.gatewayUrl) {
+          scope = next;
+          setRevision((value) => value + 1);
+        }
+      });
       if (typeof window === "undefined") {
         return stop;
       }
@@ -380,18 +401,14 @@ export function hiddenTeamEntries(
     return [];
   }
   const hidden = resolveHiddenTeamIds(teams, visibility.hiddenTeamIds);
-  const byId = new Map(teams.map((team) => [team.id, team] as const));
   const pickerAgents = listPickerAgents(agents);
   return [...teams].toSorted(compareTeams).filter((team) => {
     if (!hidden.has(team.id)) {
       return false;
     }
-    let parent = team.parent ? byId.get(team.parent) : undefined;
-    while (parent) {
-      if (hidden.has(parent.id)) {
-        return false;
-      }
-      parent = parent.parent ? byId.get(parent.parent) : undefined;
+    // resolveHiddenTeamIds already includes every descendant of a hidden ancestor.
+    if (team.parent && hidden.has(team.parent)) {
+      return false;
     }
     const subtree = teamSubtreeIds(teams, team.id);
     return pickerAgents.some((agent) => agent.team && subtree.has(agent.team));

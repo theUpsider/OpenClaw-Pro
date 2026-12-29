@@ -51,6 +51,35 @@ describe("viewer agent visibility", () => {
     vi.unstubAllGlobals();
   });
 
+  it("disables personal controls without browser storage", () => {
+    vi.stubGlobal("localStorage", undefined);
+    expect(viewerVisibilityStateForGateway(fakeGateway("profile-ada")).canManage).toBe(false);
+    expect(setViewerAgentHidden(fakeGateway("profile-ada"), "runner", true)).toBe(false);
+  });
+
+  it("does not walk cyclic ancestors when restoring a hidden department", () => {
+    const malformed = [
+      { id: "haus", label: "Haus", order: 0, parent: "entwicklung" },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+      teams[2]!,
+    ];
+    expect(
+      hiddenTeamEntries(malformed, agents, { hiddenTeamIds: ["ops"], hiddenAgentIds: [] }),
+    ).toEqual([teams[2]]);
+  });
+
+  it("does not overwrite a full preference list with a truncated update", () => {
+    const key = viewerVisibilityStorageKey("ws://gateway.example/rpc", "profile-ada")!;
+    const saved = JSON.stringify({
+      version: 1,
+      teams: [],
+      agents: Array.from({ length: 500 }, (_, i) => "worker-" + i),
+    });
+    storage.setItem(key, saved);
+    expect(setViewerAgentHidden(fakeGateway("profile-ada"), "runner", true)).toBe(false);
+    expect(storage.getItem(key)).toBe(saved);
+  });
+
   it("keeps hidden companies and their departments scoped to gateway and authenticated profile", () => {
     const gateway = fakeGateway("profile-ada");
     expect(setViewerTeamHidden(gateway, "haus", true, teams)).toBe(true);
