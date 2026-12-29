@@ -38,8 +38,9 @@ import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import "../styles/sidebar-pinned-agents.css";
+import { renderListAvatar } from "./sidebar-list-avatar.tsx";
 import { createSidebarRosterWindow } from "./sidebar-roster-window.tsx";
-import { Icon } from "./solid/icon.tsx";
+import { Icon, sessionIcon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
 import { Menu, type MenuEntry } from "./solid/menu.tsx";
@@ -131,14 +132,51 @@ export function SidebarAgentRoster(props: {
   const viewerHiddenAgents = createMemo(() =>
     hiddenAgentEntries(rosterAgents() ?? [], teams(), viewerVisibility().visibility),
   );
+  let rosterRoot: HTMLDivElement | undefined;
+  const changeVisibility = (change: () => void, target?: { agent?: string; team?: string }) => {
+    const root = rosterRoot;
+    const active = document.activeElement;
+    change();
+    if (!root) {
+      return;
+    }
+    requestAnimationFrame(() => {
+      if (
+        !root.isConnected ||
+        (document.activeElement !== document.body && document.activeElement !== active)
+      ) {
+        return;
+      }
+      const restore = Array.from(
+        root.querySelectorAll<HTMLButtonElement>("[data-restore-team], [data-restore-agent]"),
+      );
+      const visible = Array.from(
+        root.querySelectorAll<HTMLElement>("button[data-team-key], a[data-agent-id]"),
+      );
+      const next =
+        restore.find((row) => target?.agent && row.dataset.restoreAgent === target.agent) ??
+        restore[0] ??
+        visible.find(
+          (row) =>
+            (target?.team && row.dataset.teamKey === teamExpansionKey(target.team)) ||
+            (target?.agent && row.dataset.agentId === target.agent),
+        ) ??
+        visible[0];
+      next?.focus();
+    });
+  };
   const restoreHiddenTeam = (teamId: string) => {
-    setViewerTeamHidden(context.gateway, teamId, false, teams());
+    changeVisibility(() => setViewerTeamHidden(context.gateway, teamId, false, teams()), {
+      team: teamId,
+    });
   };
   const restoreHiddenAgent = (agentId: string) => {
-    setViewerAgentHidden(context.gateway, agentId, false);
+    changeVisibility(() => setViewerAgentHidden(context.gateway, agentId, false), {
+      agent: agentId,
+    });
   };
   const showAllHidden = () => {
-    clearViewerHidden(context.gateway);
+    changeVisibility(() => clearViewerHidden(context.gateway));
   };
   const agentLinks = new Map<string, HTMLAnchorElement>();
   let focusAfterPin: string | undefined;
@@ -261,7 +299,9 @@ export function SidebarAgentRoster(props: {
         host().onNavigate?.("sessions");
         break;
       case "hide-agent":
-        setViewerAgentHidden(context.gateway, card.id, true);
+        changeVisibility(() => setViewerAgentHidden(context.gateway, card.id, true), {
+          agent: card.id,
+        });
         break;
       case "create-template":
         templateCreatorAction(context, card.id)?.();
@@ -283,14 +323,15 @@ export function SidebarAgentRoster(props: {
       setContextMenu({ id, x, y, anchor });
     });
   const agentMenu = (card: () => AgentMenuCard, point?: AgentContextMenu) => {
-    const items = createMemo(() => agentMenuItems(card()));
+    // The lazy menu only needs its actions when it opens.
+    const items = () => agentMenuItems(card());
     const contextId = point && `sidebar-agent-roster-context-${createUniqueId()}`;
     const opening = point
       ? { open: true, triggerAttributes: pointMenuTriggerAttributes(point) }
       : {
           lazy: true,
           triggerClass: "sidebar-agent-roster__action",
-          trigger: <Icon name="moreHorizontal" />,
+          trigger: sessionIcon("moreHorizontal", 14),
         };
     return (
       <Menu
@@ -371,7 +412,12 @@ export function SidebarAgentRoster(props: {
     <openclaw-sidebar-agent-roster>
       {renderSessionListFrame(
         host,
-        <div class="sidebar-agent-roster">
+        <div
+          class="sidebar-agent-roster"
+          ref={(node) => {
+            rosterRoot = node;
+          }}
+        >
           <Show when={error()}>
             <button
               class="sidebar-agent-roster__link"
@@ -473,7 +519,7 @@ export function SidebarAgentRoster(props: {
                   style={{ position: "relative", height: rosterWindow.height() }}
                 >
                   <For each={rosterWindow.cards()} keyed={(card) => card.id}>
-                    {(card) => <AgentGroup card={card()} />}
+                    {(card, row) => <AgentGroup card={card()} row={row} />}
                   </For>
                 </div>
               </>
@@ -616,7 +662,7 @@ export function SidebarAgentRoster(props: {
     </openclaw-sidebar-agent-roster>
   );
 
-  function AgentGroup(groupProps: { card: ReturnType<typeof cards>[number] }) {
+  function AgentGroup(groupProps: { card: ReturnType<typeof cards>[number]; row?: () => number }) {
     const card = () => groupProps.card;
     const linkRef = createAgentLinkRef(card);
     const mainKey = () => host().selectedAgentMainSessionKey(card().id);
@@ -686,21 +732,26 @@ export function SidebarAgentRoster(props: {
               handleNavigationClick(event, () => host().openMainSession(card().id))
             }
           >
-            <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-              <Show
-                when={isDeleting(card().id)}
-                fallback={
-                  <SessionGlyph
-                    circular
-                    content={<AgentIdentityAvatar agent={card()} />}
-                    running={card().activeNow}
-                    runVisibility={sessionRunVisibility}
-                  />
-                }
-              >
-                <span class="btn__spinner" />
-              </Show>
-            </span>
+            {renderListAvatar(
+              "sidebar-agent-roster__avatar",
+              () => (
+                <Show
+                  when={isDeleting(card().id)}
+                  fallback={
+                    <SessionGlyph
+                      circular
+                      content={<AgentIdentityAvatar agent={card()} />}
+                      running={card().activeNow}
+                      runVisibility={sessionRunVisibility}
+                    />
+                  }
+                >
+                  <span class="btn__spinner" />
+                </Show>
+              ),
+              groupProps.row,
+              true,
+            )}
             <span class="sidebar-agent-roster__copy">
               <span class="sidebar-agent-roster__name">{card().name}</span>
               <Show when={card().assistantPreview}>

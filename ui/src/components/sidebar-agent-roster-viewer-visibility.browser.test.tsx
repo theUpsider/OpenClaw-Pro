@@ -141,3 +141,55 @@ it("hides and restores a company through the workspace agent menu", async () => 
     ).toBeNull();
   });
 });
+
+it("keeps keyboard focus on the next restore action and then in the roster", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const { sidebar, gatewayHarness } = await prepareRoster("focus-r");
+  setViewerTeamHidden(gatewayHarness.gateway, "haus", true, teams);
+  setViewerAgentHidden(gatewayHarness.gateway, "loose", true);
+  const restore = () => sidebar.querySelector<HTMLButtonElement>('[data-restore-team="haus"]');
+  const next = () => sidebar.querySelector<HTMLButtonElement>('[data-restore-agent="loose"]');
+  await waitForSolid(() => expect(restore()).not.toBeNull());
+  restore()!.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => {
+    expect(next()).not.toBeNull();
+    expect(document.activeElement).toBe(next());
+  });
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => {
+    expect(next()).toBeNull();
+    expect(document.activeElement?.closest(".sidebar-agent-roster")).not.toBeNull();
+    expect(document.activeElement?.matches("[data-team-key], [data-agent-id]")).toBe(true);
+  });
+});
+
+it("keeps the last flat roster link reachable and fills its reserved avatar slot on scroll", async () => {
+  const agents = Array.from({ length: 100 }, (_, i) => ({
+    id: i === 0 ? "main" : "worker-" + i,
+    name: "Worker " + String(i).padStart(2, "0"),
+  }));
+  const { sidebar, request } = await mountRoster({ ...roster, agents }, []);
+  sidebar.sidebarAgentsMode = "roster";
+  await settleRoster(sidebar);
+  await waitForSolid(() =>
+    expect(sidebar.querySelectorAll(".sidebar-agent-roster__row")).toHaveLength(100),
+  );
+  const links = sidebar.querySelectorAll<HTMLAnchorElement>(".sidebar-agent-roster__row");
+  expect(links).toHaveLength(100);
+  const last = links[99]!;
+  const slot = last.querySelector<HTMLElement>(".sidebar-agent-roster__avatar")!;
+  expect(slot.getAttribute("aria-hidden")).toBe("true");
+  const height = last.getBoundingClientRect().height;
+  expect(height).toBeGreaterThan(0);
+  const calls = request.mock.calls.length;
+  last.focus();
+  last.scrollIntoView({ block: "center" });
+  await waitForSolid(() => {
+    expect(document.activeElement).toBe(last);
+    expect(slot.querySelector(".session-glyph")).not.toBeNull();
+    expect(slot.getBoundingClientRect().width).toBeGreaterThan(0);
+  });
+  expect(last.getBoundingClientRect().height).toBe(height);
+  expect(request.mock.calls.length).toBe(calls);
+});

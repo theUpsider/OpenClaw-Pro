@@ -140,6 +140,65 @@ afterEach(() => {
 });
 
 describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu viewer visibility", () => {
+  it("allows keyboard navigation to an offscreen agent and fills its avatar without moving the row", async () => {
+    const { userEvent } = await import("vitest/browser");
+    const menuAgents = Array.from({ length: 100 }, (_, i) => ({
+      id: i === 0 ? "main" : "worker-" + i,
+      name: "Worker " + String(i).padStart(2, "0"),
+    }));
+    const { root, unmount } = await mountMenu({ menuAgents });
+    try {
+      const entries = root.querySelectorAll<HTMLElement>(
+        ".sidebar-agent-menu__agent-switch.agent-select__option",
+      );
+      expect(entries).toHaveLength(100);
+      const last = entries[99]!;
+      const slot = last.querySelector<HTMLElement>(".sidebar-agent-menu__agent-avatar")!;
+      // Wait for the entrance scale, which changes screen coordinates independently of layout.
+      await Promise.all(
+        root
+          .getAnimations({ subtree: true })
+          .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
+          .map((a) => a.finished.catch(() => {})),
+      );
+      const height = last.getBoundingClientRect().height;
+      expect(height).toBeGreaterThan(0);
+      entries[98]!.focus();
+      await userEvent.keyboard("{ArrowDown}");
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(last);
+        expect(slot.childElementCount).toBeGreaterThan(0);
+        expect(slot.getBoundingClientRect().width).toBeGreaterThan(0);
+      });
+      expect(last.getBoundingClientRect().height).toBe(height);
+      await userEvent.keyboard("{ArrowUp}");
+      expect(document.activeElement).toBe(entries[98]);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("keeps keyboard focus through hiding and restoring a team", async () => {
+    const { userEvent } = await import("vitest/browser");
+    const { root, unmount } = await mountMenu({ teams });
+    try {
+      const hide = root.querySelector<HTMLButtonElement>('[data-hide-team="haus"]')!;
+      hide.focus();
+      await userEvent.keyboard("{Enter}");
+      await frame();
+      const restore = root.querySelector<HTMLElement>('[data-value="restore-team:haus"]');
+      expect(restore).not.toBeNull();
+      expect(document.activeElement).toBe(restore);
+      await userEvent.keyboard("{Enter}");
+      await frame();
+      const team = root.querySelector('[data-team-key="team:haus"]');
+      expect(team).not.toBeNull();
+      expect(document.activeElement).toBe(team);
+    } finally {
+      unmount();
+    }
+  });
+
   it("hides a company and worker and keeps restore controls reachable when everything is hidden", async () => {
     const { root, gateway, unmount } = await mountMenu({ teams });
     try {

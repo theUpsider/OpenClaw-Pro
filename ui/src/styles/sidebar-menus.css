@@ -841,6 +841,13 @@
   outline-offset: -2px;
 }
 
+/* Rows have a fixed-height avatar slot. Keep all menu controls in the DOM
+   for keyboard navigation; avoid laying out offscreen content on open. */
+.sidebar-agent-menu__agent-switch:nth-child(n + 13) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 36px;
+}
+
 .sidebar-agent-menu__agent-switch,
 .sidebar-agent-menu__create {
   flex: none;

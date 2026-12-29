@@ -209,6 +209,15 @@ openclaw-sidebar-agent-roster {
   font-size: 12px;
 }
 
+/* The header reserves a 46px track. Defer only the link contents in long
+   flat lists, never the action menu or the group's session list. */
+.sidebar-agent-roster__group:nth-child(n + 13)
+  > .sidebar-agent-roster__header
+  > .sidebar-agent-roster__row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 46px;
+}
+
 .sidebar-agent-roster__row {
   grid-area: 1 / 1 / 2 / 3;
   display: grid;

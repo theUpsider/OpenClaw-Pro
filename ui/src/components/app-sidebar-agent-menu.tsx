@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, mapArray, merge, Show } from "solid-js";
+import { createMemo, For, mapArray, merge } from "solid-js";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForAgentPanel } from "../app-route-paths.ts";
@@ -24,8 +24,10 @@ import { t } from "../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { SidebarDropdown } from "./app-sidebar-dropdown.tsx";
 import { COMMAND_VALUE_PREFIX } from "./sidebar-identity-menu-links.tsx";
+import { renderListAvatar } from "./sidebar-list-avatar.tsx";
 import { Icon, sessionIcon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
+import { focusMenuRow } from "./solid/menu-form-controls.ts";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 import {
   createMenuControls,
@@ -139,27 +141,27 @@ function renderAgentGroupAvatar(
   );
 }
 
-function AgentRowAction(props: {
-  controls?: MenuControls;
-  icon: "share" | "settings" | "eyeOff";
-  label: string;
-  onSelect: () => void;
-}) {
+function agentRowAction(
+  controls: MenuControls | undefined,
+  icon: "share" | "settings" | "eyeOff",
+  label: () => string,
+  onSelect: () => void,
+) {
   return (
     <button
-      ref={props.controls?.ref()}
+      ref={controls?.ref()}
       type="button"
-      class={["sidebar-agent-menu__action", `sidebar-agent-menu__${props.icon}`]}
-      aria-label={props.label}
+      class={`sidebar-agent-menu__action sidebar-agent-menu__${icon}`}
+      aria-label={label()}
       tabindex="-1"
       data-form-control
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        props.onSelect();
+        onSelect();
       }}
     >
-      {sessionIcon(props.icon, 16)}
+      {sessionIcon(icon, 16)}
     </button>
   );
 }
@@ -169,6 +171,7 @@ function renderAgentRow(
   params: SidebarAgentMenuSwitcherParams,
   readAutofocus: () => boolean,
   controls?: MenuControls,
+  row?: () => number,
 ) {
   const agentId = createMemo(() => normalizeAgentId(readAgent().id));
   const pending = createMemo(() => params.pendingAgent?.id === agentId());
@@ -202,7 +205,11 @@ function renderAgentRow(
     },
     content: (
       <span class="sidebar-agent-menu__agent-row">
-        <span class="sidebar-agent-menu__agent-avatar">{renderAgentAvatar(readAgent, params)}</span>
+        {renderListAvatar(
+          "sidebar-agent-menu__agent-avatar",
+          () => renderAgentAvatar(readAgent, params),
+          row,
+        )}
         <span class="agent-select__option-copy">
           <span class="agent-select__option-heading">
             <span class="agent-select__option-label">{label()}</span>
@@ -218,34 +225,28 @@ function renderAgentRow(
             </span>
           ) : (
             <>
-              <Show when={params.onAgentShare}>
-                <AgentRowAction
-                  controls={controls}
-                  icon="share"
-                  label={t("agentChip.namedShare", { name: label() })}
-                  onSelect={() => params.onAgentShare?.(agentId())}
-                />
-              </Show>
-              <Show
-                when={
-                  viewerVisibilityState(params).canManage &&
-                  params.onSetViewerAgentHidden &&
-                  !pending()
-                }
-              >
-                <AgentRowAction
-                  controls={controls}
-                  icon="eyeOff"
-                  label={t("agentChip.hideNamed", { name: label() })}
-                  onSelect={() => params.onSetViewerAgentHidden?.(agentId(), true)}
-                />
-              </Show>
-              <AgentRowAction
-                controls={controls}
-                icon="settings"
-                label={t("agentChip.namedSettings", { name: label() })}
-                onSelect={() => params.onAgentSettings(agentId())}
-              />
+              {params.onAgentShare
+                ? agentRowAction(
+                    controls,
+                    "share",
+                    () => t("agentChip.namedShare", { name: label() }),
+                    () => params.onAgentShare?.(agentId()),
+                  )
+                : undefined}
+              {viewerVisibilityState(params).canManage && params.onSetViewerAgentHidden
+                ? agentRowAction(
+                    controls,
+                    "eyeOff",
+                    () => t("agentChip.hideNamed", { name: label() }),
+                    () => params.onSetViewerAgentHidden?.(agentId(), true),
+                  )
+                : undefined}
+              {agentRowAction(
+                controls,
+                "settings",
+                () => t("agentChip.namedSettings", { name: label() }),
+                () => params.onAgentSettings(agentId()),
+              )}
             </>
           )}
         </span>
@@ -380,7 +381,8 @@ function renderSidebarAgentMenuSwitcher(
   };
   const rows = mapArray(
     () => (params.teams?.length ? [] : agents()),
-    (agent) => renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls),
+    (agent, row) =>
+      renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls, row),
     { keyed: (agent) => agent.id },
   );
   return () => {
@@ -472,7 +474,42 @@ export function renderSidebarAgentMenu(
   },
 ): JSX.Element {
   const controls = createMenuControls();
-  const visibleAgents = () => {
+  let handle: MenuHandle | undefined;
+  const changeVisibility = (change: () => void, target?: string) => {
+    const menu = handle;
+    const active = document.activeElement;
+    const hadFocus = active && menu?.overlay.surface.contains(active);
+    change();
+    if (!menu || !hadFocus) {
+      return;
+    }
+    // The activated control is removed. Don't steal focus if the user moved on.
+    requestAnimationFrame(() => {
+      const current = document.activeElement;
+      if (
+        !menu.overlay.open ||
+        !menu.overlay.surface.isConnected ||
+        (current !== document.body && current !== active && current !== menu.overlay.surface)
+      ) {
+        return;
+      }
+      const row =
+        (target ? menu.itemElement(target) : undefined) ??
+        menu
+          .itemElements()
+          .find(
+            (item) =>
+              item.dataset.value?.startsWith(RESTORE_TEAM_PREFIX) ||
+              item.dataset.value?.startsWith(RESTORE_AGENT_PREFIX),
+          );
+      if (row) {
+        focusMenuRow(row);
+      } else {
+        menu.focusFirst();
+      }
+    });
+  };
+  const visibleAgents = createMemo(() => {
     const pending = params.pendingAgent;
     const roster = pending
       ? [pending, ...params.agents.filter((agent) => agent.id !== pending.id)]
@@ -482,7 +519,7 @@ export function renderSidebarAgentMenu(
       params.teams,
       viewerVisibilityState(params).visibility,
     );
-  };
+  });
   const hasMultipleAgents = () => visibleAgents().length > 1;
   const menuLabel = createMemo(() =>
     t(params.rosterMode ? "agentChip.workspaceMenuLabel" : "agentChip.menuLabel"),
@@ -545,6 +582,22 @@ export function renderSidebarAgentMenu(
       get allAgentsScope() {
         return params.rosterMode && hasMultipleAgents();
       },
+      get onSetViewerAgentHidden() {
+        const set = params.onSetViewerAgentHidden;
+        return (
+          set &&
+          ((id: string, hidden: boolean) =>
+            changeVisibility(() => set(id, hidden), RESTORE_AGENT_PREFIX + encodeURIComponent(id)))
+        );
+      },
+      get onSetViewerTeamHidden() {
+        const set = params.onSetViewerTeamHidden;
+        return (
+          set &&
+          ((id: string, hidden: boolean) =>
+            changeVisibility(() => set(id, hidden), RESTORE_TEAM_PREFIX + encodeURIComponent(id)))
+        );
+      },
       get onAgentShare() {
         const share = params.onShareAgent;
         return (
@@ -592,7 +645,10 @@ export function renderSidebarAgentMenu(
       anchor={params.anchor}
       label={menuLabel()}
       focusOnOpen={params.openMode !== "hover"}
-      ref={params.ref}
+      ref={(value) => {
+        handle = value;
+        params.ref?.(value);
+      }}
       items={items()}
       onPointerEnter={params.onPointerEnter}
       onPointerLeave={params.onPointerLeave}
@@ -608,21 +664,23 @@ export function renderSidebarAgentMenu(
           return;
         }
         if (value.startsWith(RESTORE_TEAM_PREFIX)) {
-          params.onSetViewerTeamHidden?.(
-            decodeURIComponent(value.slice(RESTORE_TEAM_PREFIX.length)),
-            false,
+          const id = decodeURIComponent(value.slice(RESTORE_TEAM_PREFIX.length));
+          changeVisibility(
+            () => params.onSetViewerTeamHidden?.(id, false),
+            TEAM_TOGGLE_PREFIX + encodeURIComponent(teamExpansionKey(id)),
           );
           return;
         }
         if (value.startsWith(RESTORE_AGENT_PREFIX)) {
-          params.onSetViewerAgentHidden?.(
-            decodeURIComponent(value.slice(RESTORE_AGENT_PREFIX.length)),
-            false,
+          const id = decodeURIComponent(value.slice(RESTORE_AGENT_PREFIX.length));
+          changeVisibility(
+            () => params.onSetViewerAgentHidden?.(id, false),
+            AGENT_VALUE_PREFIX + encodeURIComponent(id),
           );
           return;
         }
         if (value === SHOW_ALL_HIDDEN_ID) {
-          params.onShowAllViewerHidden?.();
+          changeVisibility(() => params.onShowAllViewerHidden?.());
           return;
         }
         if (value.startsWith(TEAM_TOGGLE_PREFIX)) {
