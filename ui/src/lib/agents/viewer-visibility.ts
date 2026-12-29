@@ -1,5 +1,6 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
@@ -53,65 +54,36 @@ export function viewerVisibilityStorageKey(gatewayUrl: string, profileId: string
   return `${STORAGE_PREFIX}${scope}:${encodeURIComponent(profile)}`;
 }
 
-function normalizeTeamIds(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    if (ids.length >= MAX_STORED_IDS) {
-      break;
-    }
-    if (typeof item !== "string") {
-      continue;
-    }
-    const id = item.trim();
-    if (!TEAM_ID_PATTERN.test(id) || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
+function teamKey(value: string): string | null {
+  const id = value.trim();
+  return TEAM_ID_PATTERN.test(id) ? id : null;
 }
 
-function normalizeAgentIds(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
+function normalizeIds(value: unknown, key: (item: string) => string | null): string[] {
+  const ids = new Set<string>();
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const id = typeof item === "string" && key(item);
+      if (id) {
+        ids.add(id);
+        if (ids.size >= MAX_STORED_IDS) {
+          break;
+        }
+      }
+    }
   }
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    if (ids.length >= MAX_STORED_IDS) {
-      break;
-    }
-    if (typeof item !== "string" || !isValidAgentId(item)) {
-      continue;
-    }
-    const id = normalizeAgentId(item);
-    if (seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
+  return [...ids];
 }
 
 function parseStoredVisibility(raw: string): ViewerAgentVisibility {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return EMPTY_VISIBILITY;
-    }
-    const record = parsed as Record<string, unknown>;
-    if (record.version !== 1) {
+    const record: unknown = JSON.parse(raw);
+    if (!isRecord(record) || record.version !== 1) {
       return EMPTY_VISIBILITY;
     }
     return {
-      hiddenTeamIds: normalizeTeamIds(record.teams),
-      hiddenAgentIds: normalizeAgentIds(record.agents),
+      hiddenTeamIds: normalizeIds(record.teams, teamKey),
+      hiddenAgentIds: normalizeIds(record.agents, agentKey),
     };
   } catch {
     return EMPTY_VISIBILITY;
@@ -199,40 +171,37 @@ export function createViewerAgentVisibility(
   gateway: () => ViewerVisibilityGateway | undefined,
 ): Accessor<ViewerVisibilitySnapshot> {
   const [revision, setRevision] = createSignal(0);
-  createEffect(
-    () => gateway(),
-    (current) => {
-      if (!current) {
-        return;
+  createEffect(gateway, (current) => {
+    if (!current) {
+      return undefined;
+    }
+    let scope = resolveViewerVisibilityScope(current);
+    const onStorage = (event: StorageEvent) => {
+      if (
+        scope &&
+        (event.key === null ||
+          event.key === viewerVisibilityStorageKey(scope.gatewayUrl, scope.profileId))
+      ) {
+        setRevision((value) => value + 1);
       }
-      let scope = resolveViewerVisibilityScope(current);
-      const onStorage = (event: StorageEvent) => {
-        if (
-          scope &&
-          (event.key === null ||
-            event.key === viewerVisibilityStorageKey(scope.gatewayUrl, scope.profileId))
-        ) {
-          setRevision((value) => value + 1);
-        }
-      };
-      // Gateway notifications also include session traffic, which cannot change these settings.
-      const stop = current.subscribe(() => {
-        const next = resolveViewerVisibilityScope(current);
-        if (scope?.profileId !== next?.profileId || scope?.gatewayUrl !== next?.gatewayUrl) {
-          scope = next;
-          setRevision((value) => value + 1);
-        }
-      });
-      if (typeof window === "undefined") {
-        return stop;
+    };
+    // Gateway notifications also include session traffic, which cannot change these settings.
+    const stop = current.subscribe(() => {
+      const next = resolveViewerVisibilityScope(current);
+      if (scope?.profileId !== next?.profileId || scope?.gatewayUrl !== next?.gatewayUrl) {
+        scope = next;
+        setRevision((value) => value + 1);
       }
-      window.addEventListener("storage", onStorage);
-      return () => {
-        window.removeEventListener("storage", onStorage);
-        stop();
-      };
-    },
-  );
+    });
+    if (typeof window === "undefined") {
+      return stop;
+    }
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      stop();
+    };
+  });
   return createMemo(() => {
     revision();
     storageRevision();
@@ -257,10 +226,10 @@ export function setViewerAgentHidden(
   agentId: string,
   hidden: boolean,
 ): boolean {
-  if (!isValidAgentId(agentId)) {
+  const id = agentKey(agentId);
+  if (!id) {
     return false;
   }
-  const id = normalizeAgentId(agentId);
   return updateViewerAgentVisibility(gateway, (current) => {
     const hiddenAgentIds = new Set(current.hiddenAgentIds);
     if (hidden) {
@@ -275,38 +244,17 @@ export function setViewerAgentHidden(
   });
 }
 
-function teamSubtreeIds(
-  teams: readonly AgentTeamSummary[] | undefined,
-  teamId: string,
-): Set<string> {
-  const subtree = new Set([teamId]);
-  if (!teams?.length) {
-    return subtree;
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const team of teams) {
-      if (team.parent && subtree.has(team.parent) && !subtree.has(team.id)) {
-        subtree.add(team.id);
-        changed = true;
-      }
-    }
-  }
-  return subtree;
-}
-
 export function setViewerTeamHidden(
   gateway: ViewerVisibilityGateway | undefined,
   teamId: string,
   hidden: boolean,
   teams?: readonly AgentTeamSummary[],
 ): boolean {
-  const id = teamId.trim();
-  if (!TEAM_ID_PATTERN.test(id)) {
+  const id = teamKey(teamId);
+  if (!id) {
     return false;
   }
-  const subtree = teamSubtreeIds(teams, id);
+  const subtree = resolveHiddenTeamIds(teams, [id]);
   return updateViewerAgentVisibility(gateway, (current) => {
     const hiddenTeamIds = new Set(current.hiddenTeamIds);
     for (const entry of subtree) {
@@ -410,7 +358,7 @@ export function hiddenTeamEntries(
     if (team.parent && hidden.has(team.parent)) {
       return false;
     }
-    const subtree = teamSubtreeIds(teams, team.id);
+    const subtree = resolveHiddenTeamIds(teams, [team.id]);
     return pickerAgents.some((agent) => agent.team && subtree.has(agent.team));
   });
 }

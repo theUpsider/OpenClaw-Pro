@@ -65,8 +65,8 @@ function cachedRosterCards(host: RosterHost) {
     team: card.team,
     activeNow: false,
     lastActiveAt: 0,
-    preview: undefined as string | undefined,
-    assistantPreview: undefined as string | undefined,
+    preview: undefined,
+    assistantPreview: undefined,
     target: sessionNavigationTarget({
       face: "chat",
       sessionKey: card.mainKey,
@@ -118,7 +118,7 @@ export function SidebarAgentRoster(props: {
         }),
       );
     return filterViewerVisibleAgents(
-      filterPickerAgentCards(initial, rosterAgents()),
+      filterPickerAgentCards<(typeof initial)[number]>(initial, rosterAgents()),
       teams(),
       viewerVisibility().visibility,
     );
@@ -384,9 +384,7 @@ export function SidebarAgentRoster(props: {
           data-team-key={key()}
           onClick={() => toggleTeam(key())}
         >
-          <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-            <Icon name={open() ? "chevronDown" : "chevronRight"} />
-          </span>
+          <Icon name={open() ? "chevronDown" : "chevronRight"} />
           <Show when={teamProps.node.team.icon}>
             <span class="sidebar-agent-roster__team-icon" aria-hidden="true">
               {teamProps.node.team.icon}
@@ -430,18 +428,16 @@ export function SidebarAgentRoster(props: {
             <span role="status" aria-label={t("common.loading")} class="skeleton skeleton-line" />
           </Show>
           <Show when={showTeams()}>
-            <div class="sidebar-agent-roster__teams-toolbar">
-              <button
-                type="button"
-                class="sidebar-agent-roster__collapse-all"
-                aria-label={t("agentChip.collapseAll")}
-                aria-disabled={expandedTeamIds().length === 0 ? "true" : "false"}
-                onClick={collapseAllTeams}
-              >
-                <Icon name="foldVertical" />
-                <span>{t("agentChip.collapseAll")}</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              class="sidebar-agent-roster__collapse-all"
+              aria-label={t("agentChip.collapseAll")}
+              aria-disabled={expandedTeamIds().length === 0 ? "true" : "false"}
+              onClick={collapseAllTeams}
+            >
+              <Icon name="foldVertical" />
+              <span>{t("agentChip.collapseAll")}</span>
+            </button>
           </Show>
           <Show when={pinnedCards().length > 0}>
             <section class="sidebar-pinned-agents" aria-label={t("agentsHome.pinnedAgents")}>
@@ -543,15 +539,13 @@ export function SidebarAgentRoster(props: {
                     data-team-key={UNGROUPED_TEAM_KEY}
                     onClick={() => toggleTeam(UNGROUPED_TEAM_KEY)}
                   >
-                    <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-                      <Icon
-                        name={
-                          expandedTeamIds().includes(UNGROUPED_TEAM_KEY)
-                            ? "chevronDown"
-                            : "chevronRight"
-                        }
-                      />
-                    </span>
+                    <Icon
+                      name={
+                        expandedTeamIds().includes(UNGROUPED_TEAM_KEY)
+                          ? "chevronDown"
+                          : "chevronRight"
+                      }
+                    />
                     <span class="sidebar-agent-roster__team-name">{t("agentChip.ungrouped")}</span>
                     <span class="sidebar-agent-roster__team-count">
                       {teamTree().ungrouped.length}
@@ -579,9 +573,7 @@ export function SidebarAgentRoster(props: {
                 aria-level="3"
                 style={{ cursor: "default" }}
               >
-                <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-                  <Icon name="eyeOff" />
-                </span>
+                <Icon name="eyeOff" />
                 <span class="sidebar-agent-roster__team-name">
                   {t("agentChip.hiddenFromPickers")}
                 </span>
@@ -596,9 +588,7 @@ export function SidebarAgentRoster(props: {
                       aria-label={t("agentChip.showNamed", { name: team().label })}
                       onClick={() => restoreHiddenTeam(team().id)}
                     >
-                      <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-                        <Icon name="eye" />
-                      </span>
+                      <Icon name="eye" />
                       <span class="sidebar-agent-roster__team-name">
                         {t("agentChip.showNamed", { name: team().label })}
                       </span>
@@ -616,9 +606,7 @@ export function SidebarAgentRoster(props: {
                         aria-label={t("agentChip.showNamed", { name: label() })}
                         onClick={() => restoreHiddenAgent(agent().id)}
                       >
-                        <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-                          <Icon name="eye" />
-                        </span>
+                        <Icon name="eye" />
                         <span class="sidebar-agent-roster__team-name">
                           {t("agentChip.showNamed", { name: label() })}
                         </span>
@@ -634,9 +622,7 @@ export function SidebarAgentRoster(props: {
                     aria-label={t("agentChip.showAllHidden")}
                     onClick={showAllHidden}
                   >
-                    <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
-                      <Icon name="eye" />
-                    </span>
+                    <Icon name="eye" />
                     <span class="sidebar-agent-roster__team-name">
                       {t("agentChip.showAllHidden")}
                     </span>
@@ -664,6 +650,9 @@ export function SidebarAgentRoster(props: {
 
   function AgentGroup(groupProps: { card: ReturnType<typeof cards>[number]; row?: () => number }) {
     const card = () => groupProps.card;
+    // Focus can precede the observer's first frame. Keep the avatar mounted
+    // once the keyboard reaches this row, including after focus moves away.
+    const [revealed, setRevealed] = createSignal(false);
     const linkRef = createAgentLinkRef(card);
     const mainKey = () => host().selectedAgentMainSessionKey(card().id);
     const section = createMemo(() => sessionSection(card().id));
@@ -707,7 +696,10 @@ export function SidebarAgentRoster(props: {
           "inset-inline": position() !== undefined ? "0" : undefined,
           top: position(),
         }}
-        onFocusIn={() => rosterWindow.focus(card().id)}
+        onFocusIn={() => {
+          setRevealed(true);
+          rosterWindow.focus(card().id);
+        }}
         data-agent-group={card().id}
         aria-label={card().name}
       >
@@ -750,7 +742,7 @@ export function SidebarAgentRoster(props: {
                 </Show>
               ),
               groupProps.row,
-              true,
+              { decorative: true, revealed },
             )}
             <span class="sidebar-agent-roster__copy">
               <span class="sidebar-agent-roster__name">{card().name}</span>

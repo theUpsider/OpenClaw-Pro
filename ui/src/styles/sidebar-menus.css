@@ -853,8 +853,7 @@
   transition: color 120ms ease;
 }
 
-.oc-menu-item.sidebar-agent-menu__agent-switch:hover,
-.oc-menu-item.sidebar-agent-menu__agent-switch:focus-visible {
+.oc-menu-item.sidebar-agent-menu__agent-switch:is(:hover, :focus-visible) {
   background: transparent !important;
 }
 
@@ -885,54 +884,14 @@
 }
 
 .sidebar-agent-menu__team {
-  flex: none;
   min-height: 30px;
-  min-width: 0;
-  padding: 0 !important;
-  color: var(--text) !important;
+  color: var(--text);
+  font-weight: 600;
 }
 
 .sidebar-agent-menu__team:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -2px;
-}
-
-.sidebar-agent-menu__team-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-width: 0;
-  min-height: 30px;
-  padding: 2px 8px;
-}
-
-.sidebar-agent-menu__team-chevron {
-  display: inline-flex;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-}
-
-.sidebar-agent-menu__team-chevron svg {
-  width: 14px;
-  height: 14px;
-}
-
-.sidebar-agent-menu__team-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-agent-menu__team-icon {
-  flex: 0 0 auto;
 }
 
 .sidebar-agent-menu__agent-avatar {
@@ -1067,16 +1026,19 @@
   --agent-avatar-ring-outer: color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):hover
-  .sidebar-agent-menu__agent-avatar,
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):focus-visible
+.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):is(
+    :hover,
+    :focus-visible
+  )
   .sidebar-agent-menu__agent-avatar {
   --agent-avatar-opacity: 0.85;
   --agent-avatar-filter: saturate(0.8);
 }
 
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):hover,
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):focus-visible {
+.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):is(
+    :hover,
+    :focus-visible
+  ) {
   color: var(--text) !important;
 }
 
@@ -1230,10 +1192,12 @@
 /* Keep the action's hit target and accessible name. Its decorative mask
    is invisible until the row is hovered or the action receives focus. */
 @media (hover: hover) {
-  .sidebar-agent-menu__agent-switch:not(:hover)
-    .sidebar-agent-menu__action:not(:focus-visible)
-    > .session-css-icon {
-    display: none;
+  .sidebar-agent-menu__agent-switch:not(:hover) .sidebar-agent-menu__action:not(:focus-visible) {
+    opacity: 0;
+
+    & > .session-css-icon {
+      display: none;
+    }
   }
 }
 
@@ -1249,18 +1213,6 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
-  opacity: 0;
-}
-
-.sidebar-agent-menu__agent-switch:hover .sidebar-agent-menu__action,
-.sidebar-agent-menu__action:focus-visible {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .sidebar-agent-menu__action {
-    opacity: 1;
-  }
 }
 
 .sidebar-agent-menu__action:hover,

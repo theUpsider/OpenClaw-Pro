@@ -3,6 +3,18 @@ import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
 const enAgentsHome = {
+  agentChip: {
+    agents: "Agents",
+    showAll: "Show all",
+    createAgent: "New agent",
+    namedShare: "Share {name}",
+    collapseAll: "Collapse all",
+    ungrouped: "Ungrouped",
+    hiddenFromPickers: "Hidden from pickers",
+    hideNamed: "Hide {name} from pickers",
+    showNamed: "Show {name}",
+    showAllHidden: "Show all hidden",
+  },
   agentsHome: {
     pinnedAgents: "Pinned agents",
     noAssistantMessage: "No agent reply yet",

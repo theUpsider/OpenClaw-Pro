@@ -4,6 +4,7 @@ import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import { pathForAgentPanel } from "../app-route-paths.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
+import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
 import {
   buildAgentTeamTree,
@@ -20,7 +21,7 @@ import {
   type ViewerVisibilitySnapshot,
 } from "../lib/agents/viewer-visibility.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
-import { t } from "../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { SidebarDropdown } from "./app-sidebar-dropdown.tsx";
 import { COMMAND_VALUE_PREFIX } from "./sidebar-identity-menu-links.tsx";
@@ -36,6 +37,8 @@ import {
   type MenuHandle,
   type MenuItem,
 } from "./solid/menu.tsx";
+
+registerEnglishCatalog(registerAgentsHomeEnglish);
 
 const AGENT_VALUE_PREFIX = "agent:";
 const TEAM_TOGGLE_PREFIX = "team-toggle:";
@@ -294,27 +297,18 @@ function renderSidebarAgentMenuSwitcher(
         "aria-expanded": isExpanded() ? "true" : "false",
         "data-team-key": key,
       },
-      content: (
-        <span class="sidebar-agent-menu__team-row">
-          <span class="sidebar-agent-menu__team-chevron" aria-hidden="true">
-            <Icon name={isExpanded() ? "chevronDown" : "chevronRight"} />
-          </span>
-          <span class="sidebar-agent-menu__team-label">
-            {icon ? (
-              <span class="sidebar-agent-menu__team-icon" aria-hidden="true">
-                {icon}
-              </span>
-            ) : undefined}
-            {label}
-          </span>
+      icon: <Icon name={isExpanded() ? "chevronDown" : "chevronRight"} />,
+      content: icon ? (
+        <span class="sidebar-customize-menu__text">
+          <span aria-hidden="true">{icon} </span>
+          {label}
         </span>
-      ),
+      ) : undefined,
       details: hideTeam() ? (
         <button
           ref={controls?.ref()}
           type="button"
           class="sidebar-agent-menu__action"
-          style={{ opacity: 1 }}
           aria-label={t("agentChip.hideNamed", { name: label })}
           title={t("agentChip.hideNamed", { name: label })}
           tabindex="-1"

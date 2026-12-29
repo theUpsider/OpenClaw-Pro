@@ -9,9 +9,9 @@ export function renderListAvatar(
   className: string,
   render: () => JSX.Element,
   row?: () => number,
-  decorative = false,
+  options?: { decorative: boolean; revealed: () => boolean },
 ) {
-  const hidden = decorative ? "true" : undefined;
+  const hidden = options?.decorative ? "true" : undefined;
   if (!row || untrack(row) < 12 || typeof IntersectionObserver === "undefined") {
     return (
       <span class={className} aria-hidden={hidden}>
@@ -19,19 +19,26 @@ export function renderListAvatar(
       </span>
     );
   }
-  let slot!: HTMLSpanElement;
-  const [ready, setReady] = createSignal(false);
+  let slot: HTMLSpanElement;
+  const [intersected, setIntersected] = createSignal(false);
+  const ready = () => intersected() || options?.revealed();
   createIntersectionObserver(
     () => (ready() ? [] : [slot]),
     (entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setReady(true);
+        setIntersected(true);
       }
     },
     { rootMargin: "200px 0px" },
   );
   return (
-    <span ref={slot} class={className} aria-hidden={hidden}>
+    <span
+      ref={(element) => {
+        slot = element;
+      }}
+      class={className}
+      aria-hidden={hidden}
+    >
       <Show when={ready()}>{render()}</Show>
     </span>
   );

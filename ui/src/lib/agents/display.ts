@@ -44,16 +44,6 @@ export function listPickerAgents<T extends AgentRosterEntry>(agents: readonly T[
   return agents.filter((agent) => agent.kind !== "system" && !isPickerHidden(agent));
 }
 
-export function findPickerAgent<T extends AgentRosterEntry>(agents: readonly T[], id: string) {
-  const selectedId = normalizeAgentId(id);
-  return agents.find(
-    (agent) =>
-      agent.kind !== "system" &&
-      !isPickerHidden(agent) &&
-      normalizeAgentId(agent.id) === selectedId,
-  );
-}
-
 export function filterPickerAgentCards<TCard extends { id: string; team?: string }>(
   cards: readonly TCard[],
   agents: readonly AgentRosterEntry[] | undefined,
@@ -75,10 +65,6 @@ export function filterPickerAgentCards<TCard extends { id: string; team?: string
 
 export function selectableAgentsList(agentsList: AgentsListResult): AgentsListResult {
   return { ...agentsList, agents: listSelectableAgents(agentsList.agents) };
-}
-
-export function pickerAgentsList(agentsList: AgentsListResult): AgentsListResult {
-  return { ...agentsList, agents: listPickerAgents(agentsList.agents) };
 }
 
 export type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {

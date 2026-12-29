@@ -3,7 +3,7 @@ import type { FsListDirResult } from "../../../../packages/gateway-protocol/src/
 import { hasOperatorAdminAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { findPickerAgent } from "../../lib/agents/display.ts";
+import { findSelectableAgent } from "../../lib/agents/display.ts";
 import {
   listViewerPickerAgents,
   viewerVisibilityStateForGateway,
@@ -372,7 +372,7 @@ export class DraftPlaceState {
   }
 
   selectedAgent() {
-    return findPickerAgent(this.agents(), this.agentIdValue);
+    return findSelectableAgent(this.agents(), this.agentIdValue);
   }
 
   devicePlacementRuntime() {
