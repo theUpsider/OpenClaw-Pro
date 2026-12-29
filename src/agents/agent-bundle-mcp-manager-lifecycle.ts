@@ -124,8 +124,13 @@ export function createSessionMcpRuntimeManagerLifecycle(
         "MCP tools are temporarily unavailable: the previous runtime has not confirmed shutdown. This turn will continue without MCP tools; restart the Gateway before retrying.",
       );
     }
-    const slot = (existing && store.runtimeSlots.get(existing)) ?? { idleTtlMs: 0 };
-    if (!hasServers || store.liveRuntimeSlots.has(slot)) {
+    const previous = existing && store.runtimeSlots.get(existing);
+    if (existing && previous && store.liveRuntimeSlots.has(previous)) {
+      store.runtimeSlots.delete(existing);
+      return previous;
+    }
+    const slot = { idleTtlMs: 0 };
+    if (!hasServers) {
       return slot;
     }
     const cleanupDeadline = performance.now() + CAPACITY_CLEANUP_WAIT_MS;
@@ -164,13 +169,13 @@ export function createSessionMcpRuntimeManagerLifecycle(
     if (!slot) {
       return;
     }
+    const ownsSlot = () =>
+      store.runtimesBySessionId.get(runtimeKey) === runtime &&
+      store.runtimeSlots.get(runtime) === slot;
     let failures = emptyClosures.get(runtime);
     if (!failures) {
       failures = new McpCleanupFailures(() => {
-        if (
-          store.runtimesBySessionId.get(runtimeKey) === runtime &&
-          store.runtimeSlots.get(runtime) === slot
-        ) {
+        if (ownsSlot()) {
           void releaseEmptyRuntimeSlot(runtimeKey, runtime).catch(() =>
             recordAgentCleanupFailure(),
           );
@@ -181,7 +186,7 @@ export function createSessionMcpRuntimeManagerLifecycle(
     await failures.join(runtime);
     failures.assertClosed(runtime);
     const owner = sessionMcpRuntimeOwners.get(runtime);
-    if (store.runtimesBySessionId.get(runtimeKey) === runtime && owner?.hasServers() !== true) {
+    if (ownsSlot() && owner?.hasServers() !== true) {
       store.liveRuntimeSlots.delete(slot);
       if (
         owner?.hasServers() === false &&
