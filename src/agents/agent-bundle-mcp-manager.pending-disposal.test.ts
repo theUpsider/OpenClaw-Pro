@@ -219,7 +219,7 @@ it.for(["success", "failure"] as const)(
 
 it.for(["confirmed", "rejected", "replacement", "reload"] as const)(
   "releases a timed-out slot only after every local close is confirmed (%s)",
-  async (outcome) => {
+  async (outcome, { signal }) => {
     const scheduler = createTestGatewayScheduler();
     const manager = createFixtureManager({ scheduler });
     const first = createDeferred();
@@ -272,11 +272,7 @@ it.for(["confirmed", "rejected", "replacement", "reload"] as const)(
           manager.reloadConfig({ cfg: { plugins: { enabled: false }, mcp: { servers: {} } } }),
         ).rejects.toThrow("could not confirm closure");
       } else {
-        await withTestTimeout(
-          manager.disposeSession(params.sessionId),
-          2_000,
-          "unbounded disposal",
-        );
+        await withinTest(manager.disposeSession(params.sessionId), signal);
       }
       const stale: unknown = await original.joinCleanup?.().catch((error: unknown) => error);
       expect(stale).toBeInstanceOf(Error);
@@ -322,10 +318,13 @@ it.for(["confirmed", "rejected", "replacement", "reload"] as const)(
       if (outcome === "confirmed") {
         server.allowCalls();
         const listing = replacement.getCatalog();
-        await withTestTimeout(
-          Promise.all([server.recoveryListStarted, other.recoveryListStarted]),
-          2_000,
-          "fresh catalogs did not start",
+        await withinTest(
+          awaitGateBeforeSettlement(
+            Promise.all([server.recoveryListStarted, other.recoveryListStarted]),
+            listing,
+            "fresh catalogs did not start",
+          ),
+          signal,
         );
         server.releaseLists();
         other.releaseLists();
