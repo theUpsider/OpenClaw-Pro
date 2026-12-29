@@ -4,7 +4,7 @@ import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { patchSettings } from "../app/settings.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
 import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
-import { filterPickerAgentCards } from "../lib/agents/display.ts";
+import { filterPickerAgentCards, normalizeAgentLabel } from "../lib/agents/display.ts";
 import {
   buildAgentTeamTree,
   teamExpansionKey,
@@ -12,6 +12,15 @@ import {
   UNGROUPED_TEAM_KEY,
   type AgentTeamNode,
 } from "../lib/agents/teams.ts";
+import {
+  clearViewerHidden,
+  createViewerAgentVisibility,
+  filterViewerVisibleAgents,
+  hiddenAgentEntries,
+  hiddenTeamEntries,
+  setViewerAgentHidden,
+  setViewerTeamHidden,
+} from "../lib/agents/viewer-visibility.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -77,6 +86,7 @@ export function SidebarAgentRoster(props: {
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const agents = projectOwner(context.agents, (owner) => owner);
   const themeSource = createMemo(() => projectTheme(context.theme).preferences);
+  const viewerVisibility = createViewerAgentVisibility(() => context.gateway);
   const expandedTeamIds = () => themeSource()?.read().sidebarExpandedTeamIds ?? [];
   const rosterAgents = createMemo(() => agents.read().state.agentsList?.agents);
   const teams = () => agents.read().state.agentsList?.teams;
@@ -106,11 +116,30 @@ export function SidebarAgentRoster(props: {
           }),
         }),
       );
-    return filterPickerAgentCards(initial, rosterAgents());
+    return filterViewerVisibleAgents(
+      filterPickerAgentCards(initial, rosterAgents()),
+      teams(),
+      viewerVisibility().visibility,
+    );
   }, presented);
   const teamTree = createMemo(() => buildAgentTeamTree(teams(), cards()));
   const showTeams = () =>
     hasTeams() && (teamTree().roots.length > 0 || teamTree().ungrouped.length > 0);
+  const viewerHiddenTeams = createMemo(() =>
+    hiddenTeamEntries(teams(), rosterAgents() ?? [], viewerVisibility().visibility),
+  );
+  const viewerHiddenAgents = createMemo(() =>
+    hiddenAgentEntries(rosterAgents() ?? [], teams(), viewerVisibility().visibility),
+  );
+  const restoreHiddenTeam = (teamId: string) => {
+    setViewerTeamHidden(context.gateway, teamId, false, teams());
+  };
+  const restoreHiddenAgent = (agentId: string) => {
+    setViewerAgentHidden(context.gateway, agentId, false);
+  };
+  const showAllHidden = () => {
+    clearViewerHidden(context.gateway);
+  };
   const agentLinks = new Map<string, HTMLAnchorElement>();
   let focusAfterPin: string | undefined;
   const createAgentLinkRef = (card: () => { id: string }) => {
@@ -183,6 +212,16 @@ export function SidebarAgentRoster(props: {
         class: "sidebar-customize-menu__item",
         icon: <Icon name="listTree" />,
       },
+      ...(viewerVisibility().canManage
+        ? [
+            {
+              id: "hide-agent",
+              label: t("agentChip.hideNamed", { name: card.name }),
+              class: "sidebar-customize-menu__item",
+              icon: <Icon name="eyeOff" />,
+            },
+          ]
+        : []),
       ...(canCreateTemplateDraft(context)
         ? [
             {
@@ -220,6 +259,9 @@ export function SidebarAgentRoster(props: {
       case "sessions":
         context.agentSelection.setScope(card.id);
         host().onNavigate?.("sessions");
+        break;
+      case "hide-agent":
+        setViewerAgentHidden(context.gateway, card.id, true);
         break;
       case "create-template":
         templateCreatorAction(context, card.id)?.();
@@ -347,7 +389,7 @@ export function SidebarAgentRoster(props: {
                 type="button"
                 class="sidebar-agent-roster__collapse-all"
                 aria-label={t("agentChip.collapseAll")}
-                disabled={expandedTeamIds().length === 0}
+                aria-disabled={expandedTeamIds().length === 0 ? "true" : "false"}
                 onClick={collapseAllTeams}
               >
                 <Icon name="foldVertical" />
@@ -479,6 +521,83 @@ export function SidebarAgentRoster(props: {
                 </section>
               </Show>
             </div>
+          </Show>
+          <Show when={viewerHiddenTeams().length + viewerHiddenAgents().length > 0}>
+            <section
+              class="sidebar-agent-roster__team"
+              aria-label={t("agentChip.hiddenFromPickers")}
+            >
+              <div
+                class="sidebar-agent-roster__team-header"
+                role="heading"
+                aria-level="3"
+                style={{ cursor: "default" }}
+              >
+                <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+                  <Icon name="eyeOff" />
+                </span>
+                <span class="sidebar-agent-roster__team-name">
+                  {t("agentChip.hiddenFromPickers")}
+                </span>
+              </div>
+              <div class="sidebar-agent-roster__team-body">
+                <For each={viewerHiddenTeams()} keyed={(team) => team.id}>
+                  {(team) => (
+                    <button
+                      type="button"
+                      class="sidebar-agent-roster__team-header"
+                      data-restore-team={team().id}
+                      aria-label={t("agentChip.showNamed", { name: team().label })}
+                      onClick={() => restoreHiddenTeam(team().id)}
+                    >
+                      <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+                        <Icon name="eye" />
+                      </span>
+                      <span class="sidebar-agent-roster__team-name">
+                        {t("agentChip.showNamed", { name: team().label })}
+                      </span>
+                    </button>
+                  )}
+                </For>
+                <For each={viewerHiddenAgents()} keyed={(agent) => agent.id}>
+                  {(agent) => {
+                    const label = () => normalizeAgentLabel(agent());
+                    return (
+                      <button
+                        type="button"
+                        class="sidebar-agent-roster__team-header"
+                        data-restore-agent={agent().id}
+                        aria-label={t("agentChip.showNamed", { name: label() })}
+                        onClick={() => restoreHiddenAgent(agent().id)}
+                      >
+                        <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+                          <Icon name="eye" />
+                        </span>
+                        <span class="sidebar-agent-roster__team-name">
+                          {t("agentChip.showNamed", { name: label() })}
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+                <Show when={viewerHiddenTeams().length + viewerHiddenAgents().length > 1}>
+                  <button
+                    type="button"
+                    class="sidebar-agent-roster__team-header"
+                    data-show-all-hidden
+                    aria-label={t("agentChip.showAllHidden")}
+                    onClick={showAllHidden}
+                  >
+                    <span class="sidebar-agent-roster__team-chevron" aria-hidden="true">
+                      <Icon name="eye" />
+                    </span>
+                    <span class="sidebar-agent-roster__team-name">
+                      {t("agentChip.showAllHidden")}
+                    </span>
+                  </button>
+                </Show>
+              </div>
+            </section>
           </Show>
           <Show when={sectionsById().get("agent:multi")}>
             {(section) => (

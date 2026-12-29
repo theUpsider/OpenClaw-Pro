@@ -8,6 +8,12 @@ import { patchSettings } from "../app/settings.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { toggleExpandedTeam } from "../lib/agents/teams.ts";
+import {
+  clearViewerHidden,
+  createViewerAgentVisibility,
+  setViewerAgentHidden,
+  setViewerTeamHidden,
+} from "../lib/agents/viewer-visibility.ts";
 import { openEditor } from "../lib/editor-links.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
@@ -180,6 +186,9 @@ function renderSidebarMenus(
             const source = view.sessionDataContext?.theme;
             return source && projectTheme(source).preferences;
           });
+          const viewerVisibility = createViewerAgentVisibility(
+            () => view.sessionDataContext?.gateway,
+          );
           const creationDisabledReason = createMemo(() => {
             const snapshot = gateway()?.read().snapshot;
             if (canCallGatewayMethod(snapshot, "agents.create", "operator.admin")) {
@@ -217,6 +226,17 @@ function renderSidebarMenus(
                 pendingAgent: agents()?.read().pendingAgent,
                 teams: agents()?.read().agentsList?.teams,
                 expandedTeamIds: preferences()?.read().sidebarExpandedTeamIds ?? [],
+                viewerVisibility,
+                onSetViewerAgentHidden: (agentId, hidden) =>
+                  setViewerAgentHidden(view.sessionDataContext?.gateway, agentId, hidden),
+                onSetViewerTeamHidden: (teamId, hidden) =>
+                  setViewerTeamHidden(
+                    view.sessionDataContext?.gateway,
+                    teamId,
+                    hidden,
+                    agents()?.read().agentsList?.teams,
+                  ),
+                onShowAllViewerHidden: () => clearViewerHidden(view.sessionDataContext?.gateway),
                 onToggleTeam: (key) => {
                   const expanded = preferences()?.read().sidebarExpandedTeamIds ?? [];
                   patchSettings({ sidebarExpandedTeamIds: toggleExpandedTeam(expanded, key) });

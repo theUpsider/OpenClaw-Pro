@@ -3,7 +3,11 @@ import type { FsListDirResult } from "../../../../packages/gateway-protocol/src/
 import { hasOperatorAdminAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
-import { findPickerAgent, listPickerAgents } from "../../lib/agents/display.ts";
+import { findPickerAgent } from "../../lib/agents/display.ts";
+import {
+  listViewerPickerAgents,
+  viewerVisibilityStateForGateway,
+} from "../../lib/agents/viewer-visibility.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import * as catalog from "./catalog-target.ts";
@@ -358,12 +362,17 @@ export class DraftPlaceState {
   }
 
   agents() {
-    return listPickerAgents(this.read().context?.agents.state.agentsList?.agents ?? []);
+    const context = this.read().context;
+    const roster = context?.agents.state.agentsList;
+    return listViewerPickerAgents(
+      roster?.agents ?? [],
+      roster?.teams,
+      viewerVisibilityStateForGateway(context?.gateway).visibility,
+    );
   }
 
   selectedAgent() {
-    const agents = this.read().context?.agents.state.agentsList?.agents ?? [];
-    return findPickerAgent(agents, this.agentIdValue);
+    return findPickerAgent(this.agents(), this.agentIdValue);
   }
 
   devicePlacementRuntime() {

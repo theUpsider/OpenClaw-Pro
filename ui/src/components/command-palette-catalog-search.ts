@@ -19,6 +19,11 @@ import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { isPickerHidden } from "../lib/agents/display.ts";
+import type { AgentTeamSummary } from "../lib/agents/teams.ts";
+import {
+  filterViewerVisibleAgents,
+  type ViewerAgentVisibility,
+} from "../lib/agents/viewer-visibility.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
@@ -287,6 +292,8 @@ export function commandPaletteCatalogReads(params: {
   agentId: string;
   agents: () => Promise<AgentsListResult | null>;
   methodAvailable: (method: string) => boolean;
+  teams?: readonly AgentTeamSummary[];
+  viewerVisibility?: ViewerAgentVisibility;
 }): Record<CommandPaletteCatalogSource, () => Promise<CommandPaletteItem[]>> {
   const requestIfAvailable = async <T>(
     method: string,
@@ -294,20 +301,24 @@ export function commandPaletteCatalogReads(params: {
   ): Promise<T | null> =>
     params.methodAvailable(method) ? params.client.request<T>(method, requestParams) : null;
   return {
-    agents: async () =>
-      ((await params.agents().catch(() => null))?.agents ?? [])
-        .filter((agent) => !isPickerHidden(agent))
-        .map((agent) => ({
-          id: `agent-${agent.id}`,
-          label: agent.identity?.name ?? agent.name ?? agent.id,
-          icon: "bot" as const,
-          category: "agents" as const,
-          action: "nav:agents",
-          agentId: agent.id,
-          description: agent.id,
-          searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
-          primaryModel: agent.model?.primary,
-        })),
+    agents: async () => {
+      const result = await params.agents().catch(() => null);
+      return filterViewerVisibleAgents(
+        (result?.agents ?? []).filter((agent) => !isPickerHidden(agent)),
+        result?.teams ?? params.teams,
+        params.viewerVisibility,
+      ).map((agent) => ({
+        id: `agent-${agent.id}`,
+        label: agent.identity?.name ?? agent.name ?? agent.id,
+        icon: "bot" as const,
+        category: "agents" as const,
+        action: "nav:agents",
+        agentId: agent.id,
+        description: agent.id,
+        searchText: [agent.id, agent.workspace, agent.identity?.theme].filter(Boolean).join(" "),
+        primaryModel: agent.model?.primary,
+      }));
+    },
     automations: async () => {
       if (!params.methodAvailable("cron.list")) {
         return [];

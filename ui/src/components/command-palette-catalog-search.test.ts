@@ -37,6 +37,36 @@ it("excludes picker-hidden agents from palette agent results", async () => {
   );
 });
 
+it("excludes viewer-hidden teams and workers from palette agent results", async () => {
+  const reads = commandPaletteCatalogReads({
+    client: {} as never,
+    agentId: "main",
+    methodAvailable: () => true,
+    viewerVisibility: {
+      hiddenTeamIds: ["haus", "entwicklung"],
+      hiddenAgentIds: ["loose", "hidden-worker"],
+    },
+    agents: async () => ({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      teams: [
+        { id: "haus", label: "Haus", order: 0 },
+        { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+      ],
+      agents: [
+        { id: "main", name: "Main", team: "haus" },
+        { id: "scout", name: "Scout", team: "entwicklung" },
+        { id: "loose", name: "Loose" },
+        { id: "hidden-worker", name: "Hidden worker", team: "haus", pickerHidden: true },
+        { id: "outside", name: "Outside" },
+      ],
+    }),
+  });
+  const items = await reads.agents();
+  expect(items.map((item) => item.agentId)).toEqual(["outside"]);
+});
+
 function expectItem(items: CommandPaletteItem[], expected: Partial<CommandPaletteItem>) {
   expect(items).toContainEqual(expect.objectContaining(expected));
 }

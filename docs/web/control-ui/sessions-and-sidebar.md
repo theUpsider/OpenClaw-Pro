@@ -614,6 +614,15 @@ Agent avatars use the same precedence throughout the dashboard: an identity imag
 
 In both sidebar modes, **Home** stays at the bottom of the rail, not in Pages. Click a group header's avatar or name to open that agent's main chat; its separate expand/collapse control folds the group without navigating. The top **+**, labeled **New session**, opens a small agent menu with each agent's avatar and name, in the same order as the groups. Choosing an agent opens `/new?agent=<id>`. Each group's **+** opens that link directly. It appears when the header is hovered or contains keyboard focus, and stays available on touch devices. Turning team mode off restores chip mode; Home remains in the rail. With `agents.teams`, switcher and Team mode group by collapsible companies and departments, **Ungrouped** last; `picker.hidden` removes agents from pickers while **Settings → Agents** shows them ([details](/gateway/config-agents/entries-and-multi-agent#agent-teams-display-only)).
 
+For a signed-in profile, the agent switcher can hide a company or department,
+including its sublevels, or an individual worker from the switcher, Team mode,
+New session, agent search, and pinned agent shortcuts. Hidden items stay in a
+**Hidden from pickers** section so they can be shown again, including when every
+agent is hidden. The choice belongs to this browser, Gateway, and profile only;
+it does not affect another profile or change agents, sessions, routing, or
+access. Global `picker.hidden` still takes precedence, and **Settings → Agents**
+continues to show all configured agents.
+
 Choosing **Show all** defaults the shared page scope to **All agents**. Choosing a named agent tile leaves team mode and scopes pages to that agent. This sets a default once when the mode changes: you can select an individual agent afterward, and page navigation preserves your choice. Automations, Dashboards, Sessions, and Usage support all-agent views. Mixed-agent lists identify the agent on each row with an avatar and name where needed. Each identity chip includes the agent ID in its tooltip and screen-reader label, such as `Molty (agent:main)`, so agents with the same display name remain distinguishable. If no name is available, the label uses `agent:<id>`. In Settings, the agent selector below the sidebar title keeps the same target across Agents, Models, Memory, and Skills; global settings remain global. Skill Workshop uses the agent selected through chat. Open an agent's main chat from its group header to select it for Skill Workshop. Chat actions still target the conversation's agent.
 
 Personal session pins stay in the Pinned section in both sidebar modes. Explicit
