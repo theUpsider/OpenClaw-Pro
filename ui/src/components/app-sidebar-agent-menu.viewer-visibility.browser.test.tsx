@@ -178,6 +178,48 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar agent menu viewer vi
     }
   });
 
+  it("preserves the layout of two-line agent labels while loading an avatar", async () => {
+    const menuAgents = Array.from({ length: 100 }, (_, i) => ({
+      id: i === 0 ? "main" : "worker-" + i,
+      name:
+        "Worker in the department of information management with a long name " +
+        String(i).padStart(2, "0"),
+    }));
+    const { root, unmount } = await mountMenu({ menuAgents });
+    try {
+      const entries = root.querySelectorAll<HTMLElement>(
+        ".sidebar-agent-menu__agent-switch.agent-select__option",
+      );
+      expect(entries).toHaveLength(100);
+      const last = entries[99]!;
+      const slot = last.querySelector<HTMLElement>(".sidebar-agent-menu__agent-avatar")!;
+      const list = last.closest<HTMLElement>(".sidebar-agent-menu__agent-list")!;
+      list.style.setProperty("--control-ui-text-scale", "1.4");
+      await Promise.all(
+        root
+          .getAnimations({ subtree: true })
+          .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime))
+          .map((a) => a.finished.catch(() => {})),
+      );
+      const height = last.getBoundingClientRect().height;
+      const total = list.scrollHeight;
+      expect(slot.childElementCount).toBe(0);
+      last.focus();
+      last.scrollIntoView({ block: "nearest" });
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(last);
+        expect(slot.childElementCount).toBeGreaterThan(0);
+      });
+      expect(last.getBoundingClientRect().height).toBe(height);
+      expect(list.scrollHeight).toBe(total);
+      expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        list.getBoundingClientRect().bottom + 1,
+      );
+    } finally {
+      unmount();
+    }
+  });
+
   it("keeps keyboard focus through hiding and restoring a team", async () => {
     const { userEvent } = await import("vitest/browser");
     const { root, unmount } = await mountMenu({ teams });

@@ -841,13 +841,8 @@
   outline-offset: -2px;
 }
 
-/* Rows have a fixed-height avatar slot. Keep all menu controls in the DOM
-   for keyboard navigation; avoid laying out offscreen content on open. */
-.sidebar-agent-menu__agent-switch:nth-child(n + 13) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 36px;
-}
-
+/* Always lay out labels: a long name can wrap to two lines at the user's text scale.
+   Only the avatar contents are deferred, inside a fixed-size slot. */
 .sidebar-agent-menu__agent-switch,
 .sidebar-agent-menu__create {
   flex: none;
