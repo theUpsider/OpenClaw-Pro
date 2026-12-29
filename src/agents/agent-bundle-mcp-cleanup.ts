@@ -53,7 +53,7 @@ export class McpCleanupFailures {
       return;
     }
     this.waiting.add(confirmation);
-    const settle = (confirmed: boolean) => {
+    const settle = (confirmed: unknown) => {
       if (!this.waiting.delete(confirmation)) {
         return;
       }
