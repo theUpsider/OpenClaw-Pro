@@ -188,6 +188,11 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   const [busy, setBusy] = createSignal(false);
   let actionBusy = false;
   const [outcome, setOutcome] = createSignal<Outcome | undefined>();
+  // Partial writes belong to their card even if the user left it before the reply.
+  const [partialWrites, setPartialWrites] = createSignal(new Map<string, Outcome>());
+  function rememberPartial(result: Outcome) {
+    setPartialWrites((previous) => new Map(previous).set(result.cardId, result));
+  }
   const [metrics, setMetrics] = createSignal<Metrics>({
     startMs: 0,
     overview: { calls: 0, bytes: 0, ms: 0 },
@@ -811,6 +816,9 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   async function recoverAfterAction(id: string, token: number, outcomeUpdate: Outcome) {
+    if (outcomeUpdate.tone === "partial") {
+      rememberPartial(outcomeUpdate);
+    }
     if (!isCurrent(id, token)) {
       await refreshSourcesForAction();
       return;
@@ -925,8 +933,18 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         next.delete(id);
         return next;
       });
+      const unverified: Outcome = {
+        tone: "partial",
+        cardId: id,
+        title: d.title,
+        answer,
+        text: t("atlasPage.space.decisionUnverified"),
+      };
       await refreshSourcesForAction();
       if (!isCurrent(id, token)) {
+        if (!retired) {
+          rememberPartial(unverified);
+        }
         return;
       }
       let fresh: SpaceDetail | undefined;
@@ -936,6 +954,9 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         fresh = undefined;
       }
       if (!isCurrent(id, token)) {
+        if (!retired) {
+          rememberPartial(unverified);
+        }
         return;
       }
       if (fresh) {
@@ -954,15 +975,20 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
             time: formatTime(fresh.updatedAt),
           })
         : t("atlasPage.space.freshFailed");
+      if (verified) {
+        setPartialWrites((previous) => {
+          const next = new Map(previous);
+          next.delete(id);
+          return next;
+        });
+      } else {
+        rememberPartial(unverified);
+      }
       setOutcome({
+        ...unverified,
         tone: verified ? "ok" : "partial",
-        cardId: id,
-        title: d.title,
-        answer,
         verified,
-        text: verified
-          ? t("atlasPage.space.decisionSaved")
-          : t("atlasPage.space.decisionUnverified"),
+        text: verified ? t("atlasPage.space.decisionSaved") : unverified.text,
         fresh: freshText,
       });
       setReviewed(undefined);
@@ -1015,8 +1041,8 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   function submitSearch(event: SubmitEvent) {
     event.preventDefault();
     const value = queryInput().trim().slice(0, 120);
-    closeDetail();
     if (value) {
+      closeDetail();
       setSearchCards(new Map());
       setSearchState({
         query: value,
@@ -1026,13 +1052,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       });
       void loadOverviewPage({ query: value });
     } else {
-      setSearchState({
-        query: "",
-        total: 0,
-        loaded: 0,
-        loading: false,
-      });
-      void loadOverviewPage({ query: "" });
+      clearSearch();
     }
   }
 
@@ -1040,7 +1060,10 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     setQueryInput("");
     setSearchState({ query: "", total: 0, loaded: 0, loading: false });
     closeDetail();
+    setHeld(new Map());
+    setSearchCards(new Map());
     void loadOverviewPage({ query: "" });
+    void loadDecisions();
   }
 
   function refreshView() {
@@ -1566,7 +1589,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       board = false,
     ) {
       if (!context) {
-        return;
+        return false;
       }
       context.font = board ? "650 12px system-ui, sans-serif" : "600 11px system-ui, sans-serif";
       const w = Math.ceil(context.measureText(text).width) + 14,
@@ -1997,7 +2020,13 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   const decisionOptions = () => detail()?.choices.options ?? [];
   const currentAnswer = () => answerValue();
-  const outcomeAt = () => (outcome()?.cardId === selectedId() ? outcome() : undefined);
+  const outcomeAt = () => {
+    const id = selectedId();
+    if (!id) {
+      return undefined;
+    }
+    return outcome()?.cardId === id ? outcome() : partialWrites().get(id);
+  };
 
   const stageHint = () => {
     if (!canRead()) {

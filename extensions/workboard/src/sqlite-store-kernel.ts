@@ -1,13 +1,15 @@
 import {
   WORKBOARD_ATLAS_LIMITS,
   WORKBOARD_DECISION_LABEL,
+  WORKBOARD_LINK_TYPES,
+  WORKBOARD_PRIORITIES,
   WORKBOARD_PROOF_STATUSES,
+  WORKBOARD_STATUSES,
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardCard,
   type WorkboardMetadata,
   type WorkboardExecution,
   type WorkboardDecisionOption,
-  type WorkboardLinkType,
   type WorkboardOperatorAskKind,
   type WorkboardProofStatus,
 } from "@openclaw/workboard-contract";
@@ -117,10 +119,21 @@ function askKindValue(value: unknown): WorkboardOperatorAskKind | undefined {
 }
 
 function proofStatusValue(value: unknown): WorkboardProofStatus | undefined {
-  return typeof value === "string" &&
-    (WORKBOARD_PROOF_STATUSES as readonly string[]).includes(value)
-    ? (value as WorkboardProofStatus)
-    : undefined;
+  return WORKBOARD_PROOF_STATUSES.find((status) => status === value);
+}
+
+function requiredMember<T extends string>(row: Row, key: string, values: readonly T[]): T {
+  const raw = requiredString(row, key);
+  const member = values.find((value) => value === raw);
+  if (member === undefined) {
+    throw new Error("Invalid Workboard " + key);
+  }
+  return member;
+}
+
+function readStoredAutomation(row: Row): WorkboardMetadata["automation"] {
+  // SAFETY: the Workboard writer serializes the normalized automation field into this column.
+  return parseJson(row.automation_json) as WorkboardMetadata["automation"];
 }
 
 class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
@@ -508,8 +521,8 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     return {
       id: requiredString(row, "id"),
       title: requiredString(row, "title"),
-      status: requiredString(row, "status") as WorkboardCard["status"],
-      priority: requiredString(row, "priority") as WorkboardCard["priority"],
+      status: requiredMember(row, "status", WORKBOARD_STATUSES),
+      priority: requiredMember(row, "priority", WORKBOARD_PRIORITIES),
       labels,
       boardId: requiredString(row, "board_id"),
       ...(agentId === undefined ? {} : { agentId }),
@@ -544,7 +557,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       extras.set(requiredString(row, "id"), entry);
       let automation: WorkboardMetadata["automation"];
       try {
-        automation = parseJson(row.automation_json) as WorkboardMetadata["automation"];
+        automation = readStoredAutomation(row);
       } catch (error) {
         if (view === "overview" && error instanceof SyntaxError) {
           continue;
@@ -634,7 +647,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     for (const row of rows) {
       const cardId = requiredString(row, "card_id");
       const link: WorkboardCardOverviewLinkRecord = {
-        type: requiredString(row, "type") as WorkboardLinkType,
+        type: requiredMember(row, "type", WORKBOARD_LINK_TYPES),
         targetCardId: requiredString(row, "target_card_id"),
       };
       const bucket = result.get(cardId) ?? { links: [], linksTruncated: false };
@@ -874,15 +887,12 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           .limit(WORKBOARD_ATLAS_LIMITS.detailLinksMax + 1),
       ),
     );
-    const automation = parseJson(row.automation_json) as
-      | WorkboardMetadata["automation"]
-      | undefined;
-    const interaction = parseJson(row.interaction_json) as
-      | WorkboardMetadata["interaction"]
-      | undefined;
-    const reviewRequests = parseJson(row.review_requests_json) as
-      | WorkboardMetadata["reviewRequests"]
-      | undefined;
+    const automation = readStoredAutomation(row);
+    // SAFETY: the interaction column is written from normalized WorkboardMetadata.interaction.
+    const interaction = parseJson(row.interaction_json) as WorkboardMetadata["interaction"];
+    const storedRequests = parseJson(row.review_requests_json);
+    // SAFETY: insertCard writes the normalized review request list into review_requests_json.
+    const reviewRequests = storedRequests as WorkboardMetadata["reviewRequests"];
     const openReviewDocumentIds = (reviewRequests ?? [])
       .filter((entry) => entry?.status === "open" && typeof entry.documentId === "string")
       .map((entry) => entry.documentId)
@@ -899,7 +909,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       const targetCardId = stringValue(link, "target_card_id");
       const title = stringValue(link, "title");
       links.push({
-        type: requiredString(link, "type") as WorkboardLinkType,
+        type: requiredMember(link, "type", WORKBOARD_LINK_TYPES),
         ...(targetCardId === undefined ? {} : { targetCardId }),
         ...(title === undefined ? {} : { title }),
       });

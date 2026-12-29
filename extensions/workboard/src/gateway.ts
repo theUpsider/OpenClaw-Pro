@@ -534,7 +534,7 @@ export function registerWorkboardGatewayMethods(params: {
   });
   register("workboard.cards.overview", READ_SCOPE, async ({ params: input }) => {
     const parsed = cardsOverviewSchema.parse(input ?? {});
-    return await store.listCardSummaries({
+    return await store.atlas.overview({
       ...(parsed.boardId === undefined ? {} : { boardId: parsed.boardId }),
       ...(parsed.q === undefined ? {} : { query: parsed.q }),
       ...(parsed.after === undefined ? {} : { after: parsed.after }),
@@ -543,11 +543,11 @@ export function registerWorkboardGatewayMethods(params: {
   });
   register("workboard.cards.decisions", READ_SCOPE, async ({ params: input }) => {
     const parsed = cardsDecisionsSchema.parse(input ?? {});
-    return await store.listDecisionOffers(parsed.limit ?? WORKBOARD_ATLAS_LIMITS.decisionsDefault);
+    return await store.atlas.decisions(parsed.limit ?? WORKBOARD_ATLAS_LIMITS.decisionsDefault);
   });
   register("workboard.cards.detail", READ_SCOPE, async ({ params: input }) => {
     const parsed = cardsDetailSchema.parse(input ?? {});
-    const result = await store.cardDetail(parsed.id);
+    const result = await store.atlas.detail(parsed.id);
     if (!result) {
       throw new Error(`card not found: ${parsed.id}`);
     }

@@ -88,6 +88,8 @@ export type WorkboardUpdateCardOptions = {
   mover?: WorkboardMover;
   ownerSlot?: WorkboardOwnerSlot;
   preserveNotificationId?: string;
+  /** A successful comment write must retain this entry after all metadata trims. */
+  requiredCommentId?: string;
   /**
    * Whether *this write* introduces review data, i.e. whether the review budget guard
    * applies. Resolved by `updateCard` from the patch via `reviewWrittenInPatch`, never

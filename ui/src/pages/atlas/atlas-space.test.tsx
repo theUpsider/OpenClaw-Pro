@@ -56,6 +56,7 @@ function card(id: string): SpaceDetail {
 async function setup() {
   const a = card("A");
   const b = card("B");
+  const catalog = [a, b];
   const detail = vi.fn(async (id: string): Promise<unknown> => ({
     card: id === a.id ? a : b,
     revision: 1,
@@ -67,7 +68,7 @@ async function setup() {
   const request: AtlasScope["request"] = async (method, params) => {
     switch (method) {
       case "workboard.cards.overview": {
-        const cards = "q" in params ? [a] : [a, b];
+        const cards = "q" in params ? [a] : [...catalog];
         return { cards, total: cards.length, revision: 1 };
       }
       case "workboard.cards.decisions":
@@ -114,7 +115,20 @@ async function setup() {
     expect(control(".as-confirm").textContent).toContain("First");
   }
   await waitForSolid(() => expect(container.querySelectorAll(".as-row")).toHaveLength(2));
-  return { a, b, detail, move, comment, container, control, refresh, open, opened, review };
+  return {
+    a,
+    b,
+    catalog,
+    detail,
+    move,
+    comment,
+    container,
+    control,
+    refresh,
+    open,
+    opened,
+    review,
+  };
 }
 
 it("retires the reviewed answer before a refresh can replace the choices and revision", async () => {
@@ -156,6 +170,14 @@ it.each(["success", "conflict"])(
     expect(app.control(".as-card").dataset.detailId).toBe("B");
     expect(app.container.querySelector(".as-outcome")).toBeNull();
     expect(app.detail.mock.calls).toEqual([["A"], ["B"]]);
+    await app.open("A");
+    expect(app.control(".as-outcome").dataset.tone).toBe("partial");
+    expect(app.control(".as-outcome").textContent).toContain("First");
+    if (result === "conflict") {
+      expect(app.control(".as-outcome").textContent).toContain("comment stands");
+    }
+    expect(app.comment).toHaveBeenCalledOnce();
+    expect(app.move).toHaveBeenCalledOnce();
   },
 );
 
@@ -189,4 +211,21 @@ it("drops a removed edge when the catalog is refreshed after closing details", a
   await waitForSolid(() => expect(app.control(".as-metrics").textContent).toContain("2 reads"));
   await app.open("B");
   expect(app.control(".as-card").textContent).not.toContain("Explicit neighbors");
+});
+
+it("removes a deleted search result from the graph when the search is cleared", async () => {
+  const app = await setup();
+  const input = app.container.querySelector<HTMLInputElement>("#as-search-input")!;
+  input.value = "Card A";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  app.control(".as-search button[type=submit]").click();
+  await waitForSolid(() => expect(app.container.querySelectorAll(".as-row")).toHaveLength(1));
+  await app.open("A");
+  app.catalog.splice(0, 1);
+  app.control(".as-search button[type=button]").click();
+  await waitForSolid(() => {
+    expect(app.container.querySelectorAll(".as-row")).toHaveLength(1);
+    expect(app.control(".as-row").dataset.nodeId).toBe("B");
+  });
 });

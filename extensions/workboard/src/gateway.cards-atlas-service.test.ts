@@ -229,6 +229,51 @@ describe("workboard atlas service contract", () => {
     expect(missing.ok).toBe(false);
   });
 
+  it("rejects a decision comment that the final metadata trim cannot retain", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const card = await store.create({
+      title: "Full card",
+      status: "blocked",
+      labels: ["decision"],
+    });
+    const createdAt = 1700000000000;
+    const full = await store.update(card.id, {
+      metadata: {
+        review: {
+          id: "review",
+          cardId: card.id,
+          documents: [{ ref: "doc", label: "Draft", sourceHash: "hash" }],
+          annotations: Array.from({ length: 4 }, (_, index) => ({
+            id: "a-" + index,
+            documentRef: "doc",
+            anchor: { kind: "pdf-rect", page: 1, rect: [0, 0, 10, 10] },
+            body: "z".repeat(1810),
+            author: "operator",
+            createdAt,
+          })),
+        },
+        reviewRequests: Array.from({ length: 20 }, (_, index) => ({
+          id: "r-" + index,
+          documentId: "doc-" + index,
+          label: "x".repeat(177),
+          link: "/r/" + index,
+          reason: "y".repeat(500),
+          createdAt,
+          status: "open",
+        })),
+      },
+    });
+    const before = await store.get(card.id);
+    const result = await invoke("cards.comment", {
+      id: card.id,
+      expectedUpdatedAt: full.updatedAt,
+      body: "Decision: " + "界".repeat(400),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error?.message).toContain("metadata budget");
+    expect(await store.get(card.id)).toEqual(before);
+  });
+
   it("records a decision only through the regular comment and conditional ready move, including conflicts and partial effects", async () => {
     const { store, invoke } = createAtlasServiceAdapter();
     const card = await store.create({
@@ -386,7 +431,10 @@ describe("workboard atlas service contract", () => {
         expectedUpdatedAt: card.updatedAt,
       }),
     ]);
-    expect([firstComment.ok, secondComment.ok].toSorted()).toEqual([false, true]);
+    expect([firstComment.ok, secondComment.ok].toSorted((a, b) => Number(a) - Number(b))).toEqual([
+      false,
+      true,
+    ]);
     const conflict = firstComment.ok ? secondComment : firstComment;
     expect(conflict.error?.code).toBe("workboard_conflict");
     const afterComment = await store.get(card.id);
@@ -405,7 +453,10 @@ describe("workboard atlas service contract", () => {
       invoke("cards.move", moveParams),
       invoke("cards.move", moveParams),
     ]);
-    expect([firstMove.ok, secondMove.ok].toSorted()).toEqual([false, true]);
+    expect([firstMove.ok, secondMove.ok].toSorted((a, b) => Number(a) - Number(b))).toEqual([
+      false,
+      true,
+    ]);
     const afterMove = await store.get(card.id);
     expect(afterMove).toMatchObject({ status: "ready" });
     expect(afterMove?.labels).not.toContain("decision");

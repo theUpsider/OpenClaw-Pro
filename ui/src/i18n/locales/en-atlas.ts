@@ -326,11 +326,11 @@ const enAtlas = {
       commentUnclear:
         "Write error: {message}. Effect unclear; fresh state loading. No automatic retry.",
       partialForbidden:
-        "Write permission revoked between steps: the comment may be saved, the move was refused. Not counted as success; fresh state loading.",
+        "Write permission revoked between steps: the comment was saved, the move was refused. Check the card before retrying.",
       partialConflict:
-        "Conflict between comment and move: the comment stands, the card stays blocked. Not counted as success; fresh state loading.",
+        "Conflict between comment and move: the comment stands. Check the current status before retrying.",
       partialFailed:
-        "Comment saved, move failed: {message}. Not counted as success; fresh state loading.",
+        "Comment saved, move not confirmed: {message}. Check the card before retrying.",
       unassigned: "Unassigned",
       noProof: "No proof stored",
       none: "None",

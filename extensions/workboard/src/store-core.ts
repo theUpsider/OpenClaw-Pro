@@ -154,6 +154,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
+      requiredCommentId?: string;
       /**
        * Explicit audit event for a metadata write whose change the generic
        * `updateEvent` inference would misreport (for example an unlink, which
@@ -184,6 +185,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
+      requiredCommentId?: string;
       event?: Omit<WorkboardEvent, "id" | "at">;
       eventAt?: number;
     } = {},
@@ -745,6 +747,12 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       existing,
       metadataWriteOptions,
     );
+    if (
+      options.requiredCommentId !== undefined &&
+      !next.metadata.comments?.some((entry) => entry.id === options.requiredCommentId)
+    ) {
+      throw new Error("comment does not fit the card metadata budget.");
+    }
     // Placement stays fixed from claim through execution settlement. Check the
     // existing owner after normalizing the entire patch so metadata replacement
     // or a simultaneous claim/status clear cannot bypass the launch fence.
@@ -932,6 +940,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         interaction: scope?.interaction,
         expectedUpdatedAt: options.expectedUpdatedAt,
         assertOwnerCurrent: options.assertOwnerCurrent,
+        requiredCommentId: comment.id,
       },
     );
   }

@@ -543,25 +543,27 @@ export function noticeClasses(notice?: string): string {
   return notice ? `as-notice as-notice-${notice}` : "";
 }
 
+function isErrorRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 export function errorShape(error: unknown): {
   message: string;
   code: string;
   conflict: boolean;
   forbidden: boolean;
 } {
-  const record = (error && typeof error === "object" ? error : {}) as {
-    message?: unknown;
-    code?: unknown;
-    gatewayCode?: unknown;
-    details?: unknown;
-  };
-  const details = (record.details && typeof record.details === "object" ? record.details : {}) as {
-    type?: unknown;
-  };
-  const code = String(record.gatewayCode ?? record.code ?? "").trim();
-  const rawMessage = typeof record.message === "string" ? record.message : String(error ?? "");
+  const record = isErrorRecord(error) ? error : {};
+  const details = isErrorRecord(record.details) ? record.details : {};
+  const rawCode = record.gatewayCode ?? record.code;
+  const code = typeof rawCode === "string" ? rawCode.trim() : "";
+  const rawMessage =
+    typeof record.message === "string" ? record.message : typeof error === "string" ? error : "";
   const message = rawMessage.replace(/[\r\n\t]+/g, " ").slice(0, 220);
-  const conflict = code === "workboard_conflict" || details.type === "workboard_card_conflict";
+  const conflict =
+    code === "CONFLICT" ||
+    code === "workboard_conflict" ||
+    details.type === "workboard_card_conflict";
   const forbidden =
     code === "FORBIDDEN" ||
     code === "UNAUTHORIZED" ||

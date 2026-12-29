@@ -3,11 +3,6 @@ import type {
   WorkboardBoardSummary,
   WorkboardCard,
   WorkboardCardCursor,
-  WorkboardCardDetailResult,
-  WorkboardDecisionListResult,
-  WorkboardDecisionOption,
-  WorkboardCardSummary,
-  WorkboardCardSummaryPage,
   WorkboardChange,
   WorkboardClassification,
   WorkboardListResult,
@@ -15,12 +10,8 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
-import {
-  resolveWorkboardCardNotice,
-  resolveWorkboardDecisionChoices,
-  WORKBOARD_DECISION_LABEL,
-  WORKBOARD_STATUSES,
-} from "@openclaw/workboard-contract";
+import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
+import { WorkboardAtlasReader } from "./atlas-reader.js";
 import { redactClaimToken } from "./card-redaction.js";
 import {
   normalizeWorkboardClassifications,
@@ -30,8 +21,6 @@ import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
   WorkboardCardStore,
-  WorkboardCardDetailRecord,
-  WorkboardCardSummaryRecord,
   WorkboardKeyedStore,
   WorkboardSessionPlacementWrite,
   WorkboardSessionsBoardStore,
@@ -49,49 +38,6 @@ import { WorkboardStoreRuntime } from "./store-runtime.js";
 
 const CARD_LIST_CACHE_LIMIT = 64;
 
-function summaryHasDecision(
-  record: Pick<WorkboardCardSummaryRecord, "status" | "labels" | "archived">,
-): boolean {
-  return (
-    !record.archived &&
-    record.status === "blocked" &&
-    record.labels.some((label) => label.trim().toLowerCase() === WORKBOARD_DECISION_LABEL)
-  );
-}
-
-function presentCardSummary(record: WorkboardCardSummaryRecord): WorkboardCardSummary {
-  const notice = resolveWorkboardCardNotice(record);
-  return {
-    id: record.id,
-    title: record.title,
-    status: record.status,
-    priority: record.priority,
-    labels: record.labels,
-    boardId: record.boardId,
-    ...(record.agentId === undefined ? {} : { agentId: record.agentId }),
-    position: record.position,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
-    archived: record.archived,
-    decision: summaryHasDecision(record),
-    ...(record.askKind === undefined ? {} : { askKind: record.askKind }),
-    ...(record.lastProofStatus === undefined ? {} : { lastProofStatus: record.lastProofStatus }),
-    ...(notice === undefined ? {} : { notice }),
-  };
-}
-
-function presentDecisionChoices(record: {
-  notes?: string;
-  decisionOptions?: WorkboardDecisionOption[];
-}) {
-  return resolveWorkboardDecisionChoices({
-    ...(record.notes === undefined ? {} : { notes: record.notes }),
-    ...(record.decisionOptions === undefined
-      ? {}
-      : { metadata: { automation: { decisionOptions: record.decisionOptions } } }),
-  });
-}
-
 function emptyBoardSummary(id: string): WorkboardBoardSummary {
   return { id, total: 0, active: 0, archived: 0, byStatus: {} };
 }
@@ -104,6 +50,7 @@ export class WorkboardBoardNotEmptyError extends Error {
 }
 
 export class WorkboardBoardStore extends WorkboardStoreRuntime {
+  readonly atlas: WorkboardAtlasReader;
   protected readonly store: WorkboardCardStore;
   protected readonly boardStore: WorkboardKeyedStore<PersistedWorkboardBoard>;
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
@@ -129,6 +76,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
     this.limitProvider = stores.classificationLimit ?? (() => MAX_WORKBOARD_CLASSIFICATIONS);
     this.store = this.trackCardStore(store);
+    this.atlas = new WorkboardAtlasReader((query) =>
+      this.runOperation(() => {
+        this.refreshWriteReceipt();
+        return query(store, this.cardsRevision);
+      }),
+    );
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;
     this.subscriptionStore = {
@@ -223,92 +176,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         this.cardLists.set(cacheKey, pending);
       }
       return pending;
-    });
-  }
-
-  async listCardSummaries(options: {
-    boardId?: unknown;
-    query?: string;
-    after?: WorkboardCardCursor;
-    limit: number;
-  }): Promise<WorkboardCardSummaryPage> {
-    return await this.runOperation(async () => {
-      this.refreshWriteReceipt();
-      const boardId = normalizeBoardId(options.boardId);
-      const record = await this.store.listCardSummaries({
-        ...(boardId === undefined ? {} : { boardId }),
-        ...(options.query ? { query: options.query } : {}),
-        ...(options.after === undefined ? {} : { after: options.after }),
-        limit: options.limit,
-      });
-      const last = record.items.at(-1);
-      return {
-        cards: record.items.map((item) => ({
-          ...presentCardSummary(item),
-          ...(item.createdByCardId === undefined ? {} : { createdByCardId: item.createdByCardId }),
-          links: item.links,
-          linksTruncated: item.linksTruncated,
-        })),
-        ...(record.hasMore && last
-          ? {
-              nextCursor: {
-                position: last.position,
-                createdAt: last.createdAt,
-                id: last.id,
-              },
-            }
-          : {}),
-        total: record.total,
-        revision: { ...this.cardsRevision, ...(boardId === undefined ? {} : { boardId }) },
-      };
-    });
-  }
-
-  async listDecisionOffers(limit: number): Promise<WorkboardDecisionListResult> {
-    return await this.runOperation(async () => {
-      this.refreshWriteReceipt();
-      const result = await this.store.listDecisionCandidates(limit);
-      return {
-        cards: result.items.map((record) => ({
-          ...presentCardSummary(record),
-          choices: presentDecisionChoices(record),
-        })),
-        total: result.total,
-        truncated: result.total > result.items.length,
-        revision: { ...this.cardsRevision },
-      };
-    });
-  }
-
-  async cardDetail(id: string): Promise<WorkboardCardDetailResult | undefined> {
-    return await this.runOperation(async () => {
-      this.refreshWriteReceipt();
-      const record: WorkboardCardDetailRecord | undefined = await this.store.getCardDetail(id);
-      if (!record) {
-        return undefined;
-      }
-      return {
-        card: {
-          ...presentCardSummary(record),
-          ...(record.notes === undefined ? {} : { notes: record.notes }),
-          ...(record.ask === undefined ? {} : { ask: record.ask }),
-          ...(record.sessionKey === undefined ? {} : { sessionKey: record.sessionKey }),
-          claimed: record.claimed,
-          links: record.links,
-          linksTruncated: record.linksTruncated,
-          ...(record.lastProof === undefined ? {} : { lastProof: record.lastProof }),
-          artifactCount: record.artifactCount,
-          ...(record.createdByCardId === undefined
-            ? {}
-            : { createdByCardId: record.createdByCardId }),
-          ...(record.interactionSessionKey === undefined
-            ? {}
-            : { interactionSessionKey: record.interactionSessionKey }),
-          openReviewDocumentIds: record.openReviewDocumentIds,
-          choices: presentDecisionChoices(record),
-        },
-        revision: { ...this.cardsRevision },
-      };
     });
   }
 
