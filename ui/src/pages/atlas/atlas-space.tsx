@@ -30,7 +30,7 @@ type Pose = { yaw: number; pitch: number; distance: number; target: Vec3 };
 type TrailStep = {
   id: string;
   title: string;
-  via?: { kind: RelationKind; fromId: string; fromTitle: string };
+  via?: { kind: RelationKind; outgoing: boolean; fromTitle: string };
 };
 type Outcome = {
   tone: "ok" | "partial" | "error";
@@ -62,7 +62,8 @@ const formatTime = (value?: number) =>
     : "—";
 const truncate = (value: string, length: number) =>
   value.length > length ? value.slice(0, length - 1) + "…" : value;
-const relationLabel = (kind: RelationKind) => t(`atlasPage.space.rel.${kind}`);
+const relationLabel = (kind: RelationKind, outgoing = true) =>
+  outgoing ? t(`atlasPage.space.rel.${kind}`) : t(`atlasPage.space.inverse.${kind}`);
 const linkLabel = (raw: string) => {
   const key = raw.toLowerCase();
   return ["parent", "child", "blocks", "blocked_by", "relates_to"].includes(key)
@@ -130,7 +131,7 @@ const overlaps = (a: Box, b: Box) =>
   a.x < b.x + b.w + 3 && a.x + a.w + 3 > b.x && a.y < b.y + b.h + 3 && a.y + a.h + 3 > b.y;
 const clusterCode = (index: number) => String(index + 1).padStart(2, "0");
 
-export function AtlasSpace(props: { scope: AtlasScope }) {
+export function AtlasSpace(props: { scope: AtlasScope; active?: boolean }) {
   const canRead = () => props.scope.spaceRead ?? props.scope.read ?? true;
   const canWrite = () => props.scope.spaceWrite === true;
 
@@ -783,13 +784,11 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     if (!from) {
       return;
     }
-    const kind =
-      raw === "createdByCardId"
-        ? "creates"
-        : edgeFromLink(from.id, { type: raw, targetCardId: id })?.kind;
+    const edge = edgeFromLink(from.id, { type: raw, targetCardId: id });
+    const kind = raw === "createdByCardId" ? "creates" : edge?.kind;
     openNode(id, {
       linkedTitle: title,
-      via: kind ? { kind, fromId: from.id, fromTitle: from.title } : undefined,
+      via: kind ? { kind, outgoing: edge?.from === from.id, fromTitle: from.title } : undefined,
     });
   }
 
@@ -1163,11 +1162,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     const other = first ? graphCards().get(first.otherId) : undefined;
     const relation =
       first && other
-        ? (first.outgoing
-            ? relationLabel(first.edge.kind)
-            : t(`atlasPage.space.inverse.${first.edge.kind}`)) +
-          " " +
-          other.title
+        ? relationLabel(first.edge.kind, first.outgoing) + " " + other.title
         : compare
           ? t(
               clusterId(card) === clusterId(compare)
@@ -1902,7 +1897,9 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   // Static views redraw only on interaction or a data change. Animate selected links at ~30 fps.
   createInterval(scheduleDraw, () =>
-    mode() === "3d" && motion() && !reducedMotion() && selectedId() ? 32 : undefined,
+    props.active !== false && mode() === "3d" && motion() && !reducedMotion() && selectedId()
+      ? 32
+      : undefined,
   );
 
   const metricsText = createMemo(() => {
@@ -1939,7 +1936,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     if (last.via) {
       return t("atlasPage.space.whyEdge", {
-        relation: relationLabel(last.via.kind),
+        relation: relationLabel(last.via.kind, last.via.outgoing),
         from: last.via.fromTitle,
       });
     }
@@ -2225,33 +2222,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         </Show>
       </div>
 
-      <Show when={outcomeAt()}>
-        {(current) => (
-          <div
-            class="as-outcome"
-            role="status"
-            aria-live="polite"
-            data-tone={current().tone}
-            data-verified={current().verified ? "true" : "false"}
-          >
-            <strong>
-              {current().tone === "ok"
-                ? t("atlasPage.space.outcomeOk")
-                : current().tone === "partial"
-                  ? t("atlasPage.space.outcomePartial")
-                  : t("atlasPage.space.outcomeError")}
-            </strong>
-            <span>
-              {current().text}
-              <Show when={current().answer}> · „{current().answer}“</Show>
-            </span>
-            <Show when={current().fresh}>
-              <small>{current().fresh}</small>
-            </Show>
-          </div>
-        )}
-      </Show>
-
       <div class="as-body">
         <div
           class="as-stage"
@@ -2498,13 +2468,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                     <>
                       <span aria-hidden="true">›</span>
                       <Show when={step.via}>
-                        {(via) => (
-                          <em>
-                            {relationLabel(via().kind)}
-                            <span class="as-sr"> {t("atlasPage.space.from")}</span> ←{" "}
-                            {truncate(via().fromTitle, 28)}
-                          </em>
-                        )}
+                        {(via) => <em>{relationLabel(via().kind, via().outgoing)}</em>}
                       </Show>
                       <button
                         type="button"
@@ -2536,6 +2500,39 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         </div>
 
         <aside class="as-inspector" aria-label={t("atlasPage.space.inspector")} aria-live="polite">
+          <Show when={outcomeAt()}>
+            {(current) => (
+              <div
+                class="as-outcome"
+                ref={(element) => {
+                  requestAnimationFrame(() => {
+                    if (element.isConnected && props.active !== false) {
+                      element.scrollIntoView?.({ block: "nearest" });
+                    }
+                  });
+                }}
+                role="status"
+                aria-live="polite"
+                data-tone={current().tone}
+                data-verified={current().verified ? "true" : "false"}
+              >
+                <strong>
+                  {current().tone === "ok"
+                    ? t("atlasPage.space.outcomeOk")
+                    : current().tone === "partial"
+                      ? t("atlasPage.space.outcomePartial")
+                      : t("atlasPage.space.outcomeError")}
+                </strong>
+                <span>
+                  {current().text}
+                  <Show when={current().answer}> · „{current().answer}“</Show>
+                </span>
+                <Show when={current().fresh}>
+                  <small>{current().fresh}</small>
+                </Show>
+              </div>
+            )}
+          </Show>
           <Show
             when={selectedId()}
             fallback={
@@ -2751,7 +2748,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                                   openNode(item.otherId, {
                                     via: {
                                       kind: item.edge.kind,
-                                      fromId: current().id,
+                                      outgoing: item.outgoing,
                                       fromTitle: current().title,
                                     },
                                   })

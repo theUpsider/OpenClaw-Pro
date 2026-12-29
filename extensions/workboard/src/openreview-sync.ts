@@ -276,6 +276,11 @@ function workboardReferenceReference(cardId: string, ref: string): string {
   return `workboard-reference:${cardId}:${ref}`;
 }
 
+type ReferenceWrite = {
+  expectedCard?: WorkboardCard;
+  assertOwnerCurrent?: () => void;
+};
+
 type WorkboardReferenceSyncResult = {
   ref: string;
   kind: "url" | "path";
@@ -301,6 +306,7 @@ async function syncWorkboardReferenceReview(params: {
   card: WorkboardCard;
   cardId: string;
   reference: WorkboardTextReference;
+  write?: ReferenceWrite;
   controlUiBasePath?: string;
 }): Promise<WorkboardReferenceSyncResult> {
   const { store, gateway, card, cardId, reference } = params;
@@ -335,6 +341,7 @@ async function syncWorkboardReferenceReview(params: {
         cardId,
         card: params.card,
         scope: undefined,
+        write: params.write,
         controlUiBasePath: params.controlUiBasePath,
         entryId,
         documentId,
@@ -372,6 +379,7 @@ async function syncWorkboardReferenceReview(params: {
         cardId,
         card: params.card,
         scope: undefined,
+        write: params.write,
         controlUiBasePath: params.controlUiBasePath,
         entryId,
         documentId: outcome.documentId,
@@ -432,16 +440,23 @@ export async function linkCardTextReferencesToOpenReview(params: {
   card: WorkboardCard;
   cardId: string;
   controlUiBasePath?: string;
-}): Promise<void> {
+  conditional?: boolean;
+  assertOwnerCurrent?: () => void;
+}): Promise<WorkboardCard> {
   if (!params.gateway) {
-    return;
+    return params.card;
   }
+  const write: ReferenceWrite = {
+    expectedCard: params.conditional ? params.card : undefined,
+    assertOwnerCurrent: params.assertOwnerCurrent,
+  };
   for (const reference of cardTextReferences(params.card)) {
     try {
       await syncWorkboardReferenceReview({
         store: params.store,
         gateway: params.gateway,
-        card: params.card,
+        card: write.expectedCard ?? params.card,
+        write,
         cardId: params.cardId,
         reference,
         ...(params.controlUiBasePath === undefined
@@ -454,6 +469,7 @@ export async function linkCardTextReferencesToOpenReview(params: {
       );
     }
   }
+  return write.expectedCard ?? params.card;
 }
 
 /** The `docReviewCode` travel detail the docreview RPC attaches to refused requests. */
@@ -528,6 +544,7 @@ async function upsertRequest(params: {
   scope: WorkboardMutationScope | undefined;
   controlUiBasePath: string | undefined;
   entryId: string;
+  write?: ReferenceWrite;
   documentId: string;
   label: string;
   link: string;
@@ -553,9 +570,16 @@ async function upsertRequest(params: {
     },
     params.scope,
     params.controlUiBasePath,
+    {
+      expectedUpdatedAt: params.write?.expectedCard?.updatedAt,
+      assertOwnerCurrent: params.write?.assertOwnerCurrent,
+    },
   );
   if (!result.changed) {
     return "unchanged";
+  }
+  if (params.write?.expectedCard) {
+    params.write.expectedCard = result.card;
   }
   return preexisting ? "updated" : "created";
 }

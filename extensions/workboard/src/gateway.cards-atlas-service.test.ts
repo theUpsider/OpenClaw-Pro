@@ -95,6 +95,18 @@ describe("workboard atlas service contract", () => {
     expect((await invoke("cards.overview", { limit: 0 })).ok).toBe(false);
   });
 
+  it("matches literal title substrings including wildcard characters before pagination", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    for (const title of ["AxB", "A long B", "A_B", "A%B", "A!B"]) {
+      await store.create({ title });
+    }
+    for (const symbol of ["_", "%", "!"]) {
+      const result = await invoke("cards.overview", { q: `a${symbol}b`, limit: 1 });
+      expect(result.ok).toBe(true);
+      expect(result.data).toMatchObject({ cards: [{ title: `A${symbol}B` }], total: 1 });
+    }
+  });
+
   it("returns open decisions prioritized, independent of page position and excluding archived/review", async () => {
     const { store, invoke } = createAtlasServiceAdapter();
     for (let index = 0; index < 30; index += 1) {

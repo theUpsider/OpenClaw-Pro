@@ -198,6 +198,30 @@ it("follows a link beyond the search page once and records the real relation", a
   expect(app.detail.mock.calls).toEqual([["A"], ["B"]]);
 });
 
+it.each(["link", "neighbor", "creator"])(
+  "keeps the inverse relation in the path via %s",
+  async (source) => {
+    const app = await setup();
+    if (source === "creator") {
+      app.a.createdByCardId = "B";
+    } else if (source === "link") {
+      app.a.links = [{ type: "blocked_by", targetCardId: "B" }];
+    } else {
+      app.b.links = [{ type: "blocks", targetCardId: "A" }];
+      // The initial index was already parsed. Load B's new outgoing edge before opening A.
+      await app.open("B");
+      app.control(".as-back").click();
+      flush();
+    }
+    await app.open("A");
+    app.control(".as-linkbtn").click();
+    await app.opened("B");
+    const inverse = source === "creator" ? "created by" : "blocked by";
+    expect(app.control(".as-path").textContent).toContain(inverse);
+    expect(app.container.textContent).toContain("Card A · " + inverse + " · this card");
+  },
+);
+
 it("drops a removed edge when the catalog is refreshed after closing details", async () => {
   const app = await setup();
   app.a.links = [{ type: "blocks", targetCardId: "B" }];

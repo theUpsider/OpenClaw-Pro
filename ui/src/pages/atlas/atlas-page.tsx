@@ -740,13 +740,13 @@ function createAtlasView(scope: AtlasScope) {
   );
 }
 
-function AtlasSpacePage() {
+function AtlasSpacePage(props: { active: boolean }) {
   const context = useApplication();
   const [scope, setScope] = createSignal<AtlasScope | null>(null);
   onSettled(() => observeAtlas(context, setScope));
   return (
     <Show keyed when={scope()} fallback={<p role="status">{t("atlasPage.offline")}</p>}>
-      {(value) => <AtlasSpace scope={value} />}
+      {(value) => <AtlasSpace scope={value} active={props.active} />}
     </Show>
   );
 }
@@ -771,8 +771,13 @@ export function AtlasPage() {
           {t("atlasPage.space.viewClassic")}
         </button>
       </nav>
-      <Show when={view() === "space"} fallback={<AtlasClassicPage />}>
-        <AtlasSpacePage />
+      {/* Switching views must not cancel a confirmed write or discard a partial receipt.
+          AtlasSpacePage still retires its keyed space on authority changes. */}
+      <div hidden={view() !== "space"}>
+        <AtlasSpacePage active={view() === "space"} />
+      </div>
+      <Show when={view() === "classic"}>
+        <AtlasClassicPage />
       </Show>
     </div>
   );

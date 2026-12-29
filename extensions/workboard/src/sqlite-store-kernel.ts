@@ -704,6 +704,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   listCardSummaries(scope: WorkboardCardSummaryQuery): WorkboardCardSummaryPageRecord {
+    return runEngineStoreReadSnapshot(this.db, () => this.readCardSummaries(scope));
+  }
+
+  private readCardSummaries(scope: WorkboardCardSummaryQuery): WorkboardCardSummaryPageRecord {
     const summaryColumns = [
       "id",
       "board_id",
@@ -721,8 +725,21 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (scope.boardId !== undefined) {
         query = query.where("board_id", "=", scope.boardId);
       }
-      if (scope.query) {
-        query = query.where("title", "like", `%${scope.query}%`);
+      const term = scope.query;
+      if (term) {
+        // Literal title substring, not a LIKE pattern. Both engines use a one-based index.
+        const position =
+          "query" in this.db && typeof this.db.query === "function" ? "strpos" : "instr";
+        query = query.where((eb) =>
+          eb(
+            eb.fn<number>(position, [
+              eb.fn<string>("lower", ["title"]),
+              eb.fn<string>("lower", [eb.val(term)]),
+            ]),
+            ">",
+            0,
+          ),
+        );
       }
       return query;
     };
@@ -778,6 +795,13 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   listDecisionCandidates(limit: number): {
+    items: WorkboardDecisionCandidateRecord[];
+    total: number;
+  } {
+    return runEngineStoreReadSnapshot(this.db, () => this.readDecisionCandidates(limit));
+  }
+
+  private readDecisionCandidates(limit: number): {
     items: WorkboardDecisionCandidateRecord[];
     total: number;
   } {
@@ -848,6 +872,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   getCardDetail(id: string): WorkboardCardDetailRecord | undefined {
+    return runEngineStoreReadSnapshot(this.db, () => this.readCardDetail(id));
+  }
+
+  private readCardDetail(id: string): WorkboardCardDetailRecord | undefined {
     const row = executeSqliteQueryTakeFirstSync(
       this.db,
       getNodeSqliteKysely<WorkboardCardDatabase>(this.db)

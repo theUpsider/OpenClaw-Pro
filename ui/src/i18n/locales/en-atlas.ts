@@ -259,7 +259,7 @@ const enAtlas = {
       from: "from",
       pin: "Hold",
       unpin: "Release",
-      whyEdge: "Why near: explicit “{relation}” edge from {from}.",
+      whyEdge: "Explicit link: {from} · {relation} · this card.",
       whyCluster: "Why near: cluster anchor from explicit board membership “{cluster}”.",
       inspector: "Card details",
       close: "Close",

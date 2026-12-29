@@ -261,28 +261,33 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
     input: WorkboardReviewRequestUpsertInput,
     scope?: WorkboardMutationScope,
     controlUiBasePath?: string,
+    options: { expectedUpdatedAt?: number; assertOwnerCurrent?: () => void } = {},
   ): Promise<WorkboardReviewRequestMutationResult> {
     const now = Date.now();
     return await this.enqueueMutation(async () => {
       let changed = false;
       let entry: WorkboardReviewRequest | undefined;
-      const card = await this.updateMetadataDirect(id, (existing) => {
-        assertCanMutateClaimedCard(existing, scope);
-        const upserted = upsertWorkboardReviewRequest(
-          existing.metadata?.reviewRequests,
-          input,
-          now,
-          controlUiBasePath,
-        );
-        changed = upserted.changed;
-        entry = upserted.entry;
-        if (!upserted.changed) {
-          return undefined;
-        }
-        return { ...existing.metadata, reviewRequests: upserted.entries };
-      });
+      const card = await this.updateMetadataDirect(
+        id,
+        (existing) => {
+          assertCanMutateClaimedCard(existing, scope);
+          const upserted = upsertWorkboardReviewRequest(
+            existing.metadata?.reviewRequests,
+            input,
+            now,
+            controlUiBasePath,
+          );
+          changed = upserted.changed;
+          entry = upserted.entry;
+          if (!upserted.changed) {
+            return undefined;
+          }
+          return { ...existing.metadata, reviewRequests: upserted.entries };
+        },
+        { expectedUpdatedAt: options.expectedUpdatedAt },
+      );
       return { card, changed, ...(entry ? { entry } : {}) };
-    });
+    }, options.assertOwnerCurrent);
   }
 
   /**

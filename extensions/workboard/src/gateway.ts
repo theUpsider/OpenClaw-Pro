@@ -624,18 +624,23 @@ export function registerWorkboardGatewayMethods(params: {
     "workboard.cards.comment",
     WRITE_SCOPE,
     async ({ params: input, sessionMutationCommitGuard }) => {
+      const expectedUpdatedAt = readExpectedUpdatedAt(input);
       const card = await store.addComment(readId(input), input, undefined, {
-        expectedUpdatedAt: readExpectedUpdatedAt(input),
+        expectedUpdatedAt,
         assertOwnerCurrent: sessionMutationCommitGuard,
       });
       if (openReview?.enabled() ?? true) {
-        await linkCardTextReferencesToOpenReview({
-          store,
-          gateway: api.runtime.gateway,
-          card,
-          cardId: card.id,
-          controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
-        });
+        return redactCardResult(
+          linkCardTextReferencesToOpenReview({
+            conditional: expectedUpdatedAt !== undefined,
+            assertOwnerCurrent: sessionMutationCommitGuard,
+            store,
+            gateway: api.runtime.gateway,
+            card,
+            cardId: card.id,
+            controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
+          }),
+        );
       }
       return redactCardResult(Promise.resolve(card));
     },
