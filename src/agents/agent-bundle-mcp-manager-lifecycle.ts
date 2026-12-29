@@ -10,6 +10,7 @@ import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-sch
 import { logWarn } from "../logger.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { McpCleanupFailures } from "./agent-bundle-mcp-cleanup.js";
 import {
   createSessionMcpCatalogStore,
   type SessionMcpCatalogStore,
@@ -30,10 +31,14 @@ const CAPACITY_CLEANUP_WAIT_MS = 5_000;
 
 export type SessionMcpConfigPublication = SessionMcpConfigReload & { pluginGeneration: number };
 
+type RuntimeSlot = { idleTtlMs: number };
+
 type RuntimeDisposalReceipt = {
   sessionId: string;
   pending: Set<Promise<void>>;
+  failures: McpCleanupFailures;
   failure?: PromiseRejectedResult;
+  slots: Set<RuntimeSlot>;
   agentId?: string;
 };
 
@@ -49,8 +54,8 @@ type SessionMcpRuntimeManagerStore = SessionMcpCatalogStore & {
   disposalInFlight?: Promise<void>;
   pendingDisposals: Map<string, RuntimeDisposalReceipt>;
   createRuntime: CreateSessionMcpRuntime;
-  runtimeSlots: WeakMap<SessionMcpRuntime, { idleTtlMs: number }>;
-  liveRuntimeSlots: Set<{ idleTtlMs: number }>;
+  runtimeSlots: WeakMap<SessionMcpRuntime, RuntimeSlot>;
+  liveRuntimeSlots: Set<RuntimeSlot>;
   scheduler: GatewayScheduler;
   idleSweepJob: GatewayScheduledJob | undefined;
 };
@@ -113,14 +118,19 @@ export function createSessionMcpRuntimeManagerLifecycle(
     runtimeKey: string,
     existing: SessionMcpRuntime | undefined,
     hasServers: boolean,
-  ): Promise<{ idleTtlMs: number }> => {
+  ): Promise<RuntimeSlot> => {
     if (hasServers && store.pendingDisposals.get(runtimeKey)?.failure) {
       throw capacityRefusal(
         "MCP tools are temporarily unavailable: the previous runtime has not confirmed shutdown. This turn will continue without MCP tools; restart the Gateway before retrying.",
       );
     }
-    const slot = (existing && store.runtimeSlots.get(existing)) ?? { idleTtlMs: 0 };
-    if (!hasServers || store.liveRuntimeSlots.has(slot)) {
+    const previous = existing && store.runtimeSlots.get(existing);
+    if (existing && previous && store.liveRuntimeSlots.has(previous)) {
+      store.runtimeSlots.delete(existing);
+      return previous;
+    }
+    const slot = { idleTtlMs: 0 };
+    if (!hasServers) {
       return slot;
     }
     const cleanupDeadline = performance.now() + CAPACITY_CLEANUP_WAIT_MS;
@@ -153,17 +163,30 @@ export function createSessionMcpRuntimeManagerLifecycle(
     store.liveRuntimeSlots.add(slot);
     return slot;
   };
+  const emptyClosures = new WeakMap<SessionMcpRuntime, McpCleanupFailures>();
   const releaseEmptyRuntimeSlot = async (runtimeKey: string, runtime: SessionMcpRuntime) => {
     const slot = store.runtimeSlots.get(runtime);
     if (!slot) {
       return;
     }
-    if (!runtime.joinCleanup) {
-      throw new Error("MCP runtime does not expose cleanup ownership");
+    const ownsSlot = () =>
+      store.runtimesBySessionId.get(runtimeKey) === runtime &&
+      store.runtimeSlots.get(runtime) === slot;
+    let failures = emptyClosures.get(runtime);
+    if (!failures) {
+      failures = new McpCleanupFailures(() => {
+        if (ownsSlot()) {
+          void releaseEmptyRuntimeSlot(runtimeKey, runtime).catch(() =>
+            recordAgentCleanupFailure(),
+          );
+        }
+      });
+      emptyClosures.set(runtime, failures);
     }
-    await runtime.joinCleanup();
+    await failures.join(runtime);
+    failures.assertClosed(runtime);
     const owner = sessionMcpRuntimeOwners.get(runtime);
-    if (store.runtimesBySessionId.get(runtimeKey) === runtime && owner?.hasServers() !== true) {
+    if (ownsSlot() && owner?.hasServers() !== true) {
       store.liveRuntimeSlots.delete(slot);
       if (
         owner?.hasServers() === false &&
@@ -177,41 +200,78 @@ export function createSessionMcpRuntimeManagerLifecycle(
       }
     }
   };
+  const finishDisposal = (runtimeKey: string, receipt: RuntimeDisposalReceipt) => {
+    if (
+      receipt.pending.size ||
+      receipt.failures.failed ||
+      store.pendingDisposals.get(runtimeKey) !== receipt
+    ) {
+      return;
+    }
+    store.pendingDisposals.delete(runtimeKey);
+    const current = store.runtimesBySessionId.get(runtimeKey);
+    for (const slot of receipt.slots) {
+      if (!current || store.runtimeSlots.get(current) !== slot) {
+        store.liveRuntimeSlots.delete(slot);
+      }
+    }
+  };
+  const disposalReceipt = (runtimeKey: string, sessionId: string): RuntimeDisposalReceipt => {
+    const existing = store.pendingDisposals.get(runtimeKey);
+    if (existing) {
+      return existing;
+    }
+    const receipt: RuntimeDisposalReceipt = {
+      sessionId,
+      pending: new Set(),
+      slots: new Set(),
+      failures: new McpCleanupFailures(() => {
+        finishDisposal(runtimeKey, receipt);
+        pruneSessionBookkeeping();
+      }),
+    };
+    store.pendingDisposals.set(runtimeKey, receipt);
+    return receipt;
+  };
+  const releaseReplacementSlot = (runtimeKey: string, slot: RuntimeSlot) => {
+    if (!store.liveRuntimeSlots.has(slot)) {
+      return;
+    }
+    const receipt = store.pendingDisposals.get(runtimeKey);
+    if (receipt) {
+      receipt.slots.add(slot);
+    } else {
+      store.liveRuntimeSlots.delete(slot);
+    }
+  };
   const disposeRuntime = async (
     runtimeKey: string,
     runtime: SessionMcpRuntime,
     releaseSlot = true,
   ) => {
-    const receipt: RuntimeDisposalReceipt = store.pendingDisposals.get(runtimeKey) ?? {
-      sessionId: runtime.sessionId,
-      pending: new Set(),
-    };
+    const receipt = disposalReceipt(runtimeKey, runtime.sessionId);
     receipt.agentId ??= runtimeAgentId(runtime);
-    store.pendingDisposals.set(runtimeKey, receipt);
-    const closing = Promise.resolve().then(async () => {
-      await runtime.dispose();
-      if (!runtime.joinCleanup) {
-        throw new Error("MCP runtime does not expose cleanup ownership");
-      }
-      await runtime.joinCleanup();
-    });
+    const slot = store.runtimeSlots.get(runtime);
+    if (releaseSlot && slot && store.liveRuntimeSlots.has(slot)) {
+      receipt.slots.add(slot);
+    }
+    const closing = Promise.resolve().then(() => receipt.failures.disposeAndJoin(runtime));
     receipt.pending.add(closing);
     try {
       await closing;
-      const slot = store.runtimeSlots.get(runtime);
-      if (releaseSlot && slot) {
-        store.liveRuntimeSlots.delete(slot);
-        store.runtimeSlots.delete(runtime);
-      }
     } catch (error) {
       receipt.failure ??= { status: "rejected", reason: error };
       recordAgentCleanupFailure();
       throw error;
     } finally {
-      receipt.pending.delete(closing);
-      if (receipt.pending.size === 0 && !receipt.failure) {
-        store.pendingDisposals.delete(runtimeKey);
+      if (
+        store.runtimeSlots.get(runtime) === slot &&
+        store.runtimesBySessionId.get(runtimeKey) !== runtime
+      ) {
+        store.runtimeSlots.delete(runtime);
       }
+      receipt.pending.delete(closing);
+      finishDisposal(runtimeKey, receipt);
     }
   };
   const trackDisposal = (runtimeKeys: string[], close: () => Promise<void>): Promise<void> => {
@@ -224,19 +284,14 @@ export function createSessionMcpRuntimeManagerLifecycle(
       .finally(() => {
         for (const runtimeKey of runtimeKeys) {
           const pending = store.pendingDisposals.get(runtimeKey);
-          pending?.pending.delete(disposal);
-          if (pending?.pending.size === 0 && !pending.failure) {
-            store.pendingDisposals.delete(runtimeKey);
+          if (pending?.pending.delete(disposal)) {
+            finishDisposal(runtimeKey, pending);
           }
         }
         pruneSessionBookkeeping();
       });
     for (const runtimeKey of runtimeKeys) {
-      const pending = store.pendingDisposals.get(runtimeKey) ?? {
-        sessionId: parseRuntimeCacheSessionId(runtimeKey),
-        pending: new Set(),
-      };
-      store.pendingDisposals.set(runtimeKey, pending);
+      const pending = disposalReceipt(runtimeKey, parseRuntimeCacheSessionId(runtimeKey));
       pending.pending.add(disposal);
     }
     return disposal;
@@ -592,6 +647,7 @@ export function createSessionMcpRuntimeManagerLifecycle(
     setScheduler,
     reserveRuntimeSlot,
     releaseEmptyRuntimeSlot,
+    releaseReplacementSlot,
     disposeRuntime,
     ensureIdleSweepTimer,
     disposeRuntimeKeyNow,

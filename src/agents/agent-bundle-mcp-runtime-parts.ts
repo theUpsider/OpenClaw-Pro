@@ -1,3 +1,4 @@
+import { McpCleanupFailures } from "./agent-bundle-mcp-cleanup.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
@@ -94,20 +95,12 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
   );
   let invalidated = false;
   let pendingDisposal = Promise.resolve();
-  let cleanupFailure: PromiseRejectedResult | undefined;
+  const failures = new McpCleanupFailures();
   const disposeParts = (parts: SessionMcpRuntime[]) => {
     pendingDisposal = Promise.allSettled([
       pendingDisposal,
-      ...parts.map(async (part) => {
-        await part.dispose();
-        if (!part.joinCleanup) {
-          throw new Error("MCP runtime does not expose cleanup ownership");
-        }
-        await part.joinCleanup();
-      }),
-    ]).then((results) => {
-      cleanupFailure ??= results.find((result) => result.status === "rejected");
-    });
+      ...parts.map((part) => failures.disposeAndJoin(part)),
+    ]).then(() => undefined);
     return pendingDisposal;
   };
   const runtime = createCombinedSessionMcpRuntime({
@@ -143,18 +136,11 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
     },
   };
   runtime.mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
-  const joinParts = runtime.joinCleanup;
+  const combined = { joinCleanup: runtime.joinCleanup };
   runtime.joinCleanup = async () => {
     await pendingDisposal;
-    try {
-      await joinParts?.();
-    } catch (error) {
-      cleanupFailure ??= { status: "rejected", reason: error };
-    }
-    if (cleanupFailure) {
-      recordAgentCleanupFailure();
-      throw cleanupFailure.reason;
-    }
+    await failures.join(runtime, combined).catch(() => undefined);
+    failures.assertClosed(runtime);
   };
   runtime.dispose = async () => {
     connectFingerprints.clear();
@@ -163,7 +149,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
     owned.clear();
     sessionMcpRuntimeOwners.delete(runtime);
     await disposeParts(retired);
-    if (cleanupFailure) {
+    if (failures.failed) {
       recordAgentCleanupFailure();
     }
   };
@@ -188,7 +174,7 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       }
       invalidated = true;
       await disposeParts(retired);
-      if (cleanupFailure) {
+      if (failures.failed) {
         recordAgentCleanupFailure();
       }
     },

@@ -361,6 +361,43 @@ describe("OpenClawStdioClientTransport", () => {
   );
 
   it.each([true, false])(
+    "requires late descendant extinction after the root exits (confirmed=%s)",
+    async (confirmed) => {
+      const { closeOwnedStdioProcess } = await vi.importActual<
+        typeof import("../process/owned-stdio.js")
+      >("../process/owned-stdio.js");
+      closeMock.mockImplementation(closeOwnedStdioProcess);
+      vi.useFakeTimers();
+      const { transport, root, extinction } = await startedFixture();
+      const settled = vi.fn();
+      const disposal = disposeMcpClient(
+        {
+          transport,
+          transportType: "stdio",
+          client: { close: () => transport.close() },
+          onLateClose: (confirmation) => {
+            void confirmation.then(settled);
+          },
+        },
+        50,
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(disposal).resolves.toBe("uncertain");
+      root.resolve({ code: 0, signal: null });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(settled).not.toHaveBeenCalled();
+      if (confirmed) {
+        extinction.resolve();
+      } else {
+        extinction.reject(new Error("descendant extinction not confirmed"));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(confirmed);
+      expect(closeMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([true, false])(
     "joins the owner's original deadline across MCP outer force (confirmed=%s)",
     async (confirmed) => {
       const { closeOwnedStdioProcess } = await vi.importActual<

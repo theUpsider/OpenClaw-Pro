@@ -533,7 +533,7 @@ function createServerMcpRuntime(
                 }
                 probe.detach();
                 await retireSessionIfCurrent(session!);
-                if (disposals.failed) {
+                if (disposals.cleanup.failed) {
                   throw new Error("MCP probe cleanup could not confirm closure", {
                     cause: error,
                   });
@@ -909,12 +909,18 @@ function createServerMcpRuntime(
     },
     async joinCleanup() {
       await disposal;
-      await Promise.allSettled(disposals.pending);
-      if (disposals.failed) {
-        recordAgentCleanupFailure();
-        const error = new Error("MCP runtime cleanup could not confirm closure");
-        recordModelFallbackStop(error);
-        throw error;
+      while (disposals.pending.size > 0) {
+        await Promise.allSettled(disposals.pending);
+      }
+      try {
+        disposals.cleanup.assertClosed(runtime);
+      } catch (error) {
+        const failure =
+          error instanceof Error
+            ? error
+            : new Error("MCP runtime cleanup could not confirm closure");
+        recordModelFallbackStop(failure);
+        throw failure;
       }
     },
     dispose() {
@@ -940,23 +946,18 @@ function createServerMcpRuntime(
         nativeChildren.clear();
         disposal = (async () => {
           const childOutcomes = Promise.allSettled(
-            children.map(async (child) => {
-              await child.dispose();
-              await child.joinCleanup?.();
-            }),
+            children.map((child) => disposals.cleanup.disposeAndJoin(child)),
           );
           if (session) {
             await disposals.dispose(session).catch(() => undefined);
           }
           await pendingCatalog?.catch(() => undefined);
           await Promise.allSettled(disposals.pending);
-          if ((await childOutcomes).some((outcome) => outcome.status === "rejected")) {
-            disposals.failed = true;
-          }
+          await childOutcomes;
         })();
       }
       void disposal.then(() => {
-        if (disposals.failed) {
+        if (disposals.cleanup.failed) {
           recordAgentCleanupFailure();
         }
       });
@@ -1000,11 +1001,9 @@ function createServerMcpRuntime(
           if (selected.nativeViewCount === 0) {
             lastUsedAt = Math.max(lastUsedAt, selected.lastUsedAt);
             try {
-              await selected.dispose();
-              await selected.joinCleanup?.();
+              await disposals.cleanup.disposeAndJoin(selected);
               nativeChildren.delete(selected);
             } catch (error) {
-              disposals.failed = true;
               recordAgentCleanupFailure();
               throw error;
             }

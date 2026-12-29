@@ -183,11 +183,11 @@ export function createSessionMcpRuntimeManagerInstall(
         previousCleanup ?? (existing && lifecycle.disposeRuntime(runtimeKey, existing, false)),
         runtime && lifecycle.disposeRuntime(runtimeKey, runtime, false),
       ]);
+      lifecycle.releaseReplacementSlot(runtimeKey, slot);
       const failed = cleanup.find((result) => result.status === "rejected");
       if (failed) {
         throw failed.reason;
       }
-      store.liveRuntimeSlots.delete(slot);
       lifecycle.ensureIdleSweepTimer();
       throw error;
     }

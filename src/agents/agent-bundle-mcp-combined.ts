@@ -6,6 +6,7 @@ import type {
   McpToolCatalog,
   McpToolCatalogDiagnostic,
 } from "./agent-bundle-mcp-catalog.types.js";
+import { McpCleanupFailures } from "./agent-bundle-mcp-cleanup.js";
 import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
@@ -79,7 +80,7 @@ export function createCombinedSessionMcpRuntime(params: {
   const parts = params.parts;
   let activeLeases = 0;
   let disposal: Promise<void> | undefined;
-  let cleanupFailure: PromiseRejectedResult | undefined;
+  const failures = new McpCleanupFailures();
   let lastUsedAt = Math.max(Date.now(), ...parts.map((part) => part.lastUsedAt));
   let cachedCatalog: McpToolCatalog | null = null;
   let mergedSourceCatalogs: ReadonlyArray<McpToolCatalog> | null = null;
@@ -267,28 +268,20 @@ export function createCombinedSessionMcpRuntime(params: {
     },
     async joinCleanup() {
       await disposal;
-      const outcomes = await Promise.allSettled(
-        parts.map(async (part) => {
-          if (!part.joinCleanup) {
-            throw new Error("MCP runtime does not expose cleanup ownership");
-          }
-          await part.joinCleanup();
-        }),
-      );
-      cleanupFailure ??= outcomes.find((outcome) => outcome.status === "rejected");
-      if (cleanupFailure) {
-        recordAgentCleanupFailure();
-        throw cleanupFailure.reason;
-      }
+      await Promise.allSettled(parts.map((part) => failures.join(part)));
+      failures.assertClosed(runtime);
     },
     async dispose() {
       disposal ??= Promise.allSettled(parts.map(async (part) => await part.dispose())).then(
         (outcomes) => {
-          cleanupFailure ??= outcomes.find((outcome) => outcome.status === "rejected");
+          const failure = outcomes.find((outcome) => outcome.status === "rejected");
+          if (failure) {
+            failures.fail(failure.reason);
+          }
         },
       );
       await disposal;
-      if (cleanupFailure) {
+      if (failures.failed) {
         recordAgentCleanupFailure();
       }
     },
