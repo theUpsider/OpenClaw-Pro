@@ -3,6 +3,9 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { AtlasScope } from "./atlas-owner.ts";
 import {
   buildEdges,
+  cardMark,
+  initialOrbit,
+  linkDistances,
   clusterId,
   detailEdgesOf,
   errorShape,
@@ -90,14 +93,15 @@ const relColorVar: Record<RelationKind, string> = {
   related: "--session-color-purple",
   creates: "--session-color-green",
 };
-const noticeColorVar: Record<string, string> = {
-  decision: "--control-ui-environment-amber-ink",
-  input: "--session-color-cyan",
-  external: "--control-ui-environment-purple-ink",
-  incident: "--session-color-red",
-  blocked: "--control-ui-environment-gray-ink",
-  review: "--session-color-blue",
-};
+const marks = {
+  plain: "M 1 0 A 1 1 0 1 1 -1 0 A 1 1 0 1 1 1 0 Z",
+  decision: "M0 -1.32 L1.22 0 0 1.32 -1.22 0Z",
+  input: "M-.38 -1.1 H.38 V-.38 H1.1 V.38 H.38 V1.1 H-.38 V.38 H-1.1 V-.38 H-.38Z",
+  review: "M-1 -1 H1 V1 H-1Z",
+  external: "M-1 -1 H1 L.32 0 1 1 H-1 L-.32 0Z",
+  alert: "M0 -1.3 L1.23 .92 H-1.23Z",
+} as const;
+const shapeKeys = ["plain", "decision", "input", "review", "external", "alert"] as const;
 const clusterColorVars = [
   "--session-color-cyan",
   "--session-color-blue",
@@ -119,26 +123,10 @@ function withAlpha(color: string, alpha: number): string {
   }
   return hex;
 }
-function mix(color: string, target: string, amount: number): string {
-  const parse = (value: string) => {
-    if (/^#[0-9a-f]{6}$/i.test(value.trim())) {
-      const hex = value.trim();
-      return [
-        Number.parseInt(hex.slice(1, 3), 16),
-        Number.parseInt(hex.slice(3, 5), 16),
-        Number.parseInt(hex.slice(5, 7), 16),
-      ] as const;
-    }
-    return [255, 255, 255] as const;
-  };
-  const a = parse(color);
-  const b = parse(target);
-  const channel = (index: 0 | 1 | 2) =>
-    Math.round(a[index] + (b[index] - a[index]) * amount)
-      .toString(16)
-      .padStart(2, "0");
-  return `#${channel(0)}${channel(1)}${channel(2)}`;
-}
+type Box = { x: number; y: number; w: number; h: number };
+const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.w + 3 && a.x + a.w + 3 > b.x && a.y < b.y + b.h + 3 && a.y + a.h + 3 > b.y;
+const clusterCode = (index: number) => String(index + 1).padStart(2, "0");
 
 export function AtlasSpace(props: { scope: AtlasScope }) {
   const scope = props.scope;
@@ -652,8 +640,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   // Camera and poses -------------------------------------------------------
   const defaultPose = (): Pose => ({
-    yaw: 0.62,
-    pitch: 0.28,
+    ...initialOrbit,
     distance: 780,
     target: { x: 0, y: 0, z: 0 },
   });
@@ -688,7 +675,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     const started = performance.now();
     const tickPose = (now: number) => {
       const progress = Math.min(1, (now - started) / duration);
-      const ease = 1 - Math.pow(1 - progress, 3);
+      const ease = 1 - (1 - progress) ** 3;
       cam.yaw = from.yaw + (to.yaw - from.yaw) * ease;
       cam.pitch = from.pitch + (to.pitch - from.pitch) * ease;
       cam.distance = from.distance + (to.distance - from.distance) * ease;
@@ -735,6 +722,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     if (!card) {
       return;
     }
+    setHoverId(undefined);
     const current = trail();
     if (current.at(-1)?.id === id) {
       // Repeated selection keeps trail, pose history and open inputs untouched.
@@ -1128,6 +1116,76 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   // Canvas -----------------------------------------------------------------
+  const focusCard = () => {
+    const cards = graphCards();
+    return (
+      cards.get(hoverId() ?? "") ?? cards.get(selectedId() ?? "") ?? cards.get(pinnedId() ?? "")
+    );
+  };
+  const compareFrom = () => (hoverId() && hoverId() !== selectedId() ? selectedId() : pinnedId());
+  const distances = createMemo(() => {
+    const origin = compareFrom();
+    return origin && graphCards().has(origin) ? linkDistances(origin, adjacency()) : undefined;
+  });
+  const focusInfo = createMemo(() => {
+    const card = focusCard();
+    if (!card) {
+      return undefined;
+    }
+    const links = neighborsOf(card.id);
+    const compareId = compareFrom();
+    const compare = compareId && card.id !== compareId ? graphCards().get(compareId) : undefined;
+    const steps = compare ? distances()?.get(card.id) : undefined;
+    const comparison = compare
+      ? [
+          compare.id === selectedId()
+            ? t("atlasPage.space.toSelection")
+            : t("atlasPage.space.toPin"),
+          steps === undefined
+            ? t("atlasPage.space.noPath")
+            : t("atlasPage.space.hops", { count: String(steps) }),
+        ].join(" · ")
+      : "";
+    const first = compare
+      ? links.find((item) => item.otherId === compare.id)
+      : (links.find((item) => item.edge.kind === "blocks") ??
+        links.find((item) => item.edge.kind === "needs") ??
+        links[0]);
+    const other = first ? graphCards().get(first.otherId) : undefined;
+    const relation =
+      first && other
+        ? (first.outgoing
+            ? relationLabel(first.edge.kind)
+            : t(`atlasPage.space.inverse.${first.edge.kind}`)) +
+          " " +
+          other.title
+        : compare
+          ? t(
+              clusterId(card) === clusterId(compare)
+                ? "atlasPage.space.sameBoard"
+                : "atlasPage.space.otherBoard",
+            )
+          : "";
+    const board = clusterId(card);
+    const index = layout().clusters.findIndex((c) => c.id === board);
+    const notice = card.decision ? "decision" : card.notice;
+    return {
+      card,
+      board,
+      index,
+      relation,
+      comparison,
+      count: links.length,
+      kind: notice ? noticeLabel(notice) : t("atlasPage.space.cardMark"),
+      meta: [
+        statusLabel(card.status),
+        ...(card.priority === "normal" ? [] : [priorityLabel(card.priority)]),
+        card.agentId || t("atlasPage.space.unassigned"),
+      ].join(" · "),
+    };
+  });
+  let focusBox: HTMLDivElement | undefined;
+  const paths = new Map<string, Path2D>();
   let canvas: HTMLCanvasElement | undefined;
   let stage: HTMLDivElement | undefined;
   let drawRaf = 0;
@@ -1153,13 +1211,16 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   function pickAt(x: number, y: number): string | undefined {
+    let best: Hit | undefined;
+    let nearest = Infinity;
     for (const hit of hits) {
-      const reach = Math.max(hit.r + 10, 16);
-      if (Math.hypot(x - hit.x, y - hit.y) <= reach) {
-        return hit.id;
+      const distance = Math.hypot(x - hit.x, y - hit.y);
+      if (distance <= Math.max(hit.r + 5, 12) && distance < nearest) {
+        best = hit;
+        nearest = distance;
       }
     }
-    return undefined;
+    return best?.id;
   }
 
   function drawCanvas(now = performance.now()) {
@@ -1214,7 +1275,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       y: right.z * forward.x - right.x * forward.z,
       z: right.x * forward.y - right.y * forward.x,
     };
-    const focal = (0.5 * height) / Math.tan((54 * Math.PI) / 360);
+    const focal = (0.5 * Math.min(height, width / 1.36)) / Math.tan((54 * Math.PI) / 360);
     const project = (point: Vec3) => {
       const rx = point.x - camPos.x;
       const ry = point.y - camPos.y;
@@ -1243,52 +1304,38 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       const index = clusterNames.indexOf(cluster);
       return palette[index % palette.length]!;
     };
-    const noticeColor = (card: SpaceCard) =>
-      card.notice
-        ? cssColor(noticeColorVar[card.notice] ?? "--session-color-blue", "#72a7ed")
-        : undefined;
     const relationColor = (kind: RelationKind) => cssColor(relColorVar[kind], "#66bccb");
     const ink = cssColor("--text-strong", "#f4f4f5");
     const muted = cssColor("--muted", "#8b8b94");
 
-    // Cluster gravity wells and labels.
-    clusters.forEach((cluster, index) => {
-      const projected = project(anchors.get(cluster.id) ?? cluster.anchor);
-      if (!projected) {
-        return;
+    const background = cssColor("--bg", "#101216");
+    const occupied: Box[] = [];
+    const fits = (box: Box) =>
+      box.x >= 3 &&
+      box.y >= 3 &&
+      box.x + box.w <= width - 3 &&
+      box.y + box.h <= height - 3 &&
+      !occupied.some((b) => overlaps(b, box));
+    const wells = clusters.flatMap((cluster, index) => {
+      const p = project(anchors.get(cluster.id) ?? cluster.anchor);
+      if (!p) {
+        return [];
       }
       const color = palette[index % palette.length]!;
       const dim = clusterDim().size > 0 && !clusterDim().has(cluster.id);
-      const radius = Math.max(40, 150 * projected.scale);
-      const gradient = context.createRadialGradient(
-        projected.x,
-        projected.y,
-        0,
-        projected.x,
-        projected.y,
-        radius,
-      );
-      gradient.addColorStop(0, withAlpha(color, dim ? 0.025 : 0.11));
-      gradient.addColorStop(0.55, withAlpha(color, dim ? 0.012 : 0.045));
-      gradient.addColorStop(1, withAlpha(color, 0));
-      context.globalAlpha = 1;
+      const radius = Math.max(25, (85 + Math.min(42, Math.cbrt(cluster.count) * 6)) * p.scale);
+      context.globalAlpha = dim ? 0.13 : selected ? 0.36 : 1;
+      const gradient = context.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
+      gradient.addColorStop(0, withAlpha(color, 0.22));
+      gradient.addColorStop(1, withAlpha(color, 0.05));
+      context.beginPath();
+      context.arc(p.x, p.y, radius, 0, Math.PI * 2);
       context.fillStyle = gradient;
-      context.beginPath();
-      context.arc(projected.x, projected.y, radius, 0, Math.PI * 2);
       context.fill();
-      context.strokeStyle = withAlpha(color, dim ? 0.12 : 0.26);
+      context.strokeStyle = withAlpha(color, 0.48);
       context.lineWidth = 1;
-      context.beginPath();
-      context.ellipse(projected.x, projected.y, radius * 0.86, radius * 0.42, 0, 0, Math.PI * 2);
       context.stroke();
-      const label = `${truncate(cluster.id, 22)} · ${cluster.count}`;
-      context.font = "600 11px system-ui, sans-serif";
-      const textWidth = context.measureText(label).width;
-      const labelX = clamp(projected.x - textWidth / 2, 8, width - textWidth - 8);
-      const labelY = clamp(projected.y - radius * 0.44 - 8, 16, height - 8);
-      context.fillStyle = withAlpha(color, dim ? 0.45 : 0.95);
-      context.textBaseline = "middle";
-      context.fillText(label, labelX, labelY);
+      return [{ cluster, index, p, color, dim, radius }];
     });
 
     // Project nodes.
@@ -1311,20 +1358,99 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       if (!projected) {
         continue;
       }
-      const degree = neighborsOf(card.id).length;
-      const baseRadius =
-        7.4 + Math.min(degree, 5) * 1.05 + (card.decision ? 2 : 0) + (card.notice ? 0.6 : 0);
+      const baseRadius = cardMark(card) === "plain" ? 6.6 : card.decision ? 11 : 8;
       nodes.push({
         card,
         ...projected,
-        radius: clamp(baseRadius * projected.scale, 2.2, 30),
+        radius: clamp(baseRadius * projected.scale, card.decision ? 5.2 : 2.4, 17),
         dim: isDimmed(card),
       });
     }
-    nodes.sort((a, b) => b.depth - a.depth);
+    const focus = focusCard();
+    nodes.sort(
+      (a, b) =>
+        Number(a.card.id === focus?.id) - Number(b.card.id === focus?.id) ||
+        Number(a.card.decision) - Number(b.card.decision) ||
+        b.depth - a.depth,
+    );
     const projectedById = new Map(nodes.map((node) => [node.card.id, node]));
 
-    // Edges: dim topology, highlighted and labelled only around the selection/hover.
+    const activeNode = focus && projectedById.get(focus.id);
+    const panel = focusBox;
+    let labelBox: Box | undefined;
+    if (panel) {
+      const visible =
+        activeNode &&
+        activeNode.x >= 0 &&
+        activeNode.x <= width &&
+        activeNode.y >= 0 &&
+        activeNode.y <= height;
+      panel.style.visibility = visible ? "visible" : "hidden";
+      if (activeNode && visible) {
+        const { x, y, radius } = activeNode;
+        const w = panel.offsetWidth,
+          h = panel.offsetHeight;
+        const gap = radius + 19;
+        const possible = [
+          { x: x + gap, y: y - h / 2 },
+          { x: x - gap - w, y: y - h / 2 },
+          { x: x - w / 2, y: y + gap },
+          { x: x - w / 2, y: y - gap - h },
+        ].map((pos) => ({
+          x: clamp(pos.x, 6, width - w - 6),
+          y: clamp(pos.y, 6, height - h - 6),
+          w,
+          h,
+        }));
+        const score = (box: Box) => {
+          let cost = 0;
+          for (const node of nodes) {
+            if (node.dim && node !== activeNode) {
+              continue;
+            }
+            const r = node.radius + 5;
+            if (overlaps(box, { x: node.x - r, y: node.y - r, w: 2 * r, h: 2 * r })) {
+              cost +=
+                node === activeNode
+                  ? 10000
+                  : node.card.id === selected || neighborIds.has(node.card.id)
+                    ? 200
+                    : node.card.decision
+                      ? 30
+                      : 1;
+            }
+          }
+          return cost;
+        };
+        labelBox = possible
+          .map((box) => ({ box, cost: score(box) }))
+          .toSorted((a, b) => a.cost - b.cost)[0]!.box;
+        occupied.push(labelBox);
+        const box = labelBox;
+        const transform = `translate(${Math.round(box.x)}px,${Math.round(box.y)}px)`;
+        if (panel.style.transform !== transform) {
+          panel.style.transform = transform;
+        }
+        context.globalAlpha = 1;
+        context.strokeStyle = colorOf(activeNode.card);
+        context.lineWidth = 1.6;
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(clamp(x, box.x, box.x + w), clamp(y, box.y, box.y + h));
+        context.stroke();
+      }
+    }
+    for (const node of nodes) {
+      if (
+        node === activeNode ||
+        node.card.id === selected ||
+        neighborIds.has(node.card.id) ||
+        node.card.decision
+      ) {
+        const r = node.radius + 4;
+        occupied.push({ x: node.x - r, y: node.y - r, w: 2 * r, h: 2 * r });
+      }
+    }
     for (const edge of edgesNow) {
       const from = projectedById.get(edge.from);
       const to = projectedById.get(edge.to);
@@ -1336,8 +1462,11 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         highlightedIds.has(key) ||
         (hovered !== undefined && (edge.from === hovered || edge.to === hovered));
       const dim = from.dim && to.dim;
+      if (!active && (selected || hovered || edgesNow.length > 100)) {
+        continue;
+      }
       const color = relationColor(edge.kind);
-      context.globalAlpha = active ? 0.88 : dim ? 0.05 : 0.16;
+      context.globalAlpha = active ? 0.94 : dim ? 0.035 : 0.12;
       context.strokeStyle = active ? color : muted;
       context.lineWidth = active ? 1.5 : 0.65;
       context.beginPath();
@@ -1373,27 +1502,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         continue;
       }
       const color = relationColor(edge.kind);
-      if (labelBudget > 0) {
-        labelBudget -= 1;
-        const text = relationLabel(edge.kind);
-        context.font = "600 10px system-ui, sans-serif";
-        const textWidth = context.measureText(text).width;
-        const midX = from.x + (to.x - from.x) * 0.55;
-        const midY = from.y + (to.y - from.y) * 0.55;
-        const boxX = clamp(midX - textWidth / 2 - 5, 4, width - textWidth - 14);
-        const boxY = clamp(midY - 9, 4, height - 22);
-        context.globalAlpha = 0.92;
-        context.fillStyle = cssColor("--bg", "#0e1015");
-        context.beginPath();
-        context.roundRect(boxX, boxY, textWidth + 10, 18, 6);
-        context.fill();
-        context.strokeStyle = withAlpha(color, 0.55);
-        context.lineWidth = 1;
-        context.stroke();
-        context.fillStyle = ink;
-        context.textBaseline = "middle";
-        context.fillText(text, boxX + 5, boxY + 9.5);
-      }
       if (animate) {
         const phase = (now / 1700 + (edge.from.length + edge.to.length) * 0.13) % 1;
         const px = from.x + (to.x - from.x) * phase;
@@ -1406,114 +1514,155 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       }
     }
 
-    // Nodes with lighting, rim (notice) and depth.
     const nextHits: Hit[] = [];
+    const compact = width < 530;
     for (const node of nodes) {
-      const { card, x, y, radius, depth, dim } = node;
-      const depthFactor = clamp(1.28 - depth / (cam.distance * 1.9), 0.42, 1.05);
-      const alpha = dim ? 0.17 : 0.96;
+      const { x, y, card, radius, depth, dim } = node;
+      const primary = node === activeNode || card.id === selected || card.id === pinned;
+      const related = neighborIds.has(card.id);
       const color = colorOf(card);
-      const isSelected = card.id === selected;
-      const isPinned = card.id === pinned;
-      const isHover = card.id === hovered;
-      const isNeighbor = neighborIds.has(card.id);
-
-      if (!dim && (isSelected || isPinned)) {
-        context.globalAlpha = 0.55;
-        context.strokeStyle = color;
-        context.lineWidth = 1.2;
+      const mark = cardMark(card);
+      let path = paths.get(mark);
+      if (!path) {
+        path = new Path2D(marks[mark]);
+        paths.set(mark, path);
+      }
+      context.save();
+      context.translate(x, y);
+      if (primary || related) {
+        context.globalAlpha = primary ? 1 : 0.82;
         context.beginPath();
-        context.arc(x, y, radius * 2.7 + 3, 0, Math.PI * 2);
+        context.arc(0, 0, radius * 1.24 + 4, 0, Math.PI * 2);
+        context.strokeStyle =
+          card.id === pinned ? cssColor("--control-ui-environment-amber-ink", "#fcd34d") : ink;
+        context.lineWidth = primary ? 2 : 1;
         context.stroke();
       }
-      context.globalAlpha = alpha * 0.22 * depthFactor;
+      context.globalAlpha =
+        primary || related ? 1 : dim ? 0.18 : clamp(1.34 - depth / (cam.distance * 2), 0.56, 1);
+      context.scale(radius, radius);
+      context.lineJoin = "round";
       context.fillStyle = color;
-      context.beginPath();
-      context.arc(x, y, radius * 2.5, 0, Math.PI * 2);
-      context.fill();
-
-      const gradient = context.createRadialGradient(
-        x - radius * 0.38,
-        y - radius * 0.42,
-        radius * 0.12,
-        x,
-        y,
-        radius * 1.04,
-      );
-      gradient.addColorStop(0, mix(color, "#ffffff", 0.72));
-      gradient.addColorStop(0.42, color);
-      gradient.addColorStop(1, mix(color, "#000000", 0.42));
-      context.globalAlpha = alpha * depthFactor;
-      context.fillStyle = gradient;
-      context.beginPath();
-      context.arc(x, y, radius, 0, Math.PI * 2);
-      context.fill();
-
-      const rim = noticeColor(card);
-      context.globalAlpha = alpha * (dim ? 0.5 : 1);
-      context.lineWidth = card.decision ? Math.max(1.8, radius * 0.16) : Math.max(1, radius * 0.1);
-      context.strokeStyle = rim ?? withAlpha(color, 0.65);
-      context.beginPath();
-      context.arc(x, y, radius + context.lineWidth / 2, 0, Math.PI * 2);
-      context.stroke();
-
-      if (isSelected || isPinned || isHover) {
-        context.globalAlpha = 0.95;
-        context.strokeStyle = isPinned
-          ? cssColor("--control-ui-environment-amber-ink", "#fcd34d")
-          : ink;
-        context.lineWidth = 1.6;
+      context.fill(path);
+      context.lineWidth = (mark === "decision" ? 2 : 1) / radius;
+      context.strokeStyle = mark === "decision" ? ink : background;
+      context.stroke(path);
+      if (mark === "decision" || mark === "review") {
+        context.fillStyle = background;
         context.beginPath();
-        context.arc(x, y, radius + 4.5, 0, Math.PI * 2);
-        context.stroke();
-      } else if (isNeighbor) {
-        context.globalAlpha = 0.6;
-        context.strokeStyle = withAlpha(ink, 0.6);
-        context.lineWidth = 1;
-        context.beginPath();
-        context.arc(x, y, radius + 2.5, 0, Math.PI * 2);
-        context.stroke();
+        context.arc(0, 0, mark === "decision" ? 0.34 : 0.38, 0, Math.PI * 2);
+        context.fill();
       }
+      context.restore();
       nextHits.push({ id: card.id, x, y, r: radius, depth });
     }
-    hits = nextHits.toSorted((a, b) => a.depth - b.depth);
-
-    // Labels: only selection, pinned, hover and direct neighbours.
-    const labelNodes = nodes.filter(
-      (node) =>
-        !node.dim &&
-        (node.card.id === selected ||
-          node.card.id === pinned ||
-          node.card.id === hovered ||
-          neighborIds.has(node.card.id)),
-    );
-    labelNodes.sort((a, b) => {
-      const weight = (card: SpaceCard) =>
-        card.id === selected || card.id === pinned ? 2 : card.id === hovered ? 1 : 0;
-      return weight(b.card) - weight(a.card);
-    });
-    for (const node of labelNodes.slice(0, 9)) {
-      const primary =
-        node.card.id === selected || node.card.id === pinned || node.card.id === hovered;
-      const text = truncate(node.card.title, primary ? 42 : 24);
-      context.font = `${primary ? "650 12px" : "500 10.5px"} system-ui, sans-serif`;
-      const textWidth = context.measureText(text).width;
-      const offsetX = node.x + node.radius + 8;
-      const boxX = clamp(offsetX, 6, Math.max(6, width - textWidth - 14));
-      const boxY = clamp(node.y - (primary ? 11 : 9), 4, height - (primary ? 26 : 22));
-      context.globalAlpha = primary ? 0.94 : 0.78;
-      context.fillStyle = cssColor("--bg", "#0e1015");
-      context.beginPath();
-      context.roundRect(boxX, boxY, textWidth + 10, primary ? 22 : 18, 6);
-      context.fill();
-      context.strokeStyle = withAlpha(colorOf(node.card), 0.45);
-      context.lineWidth = 1;
-      context.stroke();
-      context.fillStyle = primary ? ink : cssColor("--text", "#bcbcc0");
-      context.textBaseline = "middle";
-      context.fillText(text, boxX + 5, boxY + (primary ? 11.5 : 9.5));
+    hits = nextHits.toReversed();
+    let drawn = 0;
+    function caption(
+      text: string,
+      color: string,
+      candidates: { x: number; y: number }[],
+      board = false,
+    ) {
+      if (!context) {
+        return;
+      }
+      context.font = board ? "650 12px system-ui, sans-serif" : "600 11px system-ui, sans-serif";
+      const w = Math.ceil(context.measureText(text).width) + 14,
+        h = board ? 23 : 19;
+      for (const pos of candidates) {
+        const box = { x: Math.round(pos.x - w / 2), y: Math.round(pos.y - h / 2), w, h };
+        if (!fits(box)) {
+          continue;
+        }
+        occupied.push(box);
+        context.globalAlpha = 0.96;
+        context.fillStyle = background;
+        context.beginPath();
+        context.roundRect(box.x, box.y, w, h, board ? 7 : 5);
+        context.fill();
+        context.strokeStyle = withAlpha(color, board ? 0.78 : 0.5);
+        context.lineWidth = 1;
+        context.stroke();
+        context.fillStyle = board ? color : ink;
+        context.textBaseline = "middle";
+        context.fillText(text, box.x + 7, box.y + h / 2);
+        drawn++;
+        return true;
+      }
+      return false;
     }
-
+    for (const edge of highlightedEdges) {
+      const from = projectedById.get(edge.from),
+        to = projectedById.get(edge.to);
+      if (!from || !to || labelBudget <= 0) {
+        continue;
+      }
+      if (
+        caption(
+          relationLabel(edge.kind),
+          relationColor(edge.kind),
+          [0.5, 0.34, 0.66, 0.2, 0.8].map((fraction) => ({
+            x: from.x + (to.x - from.x) * fraction,
+            y: from.y + (to.y - from.y) * fraction,
+          })),
+        )
+      ) {
+        labelBudget--;
+      }
+    }
+    if (!selected) {
+      for (const { cluster, p, index, dim, color, radius } of wells) {
+        if (dim || p.x < 0 || p.y < 0 || p.x > width || p.y > height) {
+          continue;
+        }
+        const captionText = compact
+          ? clusterCode(index) + " " + truncate(cluster.id, 11)
+          : clusterCode(index) + "   " + truncate(cluster.id, 20) + "  ·  " + cluster.count;
+        const sign = p.y > height / 2 ? 1 : -1;
+        const y = clamp(p.y + sign * (radius + 6), 16, height - 16);
+        const x = clamp(p.x, compact ? 48 : 72, width - (compact ? 48 : 72));
+        caption(
+          captionText,
+          color,
+          [
+            { x, y },
+            { x, y: p.y - sign * (radius + 7) },
+            { x: x + 25, y },
+            { x: x - 25, y },
+          ],
+          true,
+        );
+      }
+    }
+    let remaining = compact ? 2 : 6;
+    for (const node of nodes) {
+      if (remaining <= 0) {
+        break;
+      }
+      if (
+        node.dim ||
+        node === activeNode ||
+        !(neighborIds.has(node.card.id) || node.card.id === selected || node.card.id === pinned)
+      ) {
+        continue;
+      }
+      const { x, y, radius } = node;
+      if (x < 0 || x > width || y < 0 || y > height) {
+        continue;
+      }
+      const offset = radius + 21;
+      if (
+        caption(truncate(node.card.title, compact ? 16 : 27), colorOf(node.card), [
+          { x, y: y + offset },
+          { x, y: y - offset },
+          { x: x + 72, y: y + offset },
+          { x: x - 72, y: y - offset },
+        ])
+      ) {
+        remaining--;
+      }
+    }
     context.globalAlpha = 1;
     el.dataset.camera = [
       cam.yaw.toFixed(3),
@@ -1526,12 +1675,13 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     el.dataset.hits = String(hits.length);
     el.dataset.edges = String(edgesNow.length);
     el.dataset.highlighted = String(highlightedEdges.length);
-    el.dataset.labels = String(labelNodes.length);
+    el.dataset.labels = String(drawn + Number(Boolean(labelBox)));
     el.dataset.topHit = hits.length
       ? `${Math.round(hits[0]!.x)},${Math.round(hits[0]!.y)},${hits[0]!.id}`
       : "";
     const freeHit = hits.find(
       (hit) =>
+        pickAt(Math.round(hit.x), Math.round(hit.y)) === hit.id &&
         hit.x >= width * 0.15 &&
         hit.x <= width * 0.82 &&
         hit.y >= Math.max(54, height * 0.22) &&
@@ -1767,6 +1917,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       motion();
       reducedMotion();
       detail();
+      focusInfo();
     },
     () => scheduleDraw(),
   );
@@ -1829,7 +1980,9 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       return [];
     }
     return neighborsOf(id).map((item) => ({
-      ...item,
+      edge: item.edge,
+      otherId: item.otherId,
+      outgoing: item.outgoing,
       title: graphCards().get(item.otherId)?.title ?? item.otherId,
     }));
   });
@@ -2117,7 +2270,13 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       </Show>
 
       <div class="as-body">
-        <div class="as-stage" ref={stage} data-mode={mode()}>
+        <div
+          class="as-stage"
+          ref={(el) => {
+            stage = el;
+          }}
+          data-mode={mode()}
+        >
           <Show
             when={mode() === "3d"}
             fallback={
@@ -2181,6 +2340,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                 tabindex="0"
                 role="application"
                 aria-label={t("atlasPage.space.canvasLabel")}
+                aria-describedby="as-map-key"
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -2188,58 +2348,50 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                 onPointerLeave={onPointerLeave}
                 onKeyDown={onKeyDown}
               />
+              <div
+                ref={(el) => {
+                  focusBox = el;
+                }}
+                class="as-callout"
+                role="status"
+                aria-atomic="true"
+              >
+                <Show when={focusInfo()}>
+                  {(info) => (
+                    <div
+                      class="as-calloutbody"
+                      style={{
+                        "--board-ink": `var(${clusterColorVars[info().index % clusterColorVars.length]})`,
+                      }}
+                    >
+                      <div class="as-calloutkind">
+                        <svg viewBox="-1.6 -1.6 3.2 3.2" aria-hidden="true">
+                          <path d={marks[cardMark(info().card)]} />
+                        </svg>
+                        <strong>{info().kind}</strong>
+                        <span>
+                          {clusterCode(info().index)} · {info().board}
+                        </span>
+                      </div>
+                      <b>{info().card.title}</b>
+                      <span class="as-focusmeta">{info().meta}</span>
+                      <Show when={info().relation}>
+                        <div class="as-focusrel">{info().relation}</div>
+                      </Show>
+                      <small>
+                        {info().comparison ||
+                          (info().count === 0
+                            ? t("atlasPage.space.noArrows")
+                            : t("atlasPage.space.arrowCount", { count: String(info().count) }))}
+                      </small>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </div>
+            <div class="as-orbitbar">
               <div class="as-stagehint" aria-hidden="true">
                 {stageHint()}
-              </div>
-
-              <div class="as-legend" aria-label={t("atlasPage.space.legend")}>
-                <div class="as-legendsection">
-                  <b>{t("atlasPage.space.clusters")}</b>
-                  <For each={layout().clusters}>
-                    {(cluster, index) => (
-                      <button
-                        type="button"
-                        class="as-cluster"
-                        aria-pressed={clusterDim().has(cluster.id) ? "true" : "false"}
-                        data-cluster-index={index()}
-                        onClick={() => toggleCluster(cluster.id)}
-                        title={t("atlasPage.space.clusterFilter", { cluster: cluster.id })}
-                      >
-                        <i data-cluster={index() % clusterColorVars.length} />
-                        {truncate(cluster.id, 20)} · {cluster.count}
-                      </button>
-                    )}
-                  </For>
-                </div>
-                <div class="as-legendsection">
-                  <b>{t("atlasPage.space.legendNotices")}</b>
-                  <span>
-                    <i class="as-ring" data-notice="decision" />
-                    {t("atlasPage.notice.decision")}
-                  </span>
-                  <span>
-                    <i class="as-ring" data-notice="input" />
-                    {t("atlasPage.notice.input")}
-                  </span>
-                  <span>
-                    <i class="as-ring" data-notice="incident" />
-                    {t("atlasPage.notice.incident")}
-                  </span>
-                  <span>
-                    <i class="as-ring" data-notice="blocked" />
-                    {t("atlasPage.notice.blocked")}
-                  </span>
-                </div>
-                <div class="as-legendsection as-gravity">
-                  <b>{t("atlasPage.space.gravityTitle")}</b>
-                  <span>
-                    {t("atlasPage.space.gravityText", {
-                      steps: String(layout().steps),
-                      move: layout().lastMovement.toFixed(2),
-                      dist: layout().meanClusterDistance.toFixed(0),
-                    })}
-                  </span>
-                </div>
               </div>
 
               <div class="as-stagecontrols" role="group" aria-label={t("atlasPage.space.camera")}>
@@ -2286,35 +2438,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                 </Show>
               </div>
 
-              <Show when={!selectedId() && !searchActive() && entries().length > 0}>
-                <aside class="as-entries" aria-label={t("atlasPage.space.entries")}>
-                  <div class="as-entrieshead">
-                    <b>{t("atlasPage.space.entriesTitle")}</b>
-                    <small>
-                      {t("atlasPage.space.entriesHint", {
-                        total: String(decisionState().total),
-                      })}
-                    </small>
-                  </div>
-                  <For each={entries()}>
-                    {(entry) => (
-                      <button
-                        type="button"
-                        class="as-entry"
-                        data-node-id={entry.card.id}
-                        onClick={() => openNode(entry.card.id)}
-                      >
-                        <span class="as-rowtag" data-notice={entry.card.notice ?? "none"}>
-                          {noticeLabel(entry.card.notice)}
-                        </span>
-                        <span>{entry.question}</span>
-                        <small>{clusterId(entry.card)}</small>
-                      </button>
-                    )}
-                  </For>
-                </aside>
-              </Show>
-
               <div class="as-selector">
                 <label for="as-node-select">{t("atlasPage.space.keyboardPick")}</label>
                 <select
@@ -2337,6 +2460,43 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                     )}
                   </For>
                 </select>
+              </div>
+            </div>
+            <div id="as-map-key" class="as-legend" aria-label={t("atlasPage.space.legend")}>
+              <div class="as-legendsection">
+                <b>{t("atlasPage.space.legendNotices")}</b>
+                <For each={shapeKeys}>
+                  {(mark) => (
+                    <span>
+                      <svg aria-hidden="true" viewBox="-1.6 -1.6 3.2 3.2">
+                        <path d={marks[mark]} />
+                      </svg>
+                      {t(`atlasPage.space.shapes.${mark}`)}
+                    </span>
+                  )}
+                </For>
+              </div>
+              <div class="as-legendsection as-boards">
+                <b>{t("atlasPage.space.clusters")}</b>
+                <For each={layout().clusters}>
+                  {(cluster, index) => (
+                    <button
+                      type="button"
+                      class="as-cluster"
+                      aria-pressed={clusterDim().has(cluster.id) ? "true" : "false"}
+                      data-cluster-index={index()}
+                      onClick={() => toggleCluster(cluster.id)}
+                      title={t("atlasPage.space.clusterFilter", { cluster: cluster.id })}
+                    >
+                      <i data-cluster={index() % clusterColorVars.length} />
+                      {clusterCode(index())} {truncate(cluster.id, 20)} · {cluster.count}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <div class="as-gravity">
+                {t("atlasPage.space.gravityText")}{" "}
+                <Show when={selectedId() || pinnedId()}>{t("atlasPage.space.compareHint")}</Show>
               </div>
             </div>
           </Show>
@@ -2397,6 +2557,35 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
             when={selectedId()}
             fallback={
               <div class="as-empty">
+                <Show when={mode() === "3d" && !searchActive() && entries().length > 0}>
+                  <aside class="as-entries" aria-label={t("atlasPage.space.entries")}>
+                    <div class="as-entrieshead">
+                      <b>{t("atlasPage.space.entriesTitle")}</b>
+                      <small>
+                        {t("atlasPage.space.entriesHint", {
+                          total: String(decisionState().total),
+                        })}
+                      </small>
+                    </div>
+                    <For each={entries()}>
+                      {(entry) => (
+                        <button
+                          type="button"
+                          class="as-entry"
+                          data-node-id={entry.card.id}
+                          onClick={() => openNode(entry.card.id)}
+                        >
+                          <span class="as-rowtag" data-notice={entry.card.notice ?? "none"}>
+                            {noticeLabel(entry.card.notice)}
+                          </span>
+                          <span>{entry.question}</span>
+                          <small>{clusterId(entry.card)}</small>
+                        </button>
+                      )}
+                    </For>
+                  </aside>
+                </Show>
+
                 <h2>{t("atlasPage.space.inspector")}</h2>
                 <p>{t("atlasPage.space.emptyHint")}</p>
                 <p class="as-small">{t("atlasPage.space.emptyHint2")}</p>

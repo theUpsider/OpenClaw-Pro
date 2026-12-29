@@ -71,7 +71,7 @@ const choices = z
     options: z.array(choice),
   })
   .passthrough();
-const link = z
+const linkSchema = z
   .object({
     type: z.string().trim().min(1),
     targetCardId: z.string().trim().min(1).optional(),
@@ -101,7 +101,7 @@ const summary = z
     lastProofStatus: z.string().optional(),
     notice: z.string().optional(),
     createdByCardId: z.string().optional(),
-    links: z.array(link).default([]),
+    links: z.array(linkSchema).default([]),
     linksTruncated: z.boolean().default(false),
     choices: choices.optional(),
   })
@@ -116,7 +116,7 @@ const overviewSchema = z
   .passthrough();
 const decisionsSchema = z
   .object({
-    cards: z.array(summary.extend({ choices: choices })),
+    cards: z.array(summary.extend({ choices })),
     total: z.number().int().nonnegative(),
     truncated: z.boolean(),
     revision: z.unknown(),
@@ -320,7 +320,44 @@ export function clusterId(card: Pick<SpaceCard, "boardId">): string {
 
 export function clusterColorIndex(cluster: string, clusters: readonly string[]): number {
   const index = clusters.indexOf(cluster);
-  return index < 0 ? 0 : index;
+  return Math.max(0, index);
+}
+
+export function linkDistances(
+  origin: string,
+  adjacency: ReadonlyMap<string, readonly { otherId: string }[]>,
+) {
+  const distances = new Map([[origin, 0]]);
+  const queue = [origin];
+  for (const current of queue) {
+    for (const { otherId } of adjacency.get(current) ?? []) {
+      if (distances.has(otherId)) {
+        continue;
+      }
+      distances.set(otherId, distances.get(current)! + 1);
+      queue.push(otherId);
+    }
+  }
+  return distances;
+}
+
+export const initialOrbit = { yaw: 0.62, pitch: 0.28 };
+
+export function cardMark(card: Pick<SpaceCard, "decision" | "notice">) {
+  if (card.decision || card.notice === "decision") {
+    return "decision";
+  }
+  switch (card.notice) {
+    case "input":
+    case "review":
+    case "external":
+      return card.notice;
+    case "blocked":
+    case "incident":
+      return "alert";
+    default:
+      return "plain";
+  }
 }
 
 /**
@@ -332,18 +369,20 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
   const sorted = cards.toSorted((a, b) => a.id.localeCompare(b.id));
   const clusters = [...new Set(sorted.map(clusterId))].toSorted();
   const anchors = new Map<string, Vec3>();
-  const anchorRadius = clusters.length <= 1 ? 0 : 250;
+  const n = clusters.length;
+  const { yaw, pitch } = initialOrbit;
   clusters.forEach((cluster, index) => {
-    if (clusters.length <= 1) {
-      anchors.set(cluster, { x: 0, y: 0, z: 0 });
-      return;
-    }
-    const angle = (index / clusters.length) * Math.PI * 2 - Math.PI / 2;
-    const ring = index % 2 === 0 ? 1 : 0.62;
+    const ring = n === 7 ? 6 : n;
+    const angle = (index / ring) * Math.PI * 2 - (ring === 2 ? 0 : Math.PI / 2);
+    const center = n === 1 || index === ring;
+    const across = center ? 0 : Math.cos(angle) * (ring <= 3 ? 295 : 397);
+    const high = center ? 0 : -Math.sin(angle) * 211;
+    const depth = center ? 0 : Math.sin(angle * 2 + 0.4) * 55;
+    const along = depth * Math.cos(pitch) - high * Math.sin(pitch);
     anchors.set(cluster, {
-      x: Math.cos(angle) * anchorRadius * ring,
-      y: (((index * 7) % 5) - 2) * 38,
-      z: Math.sin(angle) * anchorRadius * ring,
+      x: across * Math.cos(yaw) + along * Math.sin(yaw),
+      y: high * Math.cos(pitch) + depth * Math.sin(pitch),
+      z: -across * Math.sin(yaw) + along * Math.cos(yaw),
     });
   });
   const count = sorted.length;
@@ -364,10 +403,12 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
     });
     velocities.push({ x: 0, y: 0, z: 0 });
   }
+  const boardById = new Map(sorted.map((card) => [card.id, clusterId(card)]));
   const pairEdges = edges
     .map((edge) => ({
       from: indexOf.get(edge.from),
       to: indexOf.get(edge.to),
+      spring: boardById.get(edge.from) === boardById.get(edge.to) ? 0.0075 : 0.0014,
       ideal:
         edge.kind === "creates"
           ? 58
@@ -378,7 +419,7 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
               : 92,
     }))
     .filter(
-      (edge): edge is { from: number; to: number; ideal: number } =>
+      (edge): edge is { from: number; to: number; spring: number; ideal: number } =>
         edge.from !== undefined && edge.to !== undefined && edge.from !== edge.to,
     );
   const steps = count > 280 ? 64 : 120;
@@ -392,7 +433,7 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
       const card = sorted[i]!;
       const p = positions[i]!;
       const anchor = anchors.get(clusterId(card)) ?? { x: 0, y: 0, z: 0 };
-      const gravity = count > 280 ? 0.032 : 0.028;
+      const gravity = count > 280 ? 0.052 : 0.046;
       fx[i]! += (anchor.x - p.x) * gravity;
       fy[i]! += (anchor.y - p.y) * gravity;
       fz[i]! += (anchor.z - p.z) * gravity;
@@ -411,7 +452,7 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
           continue;
         }
         const distance = Math.sqrt(distance2) || 0.001;
-        const repulsion = 1650 / (distance2 + 40);
+        const repulsion = 1220 / (distance2 + 40);
         const nx = dx / distance;
         const ny = dy / distance;
         const nz = dz / distance;
@@ -430,7 +471,7 @@ export function layoutSpace(cards: readonly SpaceCard[], edges: readonly SpaceEd
       const dy = b.y - a.y;
       const dz = b.z - a.z;
       const distance = Math.hypot(dx, dy, dz) || 0.001;
-      const force = (distance - edge.ideal) * 0.0075;
+      const force = (distance - edge.ideal) * edge.spring;
       const nx = dx / distance;
       const ny = dy / distance;
       const nz = dz / distance;
