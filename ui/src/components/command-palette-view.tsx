@@ -195,6 +195,8 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  // Keep the layout stable, but don't expose the idle shortcuts as matches for a pending query.
+  const pendingShortcuts = () => current().searchDebouncing && !current().searchQuery.trim();
   const showInventoryNotices = () =>
     current().filter === "all" && Boolean(current().searchQuery.trim());
   const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
@@ -331,8 +333,9 @@ function PaletteSearch(props: {
                           "cmd-palette__item--active": active(),
                         },
                       ]}
-                      role="option"
-                      aria-selected={active() ? "true" : "false"}
+                      inert={pendingShortcuts()}
+                      role={pendingShortcuts() ? undefined : "option"}
+                      aria-selected={pendingShortcuts() ? undefined : active() ? "true" : "false"}
                       aria-disabled={disabled() ? "true" : undefined}
                       onClick={(event: MouseEvent) => {
                         event.stopPropagation();
