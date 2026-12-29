@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show, untrack } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 
 // Keep the fixed-size slot, labels and keyboard targets available for every row.
@@ -12,7 +12,7 @@ export function renderListAvatar(
   options?: { decorative: boolean; revealed: () => boolean },
 ) {
   const hidden = options?.decorative ? "true" : undefined;
-  if (!row || untrack(row) < 12 || typeof IntersectionObserver === "undefined") {
+  if (!row || typeof IntersectionObserver === "undefined") {
     return (
       <span class={className} aria-hidden={hidden}>
         {render()}
@@ -20,13 +20,13 @@ export function renderListAvatar(
     );
   }
   let slot: HTMLSpanElement;
-  const [intersected, setIntersected] = createSignal(false);
-  const ready = () => intersected() || options?.revealed();
+  const [loaded, setLoaded] = createSignal(() => row() < 12);
+  const ready = () => loaded() || options?.revealed();
   createIntersectionObserver(
     () => (ready() ? [] : [slot]),
     (entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setIntersected(true);
+        setLoaded(true);
       }
     },
     { rootMargin: "200px 0px" },

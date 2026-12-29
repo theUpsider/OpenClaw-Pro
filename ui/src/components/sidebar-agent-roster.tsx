@@ -132,37 +132,53 @@ export function SidebarAgentRoster(props: {
   const viewerHiddenAgents = createMemo(() =>
     hiddenAgentEntries(rosterAgents() ?? [], teams(), viewerVisibility().visibility),
   );
-  let rosterRoot: HTMLDivElement | undefined;
+  const agentLinks = new Map<string, HTMLAnchorElement>();
+  const teamButtons = new Set<HTMLButtonElement>();
+  const restoreButtons = new Set<HTMLButtonElement>();
+  const buttonRef = (buttons: Set<HTMLButtonElement>) => {
+    let button: HTMLButtonElement | undefined;
+    onSettled(() => {
+      if (button) {
+        buttons.add(button);
+      }
+      return () => {
+        if (button) {
+          buttons.delete(button);
+        }
+      };
+    });
+    return (node: HTMLButtonElement) => {
+      button = node;
+    };
+  };
   const changeVisibility = (change: () => void, target?: { agent?: string; team?: string }) => {
-    const root = rosterRoot;
     const active = document.activeElement;
     change();
-    if (!root) {
-      return;
-    }
     requestAnimationFrame(() => {
-      if (
-        !root.isConnected ||
-        (document.activeElement !== document.body && document.activeElement !== active)
-      ) {
+      if (document.activeElement !== document.body && document.activeElement !== active) {
         return;
       }
-      const restore = Array.from(
-        root.querySelectorAll<HTMLButtonElement>("[data-restore-team], [data-restore-agent]"),
-      );
-      const visible = Array.from(
-        root.querySelectorAll<HTMLElement>("button[data-team-key], a[data-agent-id]"),
-      );
-      const next =
-        restore.find((row) => target?.agent && row.dataset.restoreAgent === target.agent) ??
-        restore[0] ??
-        visible.find(
-          (row) =>
-            (target?.team && row.dataset.teamKey === teamExpansionKey(target.team)) ||
-            (target?.agent && row.dataset.agentId === target.agent),
-        ) ??
-        visible[0];
-      next?.focus();
+      // Keyed rows can move without remounting. Follow display order, not ref insertion order.
+      const rows = restoreButtons.size
+        ? [...restoreButtons]
+        : [...teamButtons, ...agentLinks.values()];
+      let first: HTMLElement | undefined;
+      for (const row of rows) {
+        if (!row.isConnected) {
+          continue;
+        }
+        if (
+          (target?.agent && (row.dataset.restoreAgent ?? row.dataset.agentId) === target.agent) ||
+          (target?.team && row.dataset.teamKey === teamExpansionKey(target.team))
+        ) {
+          row.focus();
+          return;
+        }
+        if (!first || first.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) {
+          first = row;
+        }
+      }
+      first?.focus();
     });
   };
   const restoreHiddenTeam = (teamId: string) => {
@@ -178,7 +194,6 @@ export function SidebarAgentRoster(props: {
   const showAllHidden = () => {
     changeVisibility(() => clearViewerHidden(context.gateway));
   };
-  const agentLinks = new Map<string, HTMLAnchorElement>();
   let focusAfterPin: string | undefined;
   const createAgentLinkRef = (card: () => { id: string }) => {
     let link: HTMLAnchorElement | undefined;
@@ -381,6 +396,7 @@ export function SidebarAgentRoster(props: {
           type="button"
           class="sidebar-agent-roster__team-header"
           aria-expanded={open() ? "true" : "false"}
+          ref={buttonRef(teamButtons)}
           data-team-key={key()}
           onClick={() => toggleTeam(key())}
         >
@@ -410,12 +426,7 @@ export function SidebarAgentRoster(props: {
     <openclaw-sidebar-agent-roster>
       {renderSessionListFrame(
         host,
-        <div
-          class="sidebar-agent-roster"
-          ref={(node) => {
-            rosterRoot = node;
-          }}
-        >
+        <div class="sidebar-agent-roster">
           <Show when={error()}>
             <button
               class="sidebar-agent-roster__link"
@@ -536,6 +547,7 @@ export function SidebarAgentRoster(props: {
                     aria-expanded={
                       expandedTeamIds().includes(UNGROUPED_TEAM_KEY) ? "true" : "false"
                     }
+                    ref={buttonRef(teamButtons)}
                     data-team-key={UNGROUPED_TEAM_KEY}
                     onClick={() => toggleTeam(UNGROUPED_TEAM_KEY)}
                   >
@@ -584,6 +596,7 @@ export function SidebarAgentRoster(props: {
                     <button
                       type="button"
                       class="sidebar-agent-roster__team-header"
+                      ref={buttonRef(restoreButtons)}
                       data-restore-team={team().id}
                       aria-label={t("agentChip.showNamed", { name: team().label })}
                       onClick={() => restoreHiddenTeam(team().id)}
@@ -602,6 +615,7 @@ export function SidebarAgentRoster(props: {
                       <button
                         type="button"
                         class="sidebar-agent-roster__team-header"
+                        ref={buttonRef(restoreButtons)}
                         data-restore-agent={agent().id}
                         aria-label={t("agentChip.showNamed", { name: label() })}
                         onClick={() => restoreHiddenAgent(agent().id)}

@@ -1,9 +1,11 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { createEffect, createMemo, createSignal, type Accessor } from "solid-js";
+import { createMemo, createSignal, onSettled, type Accessor } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
+import { listen } from "../reactive/listener.ts";
+import { projectOwner } from "../reactive/projection.ts";
 import { listPickerAgents, normalizeAgentLabel } from "./display.ts";
 import type { AgentTeamSummary } from "./teams.ts";
 
@@ -170,39 +172,36 @@ export function viewerVisibilityStateForGateway(
 export function createViewerAgentVisibility(
   gateway: () => ViewerVisibilityGateway | undefined,
 ): Accessor<ViewerVisibilitySnapshot> {
+  // Session traffic does not change picker preferences. Observe only the viewer scope.
+  const scope = createMemo(() => {
+    const current = gateway();
+    return (
+      current &&
+      projectOwner(
+        current,
+        resolveViewerVisibilityScope,
+        (a, b) => a?.profileId === b?.profileId && a?.gatewayUrl === b?.gatewayUrl,
+      )
+    );
+  });
   const [revision, setRevision] = createSignal(0);
-  createEffect(gateway, (current) => {
-    if (!current) {
+  onSettled(() => {
+    if (typeof window === "undefined") {
       return undefined;
     }
-    let scope = resolveViewerVisibilityScope(current);
-    const onStorage = (event: StorageEvent) => {
+    return listen(window, "storage", (event) => {
+      const current = scope()?.read();
       if (
-        scope &&
+        current &&
         (event.key === null ||
-          event.key === viewerVisibilityStorageKey(scope.gatewayUrl, scope.profileId))
+          event.key === viewerVisibilityStorageKey(current.gatewayUrl, current.profileId))
       ) {
         setRevision((value) => value + 1);
       }
-    };
-    // Gateway notifications also include session traffic, which cannot change these settings.
-    const stop = current.subscribe(() => {
-      const next = resolveViewerVisibilityScope(current);
-      if (scope?.profileId !== next?.profileId || scope?.gatewayUrl !== next?.gatewayUrl) {
-        scope = next;
-        setRevision((value) => value + 1);
-      }
     });
-    if (typeof window === "undefined") {
-      return stop;
-    }
-    window.addEventListener("storage", onStorage);
-    return () => {
-      window.removeEventListener("storage", onStorage);
-      stop();
-    };
   });
   return createMemo(() => {
+    scope()?.revision();
     revision();
     storageRevision();
     return viewerVisibilityStateForGateway(gateway());
