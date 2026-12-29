@@ -98,6 +98,38 @@ async function expectSseSessionReplaced(fixture: SseReconnectFixture): Promise<v
 }
 
 describe("OpenClaw MCP HTTP lifecycle adapters", () => {
+  it("joins the original HTTP close instead of treating a repeated close as proof", async () => {
+    const gate = createDeferredCore<void>();
+    class ControlledTransport extends OpenClawStreamableHTTPClientTransport {
+      readonly closeSdk = vi.spyOn(this.transport, "close").mockReturnValue(gate.promise);
+    }
+    const transport = new ControlledTransport(new URL("http://mcp.invalid/mcp"));
+    const first = transport.close();
+    const again = transport.close();
+    const results = Promise.allSettled([first, again]);
+    gate.reject(new Error("SDK close failed"));
+    expect((await results).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect(transport.closeSdk).toHaveBeenCalledOnce();
+  });
+
+  it("does not issue late evidence for an unknown transport", async () => {
+    const gate = createDeferredCore<void>();
+    const onLateClose = vi.fn();
+    const result = await disposeMcpClient(
+      {
+        transport: { start: async () => {}, send: async () => {}, close: () => gate.promise },
+        transportType: "sse",
+        client: { close: async () => {} },
+        onLateClose,
+      },
+      10,
+    );
+    expect(result).toBe("uncertain");
+    gate.resolve();
+    await gate.promise;
+    expect(onLateClose).not.toHaveBeenCalled();
+  });
+
   it.each(["sse", "streamable-http"] as const)(
     "preserves %s catalog retry timing without retaining response content",
     async (kind) => {

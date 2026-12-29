@@ -1,6 +1,7 @@
 import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import {
   McpSseSessionExpiredError,
@@ -15,6 +16,7 @@ type LifecycleSession = {
   transport: Transport & { terminateSession?: () => Promise<void> };
   transportType: "stdio" | "sse" | "streamable-http";
   detachStderr?: () => void;
+  onLateClose?: (confirmation: Promise<boolean>) => void;
   onCleanupError?: (error: unknown) => void;
 };
 
@@ -184,16 +186,29 @@ export async function disposeMcpClient(
       session.transportType === "stdio" && transport instanceof OpenClawStdioClientTransport
         ? () => transport.forceClose()
         : () => transport.close();
-    const forced = await settlesWithin(
-      Promise.all([
-        graceful,
-        ignoreCloseFailure(closeTransport),
-        ignoreCloseFailure(() => session.client.close()),
-      ]),
-      timeoutMs,
-    );
-    if (!forced) {
-      markFailed();
+    const closing = Promise.all([
+      graceful,
+      ignoreCloseFailure(closeTransport),
+      ignoreCloseFailure(() => session.client.close()),
+    ]);
+    if (!(await settlesWithin(closing, timeoutMs))) {
+      recordAgentCleanupFailure();
+      const owned =
+        (session.transportType === "stdio" && transport instanceof OpenClawStdioClientTransport) ||
+        (session.transportType === "sse" && transport instanceof OpenClawSSEClientTransport) ||
+        (session.transportType === "streamable-http" &&
+          transport instanceof OpenClawStreamableHTTPClientTransport);
+      if (owned && !failed) {
+        session.onLateClose?.(
+          runInDetachedAsyncContext(() =>
+            closing.then(
+              () => !failed,
+              () => false,
+            ),
+          ),
+        );
+      }
+      return "uncertain";
     }
     return failed ? "uncertain" : "closed";
   } finally {

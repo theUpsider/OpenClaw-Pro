@@ -36,6 +36,11 @@ export function getSessionMcpRuntimeTestManager() {
   return expectDefined(peekSessionMcpRuntimeManager(), "bound session MCP manager");
 }
 
+export function getLiveRuntimeSlotCount(manager: RuntimeManager) {
+  return expectDefined(managerStores.get(manager), "fixture-owned MCP manager store")
+    .liveRuntimeSlots.size;
+}
+
 export function getBookkeepingSizes(manager: RuntimeManager) {
   const store = expectDefined(managerStores.get(manager), "fixture-owned MCP manager store");
   return {

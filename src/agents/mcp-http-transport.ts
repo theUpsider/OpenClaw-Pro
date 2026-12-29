@@ -357,6 +357,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
+  private closing?: Promise<void>;
   protected closed = false;
   private closeEmitted = false;
 
@@ -395,13 +396,14 @@ abstract class OpenClawMcpHttpTransport implements Transport {
     await this.transport.start();
   }
 
-  async close(): Promise<void> {
-    if (this.closed) {
-      return;
+  close(): Promise<void> {
+    if (!this.closing) {
+      this.closed = true;
+      this.closing = Promise.resolve()
+        .then(() => this.transport.close())
+        .then(() => this.emitClose());
     }
-    this.closed = true;
-    await this.transport.close();
-    this.emitClose();
+    return this.closing;
   }
 
   setProtocolVersion(version: string): void {
