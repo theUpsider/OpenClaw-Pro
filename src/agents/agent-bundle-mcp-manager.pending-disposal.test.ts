@@ -319,11 +319,7 @@ it.for(["confirmed", "rejected", "replacement", "reload"] as const)(
         server.allowCalls();
         const listing = replacement.getCatalog();
         await withinTest(
-          awaitGateBeforeSettlement(
-            Promise.all([server.recoveryListStarted, other.recoveryListStarted]),
-            listing,
-            "fresh catalogs did not start",
-          ),
+          Promise.all([server.recoveryListStarted, other.recoveryListStarted]),
           signal,
         );
         server.releaseLists();

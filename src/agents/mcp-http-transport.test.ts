@@ -99,7 +99,7 @@ async function expectSseSessionReplaced(fixture: SseReconnectFixture): Promise<v
 
 describe("OpenClaw MCP HTTP lifecycle adapters", () => {
   it("joins the original HTTP close instead of treating a repeated close as proof", async () => {
-    const gate = createDeferredCore<void>();
+    const gate = createDeferredCore();
     class ControlledTransport extends OpenClawStreamableHTTPClientTransport {
       readonly closeSdk = vi.spyOn(this.transport, "close").mockReturnValue(gate.promise);
     }
@@ -113,7 +113,7 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
   });
 
   it("does not issue late evidence for an unknown transport", async () => {
-    const gate = createDeferredCore<void>();
+    const gate = createDeferredCore();
     const onLateClose = vi.fn();
     const result = await disposeMcpClient(
       {
