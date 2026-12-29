@@ -1227,6 +1227,16 @@
   border: 0;
 }
 
+/* Keep the action's hit target and accessible name. Its decorative mask
+   is invisible until the row is hovered or the action receives focus. */
+@media (hover: hover) {
+  .sidebar-agent-menu__agent-switch:not(:hover)
+    .sidebar-agent-menu__action:not(:focus-visible)
+    > .session-css-icon {
+    display: none;
+  }
+}
+
 .sidebar-agent-menu__action {
   display: grid;
   place-items: center;

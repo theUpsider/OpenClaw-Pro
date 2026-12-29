@@ -2653,6 +2653,12 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
+.agent-select__avatar-slot {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+}
+
 .agent-select__option-state {
   display: inline-flex;
   align-items: center;
