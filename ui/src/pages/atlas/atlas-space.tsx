@@ -1,5 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import { createInterval } from "../../lib/reactive/timers.ts";
 import type { AtlasScope } from "./atlas-owner.ts";
 import {
   buildEdges,
@@ -7,7 +9,7 @@ import {
   initialOrbit,
   linkDistances,
   clusterId,
-  detailEdgesOf,
+  edgeFromLink,
   errorShape,
   layoutSpace,
   parseDecisions,
@@ -129,9 +131,8 @@ const overlaps = (a: Box, b: Box) =>
 const clusterCode = (index: number) => String(index + 1).padStart(2, "0");
 
 export function AtlasSpace(props: { scope: AtlasScope }) {
-  const scope = props.scope;
-  const canRead = () => scope.spaceRead ?? scope.read ?? true;
-  const canWrite = () => scope.spaceWrite === true;
+  const canRead = () => props.scope.spaceRead ?? props.scope.read ?? true;
+  const canWrite = () => props.scope.spaceWrite === true;
 
   const [catalog, setCatalog] = createSignal<Map<string, SpaceCard>>(new Map());
   const [catalogState, setCatalogState] = createSignal<{
@@ -159,7 +160,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     error?: string;
   }>({ cards: [], total: 0, truncated: false, loading: true });
   const [held, setHeld] = createSignal<Map<string, SpaceCard>>(new Map());
-  const [detailEdges, setDetailEdges] = createSignal<Map<string, SpaceEdge[]>>(new Map());
 
   const [trail, setTrail] = createSignal<TrailStep[]>([]);
   const [detail, setDetail] = createSignal<SpaceDetail | undefined>();
@@ -183,7 +183,8 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   const [pickedOption, setPickedOption] = createSignal("");
   const [customAnswer, setCustomAnswer] = createSignal("");
-  const [confirmOpen, setConfirmOpen] = createSignal(false);
+  const [reviewed, setReviewed] = createSignal<{ id: string; updatedAt: number; answer: string }>();
+  const confirmOpen = () => reviewed() !== undefined;
   const [busy, setBusy] = createSignal(false);
   let actionBusy = false;
   const [outcome, setOutcome] = createSignal<Outcome | undefined>();
@@ -198,47 +199,32 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   const searchActive = () => searchState().query.trim().length > 0;
 
   const graphCards = createMemo(() => {
-    const cards = new Map<string, SpaceCard>();
-    const search = searchState().query.trim();
-    if (search) {
-      for (const [id, card] of searchCards()) {
-        cards.set(id, card);
-      }
-    } else {
-      for (const [id, card] of catalog()) {
-        cards.set(id, card);
-      }
+    const search = searchActive();
+    const cards = new Map(search ? searchCards() : catalog());
+    if (!search) {
       for (const offer of decisionState().cards) {
         const existing = cards.get(offer.id);
-        cards.set(
-          offer.id,
-          existing
-            ? {
-                ...existing,
-                choices: offer.choices ?? existing.choices,
-                offer: true,
-                notice: offer.notice ?? existing.notice,
-                decision: offer.decision,
-                updatedAt: Math.max(existing.updatedAt, offer.updatedAt),
-                status: offer.status,
-                labels: offer.labels,
-                priority: offer.priority,
-              }
-            : offer,
-        );
+        if (!existing || existing.updatedAt < offer.updatedAt) {
+          cards.set(offer.id, offer);
+        } else if (existing.updatedAt === offer.updatedAt) {
+          cards.set(offer.id, { ...existing, choices: offer.choices, offer: true });
+        }
       }
     }
-    if (!search) {
-      for (const [id, extra] of held()) {
-        if (!cards.has(id)) {
-          cards.set(id, extra);
-        }
+    // A followed link may lead outside the current index or search page.
+    const path = search ? new Set(trail().map((step) => step.id)) : undefined;
+    for (const [id, extra] of held()) {
+      if (path && !path.has(id)) {
+        continue;
+      }
+      if ((cards.get(id)?.updatedAt ?? -1) <= extra.updatedAt) {
+        cards.set(id, extra);
       }
     }
     return cards;
   });
 
-  const edges = createMemo(() => buildEdges(graphCards(), detailEdges()));
+  const edges = createMemo(() => buildEdges(graphCards()));
   const layout = createMemo(() => layoutSpace([...graphCards().values()], edges()));
 
   const adjacency = createMemo(() => {
@@ -320,12 +306,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   // Request plumbing -------------------------------------------------------
   let retired = false;
-  const controllers = new Set<AbortController>();
-  const freshController = () => {
-    const controller = new AbortController();
-    controllers.add(controller);
-    return controller;
-  };
   let overviewController: AbortController | undefined;
   let detailController: AbortController | undefined;
   let detailToken = 0;
@@ -353,7 +333,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     slot: "overview" | "decisions" | "detail",
   ) {
     const started = performance.now();
-    const data = await scope.request(method, params, signal);
+    const data = await props.scope.request(method, params, signal);
     const ms = Math.round(performance.now() - started);
     const bytes = bytesOf(data);
     if (!signal.aborted && !retired) {
@@ -378,7 +358,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     silent?: boolean;
   }) {
     overviewController?.abort();
-    const controller = freshController();
+    const controller = new AbortController();
     overviewController = controller;
     const { query, append = false, cursor, silent = false } = options;
     const searching = query.trim().length > 0;
@@ -410,6 +390,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         return;
       }
       const page = parseOverview(data);
+      scheduleDraw();
       if (searching) {
         if (!append && searchState().query !== query) {
           return;
@@ -429,9 +410,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
           loading: false,
         }));
       } else {
-        if (!append && catalogState().loading === false && options.silent) {
-          // keep catalog identity stable for refreshes
-        }
         setCatalog((previous) => {
           const next = append ? new Map(previous) : new Map<string, SpaceCard>();
           for (const card of page.cards) {
@@ -472,7 +450,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
 
   async function loadDecisions(silent = false) {
     decisionController?.abort();
-    const controller = freshController();
+    const controller = new AbortController();
     decisionController = controller;
     setDecisionState((previous) => ({ ...previous, loading: !silent, error: undefined }));
     try {
@@ -486,6 +464,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         return;
       }
       const list = parseDecisions(data);
+      scheduleDraw();
       setDecisionState({
         cards: list.cards,
         total: list.total,
@@ -507,110 +486,68 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
   }
 
-  function rememberCard(card: SpaceCard) {
+  function applyDetailToGraphs(value: SpaceDetail) {
+    scheduleDraw();
+    // Limit off-page context independently of how many links the user follows.
+    const pin = pinnedId();
     setHeld((previous) => {
       const next = new Map(previous);
-      next.set(card.id, card);
-      return next;
-    });
-  }
-
-  function applyDetailToGraphs(value: SpaceDetail) {
-    const card: SpaceCard = value;
-    setDetailEdges((previous) => {
-      const next = new Map(previous);
-      next.set(value.id, detailEdgesOf(value));
-      return next;
-    });
-    rememberCard(card);
-    const updateMap = (map: Map<string, SpaceCard>) => {
-      if (!map.has(value.id)) {
-        return map;
+      next.delete(value.id);
+      next.set(value.id, value);
+      if (next.size > 24) {
+        for (const id of next.keys()) {
+          if (id !== pin) {
+            next.delete(id);
+            break;
+          }
+        }
       }
-      const next = new Map(map);
-      const existing = next.get(value.id)!;
-      next.set(value.id, {
-        ...existing,
-        status: value.status,
-        priority: value.priority,
-        labels: value.labels,
-        boardId: value.boardId,
-        ...(value.agentId === undefined ? {} : { agentId: value.agentId }),
-        updatedAt: value.updatedAt,
-        archived: value.archived,
-        decision: value.decision,
-        ...(value.askKind === undefined ? {} : { askKind: value.askKind }),
-        ...(value.lastProofStatus === undefined ? {} : { lastProofStatus: value.lastProofStatus }),
-        ...(value.notice === undefined ? { notice: undefined } : { notice: value.notice }),
-        ...(value.createdByCardId === undefined
-          ? { createdByCardId: undefined }
-          : { createdByCardId: value.createdByCardId }),
-        links: value.links,
-        linksTruncated: value.linksTruncated,
-        choices: value.choices,
-      });
       return next;
+    });
+    const updateMap = (map: Map<string, SpaceCard>) => {
+      const existing = map.get(value.id);
+      return existing && existing.updatedAt <= value.updatedAt
+        ? new Map(map).set(value.id, value)
+        : map;
     };
     setCatalog(updateMap);
     setSearchCards(updateMap);
-    setHeld((previous) => {
-      if (!previous.has(value.id)) {
-        return previous;
-      }
-      const next = new Map(previous);
-      const existing = next.get(value.id)!;
-      next.set(value.id, {
-        ...existing,
-        status: value.status,
-        labels: value.labels,
-        updatedAt: value.updatedAt,
-        archived: value.archived,
-        decision: value.decision,
-        notice: value.notice,
-        links: value.links,
-        choices: value.choices,
-      });
-      return next;
-    });
     setDecisionState((previous) => {
-      if (!previous.cards.some((offer) => offer.id === value.id)) {
+      if (
+        !previous.cards.some((offer) => offer.id === value.id && offer.updatedAt <= value.updatedAt)
+      ) {
         return previous;
       }
       return {
         ...previous,
-        cards: previous.cards.map((offer) =>
-          offer.id === value.id
-            ? {
-                ...offer,
-                status: value.status,
-                labels: value.labels,
-                updatedAt: value.updatedAt,
-                decision: value.decision,
-                notice: value.notice,
-                choices: value.choices,
-              }
-            : offer,
-        ),
+        cards: previous.cards.map((offer) => (offer.id === value.id ? value : offer)),
       };
     });
   }
 
   async function fetchDetail(id: string, signal: AbortSignal): Promise<SpaceDetail> {
     const { data } = await tracked("workboard.cards.detail", { id }, signal, "detail");
-    return parseDetail(data);
+    const card = parseDetail(data);
+    if (card.id !== id) {
+      throw new Error("Unexpected card id in detail response");
+    }
+    return card;
   }
 
-  async function loadDetail(id: string, options: { keepOutcome?: boolean } = {}) {
+  async function loadDetail(
+    id: string,
+    options: { keepOutcome?: boolean; focusOnLoad?: boolean } = {},
+  ) {
     detailController?.abort();
-    const controller = freshController();
+    const controller = new AbortController();
     detailController = controller;
     const token = ++detailToken;
     setDetailLoading(true);
     setDetailError(undefined);
-    setDetail((previous) => (previous?.id === id ? previous : undefined));
+    setDetail(undefined);
     setPickedOption("");
     setCustomAnswer("");
-    setConfirmOpen(false);
+    setReviewed(undefined);
     if (!options.keepOutcome) {
       setOutcome(undefined);
     }
@@ -621,10 +558,28 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       }
       setDetail(fresh);
       applyDetailToGraphs(fresh);
+      setTrail((previous) =>
+        previous.map((step) =>
+          step.id === id && step.title !== fresh.title ? { ...step, title: fresh.title } : step,
+        ),
+      );
+      if (options.focusOnLoad) {
+        requestAnimationFrame(() => {
+          if (!retired && token === detailToken) {
+            focusNode(id);
+          }
+        });
+      }
     } catch (error) {
       if (token !== detailToken || controller.signal.aborted || retired) {
         return;
       }
+      scheduleDraw();
+      setHeld((previous) => {
+        const next = new Map(previous);
+        next.delete(id);
+        return next;
+      });
       const info = errorShape(error);
       setDetailError(
         info.forbidden
@@ -717,12 +672,16 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   // Selection, trail, detail ----------------------------------------------
-  function openNode(id: string, options: { via?: TrailStep["via"]; focus?: boolean } = {}) {
+  function openNode(
+    id: string,
+    options: { via?: TrailStep["via"]; linkedTitle?: string; focus?: boolean } = {},
+  ) {
     const card = graphCards().get(id);
-    if (!card) {
+    const title = card?.title ?? options.linkedTitle;
+    if (!title) {
       return;
     }
-    setHoverId(undefined);
+    changeHoverId(undefined);
     const current = trail();
     if (current.at(-1)?.id === id) {
       // Repeated selection keeps trail, pose history and open inputs untouched.
@@ -737,7 +696,8 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     } else {
       poseStack.push(capturePose());
     }
-    const step: TrailStep = { id, title: card.title, ...(options.via ? { via: options.via } : {}) };
+    const step: TrailStep = { id, title, ...(options.via ? { via: options.via } : {}) };
+    scheduleDraw();
     setTrail((previous) => {
       if (previous.at(-1)?.id === id) {
         return previous;
@@ -747,20 +707,21 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     if (outcome()?.cardId !== id) {
       setOutcome(undefined);
     }
-    if (options.focus !== false) {
+    if (card && options.focus !== false) {
       focusNode(id);
     }
-    void loadDetail(id);
+    void loadDetail(id, { focusOnLoad: !card && options.focus !== false });
   }
 
   function closeDetail() {
+    scheduleDraw();
     detailController?.abort();
     detailToken += 1;
     setTrail([]);
     setDetail(undefined);
     setDetailError(undefined);
     setDetailLoading(false);
-    setConfirmOpen(false);
+    setReviewed(undefined);
     setPickedOption("");
     setCustomAnswer("");
     setOutcome(undefined);
@@ -779,7 +740,8 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     const previousStep = current.at(-2)!;
     setTrail(current.slice(0, -1));
-    setConfirmOpen(false);
+    scheduleDraw();
+    setReviewed(undefined);
     setPickedOption("");
     setCustomAnswer("");
     setDetail(undefined);
@@ -801,35 +763,29 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     const removed = current.length - 1 - index;
     setTrail(current.slice(0, index + 1));
+    scheduleDraw();
     poseStack = poseStack.slice(0, Math.max(0, poseStack.length - removed));
     setDetail(undefined);
     setOutcome(undefined);
-    setConfirmOpen(false);
+    setReviewed(undefined);
     const step = current[index]!;
     focusNode(step.id);
     void loadDetail(step.id);
   }
 
-  async function openForeignCard(id: string) {
-    if (graphCards().has(id)) {
-      openNode(id, {
-        via: selectedId()
-          ? { kind: "related", fromId: selectedId()!, fromTitle: detail()?.title ?? selectedId()! }
-          : undefined,
-      });
+  function openLinkedCard(id: string, title: string, raw: string) {
+    const from = detail();
+    if (!from) {
       return;
     }
-    try {
-      const controller = freshController();
-      const fresh = await fetchDetail(id, controller.signal);
-      if (retired) {
-        return;
-      }
-      applyDetailToGraphs(fresh);
-      openNode(id);
-    } catch {
-      // The detail panel keeps the link row; a failed fetch adds no node.
-    }
+    const kind =
+      raw === "createdByCardId"
+        ? "creates"
+        : edgeFromLink(from.id, { type: raw, targetCardId: id })?.kind;
+    openNode(id, {
+      linkedTitle: title,
+      via: kind ? { kind, fromId: from.id, fromTitle: from.title } : undefined,
+    });
   }
 
   // Actions ----------------------------------------------------------------
@@ -840,7 +796,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     const options = d.choices.options;
     if (options.length > 0) {
-      return pickedOption().trim();
+      return options.find((option) => option.label === pickedOption())?.label ?? "";
     }
     return customAnswer().trim();
   };
@@ -850,45 +806,65 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     await Promise.allSettled([loadOverviewPage({ query, silent: true }), loadDecisions(true)]);
   }
 
-  async function recoverAfterAction(id: string, outcomeUpdate?: Outcome) {
+  function isCurrent(id: string, token: number) {
+    return !retired && token === detailToken && selectedId() === id;
+  }
+
+  async function recoverAfterAction(id: string, token: number, outcomeUpdate: Outcome) {
+    if (!isCurrent(id, token)) {
+      await refreshSourcesForAction();
+      return;
+    }
     detailController?.abort();
-    detailToken += 1;
     setDetail(undefined);
     setDetailError(undefined);
-    setConfirmOpen(false);
+    setReviewed(undefined);
     setPickedOption("");
     setCustomAnswer("");
-    if (outcomeUpdate) {
-      setOutcome(outcomeUpdate);
-    }
+    setOutcome(outcomeUpdate);
     await refreshSourcesForAction();
-    if (retired) {
+    if (!isCurrent(id, token)) {
       return;
     }
     await loadDetail(id, { keepOutcome: true });
   }
 
-  async function confirmDecision() {
-    if (busy() || actionBusy) {
-      return;
-    }
-    const d = detail();
-    if (!d || !d.decision || d.archived || d.claimed || !canWrite()) {
-      return;
-    }
+  function reviewDecision() {
+    const card = detail();
     const answer = answerValue();
-    if (!answer) {
+    if (card && !actionBusy && !detailLoading() && eligibility().eligible && answer) {
+      setReviewed({ id: card.id, updatedAt: card.updatedAt, answer });
+    }
+  }
+
+  async function confirmDecision() {
+    const d = detail();
+    const decision = reviewed();
+    if (
+      actionBusy ||
+      busy() ||
+      retired ||
+      detailLoading() ||
+      detailError() ||
+      !d ||
+      !decision ||
+      !canWrite() ||
+      !eligibility().eligible ||
+      selectedId() !== d.id ||
+      decision.id !== d.id ||
+      decision.updatedAt !== d.updatedAt ||
+      !decision.answer ||
+      decision.answer !== answerValue()
+    ) {
       return;
     }
-    if (!confirmOpen()) {
-      setConfirmOpen(true);
-      return;
-    }
+    const { answer } = decision;
+    const token = detailToken;
     actionBusy = true;
     setBusy(true);
     setOutcome(undefined);
     actionController?.abort();
-    const controller = freshController();
+    const controller = new AbortController();
     actionController = controller;
     const id = d.id;
     const displayedUpdatedAt = d.updatedAt;
@@ -908,17 +884,13 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         });
       }
       commentRevision = commentCard.updatedAt;
-      setDetail((previous) =>
-        previous && previous.id === id
-          ? {
-              ...previous,
-              status: commentCard.status,
-              labels: commentCard.labels,
-              updatedAt: commentCard.updatedAt,
-            }
-          : previous,
-      );
+      if (retired || controller.signal.aborted) {
+        return;
+      }
       stage = "move";
+      if (!canWrite()) {
+        throw Object.assign(new Error("Missing write access"), { code: "FORBIDDEN" });
+      }
       const peers = [...graphCards().values()].filter(
         (card) => card.id !== id && card.status === "ready" && card.boardId === d.boardId,
       );
@@ -944,18 +916,32 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       const verifiedByResponse =
         movedCard.status === "ready" &&
         !movedCard.labels.some((label) => label.trim().toLowerCase() === "decision");
+      if (retired || controller.signal.aborted) {
+        return;
+      }
+      scheduleDraw();
+      setHeld((previous) => {
+        const next = new Map(previous);
+        next.delete(id);
+        return next;
+      });
       await refreshSourcesForAction();
-      if (retired) {
+      if (!isCurrent(id, token)) {
         return;
       }
       let fresh: SpaceDetail | undefined;
       try {
         fresh = await fetchDetail(id, controller.signal);
-        applyDetailToGraphs(fresh);
-        setDetail(fresh);
       } catch {
         fresh = undefined;
       }
+      if (!isCurrent(id, token)) {
+        return;
+      }
+      if (fresh) {
+        applyDetailToGraphs(fresh);
+      }
+      setDetail(fresh);
       const verified =
         verifiedByResponse &&
         fresh !== undefined &&
@@ -979,10 +965,10 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
           : t("atlasPage.space.decisionUnverified"),
         fresh: freshText,
       });
-      setConfirmOpen(false);
+      setReviewed(undefined);
       setPickedOption("");
       setCustomAnswer("");
-      setDetailError(undefined);
+      setDetailError(fresh ? undefined : t("atlasPage.space.freshFailed"));
     } catch (error) {
       if (retired) {
         return;
@@ -997,7 +983,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
             : rejected
               ? t("atlasPage.space.commentRejected", { message: info.message })
               : t("atlasPage.space.commentUnclear", { message: info.message });
-        await recoverAfterAction(id, {
+        await recoverAfterAction(id, token, {
           tone: info.conflict || info.forbidden || rejected ? "error" : "partial",
           cardId: id,
           title: d.title,
@@ -1010,7 +996,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
           : info.conflict
             ? t("atlasPage.space.partialConflict")
             : t("atlasPage.space.partialFailed", { message: info.message });
-        await recoverAfterAction(id, {
+        await recoverAfterAction(id, token, {
           tone: "partial",
           cardId: id,
           title: d.title,
@@ -1029,12 +1015,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   function submitSearch(event: SubmitEvent) {
     event.preventDefault();
     const value = queryInput().trim().slice(0, 120);
-    setTrail([]);
-    setDetail(undefined);
-    setDetailError(undefined);
-    setOutcome(undefined);
-    detailController?.abort();
-    detailToken += 1;
+    closeDetail();
     if (value) {
       setSearchCards(new Map());
       setSearchState({
@@ -1058,15 +1039,22 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   function clearSearch() {
     setQueryInput("");
     setSearchState({ query: "", total: 0, loaded: 0, loading: false });
-    setTrail([]);
-    setDetail(undefined);
-    setOutcome(undefined);
+    closeDetail();
     void loadOverviewPage({ query: "" });
   }
 
   function refreshView() {
+    if (actionBusy) {
+      return;
+    }
     resetMetrics();
     const started = performance.now();
+    setHeld(new Map());
+    scheduleDraw();
+    const id = selectedId();
+    if (id) {
+      void loadDetail(id, { keepOutcome: true });
+    }
     void Promise.allSettled([
       loadOverviewPage({ query: searchState().query }),
       loadDecisions(),
@@ -1078,17 +1066,13 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
         ...previous,
         startMs: Math.round(performance.now() - started),
       }));
-      const id = selectedId();
-      if (id) {
-        void loadDetail(id, { keepOutcome: true });
-      }
     });
   }
 
   function loadMore() {
     if (searchActive()) {
       const state = searchState();
-      if (state.nextCursor && !state.loading) {
+      if (state.nextCursor && !state.loading && state.loaded < 400) {
         void loadOverviewPage({ query: state.query, append: true, cursor: state.nextCursor });
       }
       return;
@@ -1100,6 +1084,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   function toggleCluster(cluster: string) {
+    scheduleDraw();
     setClusterDim((previous) => {
       const next = new Set(previous);
       if (next.has(cluster)) {
@@ -1112,6 +1097,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
 
   function filterNotices(next: NoticeFilter) {
+    scheduleDraw();
     setNoticeFilter(next);
   }
 
@@ -1189,21 +1175,36 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   let canvas: HTMLCanvasElement | undefined;
   let stage: HTMLDivElement | undefined;
   let drawRaf = 0;
-  let animRaf = 0;
-  let animLast = 0;
   let hits: Hit[] = [];
   const pointerMap = new Map<number, { x: number; y: number }>();
   let pinch: { start: number; distance: number } | undefined;
   let drag: { pointerId: number; lastX: number; lastY: number; moved: boolean } | undefined;
 
   function scheduleDraw() {
-    if (drawRaf) {
+    if (retired || drawRaf) {
       return;
     }
     drawRaf = requestAnimationFrame(() => {
       drawRaf = 0;
       drawCanvas();
     });
+  }
+
+  function changeHoverId(id: string | undefined) {
+    if (id !== hoverId()) {
+      setHoverId(id);
+      scheduleDraw();
+    }
+  }
+
+  function changePinnedId(update: (value: string | undefined) => string | undefined) {
+    setPinnedId(update);
+    scheduleDraw();
+  }
+
+  function changeMotion(update: boolean | ((value: boolean) => boolean)) {
+    setMotion(update);
+    scheduleDraw();
   }
 
   function cssColor(name: string, fallback: string): string {
@@ -1692,30 +1693,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
       : "";
   }
 
-  function tickAnimation(now: number) {
-    animRaf = 0;
-    if (mode() !== "3d" || !motion() || reducedMotion() || !selectedId() || !canvas?.isConnected) {
-      return;
-    }
-    if (now - animLast >= 32) {
-      animLast = now;
-      drawCanvas(now);
-    }
-    animRaf = requestAnimationFrame(tickAnimation);
-  }
-  function ensureAnimation() {
-    if (
-      !animRaf &&
-      mode() === "3d" &&
-      motion() &&
-      !reducedMotion() &&
-      selectedId() &&
-      canvas?.isConnected
-    ) {
-      animRaf = requestAnimationFrame(tickAnimation);
-    }
-  }
-
   // Pointer handling -------------------------------------------------------
   function localPoint(event: PointerEvent): { x: number; y: number } {
     const rect = canvas!.getBoundingClientRect();
@@ -1781,7 +1758,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     const hit = pickAt(point.x, point.y);
     if (hit !== hoverId()) {
-      setHoverId(hit);
+      changeHoverId(hit);
     }
   }
   function onPointerUp(event: PointerEvent) {
@@ -1805,7 +1782,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
   }
   function onPointerLeave() {
     if (!drag) {
-      setHoverId(undefined);
+      changeHoverId(undefined);
     }
   }
   function onWheel(event: WheelEvent) {
@@ -1822,12 +1799,12 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
       event.preventDefault();
       const next = list[(currentIndex + 1 + list.length) % list.length]!;
-      setHoverId(next.id);
+      changeHoverId(next.id);
       focusNode(next.id);
     } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = list[(currentIndex - 1 + list.length) % list.length]!;
-      setHoverId(next.id);
+      changeHoverId(next.id);
       focusNode(next.id);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
@@ -1852,17 +1829,17 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
   }
 
-  // Lifecycle and reactive redraw -----------------------------------------
+  // Lifecycle and optional motion -----------------------------------------
   onSettled(() => {
-    let reduceHandler: ((event: MediaQueryListEvent) => void) | undefined;
+    let stopListening: (() => void) | undefined;
     if (reducedQuery) {
-      reduceHandler = (event: MediaQueryListEvent) => {
+      stopListening = listen(reducedQuery, "change", (event) => {
         setReducedMotion(event.matches);
+        scheduleDraw();
         if (event.matches) {
-          setMotion(false);
+          changeMotion(false);
         }
-      };
-      reducedQuery.addEventListener("change", reduceHandler);
+      });
     }
     const observer = new ResizeObserver(() => scheduleDraw());
     if (stage) {
@@ -1885,50 +1862,24 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
     }
     return () => {
       retired = true;
-      controllers.forEach((controller) => controller.abort());
+      overviewController?.abort();
+      decisionController?.abort();
+      detailController?.abort();
+      actionController?.abort();
       if (cameraRaf) {
         cancelAnimationFrame(cameraRaf);
       }
       if (drawRaf) {
         cancelAnimationFrame(drawRaf);
       }
-      if (animRaf) {
-        cancelAnimationFrame(animRaf);
-      }
-      if (reduceHandler) {
-        reducedQuery?.removeEventListener("change", reduceHandler);
-      }
+      stopListening?.();
       observer.disconnect();
     };
   });
 
-  createEffect(
-    () => {
-      // Reactive dependencies for every visual input.
-      graphCards();
-      edges();
-      layout();
-      trail();
-      pinnedId();
-      hoverId();
-      clusterDim();
-      noticeFilter();
-      mode();
-      motion();
-      reducedMotion();
-      detail();
-      focusInfo();
-    },
-    () => scheduleDraw(),
-  );
-  createEffect(
-    () => {
-      mode();
-      motion();
-      reducedMotion();
-      trail();
-    },
-    () => ensureAnimation(),
+  // Static views redraw only on interaction or a data change. Animate selected links at ~30 fps.
+  createInterval(scheduleDraw, () =>
+    mode() === "3d" && motion() && !reducedMotion() && selectedId() ? 32 : undefined,
   );
 
   const metricsText = createMemo(() => {
@@ -2108,7 +2059,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
             aria-pressed={motion() && !reducedMotion() ? "true" : "false"}
             disabled={reducedMotion()}
             title={reducedMotion() ? t("atlasPage.space.reducedTitle") : undefined}
-            onClick={() => setMotion((value) => !value)}
+            onClick={() => changeMotion((value) => !value)}
           >
             {reducedMotion()
               ? t("atlasPage.space.reducedMotion")
@@ -2116,7 +2067,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                 ? t("atlasPage.space.motionOn")
                 : t("atlasPage.space.motionOff")}
           </button>
-          <button type="button" class="as-ghost" onClick={refreshView}>
+          <button type="button" class="as-ghost" disabled={busy()} onClick={refreshView}>
             ↻ {t("atlasPage.refresh")}
           </button>
         </div>
@@ -2220,7 +2171,10 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
             })}
           </button>
         </Show>
-        <Show when={searchActive() && searchState().nextCursor}>
+        <Show when={searchActive() && searchState().nextCursor && searchState().loaded >= 400}>
+          <span>{t("atlasPage.space.refineSearch")}</span>
+        </Show>
+        <Show when={searchActive() && searchState().nextCursor && searchState().loaded < 400}>
           <button
             type="button"
             class="as-ghost"
@@ -2333,7 +2287,6 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
               <canvas
                 ref={(element) => {
                   canvas = element;
-                  element?.addEventListener("wheel", onWheel, { passive: false });
                   scheduleDraw();
                 }}
                 class="as-canvas"
@@ -2341,6 +2294,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                 role="application"
                 aria-label={t("atlasPage.space.canvasLabel")}
                 aria-describedby="as-map-key"
+                onWheel={onWheel}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -2540,7 +2494,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                   type="button"
                   aria-pressed={pinnedId() === selectedId() ? "true" : "false"}
                   onClick={() =>
-                    setPinnedId((value) => (value === selectedId() ? undefined : selectedId()))
+                    changePinnedId((value) => (value === selectedId() ? undefined : selectedId()))
                   }
                 >
                   {pinnedId() === selectedId()
@@ -2631,7 +2585,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                         type="button"
                         aria-pressed={pinnedId() === current().id ? "true" : "false"}
                         onClick={() =>
-                          setPinnedId((value) =>
+                          changePinnedId((value) =>
                             value === current().id ? undefined : current().id,
                           )
                         }
@@ -2733,7 +2687,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                                   <button
                                     type="button"
                                     class="as-linkbtn"
-                                    onClick={() => void openForeignCard(target())}
+                                    onClick={() => openLinkedCard(target(), row.title, row.raw)}
                                   >
                                     {row.title} ›
                                   </button>
@@ -2875,7 +2829,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                             type="button"
                             class="as-primary"
                             disabled={busy() || !currentAnswer()}
-                            onClick={() => setConfirmOpen(true)}
+                            onClick={reviewDecision}
                           >
                             {t("atlasPage.space.reviewDecision")}
                           </button>
@@ -2907,7 +2861,7 @@ export function AtlasSpace(props: { scope: AtlasScope }) {
                                 type="button"
                                 class="as-ghost"
                                 disabled={busy()}
-                                onClick={() => setConfirmOpen(false)}
+                                onClick={() => setReviewed(undefined)}
                               >
                                 {t("atlasPage.space.cancel")}
                               </button>

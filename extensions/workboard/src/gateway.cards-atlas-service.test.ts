@@ -4,7 +4,10 @@ import type {
   WorkboardDecisionListResult,
 } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
+import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { createAtlasServiceAdapter } from "./test/atlas-service-adapter.js";
+import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
+import { createWorkboardSqliteTestStore } from "./test/sqlite-store.js";
 
 const DECISION_OPTIONS = [
   { label: "SQLite", description: "One file.", recommended: true },
@@ -309,6 +312,60 @@ describe("workboard atlas service contract", () => {
     });
   });
 
+  it("refuses a queued comment when authority is lost after the card read but before commit", async () => {
+    let current = true;
+    const store = createWorkboardSqliteTestStore({
+      beforeCardWrite: (_, value) => {
+        if (value.card.metadata?.comments?.length) {
+          current = false;
+        }
+      },
+    });
+    const { api, invoke } = createGatewayMethodCapture();
+    registerWorkboardGatewayMethods({ api, store, openReview: { enabled: () => false } });
+    const card = await store.create({ title: "Pending comment" });
+    const respond = await invoke(
+      "workboard.cards.comment",
+      { id: card.id, body: "Not authorized", expectedUpdatedAt: card.updatedAt },
+      () => {
+        if (!current) {
+          throw new Error("Write authority expired");
+        }
+      },
+    );
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("Write authority expired") }),
+    );
+    expect(await store.get(card.id)).toEqual(card);
+  });
+
+  it("allows closing archived work without permitting it to reopen", async () => {
+    const { store, invoke } = createAtlasServiceAdapter();
+    const card = await store.create({ title: "Archived work", status: "ready" });
+    const archived = await store.archive(card.id, true);
+    const closed = await invoke("cards.move", {
+      id: card.id,
+      status: "done",
+      expectedUpdatedAt: archived.updatedAt,
+    });
+    expect(closed.ok).toBe(true);
+    const done = await store.get(card.id);
+    expect(done).toMatchObject({
+      status: "done",
+      metadata: { archivedAt: archived.metadata?.archivedAt },
+    });
+    const reopened = await invoke("cards.move", {
+      id: card.id,
+      status: "todo",
+      expectedUpdatedAt: done!.updatedAt,
+    });
+    expect(reopened.ok).toBe(false);
+    expect(reopened.error?.message).toContain("card is archived");
+    expect(await store.get(card.id)).toEqual(done);
+  });
+
   it("keeps parallel clicks single-shot via revision conflicts and refuses moves on archived cards", async () => {
     const { store, invoke } = createAtlasServiceAdapter();
     const card = await store.create({
@@ -388,7 +445,9 @@ describe("workboard atlas service contract", () => {
       decisionOptions: DECISION_OPTIONS,
     });
     await store.addProof(decision.id, { status: "passed", label: "Erster Lauf" });
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
     await store.addArtifact(decision.id, {
       label: "Bericht",
       path: "/secret/artifacts/report.pdf",

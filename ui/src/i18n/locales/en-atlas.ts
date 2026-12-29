@@ -197,6 +197,7 @@ const enAtlas = {
       decisionsTruncated: "{total} open decisions; only the first 100 are offered.",
       loadMore: "Load next page ({loaded} of {total})",
       loadMoreSearch: "Load more matches",
+      refineSearch: "Showing the first 400 matches. Narrow your title search to find other cards.",
       loadingIndex: "Loading compact index…",
       readFailed: "Index read failed: {message}",
       decisionsFailed: "Decision list failed: {message}",
@@ -281,7 +282,8 @@ const enAtlas = {
       noAction: "This is not an open structured decision; nothing can be executed here.",
       consequence1: "Saves the reply as a comment “Decision: …” on the card (revision checked).",
       consequence2: "Then moves the card to ready and removes the label decision.",
-      consequence3: "No dispatch, no model, no further execution.",
+      consequence3:
+        "Atlas does not dispatch work directly. Moving the card can wake a configured session.",
       decision: "Decision",
       structuredOptions: "Structured options from the card.",
       markdownOptions: "Simple options from card notes.",
@@ -295,7 +297,8 @@ const enAtlas = {
       confirmStep1: "1. Save comment “Decision: {answer}” at revision {time}.",
       confirmStep2:
         "2. Move to ready with expected revision from the comment and remove label decision.",
-      confirmStep3: "3. No dispatch, no model, no further execution.",
+      confirmStep3:
+        "3. Atlas does not dispatch work directly. Moving the card can wake a configured session.",
       confirmHint:
         "If the card changed in between, the write is refused as a conflict and nothing is overwritten.",
       cancel: "Cancel",

@@ -252,7 +252,9 @@ describe.skipIf(!ENABLED)("workboard atlas service measurement", () => {
             totalBytes += json(data);
             cards = cards.concat(data.cards);
             after = data.nextCursor;
-            if (!after) break;
+            if (!after) {
+              break;
+            }
           }
           return { calls, bytes: totalBytes, cards };
         };
@@ -285,7 +287,9 @@ describe.skipIf(!ENABLED)("workboard atlas service measurement", () => {
             totalBytes += json(data);
             cards = cards.concat(data.cards);
             after = data.nextCursor;
-            if (!after) break;
+            if (!after) {
+              break;
+            }
           }
           return { calls, bytes: totalBytes, cards };
         };
@@ -360,7 +364,9 @@ describe.skipIf(!ENABLED)("workboard atlas service measurement", () => {
                 break;
               }
               after = data.nextCursor;
-              if (!after) break;
+              if (!after) {
+                break;
+              }
             }
             return { calls, bytes: totalBytes, extra: { found } };
           },

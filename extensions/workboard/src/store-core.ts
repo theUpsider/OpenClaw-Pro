@@ -150,6 +150,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata,
     options: {
+      assertOwnerCurrent?: () => void;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
@@ -162,8 +163,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       eventAt?: number;
     } = {},
   ): Promise<WorkboardCard> {
+    const { assertOwnerCurrent, ...writeOptions } = options;
     return await this.enqueueMutation(
-      async () => await this.updateMetadataDirect(id, mutate, options),
+      async () => await this.updateMetadataDirect(id, mutate, writeOptions),
+      assertOwnerCurrent,
     );
   }
 
@@ -897,7 +900,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     input: WorkboardCommentInput,
     scope?: WorkboardMutationScope,
     /** In-process callers that replay a delivery name the comment so a retry finds it. */
-    options: { commentId?: string; expectedUpdatedAt?: number } = {},
+    options: {
+      commentId?: string;
+      expectedUpdatedAt?: number;
+      assertOwnerCurrent?: () => void;
+    } = {},
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const body = normalizeBoundedString(input.body, undefined, 2000, "comment body");
@@ -923,9 +930,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       {
         agentId: scope?.agentId,
         interaction: scope?.interaction,
-        ...(options.expectedUpdatedAt === undefined
-          ? {}
-          : { expectedUpdatedAt: options.expectedUpdatedAt }),
+        expectedUpdatedAt: options.expectedUpdatedAt,
+        assertOwnerCurrent: options.assertOwnerCurrent,
       },
     );
   }

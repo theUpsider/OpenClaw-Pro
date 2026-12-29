@@ -620,22 +620,26 @@ export function registerWorkboardGatewayMethods(params: {
   // One reference scan per stored comment: a comment body can name documents, so the
   // automatic OpenReview linking runs over the card's notes and comments after the write
   // (see openreview-sync.ts). The comment write itself never fails for a review problem.
-  register("workboard.cards.comment", WRITE_SCOPE, async ({ params: input }) => {
-    const expectedUpdatedAt = readExpectedUpdatedAt(input);
-    const card = await store.addComment(readId(input), input, undefined, {
-      ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-    });
-    if (openReview?.enabled() ?? true) {
-      await linkCardTextReferencesToOpenReview({
-        store,
-        gateway: api.runtime.gateway,
-        card,
-        cardId: card.id,
-        controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
+  register(
+    "workboard.cards.comment",
+    WRITE_SCOPE,
+    async ({ params: input, sessionMutationCommitGuard }) => {
+      const card = await store.addComment(readId(input), input, undefined, {
+        expectedUpdatedAt: readExpectedUpdatedAt(input),
+        assertOwnerCurrent: sessionMutationCommitGuard,
       });
-    }
-    return redactCardResult(Promise.resolve(card));
-  });
+      if (openReview?.enabled() ?? true) {
+        await linkCardTextReferencesToOpenReview({
+          store,
+          gateway: api.runtime.gateway,
+          card,
+          cardId: card.id,
+          controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
+        });
+      }
+      return redactCardResult(Promise.resolve(card));
+    },
+  );
   cardMutation("link", (id, input) => store.addLink(id, input));
   register("workboard.cards.linkDependency", WRITE_SCOPE, ({ params: input }) => {
     const { parentId, childId } = input;

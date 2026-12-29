@@ -265,10 +265,7 @@ export function edgesForCard(card: SpaceCard): SpaceEdge[] {
   return edges;
 }
 
-export function buildEdges(
-  cards: ReadonlyMap<string, SpaceCard>,
-  detailEdges: ReadonlyMap<string, SpaceEdge[]>,
-): SpaceEdge[] {
+export function buildEdges(cards: ReadonlyMap<string, SpaceCard>): SpaceEdge[] {
   const all: SpaceEdge[] = [];
   const ids = [...cards.keys()].toSorted();
   for (const id of ids) {
@@ -276,8 +273,7 @@ export function buildEdges(
     if (!card) {
       continue;
     }
-    const replaced = detailEdges.get(id);
-    all.push(...(replaced ?? edgesForCard(card)));
+    all.push(...edgesForCard(card));
   }
   const seen = new Set<string>();
   return all
@@ -297,10 +293,6 @@ export function buildEdges(
           : a.to.localeCompare(b.to)
         : a.from.localeCompare(b.from),
     );
-}
-
-export function detailEdgesOf(detail: SpaceDetail): SpaceEdge[] {
-  return edgesForCard(detail);
 }
 
 export function hashUnit(seed: string, salt: number): number {

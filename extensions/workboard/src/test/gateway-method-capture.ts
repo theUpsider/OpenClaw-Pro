@@ -19,13 +19,17 @@ export function createGatewayMethodCapture() {
       },
     ),
   } as unknown as OpenClawPluginApi;
-  const invoke = async (name: string, params: Record<string, unknown>) => {
+  const invoke = async (
+    name: string,
+    params: Record<string, unknown>,
+    sessionMutationCommitGuard?: () => void,
+  ) => {
     const method = methods.get(name);
     if (!method) {
       throw new Error(`Missing Gateway method: ${name}`);
     }
     const respond = vi.fn();
-    await method.handler({ params, respond } as never);
+    await method.handler({ params, respond, sessionMutationCommitGuard } as never);
     return respond;
   };
   return { api, methods, invoke, registerGatewayMethod: api.registerGatewayMethod };

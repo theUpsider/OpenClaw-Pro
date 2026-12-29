@@ -100,6 +100,14 @@ function keyedEntries<T>(rows: Iterable<Row>, read: (row: Row) => T) {
   }));
 }
 
+type SummaryExtras = {
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
+  createdByCardId?: string;
+  notes?: string;
+  decisionOptions?: WorkboardDecisionOption[];
+};
+
 function sqlPlaceholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
 }
@@ -514,86 +522,78 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     };
   }
 
-  private summaryExtrasForCards(ids: readonly string[]): Map<
-    string,
-    {
-      askKind?: WorkboardOperatorAskKind;
-      lastProofStatus?: WorkboardProofStatus;
-      createdByCardId?: string;
-    }
-  > {
-    const extras = new Map<
-      string,
-      {
-        askKind?: WorkboardOperatorAskKind;
-        lastProofStatus?: WorkboardProofStatus;
-        createdByCardId?: string;
-      }
-    >();
+  private summaryExtrasForCards(
+    ids: readonly string[],
+    view: "overview" | "decisions",
+  ): Map<string, SummaryExtras> {
+    const extras = new Map<string, SummaryExtras>();
     if (ids.length === 0) {
       return extras;
     }
-    const placeholders = sqlPlaceholders(ids.length);
-    const entryFor = (id: string) => {
-      let entry = extras.get(id);
-      if (!entry) {
-        entry = {};
-        extras.set(id, entry);
-      }
-      return entry;
-    };
-    const automationRows = this.db
-      .prepare(
-        `
-          SELECT
-            id,
-            CASE
-              WHEN json_valid(automation_json) THEN json_extract(automation_json, '$.askKind')
-            END AS ask_kind,
-            CASE
-              WHEN json_valid(automation_json) THEN json_extract(automation_json, '$.createdByCardId')
-            END AS created_by_card_id
-          FROM workboard_cards
-          WHERE id IN (${placeholders})
-        `,
-      )
-      .all(...ids);
+    const query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db);
+    const automationRows = iterateSqliteQuerySync(
+      this.db,
+      query
+        .selectFrom("workboard_cards")
+        .select(["id", "automation_json"])
+        .$if(view === "decisions", (qb) => qb.select("notes"))
+        .where("id", "in", sqliteStringSet(ids)),
+    );
     for (const row of automationRows) {
-      const id = requiredString(row, "id");
-      const askKind = askKindValue(stringValue(row, "ask_kind"));
-      if (askKind) {
-        entryFor(id).askKind = askKind;
+      const entry: SummaryExtras = {};
+      extras.set(requiredString(row, "id"), entry);
+      let automation: WorkboardMetadata["automation"];
+      try {
+        automation = parseJson(row.automation_json) as WorkboardMetadata["automation"];
+      } catch (error) {
+        if (view === "overview" && error instanceof SyntaxError) {
+          continue;
+        }
+        throw error;
       }
-      const createdByCardId = stringValue(row, "created_by_card_id")?.trim();
-      if (createdByCardId) {
-        entryFor(id).createdByCardId = createdByCardId;
+      const askKind = askKindValue(automation?.askKind);
+      if (askKind) {
+        entry.askKind = askKind;
+      }
+      if (view === "decisions") {
+        const notes = stringValue(row, "notes");
+        if (notes !== undefined) {
+          entry.notes = notes;
+        }
+        if (automation?.decisionOptions !== undefined) {
+          entry.decisionOptions = automation.decisionOptions;
+        }
+      } else if (
+        typeof automation?.createdByCardId === "string" &&
+        automation.createdByCardId.trim()
+      ) {
+        entry.createdByCardId = automation.createdByCardId.trim();
       }
     }
-    const proofRows = this.db
-      .prepare(
-        `
-          SELECT card_id, status, created_at, label
-          FROM (
-            SELECT
-              card_id,
-              status,
-              created_at,
-              label,
-              ROW_NUMBER() OVER (
-                PARTITION BY card_id
-                ORDER BY created_at DESC, ordinal ASC
-              ) AS row_number
-            FROM workboard_card_proof
-            WHERE card_id IN (${placeholders})
+    const rankedProofs = query
+      .selectFrom("workboard_card_proof")
+      .select(["card_id", "status"])
+      .select((eb) =>
+        eb.fn
+          .agg<number>("row_number")
+          .over((window) =>
+            window.partitionBy("card_id").orderBy("created_at", "desc").orderBy("ordinal", "asc"),
           )
-          WHERE row_number = 1
-        `,
+          .as("rank"),
       )
-      .all(...ids);
+      .where("card_id", "in", sqliteStringSet(ids));
+    const proofRows = iterateSqliteQuerySync(
+      this.db,
+      query
+        .selectFrom(rankedProofs.as("proofs"))
+        .select(["card_id", "status"])
+        .where("rank", "=", 1),
+    );
     for (const row of proofRows) {
       const status = proofStatusValue(stringValue(row, "status"));
-      if (status) {
-        entryFor(requiredString(row, "card_id")).lastProofStatus = status;
+      const entry = extras.get(requiredString(row, "card_id"));
+      if (entry && status) {
+        entry.lastProofStatus = status;
       }
     }
     return extras;
@@ -743,21 +743,21 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     const pageRows = rows.slice(0, scope.limit);
     const pageIds = pageRows.map((row) => requiredString(row, "id"));
     const labels = this.labelsForCards(pageIds);
-    const extras = this.summaryExtrasForCards(pageIds);
+    const extras = this.summaryExtrasForCards(pageIds, "overview");
     const links = this.overviewLinksForCards(pageIds, WORKBOARD_ATLAS_LIMITS.overviewLinksMax);
     return {
       items: pageRows.map((row) => {
         const id = requiredString(row, "id");
         const extra = extras.get(id);
         const linkEntry = links.get(id) ?? { links: [], linksTruncated: false };
-        return {
-          ...this.summaryFromRow(row, labels.get(id) ?? [], extra ?? {}),
-          ...(extra?.createdByCardId === undefined
-            ? {}
-            : { createdByCardId: extra.createdByCardId }),
-          links: linkEntry.links,
-          linksTruncated: linkEntry.linksTruncated,
-        };
+        const item = Object.assign(
+          this.summaryFromRow(row, labels.get(id) ?? [], extra ?? {}),
+          linkEntry,
+        );
+        if (extra?.createdByCardId !== undefined) {
+          return Object.assign(item, { createdByCardId: extra.createdByCardId });
+        }
+        return item;
       }),
       total,
       hasMore: rows.length > scope.limit,
@@ -787,66 +787,50 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           ])
           .where("status", "=", "blocked")
           .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("workboard_card_labels")
+                .select("card_id")
+                .whereRef("card_id", "=", "workboard_cards.id")
+                .where((label) =>
+                  label(
+                    label.fn<string>("lower", [label.fn<string>("trim", ["label"])]),
+                    "=",
+                    WORKBOARD_DECISION_LABEL,
+                  ),
+                ),
+            ),
+          )
+          .select((eb) => eb.fn.countAll<number>().over().as("total"))
+          .orderBy((eb) =>
+            eb
+              .case()
+              .when("priority", "=", "urgent")
+              .then(0)
+              .when("priority", "=", "high")
+              .then(1)
+              .when("priority", "=", "normal")
+              .then(2)
+              .when("priority", "=", "low")
+              .then(3)
+              .else(9)
+              .end(),
+          )
           .orderBy("updated_at", "asc")
-          .orderBy("id", "asc"),
+          .orderBy("id", "asc")
+          .limit(limit),
       ),
     );
-    const labels = this.labelsForCards(rows.map((row) => requiredString(row, "id")));
-    const priorityRank: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
-    const candidates = rows
-      .map((row) => {
-        const id = requiredString(row, "id");
-        return this.summaryFromRow(row, labels.get(id) ?? []);
-      })
-      .filter((summary) =>
-        summary.labels.some((label) => label.trim().toLowerCase() === WORKBOARD_DECISION_LABEL),
-      )
-      .toSorted(
-        (left, right) =>
-          (priorityRank[left.priority] ?? 9) - (priorityRank[right.priority] ?? 9) ||
-          left.updatedAt - right.updatedAt ||
-          left.id.localeCompare(right.id),
-      );
-    const top = candidates.slice(0, limit);
-    const topIds = top.map((entry) => entry.id);
-    const summaryExtras = this.summaryExtrasForCards(topIds);
-    const extras = new Map<
-      string,
-      { notes?: string; decisionOptions?: WorkboardDecisionOption[] }
-    >();
-    if (top.length > 0) {
-      const extraRows = iterateSqliteQuerySync(
-        this.db,
-        getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
-          .selectFrom("workboard_cards")
-          .select(["id", "notes", "automation_json"])
-          .where("id", "in", sqliteStringSet(topIds)),
-      );
-      for (const row of extraRows) {
-        const automation = parseJson(row.automation_json) as
-          | WorkboardMetadata["automation"]
-          | undefined;
-        extras.set(requiredString(row, "id"), {
-          ...(stringValue(row, "notes") === undefined ? {} : { notes: stringValue(row, "notes") }),
-          ...(automation?.decisionOptions === undefined
-            ? {}
-            : { decisionOptions: automation.decisionOptions }),
-        });
-      }
-    }
+    const ids = rows.map((row) => requiredString(row, "id"));
+    const labels = this.labelsForCards(ids);
+    const extras = this.summaryExtrasForCards(ids, "decisions");
     return {
-      items: top.map((summary) => {
-        const extra = summaryExtras.get(summary.id) ?? {};
-        return {
-          ...summary,
-          ...(extra.askKind === undefined ? {} : { askKind: extra.askKind }),
-          ...(extra.lastProofStatus === undefined
-            ? {}
-            : { lastProofStatus: extra.lastProofStatus }),
-          ...(extras.get(summary.id) ?? {}),
-        };
+      items: rows.map((row) => {
+        const id = requiredString(row, "id");
+        return Object.assign(this.summaryFromRow(row, labels.get(id) ?? []), extras.get(id));
       }),
-      total: candidates.length,
+      total: rows[0] ? requiredNumber(rows[0], "total") : 0,
     };
   }
 
@@ -910,13 +894,16 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     const ask = rawAsk ? rawAsk.slice(0, WORKBOARD_ATLAS_LIMITS.detailAskMax) : undefined;
     const lastProof = this.lastProofForCard(id);
     const artifactCount = this.artifactCountForCard(id);
-    const links = linkRows.slice(0, WORKBOARD_ATLAS_LIMITS.detailLinksMax).map((link) => ({
-      type: requiredString(link, "type") as WorkboardLinkType,
-      ...(stringValue(link, "target_card_id") === undefined
-        ? {}
-        : { targetCardId: stringValue(link, "target_card_id") }),
-      ...(stringValue(link, "title") === undefined ? {} : { title: stringValue(link, "title") }),
-    }));
+    const links: WorkboardCardDetailRecord["links"] = [];
+    for (const link of linkRows.slice(0, WORKBOARD_ATLAS_LIMITS.detailLinksMax)) {
+      const targetCardId = stringValue(link, "target_card_id");
+      const title = stringValue(link, "title");
+      links.push({
+        type: requiredString(link, "type") as WorkboardLinkType,
+        ...(targetCardId === undefined ? {} : { targetCardId }),
+        ...(title === undefined ? {} : { title }),
+      });
+    }
     return {
       ...this.summaryFromRow(row, labels, {
         ...(askKind === undefined ? {} : { askKind }),
