@@ -11,7 +11,7 @@ import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
 } from "../sessions/session-key.ts";
-import { normalizeAgentLabel, resolveAgentTextAvatar, selectableAgentsList } from "./display.ts";
+import { listPickerAgents, normalizeAgentLabel, resolveAgentTextAvatar } from "./display.ts";
 
 export function agentRosterCards(
   roster: AgentsListResult | undefined,
@@ -23,7 +23,7 @@ export function agentRosterCards(
   if (!roster) {
     return [];
   }
-  const agents = selectableAgentsList(roster).agents;
+  const agents = listPickerAgents(roster.agents);
   if (agents.length === 0) {
     return [];
   }
@@ -76,6 +76,7 @@ export function agentRosterCards(
     const { mainKey, main, recent, reply: lastAssistantMessage, working } = facts.get(agent.id)!;
     return {
       id: agent.id,
+      team: agent.team,
       name,
       role: agent.identity?.theme,
       model: agent.model?.primary,

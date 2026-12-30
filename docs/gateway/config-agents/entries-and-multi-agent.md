@@ -145,6 +145,49 @@ prompts share plugin metadata limits: at most three strings, each at most 128
 Unicode code points; whitespace is normalized. This metadata only customizes
 the installed agent's welcome; the Template page and bootstrap flow are unchanged.
 
+## Agent Teams (display only)
+
+Optional `agents.teams` groups agents into companies and departments in the
+Control UI. A team has a unique `id`, a display `label`, an optional `icon`, an
+optional non-negative `order`, and an optional `parent` id. Teams support two
+levels (`company → department`); parent references must point to a top-level
+team, and unknown or cyclic references are rejected by config validation.
+
+```json5
+{
+  agents: {
+    ownership: "explicit",
+    teams: [
+      { id: "haus", label: "Haus", order: 0 },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+    ],
+    entries: {
+      entwickler: { team: "entwicklung" },
+      main: { team: "haus" },
+      worker: { picker: { hidden: true } },
+    },
+  },
+}
+```
+
+- `agents.entries.*.team` is an explicit display membership. It is never derived
+  from `subagents.allowAgents` or any other access rule.
+- `agents.entries.*.picker.hidden: true` removes the agent from the agent
+  switcher, the New Session agent picker, and Team mode, and from picker search
+  and pinned shortcuts. The agent stays visible in admin diagnostics under
+  **Settings → Agents** and remains spawnable under the existing
+  `subagents.allowAgents` rules. Hiding is presentation only, not a permission.
+- Group and collapse state is browser-local per Gateway. Groups start collapsed;
+  **Collapse all** closes them again; Ungrouped appears last.
+- `agents.list` returns the team hierarchy needed by the visible agent rows and
+  per-agent `team` / `pickerHidden` metadata alongside those rows. Without
+  these keys the API and Control UI behave exactly as before.
+- Teams never affect routing, bindings, spawning, session visibility, sandbox,
+  authentication, or session ownership. They are not an access-control or
+  tenant-isolation boundary; use separate Gateway profiles and OS users for
+  hard separation. Removing the optional keys rolls back the UI grouping
+  without changing access, workspaces, sessions, or auth.
+
 ## Multi-agent routing
 
 Run multiple isolated agents inside one Gateway. See [Multi-Agent](/concepts/multi-agent).

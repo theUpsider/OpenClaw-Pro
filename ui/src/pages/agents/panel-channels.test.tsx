@@ -49,6 +49,7 @@ async function mountChannels(reads: ReturnType<typeof channelRead>[], cached = f
           workspace: "default",
           model: "—",
           runtime: "pi",
+          pickerHidden: false,
           identityName: "Main",
           identityAvatar: "—",
           skillsLabel: "all skills",

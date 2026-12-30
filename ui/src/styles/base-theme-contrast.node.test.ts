@@ -109,6 +109,32 @@ const themeBlocks = readThemeBlocks(stylesDir);
 
 describe("Control UI theme contrast", () => {
   const themes = resolveThemes(themeBlocks);
+  it("keeps team labels and keyboard focus visible on navigation surfaces", () => {
+    const roster = cssRules(readStyle("sidebar-agent-roster.css"));
+    const menu = cssRules(readStyle("sidebar-menus.css"));
+    for (const [rules, selector] of [
+      [roster, ".sidebar-agent-roster__team-header"],
+      [roster, ".sidebar-agent-roster__collapse-all"],
+      [menu, ".sidebar-agent-menu__team"],
+    ] as const) {
+      const ink = readPaint(readRule(rules, selector), "color");
+      const focus = readRule(rules, `${selector}:focus-visible`);
+      expect(readPaint(focus, "outline")).toBe("2px solid currentColor");
+      for (const [theme, tokens] of themes) {
+        const foreground = resolveOpaqueColor(ink, tokens);
+        for (const surface of ["var(--bg)", "var(--panel)", "var(--card)"]) {
+          const background = resolveOpaqueColor(surface, tokens);
+          const hover = composite(resolveColor("var(--bg-hover)", tokens), background);
+          for (const fill of [background, hover]) {
+            expect(
+              contrastRatio(foreground, fill),
+              `${theme}: ${selector} on ${surface}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+  });
   const textCss = readStyle("chat/text.css");
   const textRules = cssRules(textCss);
   const groupedRules = cssRules(readStyle("chat/grouped.css"));

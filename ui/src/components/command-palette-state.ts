@@ -3,6 +3,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
+import {
+  filterViewerVisibleAgents,
+  viewerVisibilityStateForGateway,
+} from "../lib/agents/viewer-visibility.ts";
 import { updateHumanMentions, type HumanMentionInput } from "../lib/chat/human-mentions.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
@@ -60,6 +64,7 @@ export type CommandPaletteProperties = {
 type CatalogLoad = {
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
   agentId: string;
+  visibilityKey: string;
   pending: Map<CommandPaletteCatalogSource, Promise<void>>;
   read?: { promise: Promise<void> };
   loadedAt?: number;
@@ -447,11 +452,17 @@ export class CommandPaletteState {
     }
     const agentId =
       context.agentSelection.state.selectedId ?? resolveUiSelectedGlobalAgentId(gateway.snapshot);
+    const viewerVisibility = viewerVisibilityStateForGateway(gateway).visibility;
+    const visibilityKey = JSON.stringify([
+      viewerVisibility.hiddenTeamIds,
+      viewerVisibility.hiddenAgentIds,
+    ]);
     const current = this.catalogLoad;
     const reuseCatalog =
       !force &&
       current?.client === client &&
       current.agentId === agentId &&
+      current.visibilityKey === visibilityKey &&
       (current.pending.size > 0 ||
         current.loadedAt === undefined ||
         Date.now() - current.loadedAt < CATALOG_CACHE_TTL_MS);
@@ -470,7 +481,9 @@ export class CommandPaletteState {
     if (!sources.length) {
       return current?.read?.promise ?? Promise.resolve();
     }
-    const load: CatalogLoad = reuseCatalog ? current : { client, agentId, pending: new Map() };
+    const load: CatalogLoad = reuseCatalog
+      ? current
+      : { client, agentId, visibilityKey, pending: new Map() };
     this.catalogLoad = load;
     const snapshot = gateway.snapshot;
     const scope = gatewayPresentationScope(gateway);
@@ -478,6 +491,8 @@ export class CommandPaletteState {
       client,
       agentId,
       agents: () => context.agents?.ensureList?.() ?? Promise.resolve(null),
+      teams: context.agents?.state.agentsList?.teams,
+      viewerVisibility,
       methodAvailable: (method) =>
         hasOperatorReadAccess(snapshot.hello?.auth ?? null) &&
         Boolean(isGatewayMethodAdvertised(snapshot, method)),
@@ -715,6 +730,20 @@ export class CommandPaletteState {
     const models = this.settledModels;
     const agentsList = this.context?.agents.state.agentsList;
     const gateway = this.context?.gateway.snapshot;
+    const viewerVisibility = viewerVisibilityStateForGateway(this.context?.gateway).visibility;
+    const visibleAgentIds = agentsList
+      ? new Set(
+          filterViewerVisibleAgents(agentsList.agents, agentsList.teams, viewerVisibility).map(
+            (agent) => agent.id,
+          ),
+        )
+      : null;
+    const catalogItems = visibleAgentIds
+      ? this.catalogItems.filter(
+          (item) =>
+            item.category !== "agents" || !item.agentId || visibleAgentIds.has(item.agentId),
+        )
+      : this.catalogItems;
     return {
       ...this.props,
       basePath: this.context?.basePath ?? "",
@@ -777,7 +806,7 @@ export class CommandPaletteState {
       primaryModelSearch: models.hasSnapshot && !models.modelSelectionPolicy?.restricted,
       canAdmin: hasOperatorAdminAccess(gateway?.hello?.auth ?? null),
       nativeDeviceSettings: this.context?.nativeDeviceSettings ?? null,
-      catalogItems: this.catalogItems,
+      catalogItems,
       modelItems: this.modelItems,
       sessionSearchRead: this.sessionSearchRead,
       catalogSearchRead: this.catalogLoad?.read,

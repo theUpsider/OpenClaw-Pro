@@ -5,6 +5,7 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateAgentsListParams } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds, resolveAgentConfig } from "../../agents/agent-scope-config.js";
+import { filterAgentTeamsForVisibleAgents } from "../agent-team-projection.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
 import {
   authorizeCurrentOperatorRoleScopes,
@@ -89,6 +90,9 @@ export const agentListHandlers: GatewayRequestHandlers = {
           ? agent
           : Object.assign(agent, { newSessionPermissionMode });
       });
+      const { teams: _initialTeams, ...resultWithoutTeams } = result;
+      const teams = filterAgentTeamsForVisibleAgents(_initialTeams, agents);
+      const scopedResult = teams.length > 0 ? { ...resultWithoutTeams, teams } : resultWithoutTeams;
       const policy = prepareOperatorModelPresentation({
         cfg: currentConfig,
         policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
@@ -99,7 +103,7 @@ export const agentListHandlers: GatewayRequestHandlers = {
       const projected =
         params.includeSessionPlacement === true
           ? {
-              ...result,
+              ...scopedResult,
               sessionPlacement: {
                 ...(dispatchableWorkerProfileIds(listWorkerProfiles(context), {
                   context,
@@ -132,7 +136,7 @@ export const agentListHandlers: GatewayRequestHandlers = {
                   : {}),
               },
             }
-          : result;
+          : scopedResult;
       respond(
         true,
         {

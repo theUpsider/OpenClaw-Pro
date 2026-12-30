@@ -18,6 +18,35 @@ function roster(defaultId: string, ids = [defaultId]) {
   };
 }
 
+it("skips a picker-hidden default and hidden catalog target in New Session", async () => {
+  const currentRoster = {
+    ...roster("worker"),
+    agents: [{ id: "worker", pickerHidden: true }, { id: "main" }],
+  };
+  const { context, request } = createContext(currentRoster);
+  const data = await load(context, "?catalog=claude");
+  expect(data.agentId).toBe("main");
+  expectCatalog(request, "main");
+
+  const hiddenRequest = createContext({
+    ...roster("main"),
+    agents: [{ id: "main" }, { id: "worker", pickerHidden: true }],
+  });
+  const hiddenData = await load(hiddenRequest.context, "?agent=worker&catalog=claude");
+  expect(hiddenData.agentId).toBe("main");
+  expectCatalog(hiddenRequest.request, "main");
+});
+
+it("leaves the New Session catalog target unresolved when every agent is picker-hidden", async () => {
+  const { context, request } = createContext({
+    ...roster("worker"),
+    agents: [{ id: "worker", pickerHidden: true }],
+  });
+  const data = await load(context, "?agent=worker&catalog=claude");
+  expect(data.agentId).toBe("");
+  expect(request).not.toHaveBeenCalled();
+});
+
 function createContext(
   agentsList: ApplicationContext["agents"]["state"]["agentsList"] = null,
   assistantAgentId = "main",

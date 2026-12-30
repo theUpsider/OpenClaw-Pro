@@ -10,6 +10,7 @@ import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.
 import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { PickerInteractionHandle } from "./select-picker-types.ts";
 import { PickerContent } from "./select-picker-view.tsx";
+import { renderListAvatar } from "./sidebar-list-avatar.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
 import { AgentOptionAvatar } from "./solid/identity-avatar.tsx";
@@ -95,6 +96,9 @@ defineSolidBridge<AgentSelectProps>(
       });
       return <AgentOptionAvatar option={avatarProps.option} avatar={avatar()} />;
     }
+    const optionPositions = createMemo(
+      () => new Map(props.options.map((option, index) => [option.value, index])),
+    );
     function OptionRow(row: {
       option: Accessor<AgentSelectOption>;
       attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>;
@@ -120,7 +124,13 @@ defineSolidBridge<AgentSelectProps>(
             .join(", ")}
         >
           <span class="oc-menu-item__icon">
-            <Avatar option={row.option()} />
+            {renderListAvatar(
+              "agent-select__avatar-slot",
+              () => (
+                <Avatar option={row.option()} />
+              ),
+              () => (isSelected() ? 0 : (optionPositions().get(row.option().value) ?? 0)),
+            )}
           </span>
           <span class="oc-menu-item__label">
             <span class="agent-select__option-copy">

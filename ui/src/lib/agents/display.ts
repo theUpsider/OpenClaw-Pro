@@ -21,6 +21,8 @@ type AgentRosterEntry = {
   kind?: "agent" | "system";
   name?: string;
   identity?: { name?: string };
+  pickerHidden?: boolean;
+  team?: string;
 };
 
 export function listSelectableAgents<T extends AgentRosterEntry>(agents: readonly T[]): T[] {
@@ -32,6 +34,33 @@ export function findSelectableAgent<T extends AgentRosterEntry>(agents: readonly
   return agents.find(
     (agent) => agent.kind !== "system" && normalizeAgentId(agent.id) === selectedId,
   );
+}
+
+export function isPickerHidden(agent: Pick<AgentRosterEntry, "pickerHidden">): boolean {
+  return agent.pickerHidden === true;
+}
+
+export function listPickerAgents<T extends AgentRosterEntry>(agents: readonly T[]): T[] {
+  return agents.filter((agent) => agent.kind !== "system" && !isPickerHidden(agent));
+}
+
+export function filterPickerAgentCards<TCard extends { id: string; team?: string }>(
+  cards: readonly TCard[],
+  agents: readonly AgentRosterEntry[] | undefined,
+): TCard[] {
+  if (!agents) {
+    return [...cards];
+  }
+  const visibleById = new Map(
+    listPickerAgents(agents).map((agent) => [normalizeAgentId(agent.id), agent] as const),
+  );
+  return cards.flatMap((card) => {
+    const agent = visibleById.get(normalizeAgentId(card.id));
+    if (!agent) {
+      return [];
+    }
+    return [agent.team === card.team ? card : { ...card, team: agent.team }];
+  });
 }
 
 export function selectableAgentsList(agentsList: AgentsListResult): AgentsListResult {
@@ -219,6 +248,7 @@ export function buildAgentContext(
     workspace,
     model: modelLabel,
     runtime,
+    pickerHidden: isPickerHidden(agent),
     identityName,
     identityAvatar,
     skillsLabel: skillFilter

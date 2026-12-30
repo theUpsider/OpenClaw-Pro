@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { patchSettings } from "../app/settings.ts";
+import { loadSettings, patchSettings } from "../app/settings.ts";
 import { ApplicationProvider } from "../lib/reactive/context.ts";
 import {
   mountRoster,
@@ -173,4 +173,127 @@ it("keeps one pinned row and the session body across roster and chip mode change
     expect(Boolean(sidebar.querySelector("openclaw-sidebar-agent-roster"))).toBe(mode === "roster");
   }
   expect(initialRoster?.isConnected).toBe(false);
+});
+
+it("groups team mode by companies and departments and hides picker-hidden agents", async () => {
+  patchSettings({
+    gatewayUrl: "ws://gateway.test",
+    sidebarExpandedTeamIds: [],
+    pinnedAgentIds: [],
+  });
+  const teamAgents = {
+    ...roster,
+    teams: [
+      { id: "haus", label: "Haus", order: 0 },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+    ],
+    agents: [
+      { id: "main", name: "Harbor", team: "haus" },
+      { id: "recent", name: "Scout", team: "entwicklung" },
+      { id: "worker", name: "Hidden worker", team: "entwicklung", pickerHidden: true },
+      { id: "loose", name: "Loose" },
+    ],
+  };
+  const { sidebar, context } = await mountRoster(teamAgents);
+  context.navigation.update({ pinnedAgentIds: ["worker"] });
+  sidebar.sidebarAgentsMode = "roster";
+  await settleRoster(sidebar);
+  await waitForSolid(() =>
+    expect(sidebar.querySelector('[data-team-key="team:haus"]')).not.toBeNull(),
+  );
+  expect(sidebar.querySelector('[data-pinned-agent="worker"]')).toBeNull();
+  expect(sidebar.querySelectorAll("[data-agent-group]")).toHaveLength(0);
+  expect(
+    [...sidebar.querySelectorAll("[data-team-key]")].map((element) =>
+      element.getAttribute("data-team-key"),
+    ),
+  ).toEqual(["team:haus", "ungrouped"]);
+
+  sidebar.querySelector<HTMLButtonElement>('[data-team-key="team:haus"]')!.click();
+  await waitForSolid(() =>
+    expect(sidebar.querySelector('[data-team-key="team:entwicklung"]')).not.toBeNull(),
+  );
+  expect(sidebar.querySelector('[data-agent-group="main"]')).not.toBeNull();
+  await waitForSolid(() =>
+    expect(sidebar.querySelector('[data-agent-group="main"] [data-session-key]')).not.toBeNull(),
+  );
+  expect(sidebar.querySelector('[data-agent-group="recent"]')).toBeNull();
+  sidebar.querySelector<HTMLButtonElement>('[data-team-key="team:entwicklung"]')!.click();
+  await waitForSolid(() =>
+    expect(sidebar.querySelector('[data-agent-group="recent"]')).not.toBeNull(),
+  );
+  expect(sidebar.querySelector('[data-agent-group="worker"]')).toBeNull();
+  expect(loadSettings("ws://gateway.test").sidebarExpandedTeamIds).toEqual([
+    "team:haus",
+    "team:entwicklung",
+  ]);
+
+  sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__collapse-all")!.click();
+  await waitForSolid(() => expect(sidebar.querySelectorAll("[data-agent-group]")).toHaveLength(0));
+  expect(loadSettings("ws://gateway.test").sidebarExpandedTeamIds).toEqual([]);
+});
+
+it("leaves team mode empty when every configured agent is picker-hidden", async () => {
+  patchSettings({
+    gatewayUrl: "ws://gateway.test",
+    sidebarExpandedTeamIds: [],
+    pinnedAgentIds: [],
+  });
+  const { sidebar } = await mountRoster({
+    ...roster,
+    teams: [{ id: "haus", label: "Haus", order: 0 }],
+    agents: [{ id: "worker", name: "Hidden worker", team: "haus", pickerHidden: true }],
+  });
+  sidebar.sidebarAgentsMode = "roster";
+  await settleRoster(sidebar);
+  await waitForSolid(() => {
+    expect(sidebar.querySelectorAll("[data-team-key]")).toHaveLength(0);
+    expect(sidebar.querySelectorAll("[data-agent-group]")).toHaveLength(0);
+    expect(sidebar.querySelector(".sidebar-agent-roster__collapse-all")).toBeNull();
+  });
+});
+
+it("keeps team controls usable with keyboard focus after collapse", async () => {
+  const { userEvent } = await import("vitest/browser");
+  patchSettings({
+    gatewayUrl: "ws://gateway.test",
+    sidebarExpandedTeamIds: [],
+    pinnedAgentIds: [],
+  });
+  const { sidebar, request, sessions } = await mountRoster({
+    ...roster,
+    teams: [
+      { id: "haus", label: "Haus", order: 0 },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+    ],
+    agents: [{ id: "main", name: "Main", team: "entwicklung" }],
+  });
+  sidebar.sidebarAgentsMode = "roster";
+  await settleRoster(sidebar);
+  const team = (name: string) =>
+    sidebar.querySelector<HTMLButtonElement>(`[data-team-key="team:${name}"]`)!;
+  await waitForSolid(() => expect(team("haus")).not.toBeNull());
+  const calls = request.mock.calls.length;
+  const sessionCalls = sessions.list.mock.calls.length;
+  team("haus").focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => expect(team("haus").getAttribute("aria-expanded")).toBe("true"));
+  expect(document.activeElement).toBe(team("haus"));
+  await userEvent.tab();
+  expect(document.activeElement).toBe(team("entwicklung"));
+  expect(getComputedStyle(team("entwicklung")).outlineStyle).not.toBe("none");
+  await userEvent.keyboard(" ");
+  await waitForSolid(() => expect(team("entwicklung").getAttribute("aria-expanded")).toBe("true"));
+  expect(document.activeElement).toBe(team("entwicklung"));
+  const collapse = sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__collapse-all")!;
+  collapse.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => expect(team("haus").getAttribute("aria-expanded")).toBe("false"));
+  expect(document.activeElement).toBe(collapse);
+  expect(collapse.getAttribute("aria-disabled")).toBe("true");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.tab();
+  expect(document.activeElement).toBe(team("haus"));
+  expect(request.mock.calls).toHaveLength(calls);
+  expect(sessions.list.mock.calls).toHaveLength(sessionCalls);
 });

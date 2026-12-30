@@ -2613,6 +2613,7 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 }
 
+.agent-select__avatar-slot,
 .agent-select__avatar {
   display: inline-grid;
   place-items: center;

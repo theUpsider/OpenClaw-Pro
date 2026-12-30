@@ -1,6 +1,6 @@
 import type { GatewayAgentRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { listSelectableAgents } from "../lib/agents/display.ts";
+import { listPickerAgents } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -50,7 +50,7 @@ export function resolveSidebarDisplayAgent(input: {
   return {
     activeId,
     agent: agent && avatarUrl ? { ...agent, identity: { ...agent.identity, avatarUrl } } : agent,
-    agents: listSelectableAgents(roster),
+    agents: listPickerAgents(roster),
     identity: avatarUrl && identity ? { ...identity, avatar: avatarUrl } : identity,
     identities,
   };

@@ -409,6 +409,18 @@ describe("gateway settings and layout persistence", () => {
     expect(loadSettings().sidebarAgentsMode).toBe("chip");
   });
 
+  it("keeps expanded team ids in gateway-scoped browser settings only", () => {
+    saveSettings({
+      ...loadSettings(),
+      sidebarExpandedTeamIds: ["team:haus", "team:haus", " ungrouped "],
+    });
+    expect(readStored().sidebarExpandedTeamIds).toEqual(["team:haus", "ungrouped"]);
+    expect(loadSettings().sidebarExpandedTeamIds).toEqual(["team:haus", "ungrouped"]);
+    expect(readStored("wss://other.example").sidebarExpandedTeamIds).toBeUndefined();
+    writeStored({ sidebarExpandedTeamIds: "team:haus" });
+    expect(loadSettings().sidebarExpandedTeamIds).toEqual([]);
+  });
+
   it("preserves an older browser-panel preference through external opt-in, reload, and opt-out", () => {
     setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
     const gatewayUrl = "wss://gateway.example";

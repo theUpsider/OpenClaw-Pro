@@ -337,6 +337,7 @@ describe("renderAgentChannels", () => {
           workspace: "default",
           model: "—",
           runtime: "pi",
+          pickerHidden: false,
           identityName: "Alpha",
           identityAvatar: "—",
           skillsLabel: "all skills",

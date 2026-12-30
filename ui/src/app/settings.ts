@@ -123,6 +123,10 @@ function currentGatewaySelectionKeyForPage(pageUrl: string): string {
   return `${CURRENT_GATEWAY_SELECTION_KEY_PREFIX}${gatewayOriginScope(pageUrl)}`;
 }
 
+function storedSidebarIds(ids?: readonly string[]) {
+  return ids?.length ? normalizeUniqueTrimmedStringList(ids) : undefined;
+}
+
 function normalizeSidebarPreTeamScope(value: unknown): string | null | undefined {
   const agentId = normalizeOptionalString(value);
   return value === null ? null : agentId ? normalizeAgentId(agentId) : undefined;
@@ -459,6 +463,7 @@ export function loadUiPreferences(
       sidebarAgentsMode: parsed.sidebarAgentsMode === "roster" ? "roster" : "chip",
       sidebarPreTeamScope: normalizeSidebarPreTeamScope(parsed.sidebarPreTeamScope),
       sidebarCollapsedAgentIds: normalizeUniqueTrimmedStringList(parsed.sidebarCollapsedAgentIds),
+      sidebarExpandedTeamIds: normalizeUniqueTrimmedStringList(parsed.sidebarExpandedTeamIds),
       sidebarRecentlyCreatedAgentId: normalizeOptionalString(parsed.sidebarRecentlyCreatedAgentId),
       sidebarEntries: profileId
         ? (personalNavigation?.railShortcuts ?? defaults.sidebarEntries)
@@ -619,9 +624,8 @@ export function saveSettings(
     navWidth: next.navWidth,
     sidebarAgentsMode: next.sidebarAgentsMode === "roster" ? "roster" : "chip",
     sidebarPreTeamScope: normalizeSidebarPreTeamScope(next.sidebarPreTeamScope),
-    sidebarCollapsedAgentIds: next.sidebarCollapsedAgentIds?.length
-      ? normalizeUniqueTrimmedStringList(next.sidebarCollapsedAgentIds)
-      : undefined,
+    sidebarCollapsedAgentIds: storedSidebarIds(next.sidebarCollapsedAgentIds),
+    sidebarExpandedTeamIds: storedSidebarIds(next.sidebarExpandedTeamIds),
     railShortcuts:
       !profileId && writesShortcuts ? next.sidebarEntries : source?.parsed.railShortcuts,
     personalSessionGroups: source?.parsed.personalSessionGroups,

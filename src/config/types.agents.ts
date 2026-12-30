@@ -5,7 +5,7 @@ import type { MemorySearchConfig } from "./types.memory.js";
 import type { AgentToolsConfig } from "./types.tools.js";
 import type { TtsConfig } from "./types.tts.js";
 import type { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
-import type { BindingsSchema } from "./zod-schema.agents.js";
+import type { AgentTeamSchema, BindingsSchema } from "./zod-schema.agents.js";
 type SchemaAgentBinding = NonNullable<z.input<typeof BindingsSchema>>[number];
 
 export type AgentBindingMatch = AgentRouteBinding["match"];
@@ -33,8 +33,11 @@ export type AgentConfig = Omit<
 
 export type AgentEntryConfig = Omit<AgentConfig, "id">;
 
+export type AgentTeamConfig = z.input<typeof AgentTeamSchema>;
+
 export type AgentsConfig = {
   ownership?: "explicit";
   defaults?: AgentDefaultsConfig;
+  teams?: AgentTeamConfig[];
   entries?: Record<string, AgentEntryConfig>;
 };

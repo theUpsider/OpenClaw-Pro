@@ -379,6 +379,28 @@ export function AgentOverview(
             control={<SettingsValue mono value={context().runtime} />}
           />
         </Show>
+        <Show when={params.agent.team}>
+          {(team) => (
+            <SettingsRow
+              info
+              title={t("agents.context.team")}
+              control={<SettingsValue mono value={team()} />}
+            />
+          )}
+        </Show>
+        <SettingsRow
+          info
+          title={t("agents.context.pickers")}
+          control={
+            <SettingsValue
+              value={t(
+                context().pickerHidden
+                  ? "agents.context.hiddenFromPickers"
+                  : "agents.context.visibleInPickers",
+              )}
+            />
+          }
+        />
       </SettingsSection>
     </div>
   );

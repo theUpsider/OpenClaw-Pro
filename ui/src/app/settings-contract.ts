@@ -218,6 +218,7 @@ export type UiSettings = {
   sidebarAgentsMode?: "chip" | "roster";
   sidebarPreTeamScope?: string | null;
   sidebarCollapsedAgentIds?: string[];
+  sidebarExpandedTeamIds?: string[];
   sidebarRecentlyCreatedAgentId?: string;
   sidebarEntries: string[];
   sidebarLiveActivity?: boolean;

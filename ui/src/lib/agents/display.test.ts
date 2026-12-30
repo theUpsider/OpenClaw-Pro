@@ -8,6 +8,7 @@ import {
 } from "../avatar.ts";
 import {
   buildAgentContext,
+  filterPickerAgentCards,
   formatBytes,
   listSelectableAgents,
   normalizeAgentTargetLabel,
@@ -120,6 +121,25 @@ it("excludes semantic system rows without depending on identity", () => {
 
   expect(listSelectableAgents(agents)).toEqual([agents[0], agents[2]]);
   expect(agents).toHaveLength(3);
+});
+it("filters cached agent cards through the current picker roster and refreshes team display", () => {
+  const cards = [
+    { id: "main", team: "old" },
+    { id: "worker", team: "entwicklung" },
+    { id: "gone" },
+    { id: "plain" },
+  ];
+  const agents = [
+    { id: "main", team: "haus" },
+    { id: "worker", team: "entwicklung", pickerHidden: true },
+    { id: "plain" },
+    { id: "system", kind: "system" as const },
+  ];
+  expect(filterPickerAgentCards(cards, agents)).toEqual([
+    { id: "main", team: "haus" },
+    { id: "plain" },
+  ]);
+  expect(filterPickerAgentCards(cards, undefined)).toEqual(cards);
 });
 it("preserves the Control UI byte-size display contract", () => {
   expect(formatBytes(undefined)).toBe("-");

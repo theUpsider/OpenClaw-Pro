@@ -170,6 +170,16 @@ it("shows Overview context as rows that open their owning tabs", async () => {
   expect(onSelectPanel).toHaveBeenLastCalledWith("files");
 });
 
+it("keeps team and picker-hidden diagnostics visible in the admin overview", async () => {
+  const valueOf = (container: HTMLElement, label: string) =>
+    overviewRow(container, label)?.querySelector(".settings-row__value")?.textContent?.trim();
+  const { container } = renderOverview({ team: "entwicklung", pickerHidden: true });
+  await waitForSolid(() => expect(valueOf(container, "Team")).toBe("entwicklung"));
+  expect(valueOf(container, "Agent pickers")).toBe("Hidden");
+  const visible = renderOverview({ pickerHidden: false });
+  await waitForSolid(() => expect(valueOf(visible.container, "Agent pickers")).toBe("Visible"));
+});
+
 it("leaves out facts and settings the agent does not have", () => {
   const { container } = renderOverview();
   expect(segments(container).map((radio) => radio.value)).toEqual([""]);

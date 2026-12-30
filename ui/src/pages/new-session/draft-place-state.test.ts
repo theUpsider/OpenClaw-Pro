@@ -3,6 +3,11 @@ import type { WorktreesBranchesResult } from "../../../../packages/gateway-proto
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
+import {
+  setViewerAgentHidden,
+  setViewerTeamHidden,
+  viewerVisibilityStorageKey,
+} from "../../lib/agents/viewer-visibility.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
@@ -127,6 +132,87 @@ const cloudProfile: DraftCloudProfile = {
 };
 
 describe("DraftPlaceState agent selection", () => {
+  it("excludes picker-hidden agents from New Session options and default fallback", () => {
+    const { state, context } = createRepositoryFixture();
+    const hidden: GatewayAgentRow = {
+      id: "worker",
+      name: "Hidden worker",
+      workspace: "/hidden",
+      pickerHidden: true,
+    };
+    const visible: GatewayAgentRow = { id: "main", name: "Main", workspace: "/main" };
+    const roster = context.agents.state.agentsList!;
+    roster.defaultId = "worker";
+    roster.agents = [hidden, visible];
+
+    state.adoptAgentDefaults();
+    expect(state.agents()).toEqual([visible]);
+    expect(state.agentId).toBe("main");
+    expect(state.selectedAgent()).toBe(visible);
+
+    state.applyPendingPlacement({ agentId: " worker ", profileId: "" });
+    expect(state.selectedAgent()).toBeUndefined();
+    expect(state.workspacePath()).toBe("");
+  });
+
+  it("leaves New Session agent selection empty when every roster agent is picker-hidden", () => {
+    const { state, context } = createRepositoryFixture();
+    const roster = context.agents.state.agentsList!;
+    roster.defaultId = "worker";
+    roster.agents = [
+      { id: "worker", name: "Hidden worker", workspace: "/hidden", pickerHidden: true },
+    ];
+    state.adoptAgentDefaults();
+    expect(state.agents()).toEqual([]);
+    expect(state.agentId).toBe("");
+    expect(state.selectedAgent()).toBeUndefined();
+    expect(state.workspacePath()).toBe("");
+  });
+
+  it("hides profile-scoped teams and workers from New Session choices", () => {
+    const { state, context } = createRepositoryFixture();
+    const gatewayUrl = context.gateway.connection.gatewayUrl;
+    for (const profileId of ["profile-ada", "profile-sam"]) {
+      const key = viewerVisibilityStorageKey(gatewayUrl, profileId);
+      if (key) {
+        onTestFinished(() => localStorage.removeItem(key));
+      }
+    }
+    const roster = context.agents.state.agentsList!;
+    Object.assign(context.gateway.snapshot, {
+      selfUser: { id: "profile-ada", name: "Ada" },
+    });
+    roster.defaultId = "main";
+    roster.teams = [
+      { id: "haus", label: "Haus", order: 0 },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+    ];
+    roster.agents = [
+      { id: "main", name: "Main", team: "haus" },
+      { id: "scout", name: "Scout", team: "entwicklung" },
+      { id: "loose", name: "Loose" },
+      { id: "hidden-worker", name: "Hidden worker", team: "haus", pickerHidden: true },
+    ];
+
+    setViewerTeamHidden(context.gateway, "haus", true, roster.teams);
+    state.adoptAgentDefaults();
+    expect(state.agents().map((agent) => agent.id)).toEqual(["loose"]);
+    expect(state.agentId).toBe("loose");
+    expect(state.selectedAgent()?.id).toBe("loose");
+    state.applyPendingPlacement({ agentId: "scout", profileId: "" });
+    expect(state.selectedAgent()).toBeUndefined();
+
+    setViewerAgentHidden(context.gateway, "loose", true);
+    expect(state.agents()).toEqual([]);
+    state.adoptAgentDefaults();
+    expect(state.agentId).toBe("");
+
+    Object.assign(context.gateway.snapshot, {
+      selfUser: { id: "profile-sam", name: "Sam" },
+    });
+    expect(state.agents().map((agent) => agent.id)).toEqual(["main", "scout", "loose"]);
+  });
+
   it("resolves the normalized selected workspace from the current non-system roster", () => {
     const { state, context } = createRepositoryFixture();
     const system: GatewayAgentRow = { id: "research", kind: "system", workspace: "/system" };

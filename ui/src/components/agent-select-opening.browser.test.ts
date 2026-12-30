@@ -219,3 +219,23 @@ it("windows a large catalog while revealing keyboard targets and filtering searc
   await expect.poll(() => f.items.length).toBe(0);
   await expect.poll(requested).toEqual(["agent-250"]);
 });
+
+it("loads the last agent avatar on keyboard navigation without shifting the list", async () => {
+  const f = await fixture(
+    "agent-0",
+    Array.from({ length: 100 }, (_, index) => ({
+      value: `agent-${index}`,
+      label: `Agent ${index}`,
+      agent: { id: `agent-${index}` },
+    })),
+  );
+  await f.open();
+  const last = f.items[99]!;
+  expect(last.querySelector(".agent-select__avatar")).toBeNull();
+  const height = f.list.scrollHeight;
+  f.list.focus();
+  await userEvent.keyboard("{End}");
+  await expect.poll(() => f.active).toBe(last);
+  await expect.poll(() => last.querySelector(".agent-select__avatar")).not.toBeNull();
+  expect(f.list.scrollHeight).toBe(height);
+});

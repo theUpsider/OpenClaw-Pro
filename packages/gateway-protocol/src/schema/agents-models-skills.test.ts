@@ -267,3 +267,44 @@ it("publishes only resolved provider presentation metadata", () => {
     },
   );
 });
+
+it("exposes display-only team fields and picker visibility on agents.list", () => {
+  accepts(
+    S.AgentSummarySchema,
+    { id: "main" },
+    { id: "worker", team: "entwicklung", pickerHidden: true },
+  );
+  rejects(
+    S.AgentSummarySchema,
+    { id: "worker", pickerHidden: "true" },
+    { id: "worker", team: "" },
+    { id: "worker", pickerHidden: true, extra: true },
+  );
+  accepts(S.AgentsListResultSchema, {
+    defaultId: "main",
+    mainKey: "main",
+    scope: "per-sender",
+    agents: [{ id: "main", team: "haus" }],
+    teams: [
+      { id: "haus", label: "Haus", order: 0 },
+      { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus", icon: "🛠️" },
+    ],
+  });
+  rejects(
+    S.AgentsListResultSchema,
+    {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [],
+      teams: [{ id: "haus", label: "Haus" }],
+    },
+    {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [],
+      teams: [{ id: "haus", label: "Haus", order: 0, extra: true }],
+    },
+  );
+});

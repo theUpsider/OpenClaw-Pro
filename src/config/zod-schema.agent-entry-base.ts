@@ -79,11 +79,19 @@ export const AgentModelProfileSchema = z.union([
   z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/),
 ]);
 
+export const AgentPickerSchema = z
+  .strictObject({
+    hidden: z.boolean().optional(),
+  })
+  .optional();
+
 export const AgentEntryBaseSchema = z.strictObject({
   id: z.string(),
   name: z.string().optional(),
   description: z.string().optional(),
   recommendedPrompts: RecommendedPromptsSchema.optional(),
+  team: z.string().optional(),
+  picker: AgentPickerSchema,
   workspace: z.string().optional(),
   workspaceFileMode: WorkspaceFileModeSchema.optional(),
   cwd: z.string().optional(),

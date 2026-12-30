@@ -2,6 +2,7 @@
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import type { AgentSelectElement } from "../../components/agent-select.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -9,9 +10,90 @@ import { CatalogBar } from "./catalog-target-view.tsx";
 import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
-import { NewSessionPlaceControls } from "./target-controls-view.tsx";
+import { AgentSelect, NewSessionPlaceControls } from "./target-controls-view.tsx";
 
 afterEach(resetSubmissionMocks);
+
+it("shows only picker-visible agents in the New Session AgentSelect", async () => {
+  const visible = Array.from({ length: 9 }, (_, index) => ({
+    id: index === 0 ? "main" : `builder-${index}`,
+    name: index === 0 ? "Main" : `Builder ${index}`,
+    workspace: `/builder-${index}`,
+  }));
+  const f = createDraftFixture({
+    agents: [
+      ...visible,
+      { id: "hidden", name: "Hidden worker", workspace: "/hidden", pickerHidden: true },
+    ],
+  });
+  onTestFinished(() => f.gateway.disconnect());
+  f.place.agentsHydrated = true;
+  f.place.adoptAgentDefaults();
+  const { container } = mountSolid(() => (
+    <AgentSelect
+      params={{
+        agents: f.place.agents(),
+        agentId: f.place.agentId,
+        disabled: false,
+        onSelect: vi.fn(),
+        identityTargetsRef: () => {},
+        onIdentityTargetsChange: () => {},
+      }}
+    />
+  ));
+  const selector = container.querySelector<AgentSelectElement>("openclaw-agent-select")!;
+  await selector.updateComplete;
+  expect(selector.options.map((option) => option.value)).toEqual(visible.map((agent) => agent.id));
+  selector.querySelector<HTMLButtonElement>(".agent-select__trigger")!.click();
+  await waitForSolid(() =>
+    expect(selector.querySelectorAll("[data-agent-option]")).toHaveLength(visible.length),
+  );
+  expect(selector.textContent).toContain("Main");
+  expect(selector.textContent).not.toContain("Hidden worker");
+  const search = selector.querySelector<HTMLInputElement>(".picker-select__search")!;
+  search.value = "Hidden worker";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitForSolid(() =>
+    expect(selector.querySelectorAll("[data-agent-option]")).toHaveLength(0),
+  );
+  expect(selector.textContent).not.toContain("Hidden worker");
+  search.value = "Builder 8";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitForSolid(() =>
+    expect(selector.querySelectorAll("[data-agent-option]")).toHaveLength(1),
+  );
+  expect(selector.textContent).toContain("Builder 8");
+});
+
+it("does not resurrect a hidden selected agent when New Session has no picker choices", async () => {
+  const f = createDraftFixture({
+    agents: [{ id: "hidden", name: "Hidden worker", workspace: "/hidden", pickerHidden: true }],
+  });
+  onTestFinished(() => f.gateway.disconnect());
+  f.place.agentsHydrated = true;
+  f.place.adoptAgentDefaults();
+  expect(f.place.agents()).toEqual([]);
+  expect(f.place.agentId).toBe("");
+  const { container } = mountSolid(() => (
+    <AgentSelect
+      params={{
+        agents: f.place.agents(),
+        agentId: "hidden",
+        disabled: false,
+        onSelect: vi.fn(),
+        identityTargetsRef: () => {},
+        onIdentityTargetsChange: () => {},
+      }}
+    />
+  ));
+  const selector = container.querySelector<AgentSelectElement>("openclaw-agent-select")!;
+  await selector.updateComplete;
+  expect(selector.options).toEqual([]);
+  const trigger = selector.querySelector<HTMLButtonElement>(".agent-select__trigger")!;
+  expect(trigger.disabled).toBe(true);
+  expect(trigger.textContent).not.toContain("hidden");
+  expect(selector.textContent).not.toContain("Hidden worker");
+});
 
 it("retains catalog retry readiness through coalesced requests and host completion", async () => {
   const first = createDeferred();

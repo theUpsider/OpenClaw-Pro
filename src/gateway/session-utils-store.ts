@@ -64,6 +64,7 @@ import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { listAgentProvenance } from "../state/agent-provenance.js";
 import { listGatewayAgentsBasic } from "./agent-list.js";
 import type { GatewayAgentOwnership } from "./agent-list.js";
+import { filterAgentTeamsForVisibleAgents } from "./agent-team-projection.js";
 import { resolveGatewayAssistantAvatar } from "./assistant-avatar.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "./session-request-agent.js";
 import { captureSessionMutationRouting } from "./session-sharing-preparation.js";
@@ -451,6 +452,13 @@ export async function listAgentsForGateway(
   selectionRequired: boolean;
   mainKey: string;
   scope: SessionScope;
+  teams?: Array<{
+    id: string;
+    label: string;
+    icon?: string;
+    order: number;
+    parent?: string;
+  }>;
   agents: GatewayAgentRow[];
 }> {
   const [basic, provenanceRecords, execApprovals] = await Promise.all([
@@ -465,11 +473,14 @@ export async function listAgentsForGateway(
   );
   const rosterIds = new Set(roster.map((entry) => entry.id));
   const identityById = new Map<string, GatewayAgentRow["identity"]>();
-  for (const entry of listAgentEntries(cfg)) {
+  const agentEntries = listAgentEntries(cfg);
+  const rawEntryById = new Map<string, (typeof agentEntries)[number]>();
+  for (const entry of agentEntries) {
     if (!entry?.id) {
       continue;
     }
     const agentId = normalizeAgentId(entry.id);
+    rawEntryById.set(agentId, entry);
     if (!rosterIds.has(agentId)) {
       continue;
     }
@@ -503,6 +514,7 @@ export async function listAgentsForGateway(
     roster.map(async (entry) => {
       const { id } = entry;
       const agentConfig = resolveAgentConfig(cfg, id);
+      const rawEntry = rawEntryById.get(id);
       const description = agentConfig?.description?.trim();
       const newSessionPermissionMode = agentConfig?.newSessionPermissionMode;
       const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
@@ -575,6 +587,8 @@ export async function listAgentsForGateway(
           ...(entry.admissionRefusal
             ? { status: entry.status, admissionRefusal: entry.admissionRefusal }
             : {}),
+          ...(rawEntry?.team ? { team: rawEntry.team } : {}),
+          ...(rawEntry?.picker?.hidden === true ? { pickerHidden: true } : {}),
           ...(options?.includeSystem ? { kind: entry.kind } : {}),
           name: entry.name,
           ...(description ? { description } : {}),
@@ -609,12 +623,40 @@ export async function listAgentsForGateway(
         : agent;
     }),
   );
+  const teams = filterAgentTeamsForVisibleAgents(cfg.agents?.teams, agents)
+    .map((team) => {
+      const projected: {
+        id: string;
+        label: string;
+        icon?: string;
+        order: number;
+        parent?: string;
+      } = {
+        id: team.id,
+        label: team.label,
+        order: team.order ?? 0,
+      };
+      if (team.icon) {
+        projected.icon = team.icon;
+      }
+      if (team.parent) {
+        projected.parent = team.parent;
+      }
+      return projected;
+    })
+    .toSorted(
+      (left, right) =>
+        left.order - right.order ||
+        left.label.localeCompare(right.label) ||
+        left.id.localeCompare(right.id),
+    );
   return {
     defaultId: basic.defaultId,
     ownership: basic.ownership,
     selectionRequired: basic.selectionRequired,
     mainKey: basic.mainKey,
     scope: basic.scope,
+    ...(teams.length > 0 ? { teams } : {}),
     agents,
   };
 }

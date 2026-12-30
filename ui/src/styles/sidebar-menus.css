@@ -841,6 +841,8 @@
   outline-offset: -2px;
 }
 
+/* Always lay out labels: a long name can wrap to two lines at the user's text scale.
+   Only the avatar contents are deferred, inside a fixed-size slot. */
 .sidebar-agent-menu__agent-switch,
 .sidebar-agent-menu__create {
   flex: none;
@@ -851,8 +853,7 @@
   transition: color 120ms ease;
 }
 
-.oc-menu-item.sidebar-agent-menu__agent-switch:hover,
-.oc-menu-item.sidebar-agent-menu__agent-switch:focus-visible {
+.oc-menu-item.sidebar-agent-menu__agent-switch:is(:hover, :focus-visible) {
   background: transparent !important;
 }
 
@@ -880,6 +881,17 @@
   min-width: 0;
   min-height: 36px;
   padding: 6px 8px;
+}
+
+.sidebar-agent-menu__team {
+  min-height: 30px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sidebar-agent-menu__team:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 
 .sidebar-agent-menu__agent-avatar {
@@ -1014,16 +1026,19 @@
   --agent-avatar-ring-outer: color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):hover
-  .sidebar-agent-menu__agent-avatar,
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):focus-visible
+.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):is(
+    :hover,
+    :focus-visible
+  )
   .sidebar-agent-menu__agent-avatar {
   --agent-avatar-opacity: 0.85;
   --agent-avatar-filter: saturate(0.8);
 }
 
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):hover,
-.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):focus-visible {
+.sidebar-agent-menu__agent-switch:not(.sidebar-agent-menu__agent-switch--active):is(
+    :hover,
+    :focus-visible
+  ) {
   color: var(--text) !important;
 }
 
@@ -1174,6 +1189,18 @@
   border: 0;
 }
 
+/* Keep the action's hit target and accessible name. Its decorative mask
+   is invisible until the row is hovered or the action receives focus. */
+@media (hover: hover) {
+  .sidebar-agent-menu__agent-switch:not(:hover) .sidebar-agent-menu__action:not(:focus-visible) {
+    opacity: 0;
+
+    & > .session-css-icon {
+      display: none;
+    }
+  }
+}
+
 .sidebar-agent-menu__action {
   display: grid;
   place-items: center;
@@ -1186,18 +1213,6 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
-  opacity: 0;
-}
-
-.sidebar-agent-menu__agent-switch:hover .sidebar-agent-menu__action,
-.sidebar-agent-menu__action:focus-visible {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .sidebar-agent-menu__action {
-    opacity: 1;
-  }
 }
 
 .sidebar-agent-menu__action:hover,

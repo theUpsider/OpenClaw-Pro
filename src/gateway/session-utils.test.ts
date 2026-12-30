@@ -1240,6 +1240,94 @@ describe("gateway session utils", () => {
     });
   });
 
+  test("listAgentsForGateway projects display teams and picker visibility without filtering", async () => {
+    await withStateDirEnv("openclaw-agent-list-teams-", async () => {
+      const cfg: OpenClawConfig = {
+        session: { mainKey: "main" },
+        agents: {
+          ownership: "explicit",
+          teams: [
+            { id: "haus", label: "Haus", order: 1 },
+            { id: "entwicklung", label: "Entwicklung", order: 0, parent: "haus", icon: "🛠️" },
+          ],
+          entries: {
+            main: { team: "haus" },
+            worker: { team: "entwicklung", picker: { hidden: true } },
+            plain: {},
+          },
+        },
+      };
+
+      const result = await listAgentsForGateway(cfg);
+      expect(result.teams).toEqual([
+        { id: "entwicklung", label: "Entwicklung", icon: "🛠️", order: 0, parent: "haus" },
+        { id: "haus", label: "Haus", order: 1 },
+      ]);
+      expect(result.agents.find((agent) => agent.id === "main")).toMatchObject({ team: "haus" });
+      expect(result.agents.find((agent) => agent.id === "worker")).toMatchObject({
+        team: "entwicklung",
+        pickerHidden: true,
+      });
+      const plain = result.agents.find((agent) => agent.id === "plain");
+      expect(plain).toBeDefined();
+      expect(plain && "team" in plain).toBe(false);
+      expect(plain && "pickerHidden" in plain).toBe(false);
+
+      const legacy = await listAgentsForGateway({
+        session: { mainKey: "main" },
+        agents: { ownership: "explicit", entries: { main: {} } },
+      });
+      expect("teams" in legacy).toBe(false);
+      expect("team" in legacy.agents[0]!).toBe(false);
+      expect("pickerHidden" in legacy.agents[0]!).toBe(false);
+    });
+  });
+
+  test("listAgentsForGateway limits team metadata to the visible agent hierarchy", async () => {
+    await withStateDirEnv("openclaw-agent-list-visible-teams-", async () => {
+      const cfg: OpenClawConfig = {
+        session: { mainKey: "main" },
+        agents: {
+          ownership: "explicit",
+          teams: [
+            { id: "haus", label: "Haus", order: 0 },
+            { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+            { id: "vertrieb", label: "Vertrieb", order: 2 },
+          ],
+          entries: {
+            main: { team: "haus" },
+            worker: { team: "entwicklung", picker: { hidden: true } },
+            sales: { team: "vertrieb" },
+          },
+        },
+      };
+
+      const restricted = await listAgentsForGateway(cfg, { agentIds: new Set(["main"]) });
+      expect(restricted.agents.map((agent) => agent.id)).toEqual(["main"]);
+      expect(restricted.agents[0]).toMatchObject({ team: "haus" });
+      expect(restricted.teams).toEqual([{ id: "haus", label: "Haus", order: 0 }]);
+      expect(JSON.stringify(restricted)).not.toContain("worker");
+      expect(JSON.stringify(restricted)).not.toContain("sales");
+      expect(JSON.stringify(restricted)).not.toContain("entwicklung");
+      expect(JSON.stringify(restricted)).not.toContain("vertrieb");
+
+      const departmentVisible = await listAgentsForGateway(cfg, {
+        agentIds: new Set(["worker"]),
+      });
+      expect(departmentVisible.agents.map((agent) => agent.id)).toEqual(["worker"]);
+      expect(departmentVisible.agents[0]).toMatchObject({
+        team: "entwicklung",
+        pickerHidden: true,
+      });
+      expect(departmentVisible.teams).toEqual([
+        { id: "haus", label: "Haus", order: 0 },
+        { id: "entwicklung", label: "Entwicklung", order: 1, parent: "haus" },
+      ]);
+      expect(JSON.stringify(departmentVisible)).not.toContain("sales");
+      expect(JSON.stringify(departmentVisible)).not.toContain("vertrieb");
+    });
+  });
+
   test("listAgentsForGateway uses the model catalog for per-agent thinking metadata", async () => {
     const cfg: OpenClawConfig = {
       session: { mainKey: "main" },
