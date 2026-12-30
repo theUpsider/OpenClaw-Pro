@@ -11,6 +11,7 @@ import type {
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
 import { WORKBOARD_STATUSES } from "@openclaw/workboard-contract";
+import { WorkboardAtlasReader } from "./atlas-reader.js";
 import { redactClaimToken } from "./card-redaction.js";
 import {
   normalizeWorkboardClassifications,
@@ -49,6 +50,7 @@ export class WorkboardBoardNotEmptyError extends Error {
 }
 
 export class WorkboardBoardStore extends WorkboardStoreRuntime {
+  readonly atlas: WorkboardAtlasReader;
   protected readonly store: WorkboardCardStore;
   protected readonly boardStore: WorkboardKeyedStore<PersistedWorkboardBoard>;
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
@@ -74,6 +76,12 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
     this.limitProvider = stores.classificationLimit ?? (() => MAX_WORKBOARD_CLASSIFICATIONS);
     this.store = this.trackCardStore(store);
+    this.atlas = new WorkboardAtlasReader((query) =>
+      this.runOperation(() => {
+        this.refreshWriteReceipt();
+        return query(store, this.cardsRevision);
+      }),
+    );
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;
     this.subscriptionStore = {

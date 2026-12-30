@@ -148,6 +148,10 @@ export class WorkboardStoreRuntime {
       listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
       listStatsAggregates: (boardId) => this.runOperation(() => store.listStatsAggregates(boardId)),
       hasCards: (boardId) => this.runOperation(() => store.hasCards(boardId)),
+      listCardSummaries: (scope) => this.runOperation(() => store.listCardSummaries(scope)),
+      listDecisionCandidates: (limit) =>
+        this.runOperation(() => store.listDecisionCandidates(limit)),
+      getCardDetail: (id) => this.runOperation(() => store.getCardDetail(id)),
     };
   }
 

@@ -53,7 +53,22 @@ reload or a change of Gateway or signed-in user clears these retained views.
 
 ## Pick up work in Atlas
 
-Open **Atlas** from Dashboards, the command palette or `/atlas`. Counts
+Open **Atlas** from Dashboards, the command palette or `/atlas`. In **3D space**,
+each symbol represents a Workboard card. Groups indicate boards. Arrows
+show recorded links. Distance on screen does not measure similarity or priority.
+Choose **2D / list** for the same cards without the spatial layout.
+
+Atlas loads 200 summaries at a time (up to 400) and offers up to 100 open
+decisions separately. Search titles across the full catalog to reach other
+cards. Open a card to read its text and follow links beyond the loaded set.
+
+With write access, choose an answer on an unclaimed, blocked decision,
+then select **Review decision** and **Confirm now**. Atlas saves a comment
+before moving the card to ready and removing the decision label. The move
+can wake a configured session. If the second step fails, the comment
+remains. Check the refreshed card before trying again.
+
+Choose **Sources & lookback** for the multi-source view. Counts
 marked **Partial** cover loaded items only. Check **Sources & access** for
 missing pages or permissions. The agent selector limits threads only.
 Repeat **Scan up to 5 more pages** to reach older cards. Refresh starts over.

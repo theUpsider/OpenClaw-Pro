@@ -48,6 +48,9 @@ export function createKernelStores(
       listBoardAggregates: async () => kernel.cards.listBoardAggregates(),
       listStatsAggregates: async (boardId) => kernel.cards.listStatsAggregates(boardId),
       hasCards: async (boardId) => kernel.cards.hasCards(boardId),
+      listCardSummaries: async (scope) => kernel.cards.listCardSummaries(scope),
+      listDecisionCandidates: async (limit) => kernel.cards.listDecisionCandidates(limit),
+      getCardDetail: async (id) => kernel.cards.getCardDetail(id),
     },
     boards: asyncKeyedStore(kernel.boards),
     sessionsBoard: {

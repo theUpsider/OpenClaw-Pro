@@ -150,9 +150,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     id: string,
     mutate: (existing: WorkboardCard) => WorkboardMetadata,
     options: {
+      assertOwnerCurrent?: () => void;
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
+      requiredCommentId?: string;
       /**
        * Explicit audit event for a metadata write whose change the generic
        * `updateEvent` inference would misreport (for example an unlink, which
@@ -162,8 +164,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       eventAt?: number;
     } = {},
   ): Promise<WorkboardCard> {
+    const { assertOwnerCurrent, ...writeOptions } = options;
     return await this.enqueueMutation(
-      async () => await this.updateMetadataDirect(id, mutate, options),
+      async () => await this.updateMetadataDirect(id, mutate, writeOptions),
+      assertOwnerCurrent,
     );
   }
 
@@ -181,6 +185,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       expectedUpdatedAt?: number;
       agentId?: string;
       interaction?: WorkboardUpdateCardOptions["interaction"];
+      requiredCommentId?: string;
       event?: Omit<WorkboardEvent, "id" | "at">;
       eventAt?: number;
     } = {},
@@ -742,6 +747,12 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       existing,
       metadataWriteOptions,
     );
+    if (
+      options.requiredCommentId !== undefined &&
+      !next.metadata.comments?.some((entry) => entry.id === options.requiredCommentId)
+    ) {
+      throw new Error("comment does not fit the card metadata budget.");
+    }
     // Placement stays fixed from claim through execution settlement. Check the
     // existing owner after normalizing the entire patch so metadata replacement
     // or a simultaneous claim/status clear cannot bypass the launch fence.
@@ -897,7 +908,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     input: WorkboardCommentInput,
     scope?: WorkboardMutationScope,
     /** In-process callers that replay a delivery name the comment so a retry finds it. */
-    options: { commentId?: string } = {},
+    options: {
+      commentId?: string;
+      expectedUpdatedAt?: number;
+      assertOwnerCurrent?: () => void;
+    } = {},
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const body = normalizeBoundedString(input.body, undefined, 2000, "comment body");
@@ -920,7 +935,13 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           comments: [...(existing.metadata?.comments ?? []), comment].slice(-MAX_CARD_COMMENTS),
         };
       },
-      { agentId: scope?.agentId, interaction: scope?.interaction },
+      {
+        agentId: scope?.agentId,
+        interaction: scope?.interaction,
+        expectedUpdatedAt: options.expectedUpdatedAt,
+        assertOwnerCurrent: options.assertOwnerCurrent,
+        requiredCommentId: comment.id,
+      },
     );
   }
 

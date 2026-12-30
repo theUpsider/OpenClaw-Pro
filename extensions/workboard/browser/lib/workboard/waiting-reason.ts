@@ -1,9 +1,10 @@
+import { WORKBOARD_DECISION_LABEL } from "@openclaw/workboard-contract";
 import { getWorkboardDependencyState } from "./card-state.ts";
 import { getWorkboardLaneQueue, type WorkboardLaneQueue } from "./lane-queue.ts";
 import type { WorkboardCard, WorkboardLifecycle } from "./types.ts";
 
 /** Label the board uses for blocked cards that wait on the operator, not on other work. */
-export const WORKBOARD_DECISION_LABEL = "decision";
+export { WORKBOARD_DECISION_LABEL };
 
 export type WorkboardWaitingReason =
   | { kind: "decision" }

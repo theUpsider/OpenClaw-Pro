@@ -122,6 +122,9 @@ export function createWorkboardSqliteStores(options: {
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),
       listStatsAggregates: bindOperation("cards.listStatsAggregates"),
       hasCards: bindOperation("cards.hasCards"),
+      listCardSummaries: bindOperation("cards.listCardSummaries"),
+      listDecisionCandidates: bindOperation("cards.listDecisionCandidates"),
+      getCardDetail: bindOperation("cards.getCardDetail"),
     },
     boards: {
       register: bindOperation("boards.register", true),

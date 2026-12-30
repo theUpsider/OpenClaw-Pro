@@ -71,6 +71,9 @@ function withCardHooks(
     listBoardAggregates: () => cards.listBoardAggregates(),
     listStatsAggregates: (boardId) => cards.listStatsAggregates(boardId),
     hasCards: (boardId) => cards.hasCards(boardId),
+    listCardSummaries: (scope) => cards.listCardSummaries(scope),
+    listDecisionCandidates: (limit) => cards.listDecisionCandidates(limit),
+    getCardDetail: (id) => cards.getCardDetail(id),
   };
 }
 

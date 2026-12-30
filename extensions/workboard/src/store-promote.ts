@@ -27,6 +27,11 @@ export class WorkboardPromoteStore extends WorkboardEnrichmentStore {
           // read's updatedAt: a card claimed or settled in between throws a
           // conflict instead of being moved on stale authority. No retry.
           assertCanMutateClaimedCard(current, scope);
+          // Archived work can still be closed to clear archived_but_active diagnostics.
+          // It must not be reactivated, including by a pending decision.
+          if (current.metadata?.archivedAt && status !== "done") {
+            throw new Error("card is archived.");
+          }
           return options.labelsRemove === undefined
             ? { status, position }
             : {

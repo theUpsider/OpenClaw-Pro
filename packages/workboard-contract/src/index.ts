@@ -582,6 +582,9 @@ export const WORKBOARD_DECISION_OPTION_LIMITS = {
   descriptionMax: 240,
 } as const;
 
+/** The blocked card's label that marks an open operator decision. */
+export const WORKBOARD_DECISION_LABEL = "decision";
+
 /** Named session colors; the Control UI resolves each id to its `--session-color-*` token. */
 export const WORKBOARD_CLASSIFICATION_COLORS = [
   "red",
@@ -745,6 +748,186 @@ export type WorkboardListResult = {
   cards: WorkboardCard[];
   statuses: readonly WorkboardStatus[];
   nextCursor?: WorkboardCardCursor;
+};
+
+/** Bounds for the compact Atlas service reads. */
+export const WORKBOARD_ATLAS_LIMITS = {
+  overviewDefault: 50,
+  overviewMax: 200,
+  overviewLinksMax: 8,
+  decisionsDefault: 50,
+  decisionsMax: 100,
+  detailLinksMax: 50,
+  detailReviewRequestMax: 50,
+  detailAskMax: 120,
+  detailProofLabelMax: 160,
+} as const;
+
+export type WorkboardDecisionChoices = {
+  structured: boolean;
+  options: WorkboardDecisionOption[];
+};
+
+/**
+ * The picker's choices: structured `metadata.automation.decisionOptions` when they meet the
+ * minimum, otherwise the unchecked Markdown task items in the notes. Only the first
+ * `recommended` option keeps that flag. One implementation shared by browser and Gateway.
+ */
+export function resolveWorkboardDecisionChoices(
+  card: Pick<WorkboardCard, "notes" | "metadata">,
+): WorkboardDecisionChoices {
+  const { min, max } = WORKBOARD_DECISION_OPTION_LIMITS;
+  const stored = card.metadata?.automation?.decisionOptions ?? [];
+  if (stored.length >= min) {
+    // The list order is the number; only the first recommendation counts.
+    const recommended = stored.findIndex((option) => option.recommended);
+    return {
+      structured: true,
+      options: stored.slice(0, max).map(({ label, description }, index) => {
+        const choice: WorkboardDecisionOption = { label };
+        if (description) {
+          choice.description = description;
+        }
+        if (index === recommended) {
+          choice.recommended = true;
+        }
+        return choice;
+      }),
+    };
+  }
+  return {
+    structured: false,
+    options: (card.notes ?? "")
+      .split("\n")
+      .map((line) => /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(line)?.[1]?.trim())
+      .filter((option): option is string => Boolean(option))
+      .map((label) => ({ label })),
+  };
+}
+
+export type WorkboardCardNotice =
+  | "decision"
+  | "input"
+  | "external"
+  | "incident"
+  | "blocked"
+  | "review";
+
+/**
+ * Derived card notice, matching the Atlas projection precedence: archive/done first,
+ * then decision, live operator ask, failed proof incident, and blocked/review.
+ */
+export function resolveWorkboardCardNotice(card: {
+  archived: boolean;
+  status: WorkboardStatus;
+  labels: readonly string[];
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
+}): WorkboardCardNotice | undefined {
+  if (card.archived || card.status === "done") {
+    return undefined;
+  }
+  if (
+    card.status === "blocked" &&
+    card.labels.some((label) => label.trim().toLowerCase() === WORKBOARD_DECISION_LABEL)
+  ) {
+    return "decision";
+  }
+  if (
+    card.askKind &&
+    (card.status === "triage" ||
+      card.status === "backlog" ||
+      card.status === "todo" ||
+      card.status === "blocked")
+  ) {
+    return card.askKind;
+  }
+  if (card.lastProofStatus === "failed") {
+    return "incident";
+  }
+  if (card.status === "blocked" || card.status === "review") {
+    return card.status;
+  }
+  return undefined;
+}
+
+export type WorkboardCardSummary = {
+  id: string;
+  title: string;
+  status: WorkboardStatus;
+  priority: WorkboardPriority;
+  labels: string[];
+  boardId: string;
+  agentId?: string;
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+  archived: boolean;
+  decision: boolean;
+  askKind?: WorkboardOperatorAskKind;
+  lastProofStatus?: WorkboardProofStatus;
+  notice?: WorkboardCardNotice;
+};
+
+export type WorkboardCardOverviewLink = {
+  type: WorkboardLinkType;
+  targetCardId: string;
+};
+
+export type WorkboardCardOverview = WorkboardCardSummary & {
+  createdByCardId?: string;
+  links: WorkboardCardOverviewLink[];
+  linksTruncated: boolean;
+};
+
+export type WorkboardCardSummaryPage = {
+  cards: WorkboardCardOverview[];
+  nextCursor?: WorkboardCardCursor;
+  total: number;
+  revision: WorkboardChange & { boardId?: string };
+};
+
+export type WorkboardDecisionOffer = WorkboardCardSummary & {
+  choices: WorkboardDecisionChoices;
+};
+
+export type WorkboardDecisionListResult = {
+  cards: WorkboardDecisionOffer[];
+  total: number;
+  truncated: boolean;
+  revision: WorkboardChange;
+};
+
+export type WorkboardCardDetailLink = {
+  type: WorkboardLinkType;
+  targetCardId?: string;
+  title?: string;
+};
+
+export type WorkboardCardLastProof = {
+  status: WorkboardProofStatus;
+  createdAt: number;
+  label?: string;
+};
+
+export type WorkboardCardDetail = WorkboardCardSummary & {
+  notes?: string;
+  ask?: string;
+  sessionKey?: string;
+  claimed: boolean;
+  links: WorkboardCardDetailLink[];
+  linksTruncated: boolean;
+  lastProof?: WorkboardCardLastProof;
+  artifactCount: number;
+  createdByCardId?: string;
+  interactionSessionKey?: string;
+  openReviewDocumentIds: string[];
+  choices: WorkboardDecisionChoices;
+};
+
+export type WorkboardCardDetailResult = {
+  card: WorkboardCardDetail;
+  revision: WorkboardChange;
 };
 export {
   createDefaultWorkboardSessionsBoardSpec,

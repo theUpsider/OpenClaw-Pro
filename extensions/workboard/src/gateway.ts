@@ -4,6 +4,7 @@ import type {
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardView,
 } from "@openclaw/workboard-contract";
+import { WORKBOARD_ATLAS_LIMITS } from "@openclaw/workboard-contract";
 import { listAgentIds, resolveAgentConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -192,15 +193,26 @@ async function resolveGatewayWorkspaceMutationAccess(
 
 const READ_SCOPE = "operator.read" as const;
 const WRITE_SCOPE = "operator.write" as const;
+const cardsCursorSchema = z.object({
+  position: z.number().finite(),
+  createdAt: z.number().finite(),
+  id: z.string().min(1),
+});
 const cardsListFilterSchema = z.object({
   sessionKey: z.string().trim().min(1).optional(),
-  after: z
-    .object({
-      position: z.number().finite(),
-      createdAt: z.number().finite(),
-      id: z.string().min(1),
-    })
-    .optional(),
+  after: cardsCursorSchema.optional(),
+});
+const cardsOverviewSchema = z.object({
+  boardId: z.string().trim().min(1).optional(),
+  q: z.string().trim().min(1).max(120).optional(),
+  limit: z.number().int().min(1).max(WORKBOARD_ATLAS_LIMITS.overviewMax).optional(),
+  after: cardsCursorSchema.optional(),
+});
+const cardsDecisionsSchema = z.object({
+  limit: z.number().int().min(1).max(WORKBOARD_ATLAS_LIMITS.decisionsMax).optional(),
+});
+const cardsDetailSchema = z.object({
+  id: z.string().trim().min(1).max(200),
 });
 const CLI_OWNER_METHODS = new Set([
   "workboard.cards.list",
@@ -520,6 +532,27 @@ export function registerWorkboardGatewayMethods(params: {
         ? result
         : { ...result, boards, revision };
   });
+  register("workboard.cards.overview", READ_SCOPE, async ({ params: input }) => {
+    const parsed = cardsOverviewSchema.parse(input ?? {});
+    return await store.atlas.overview({
+      ...(parsed.boardId === undefined ? {} : { boardId: parsed.boardId }),
+      ...(parsed.q === undefined ? {} : { query: parsed.q }),
+      ...(parsed.after === undefined ? {} : { after: parsed.after }),
+      limit: parsed.limit ?? WORKBOARD_ATLAS_LIMITS.overviewDefault,
+    });
+  });
+  register("workboard.cards.decisions", READ_SCOPE, async ({ params: input }) => {
+    const parsed = cardsDecisionsSchema.parse(input ?? {});
+    return await store.atlas.decisions(parsed.limit ?? WORKBOARD_ATLAS_LIMITS.decisionsDefault);
+  });
+  register("workboard.cards.detail", READ_SCOPE, async ({ params: input }) => {
+    const parsed = cardsDetailSchema.parse(input ?? {});
+    const result = await store.atlas.detail(parsed.id);
+    if (!result) {
+      throw new Error(`card not found: ${parsed.id}`);
+    }
+    return result;
+  });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
       const prepared = await prepareWorkspaceInput(request, request.params, "create");
@@ -587,19 +620,31 @@ export function registerWorkboardGatewayMethods(params: {
   // One reference scan per stored comment: a comment body can name documents, so the
   // automatic OpenReview linking runs over the card's notes and comments after the write
   // (see openreview-sync.ts). The comment write itself never fails for a review problem.
-  register("workboard.cards.comment", WRITE_SCOPE, async ({ params: input }) => {
-    const card = await store.addComment(readId(input), input);
-    if (openReview?.enabled() ?? true) {
-      await linkCardTextReferencesToOpenReview({
-        store,
-        gateway: api.runtime.gateway,
-        card,
-        cardId: card.id,
-        controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
+  register(
+    "workboard.cards.comment",
+    WRITE_SCOPE,
+    async ({ params: input, sessionMutationCommitGuard }) => {
+      const expectedUpdatedAt = readExpectedUpdatedAt(input);
+      const card = await store.addComment(readId(input), input, undefined, {
+        expectedUpdatedAt,
+        assertOwnerCurrent: sessionMutationCommitGuard,
       });
-    }
-    return redactCardResult(Promise.resolve(card));
-  });
+      if (openReview?.enabled() ?? true) {
+        return redactCardResult(
+          linkCardTextReferencesToOpenReview({
+            conditional: expectedUpdatedAt !== undefined,
+            assertOwnerCurrent: sessionMutationCommitGuard,
+            store,
+            gateway: api.runtime.gateway,
+            card,
+            cardId: card.id,
+            controlUiBasePath: api.config?.gateway?.controlUi?.basePath,
+          }),
+        );
+      }
+      return redactCardResult(Promise.resolve(card));
+    },
+  );
   cardMutation("link", (id, input) => store.addLink(id, input));
   register("workboard.cards.linkDependency", WRITE_SCOPE, ({ params: input }) => {
     const { parentId, childId } = input;

@@ -274,6 +274,9 @@ describe("workboard gateway methods", () => {
     expect([...methods.keys()]).toEqual([
       "workboard.cards.list",
       "workboard.cards.list.owner",
+      "workboard.cards.overview",
+      "workboard.cards.decisions",
+      "workboard.cards.detail",
       "workboard.cards.create",
       "workboard.cards.create.owner",
       "workboard.cards.captureSession",
@@ -343,6 +346,9 @@ describe("workboard gateway methods", () => {
         "operator.read",
         [
           "cards.list",
+          "cards.overview",
+          "cards.decisions",
+          "cards.detail",
           "cards.diagnostics",
           "cards.export",
           "cards.runs",

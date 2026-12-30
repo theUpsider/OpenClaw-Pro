@@ -227,6 +227,51 @@ describe("workboard sqlite batch card persistence", () => {
     );
   });
 
+  it("projects only the requested Atlas summaries and decision offers on either engine", async () => {
+    await using stores = openKernel();
+    for (const index of [0, 1, 2]) {
+      const card = fixtureCard(index);
+      card.status = "blocked";
+      card.priority = index === 1 ? "urgent" : "normal";
+      card.labels = index === 2 ? ["unrelated"] : ["Decision", "decision"];
+      card.metadata!.automation = { askKind: "external", createdByCardId: "parent" };
+      await stores.cards.register(card.id, persisted(card));
+    }
+    const page = await stores.cards.listCardSummaries({ limit: 1 });
+    expect(page).toMatchObject({
+      total: 3,
+      hasMore: true,
+      items: [
+        { id: "card-0", askKind: "external", createdByCardId: "parent", lastProofStatus: "passed" },
+      ],
+    });
+    expect(await stores.cards.listDecisionCandidates(1)).toMatchObject({
+      total: 2,
+      items: [{ id: "card-1", askKind: "external", lastProofStatus: "passed" }],
+    });
+  });
+
+  test("does not hydrate off-page decisions or fail the overview on invalid automation", async () => {
+    await using stores = openKernel();
+    using raw = new DatabaseSync(stores.dbPath);
+    for (const index of [0, 1]) {
+      const card = fixtureCard(index);
+      card.status = "blocked";
+      card.labels = ["decision"];
+      await stores.cards.register(card.id, persisted(card));
+    }
+    raw.prepare("UPDATE workboard_cards SET title = '' WHERE id = 'card-1'").run();
+    expect(await stores.cards.listDecisionCandidates(1)).toMatchObject({
+      total: 2,
+      items: [{ id: "card-0" }],
+    });
+    raw.prepare("UPDATE workboard_cards SET automation_json = '{' WHERE id = 'card-0'").run();
+    const page = await stores.cards.listCardSummaries({ limit: 1 });
+    expect(page.items[0]).toMatchObject({ id: "card-0", lastProofStatus: "passed" });
+    expect(page.items[0]).not.toHaveProperty("askKind");
+    expect(page.items[0]).not.toHaveProperty("createdByCardId");
+  });
+
   test("issues the same number of statements no matter how many cards exist", async () => {
     await using stores = openKernel();
     const prepared = async (cardCount: number): Promise<number> => {

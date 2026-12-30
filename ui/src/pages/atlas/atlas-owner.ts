@@ -35,6 +35,8 @@ export type AtlasScope = {
   agent: string | null;
   admin: boolean;
   read?: boolean;
+  spaceRead?: boolean;
+  spaceWrite?: boolean;
   signal?: AbortSignal;
   allowed: Source[];
   base: string;
@@ -86,6 +88,14 @@ export function observeAtlas(
     const allowed = sources.filter((source) =>
       canCallGatewayMethod(gateway.snapshot, methods[source], "operator.read"),
     );
+    const spaceRead = canCallGatewayMethod(
+      gateway.snapshot,
+      "workboard.cards.overview",
+      "operator.read",
+    );
+    const spaceWrite =
+      canCallGatewayMethod(gateway.snapshot, "workboard.cards.comment", "operator.write") &&
+      canCallGatewayMethod(gateway.snapshot, "workboard.cards.move", "operator.write");
     const user = selfUser?.id;
     const endpoint = gateway.connection.gatewayUrl.split(/[?#]/, 1)[0];
     const recovery = auth?.recoveryScope;
@@ -105,6 +115,8 @@ export function observeAtlas(
       phase,
       namespace,
       allowed,
+      spaceRead,
+      spaceWrite,
       ready,
       client?.offlineRecoveryRetired,
     ]);
@@ -129,6 +141,8 @@ export function observeAtlas(
     publish({
       signal: generation.signal,
       read: Array.isArray(auth.scopes) && hasOperatorReadAccess(auth),
+      spaceRead,
+      spaceWrite,
       base: context.basePath,
       agent,
       allowed,
