@@ -583,6 +583,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     withAgentQuestionAnswerAuthority(resolveAgentQuestionAnswerAuthority(capabilities), () =>
       withInstallationTarget(installationTarget, run),
     );
+  // Only successful, ordered milestones count. Rebuilds cannot renew the deadline.
+  let nextPreparationStage: "context" | "prompt" | undefined = "context";
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
@@ -611,6 +613,18 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
+    reportPreparationStage: (stage: "context" | "prompt") => {
+      if (!nextPreparationStage || stage !== nextPreparationStage) {
+        return;
+      }
+      assertActive.assertScopeCurrent();
+      const caller = getGatewayToolCallerIdentity();
+      if (caller?.operationalRunInstance !== operationalRunInstance) {
+        return;
+      }
+      nextPreparationStage = stage === "context" ? "prompt" : undefined;
+      caller.watchdogAttempt?.progress("semantic", `preparation:${stage}_ready`);
+    },
     reportOutputTokens: (outputTokens) => {
       assertActive.assertScopeCurrent();
       const data = emitAgentRunOutputTokens({

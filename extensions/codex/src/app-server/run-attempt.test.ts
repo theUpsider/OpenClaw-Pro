@@ -636,6 +636,25 @@ function installCleanupTrackingClient() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt", () => {
+  it("reports context and prompt once before a single native turn starts", async () => {
+    const { params } = createRunFixture();
+    const events: string[] = [];
+    params.hostCapabilities = Object.freeze({
+      ...params.hostCapabilities,
+      reportPreparationStage: (stage: "context" | "prompt") => {
+        events.push(stage);
+      },
+    });
+    const harness = createStartedThreadHarness(async (method) => {
+      if (method === "turn/start") {
+        events.push(method);
+      }
+      return undefined;
+    });
+    await finishRun(runCodexAppServerAttempt(params), harness);
+    expect(events).toEqual(["context", "prompt", "turn/start"]);
+  });
+
   it("drains executable tool cleanup once after completion", async () => {
     const cleanup = vi.fn(async (_reason: string) => undefined);
     const cleanupOwners: boolean[] = [];

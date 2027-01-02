@@ -28,6 +28,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import * as processExec from "../../process/exec.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
@@ -383,6 +384,64 @@ describe("agent harness host capability", () => {
     mockRewrap.mockClear();
     mockRunBefore.mockClear();
     mockCallGatewayTool.mockReset();
+  });
+
+  it("resumes after lane admission but stops silent preparation despite repeated reports", async () => {
+    const { attempt } = await admittedAttempt("lane-prompt");
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    const sessionKey = "agent:main:session-1";
+    vi.useFakeTimers();
+    const operation = createReplyOperation({
+      sessionKey,
+      sessionId: "session-1",
+      resetTriggered: false,
+    });
+    const cancel = vi.fn(() => operation.complete());
+    operation.setPhase("running");
+    operation.attachBackend({ kind: "embedded", runId: "lane-prompt", cancel });
+    const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+    try {
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          watchdogAttempt,
+          operationalRunInstance: attempt.admittedRunContext.operationalRunInstance,
+        },
+        async () => {
+          operation.markWaitingForGlobalLane();
+          vi.setSystemTime(Date.now() + 720_000);
+          await operation.watchdog.tick();
+          operation.markGlobalLaneWaitEnded();
+          const admitted = Date.now();
+          vi.setSystemTime(admitted + 10_069);
+          host.capabilities.reportPreparationStage?.("context");
+          // The entire prompt delay can precede the first before_prompt_build hook.
+          vi.setSystemTime(admitted + 362_999);
+          await operation.watchdog.tick();
+          expect(cancel).not.toHaveBeenCalled();
+          expect(operation.abortSignal.aborted).toBe(false);
+          expect(watchdogAttempt.isCurrent()).toBe(true);
+          host.capabilities.reportPreparationStage?.("prompt");
+          const completed = Date.now();
+          vi.setSystemTime(completed + 359_999);
+          host.capabilities.reportPreparationStage?.("context");
+          host.capabilities.reportPreparationStage?.("prompt");
+          await operation.watchdog.tick();
+          expect(cancel).not.toHaveBeenCalled();
+          vi.setSystemTime(completed + 360_000);
+          await operation.watchdog.tick();
+          await operation.watchdog.tick();
+          expect(cancel).toHaveBeenCalledOnce();
+          expect(operation.result).toMatchObject({ code: "run_stalled" });
+        },
+      );
+    } finally {
+      vi.useRealTimers();
+      watchdogAttempt.close();
+      operation.complete();
+      host.close();
+    }
   });
 
   it("binds cumulative output usage to its original run and rejects reporting after restart", async () => {
