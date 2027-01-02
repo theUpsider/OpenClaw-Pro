@@ -78,9 +78,11 @@ export async function runCodexAppServerAttempt(
         const attemptContext = await preparation.measure("context", () =>
           prepareCodexAttemptContext(runtime, attemptTools),
         );
+        params.hostCapabilities.reportPreparationStage?.("context");
         const attemptPrompt = await preparation.measure("prompt", () =>
           prepareCodexAttemptPrompt(attemptContext),
         );
+        params.hostCapabilities.reportPreparationStage?.("prompt");
         const resources = prepareCodexAttemptResources(attemptPrompt);
         attemptTools.runtimeYieldCompletionClaim.current = () => {
           if (resources.state.nativeHookRelay?.hasClaimedDirectChild()) {

@@ -83,6 +83,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
         release: () => void;
       }>
     | undefined;
+  reportPreparationStage?: (stage: "context" | "prompt") => void;
   reportOutputTokens?: (outputTokens: number) => void;
   annotateCurrentUserTurn?: (
     annotation: import("../../sessions/user-turn-transcript.types.js").UserTurnTranscriptAnnotation,
